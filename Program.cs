@@ -153,6 +153,7 @@ sealed partial class OrbitSession : IDisposable
             if (refreshAfterMenu && !MenuTheme.IsMenuOpen) RenderResults();
         };
         widgetTimer.Tick += (_, _) => SampleWidgets();
+        musicTimer.Tick += (_, _) => SampleMusic();
         updateTimer.Tick += (_, _) => UpdateTick();
         dockSizeSave.Tick += (_, _) => { dockSizeSave.Stop(); Save(); };
         steamTimer.Tick += async (_, _) => await LoadSteam();
@@ -196,6 +197,18 @@ sealed partial class OrbitSession : IDisposable
         if (!docs) await LoadApps();
         if (previewPath is not null)
         {
+            if (previewMode == "widget-library")
+            {
+                var library = Panel(Brush("#172137"), 0, new Thickness(18));
+                library.Child = WidgetLibraryBody(_ => { }, () => { });
+                var librarySize = new Size(670, 505);
+                library.Measure(librarySize);
+                library.Arrange(new Rect(librarySize));
+                library.UpdateLayout();
+                SavePreview(library, previewPath, (int)librarySize.Width, (int)librarySize.Height);
+                app.Shutdown();
+                return;
+            }
             if (previewMode == "search") query = "7-Zip";
             if (previewMode is "settings" or "appearance" or "updates")
             {
@@ -216,7 +229,7 @@ sealed partial class OrbitSession : IDisposable
                 {
                     Title = "Работа",
                     Items = new() { new("Проводник", "explorer.exe"), new("Справка Windows", "https://support.microsoft.com/windows") },
-                    Widgets = Enum.GetValues<MenuWidgetKind>().Where(kind => kind is not (MenuWidgetKind.Steam or MenuWidgetKind.Picture))
+                    Widgets = Enum.GetValues<MenuWidgetKind>().Where(kind => kind is not (MenuWidgetKind.Steam or MenuWidgetKind.Picture or MenuWidgetKind.Custom or MenuWidgetKind.GitHub or MenuWidgetKind.Music))
                         .Select(kind => new MenuWidget { Kind = kind, Content = kind == MenuWidgetKind.Note ? "Проверить макеты и собрать обновление." : "" }).ToList()
                 };
                 settings.Sections.Add(sampleSection);
@@ -1204,6 +1217,9 @@ sealed partial class OrbitSession : IDisposable
         Section(SettingsGroup.Apps, "Скрытые приложения", "Вернуть приложения и игры в меню и поиск.",
             Button(Label($"Управлять · {settings.HiddenItems.Count}", 12), () => Open(HiddenPage), Brush("#393F5D")));
 
+        Section(SettingsGroup.System, "Запуск вместе с Windows", "Orbit открывается при входе в вашу учётную запись.",
+            StartupControl());
+
         var remover = Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe");
         var uninstall = Button(Label("Удалить", 12, Brush("#FFC1C7"), true), () =>
         {
@@ -1572,6 +1588,7 @@ sealed partial class OrbitSession : IDisposable
         windowsKey?.Dispose();
         deactivateCheck.Stop();
         widgetTimer.Stop();
+        musicTimer.Stop();
         foreach (var state in monitors.Values) _ = Task.Run(state.Dispose);
         monitors.Clear();
         if (dockSizeSave.IsEnabled)

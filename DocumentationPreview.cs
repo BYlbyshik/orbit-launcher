@@ -35,7 +35,16 @@ sealed partial class OrbitSession
         settings.Sections.Add(studio);
         page = SectionPage(studio);
 
-        if (mode == "docs-workspace")
+        if (mode == "docs-music")
+        {
+            studio.Widgets.Add(new MenuWidget { Kind = MenuWidgetKind.Music, Title = "Music", Columns = 2 });
+            var song = new MusicTrack(AuraMusicBridge.SourceId, "Aura", "Quiet Horizon", "Lake Survey", null,
+                true, true, true, true, true, true, 94, 210, 1, DateTimeOffset.UtcNow);
+            auraTrack = new AuraMusic("demo", song, new AuraVisual(Enumerable.Range(0, 36)
+                .Select(index => .2 + .55 * Math.Pow(Math.Sin(index * .29 + .8), 2) * (1 - index / 54d)).ToArray(),
+                "bars", "ocean", 1, true));
+        }
+        else if (mode == "docs-workspace")
         {
             var photo = new MenuWidget
             {

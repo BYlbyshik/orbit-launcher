@@ -81,13 +81,15 @@ static class Setup
             }
 #else
             bool update = Array.IndexOf(args, "--update") >= 0;
+            bool startAtLogin = Array.IndexOf(args, "--autostart") >= 0;
+            Action install = delegate { Install(paths); if (startAtLogin) SetStartup(paths, true); };
             if (update)
             {
                 if (!paths.IsInstalled) throw new InvalidOperationException("Установленная версия Orbit не найдена.");
-                Maintain(delegate { Install(paths); });
+                Maintain(install);
                 using (Process.Start(new ProcessStartInfo(paths.App) { UseShellExecute = true })) { }
             }
-            else if (quiet) Maintain(delegate { Install(paths); });
+            else if (quiet) Maintain(install);
             else Application.Run(new InstallWindow(paths));
 #endif
             return 0;
@@ -212,10 +214,35 @@ static class Setup
         RequireOrdinaryFolder(paths.ShortcutFolder);
         File.Delete(paths.Shortcut);
         RemoveEmpty(paths.ShortcutFolder);
+        SetStartup(paths, false);
         Registry.CurrentUser.DeleteSubKeyTree(paths.RegistryKey, false);
         RetryFile(delegate { File.Delete(paths.Uninstaller); });
         File.Delete(paths.Ownership);
         RemoveEmpty(paths.Root);
+    }
+
+    const string StartupValue = "OrbitLauncher";
+    const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    static bool StartsAtLogin(InstallPaths paths)
+    {
+#if TEST_PATHS
+        return false;
+#else
+        using (var key = Registry.CurrentUser.OpenSubKey(StartupKey))
+            return key != null && string.Equals(key.GetValue(StartupValue) as string, Quote(paths.App), StringComparison.OrdinalIgnoreCase);
+#endif
+    }
+
+    static void SetStartup(InstallPaths paths, bool enabled)
+    {
+#if !TEST_PATHS
+        using (var key = enabled ? Registry.CurrentUser.CreateSubKey(StartupKey) : Registry.CurrentUser.OpenSubKey(StartupKey, true))
+        {
+            if (enabled) key.SetValue(StartupValue, Quote(paths.App));
+            else if (StartsAtLogin(paths)) key.DeleteValue(StartupValue, false);
+        }
+#endif
     }
 
     static void RetryFile(Action action)
@@ -315,7 +342,9 @@ static class Setup
                 Location = new Point(25, 146), Size = new Size(430, 8),
                 Style = ProgressBarStyle.Marquee, Visible = false
             };
-            var launch = new CheckBox { Text = "Запустить Orbit", Checked = true, AutoSize = true, Location = new Point(26, 193) };
+            var startup = new CheckBox { Text = "Запускать при входе в Windows", Checked = StartsAtLogin(paths),
+                AutoSize = true, Location = new Point(26, 168) };
+            var launch = new CheckBox { Text = "Запустить Orbit", Checked = true, AutoSize = true, Location = new Point(26, 197) };
             var install = new Button
             {
                 Text = updating ? "Обновить" : "Установить",
@@ -324,7 +353,7 @@ static class Setup
                 ForeColor = Color.FromArgb(22, 32, 36)
             };
             install.FlatAppearance.BorderSize = 0;
-            Controls.AddRange(new Control[] { title, description, progress, launch, install });
+            Controls.AddRange(new Control[] { title, description, progress, startup, launch, install });
             AcceptButton = install;
             bool busy = false;
             FormClosing += (sender, e) => { if (busy) e.Cancel = true; };
@@ -332,10 +361,12 @@ static class Setup
             {
                 install.Enabled = false;
                 launch.Enabled = false;
+                startup.Enabled = false;
+                bool enableStartup = startup.Checked;
                 progress.Visible = true;
                 busy = true;
                 string failure = null;
-                try { await Task.Run(delegate { Maintain(delegate { Install(paths); }); }); }
+                try { await Task.Run(delegate { Maintain(delegate { Install(paths); SetStartup(paths, enableStartup); }); }); }
                 catch (Exception ex) { failure = ex.Message; }
                 busy = false;
                 progress.Visible = false;
@@ -343,6 +374,7 @@ static class Setup
                 {
                     MessageBox.Show(this, failure, "Orbit", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     launch.Enabled = true;
+                    startup.Enabled = true;
                     install.Enabled = true;
                     return;
                 }

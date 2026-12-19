@@ -172,14 +172,7 @@ sealed partial class OrbitSession
                 if (section is null) PlaceFavorite(item);
                 else AddToSection(section, item);
             }));
-            var widget = new MenuItem { Header = "Виджет" };
-            foreach (var kind in Enum.GetValues<MenuWidgetKind>())
-            {
-                var choice = new MenuItem { Header = WidgetTitle(kind) };
-                choice.Click += (_, _) => NewWidget(section?.Widgets ?? settings.FavoriteWidgets, kind);
-                widget.Items.Add(choice);
-            }
-            menu.Items.Add(widget);
+            AddMenu(menu, "Библиотека виджетов…", () => OpenWidgetLibrary(section?.Widgets ?? settings.FavoriteWidgets));
             AddMenu(menu, "Новый раздел…", NewSection);
             menu.IsOpen = true;
         }, Brush("#39495880"));
@@ -196,6 +189,9 @@ sealed partial class OrbitSession
         MenuWidgetKind.Network => "Сеть",
         MenuWidgetKind.Steam => "Недавнее в Steam",
         MenuWidgetKind.Picture => "Картинка",
+        MenuWidgetKind.Music => "Музыка",
+        MenuWidgetKind.Custom => "Пользовательский виджет",
+        MenuWidgetKind.GitHub => "GitHub",
         _ => "Виджет"
     };
 
@@ -207,17 +203,26 @@ sealed partial class OrbitSession
         MenuWidgetKind.Storage => "\uEDA2",
         MenuWidgetKind.Network => "\uE774",
         MenuWidgetKind.Picture => "\uEB9F",
+        MenuWidgetKind.Music => "\uE8D6",
+        MenuWidgetKind.Custom => "\uE943",
+        MenuWidgetKind.GitHub => "\uE943",
         _ => "\uE7FC"
     };
 
     void NewWidget(List<MenuWidget> widgets, MenuWidgetKind kind)
     {
         var widget = new MenuWidget { Kind = kind };
+        if (kind == MenuWidgetKind.Music) widget.Columns = 2;
         if (WidgetMetrics.IsMonitor(widget))
         {
             widget.View = WidgetView.Chart;
             if (EditMonitor(widget) is not { } configured) return;
             widget = configured;
+        }
+        else if (kind == MenuWidgetKind.GitHub)
+        {
+            widget.Columns = 2;
+            if (!EditGitHubWidget(widget)) return;
         }
         else if (kind == MenuWidgetKind.Picture)
         {
@@ -285,6 +290,8 @@ sealed partial class OrbitSession
             Save();
             if (desktopEntry is null) RenderResults(); else desktop.Refresh();
         }
+        if (widget.Kind == MenuWidgetKind.GitHub)
+            AddMenu(menu, "Настроить GitHub…", () => { if (EditGitHubWidget(widget)) RefreshWidget(); });
         if (widget.Kind == MenuWidgetKind.Picture)
         {
             AddMenu(menu, "Выбрать картинку…", () =>
@@ -360,6 +367,16 @@ sealed partial class OrbitSession
 
 
 
+        if (widget.Kind is MenuWidgetKind.Music or MenuWidgetKind.Custom or MenuWidgetKind.GitHub)
+        {
+            body.Children.Add(widget.Kind switch
+            {
+                MenuWidgetKind.Music => MusicBody(widget),
+                MenuWidgetKind.Custom => CustomWidgetBody(widget),
+                _ => GitHubWidgetBody(widget)
+            });
+            return card;
+        }
         if (widget.Kind == MenuWidgetKind.Steam)
         {
             var recently = new StackPanel();

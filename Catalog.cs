@@ -17,7 +17,7 @@ namespace Orbit;
 
 record Item(string Name, string Target, string? IconPath = null, long LastPlayed = 0);
 record DesktopPin(Item Item, double X, double Y);
-enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture }
+enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub }
 enum FavoriteGameStyle { Icon, Cover, FullCover }
 enum CardShape { Regular, Square, Wide }
 enum WidgetMetric { Default, Cpu, Memory, FreeMemory, DiskUsed, DiskActive, DiskRead, DiskWrite, Download, Upload, Gpu }
@@ -33,6 +33,8 @@ sealed class MenuWidget
     public double PictureY { get; set; } = .5;
     public double PictureZoom { get; set; } = 1;
     public bool InAppGrid { get; set; }
+    public GitHubView GitHubView { get; set; } = GitHubView.Repository;
+    public bool GitHubSignedIn { get; set; }
     public MenuWidget Copy()
     {
         var copy = (MenuWidget)MemberwiseClone();

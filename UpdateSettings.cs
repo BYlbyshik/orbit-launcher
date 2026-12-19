@@ -15,7 +15,7 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    static readonly Version InstalledVersion = typeof(OrbitSession).Assembly.GetName().Version ?? new Version(1, 5, 2);
+    static readonly Version InstalledVersion = typeof(OrbitSession).Assembly.GetName().Version ?? new Version(1, 6, 0);
     readonly CancellationTokenSource updateLifetime = new();
     readonly DispatcherTimer updateTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
     DateTime nextUpdateCheck = DateTime.UtcNow;

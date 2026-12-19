@@ -6,7 +6,7 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ## Install
 
-Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlbyshik/orbit-launcher/releases/latest) and run it on Windows 10 or 11 x64. The installer includes the .NET Desktop Runtime and installs for the current user. Running it again upgrades Orbit and keeps your settings. Starting with 1.5.2, **Settings → Updates** checks stable GitHub Releases and offers manual installation or optional automatic installation. Orbit verifies the downloaded installer against the SHA-256 digest published by GitHub before launching it.
+Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlbyshik/orbit-launcher/releases/latest) and run it on Windows 10 version 2004 or later, or Windows 11 x64. The installer includes the .NET Desktop Runtime and installs for the current user. Enable **Settings → System → Launch with Windows** to open Orbit at sign-in. Running it again upgrades Orbit and keeps your settings. Starting with 1.5.2, **Settings → Updates** checks stable GitHub Releases and offers manual installation or optional automatic installation. Orbit verifies the downloaded installer against the SHA-256 digest published by GitHub before launching it.
 
 ## Make it yours
 
@@ -14,7 +14,10 @@ Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlb
 | --- | --- |
 | Launcher | Tap **Win**, click the dock handle, or drag the handle upward. Search across local apps, pinned links, and your optional game library. |
 | Workspaces | Create your own tabs. Drag cards to swap positions. New cards are added at the end. Browser links can be dropped directly in a tab. |
-| Widgets | Keep clocks, notes, pictures, or monitoring widgets on the widget shelf, or drag individual widgets among apps. Choose a footprint from **1×1** to **3×3** in the widget menu. Picture cards support fill or fit, draggable framing, zoom, and optional captions. |
+| Widgets | Use **Add → Widget library** to browse the available widgets. Keep them on the widget shelf, or drag individual widgets among apps. Choose a footprint from **1×1** to **3×3** in the widget menu. Picture cards support fill or fit, draggable framing, zoom, and optional captions. |
+| Music | Windows media sessions expose the active track, artwork, and common transport controls. Select a different source from the track label. [AURA 0.3.7 for Windows](https://github.com/BYlbyshik/AURA/releases/tag/v0.3.7) adds its own visualizer to the card. |
+| GitHub | Show a profile, repository statistics, recent releases, open issues or pull requests, or Actions runs. Public mode needs no account. For restricted data, sign in through [GitHub CLI](https://cli.github.com/). |
+| Custom widgets | Add local declarative widgets with a documented JSON manifest and optional live state. [Build a widget](docs/custom-widgets.md). |
 | Desktop | Copy a widget to the desktop from its menu. Drag the top handle to move it and the bottom-right corner to resize it. |
 | Monitoring | Choose CPU, GPU, memory, disk, or network metrics and display them as a number, a bar, or a chart. Chart history is kept in memory while Orbit is running. GPU readings require Windows GPU Engine counters. |
 | Dock | Show pinned and running apps together. The dock can restore windows it saw before they hid. Apps that only reopen from their notification icon can be reached through the system tray command. |
@@ -38,8 +41,8 @@ dotnet build -c Release
 The installer is written to `dist/Orbit-Setup-x64.exe`. To regenerate the documentation screenshots from the repository root:
 
 ```powershell
-.\bin\Release\net8.0-windows\Orbit.exe --preview docs\screenshots\workspace.png docs-workspace
-.\bin\Release\net8.0-windows\Orbit.exe --preview docs\screenshots\monitoring.png docs-monitoring
+.\bin\Release\net8.0-windows10.0.19041.0\Orbit.exe --preview docs\screenshots\workspace.png docs-workspace
+.\bin\Release\net8.0-windows10.0.19041.0\Orbit.exe --preview docs\screenshots\monitoring.png docs-monitoring
 ```
 
 Orbit stores settings in `%LOCALAPPDATA%\OrbitLauncher\settings.json`. To uninstall, use **Orbit → Settings → System** or the Windows installed apps list. Personal settings are kept for a future reinstall.
