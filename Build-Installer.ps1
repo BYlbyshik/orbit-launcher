@@ -13,7 +13,8 @@ try {
     New-Item -ItemType Directory -Force -Path $payload, $dist | Out-Null
 
     $properties = @(
-        "-p:RuntimeFrameworkVersion=$RuntimeVersion"
+        "-p:OrbitRuntimeVersion=$RuntimeVersion"
+        '-p:TargetLatestRuntimePatch=true'
         '-p:PublishSingleFile=true'
         '-p:SelfContained=true'
         '-p:IncludeNativeLibrariesForSelfExtract=true'

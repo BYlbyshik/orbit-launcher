@@ -10,6 +10,10 @@
     <ApplicationManifest>Orbit.manifest</ApplicationManifest>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
+  <ItemGroup Condition="'$(OrbitRuntimeVersion)' != ''">
+    <KnownFrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App;Microsoft.WindowsDesktop.App.WPF;Microsoft.WindowsDesktop.App.WindowsForms"
+      LatestRuntimeFrameworkVersion="$(OrbitRuntimeVersion)" />
+  </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets\Satin.png" LogicalName="Orbit.Satin.png" />
     <Compile Remove="Installer\**\*.cs" />
