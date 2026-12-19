@@ -44,11 +44,15 @@ sealed partial class OrbitSession
         return (dialog, body);
     }
 
-    bool ShowEditor(Window dialog, TextBox field)
+    bool ShowEditor(Window dialog, FrameworkElement field)
     {
         bool wasModal = modal;
         modal = true;
-        dialog.Loaded += (_, _) => { field.Focus(); field.SelectAll(); };
+        dialog.Loaded += (_, _) =>
+        {
+            field.Focus();
+            if (field is TextBox text) text.SelectAll();
+        };
         try { return dialog.ShowDialog() == true; }
         finally
         {
@@ -287,11 +291,17 @@ sealed partial class OrbitSession
             {
                 if (PickWidgetImage() is not { } path) return;
                 widget.Content = path;
+                widget.PictureX = widget.PictureY = .5;
+                widget.PictureZoom = 1;
                 RefreshWidget();
             });
-            AddMenu(menu, widget.CropPicture ? "Вписать картинку" : "Заполнить картинкой", () =>
+            AddMenu(menu, "Кадрировать…", () =>
             {
-                widget.CropPicture = !widget.CropPicture;
+                if (EditPictureFrame(widget, card.ActualWidth, card.ActualHeight)) RefreshWidget();
+            });
+            AddMenu(menu, PictureCaptionVisible(widget) ? "Скрыть подпись" : "Показать подпись", () =>
+            {
+                widget.PictureCaption = !PictureCaptionVisible(widget);
                 RefreshWidget();
             });
         }
@@ -311,6 +321,11 @@ sealed partial class OrbitSession
                 sizes.Items.Add(size);
             }
             menu.Items.Add(sizes);
+            AddMenu(menu, widget.InAppGrid ? "Вернуть на полку" : "Переместить к приложениям", () =>
+            {
+                widget.InAppGrid = !widget.InAppGrid;
+                RefreshWidget();
+            });
             AddMenu(menu, "Копировать на рабочий стол", () => PinDesktopWidget(widget));
         }
         AddMenu(menu, "Убрать виджет", () =>
@@ -325,6 +340,8 @@ sealed partial class OrbitSession
         menu.Placement = PlacementMode.Bottom;
         options.ToolTip = "Действия с виджетом";
         System.Windows.Automation.AutomationProperties.SetName(options, "Действия: " + WidgetTitle(widget.Kind));
+        if (widget.Kind == MenuWidgetKind.Picture)
+            return BuildPictureCard(card, widget, options, widgets, desktopEntry is not null);
         DockPanel.SetDock(options, Dock.Right);
         header.Children.Add(options);
         var icon = Glyph(WidgetGlyph(widget.Kind), 14, Accent);
@@ -341,22 +358,7 @@ sealed partial class OrbitSession
             EnableWidgetDrag(header, options, widgets, widget);
         }
 
-        if (widget.Kind == MenuWidgetKind.Picture)
-        {
-            var image = new Image { Stretch = widget.CropPicture ? Stretch.UniformToFill : Stretch.Uniform };
-            var layer = new Grid { ClipToBounds = true };
-            var waiting = Label("Изображение", 12, Muted);
-            waiting.HorizontalAlignment = HorizontalAlignment.Center;
-            layer.Children.Add(waiting);
-            layer.Children.Add(image);
-            IconLoader.Bind(layer, new Item("Картинка", widget.Content, widget.Content), value =>
-            {
-                image.Source = value;
-                waiting.Visibility = Visibility.Collapsed;
-            }, size: 800);
-            body.Children.Add(layer);
-            return card;
-        }
+
 
         if (widget.Kind == MenuWidgetKind.Steam)
         {

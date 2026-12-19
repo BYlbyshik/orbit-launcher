@@ -80,7 +80,14 @@ static class Setup
                 StartWorker(quiet);
             }
 #else
-            if (quiet) Maintain(delegate { Install(paths); });
+            bool update = Array.IndexOf(args, "--update") >= 0;
+            if (update)
+            {
+                if (!paths.IsInstalled) throw new InvalidOperationException("Установленная версия Orbit не найдена.");
+                Maintain(delegate { Install(paths); });
+                using (Process.Start(new ProcessStartInfo(paths.App) { UseShellExecute = true })) { }
+            }
+            else if (quiet) Maintain(delegate { Install(paths); });
             else Application.Run(new InstallWindow(paths));
 #endif
             return 0;

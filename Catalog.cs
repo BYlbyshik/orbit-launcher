@@ -19,6 +19,7 @@ record Item(string Name, string Target, string? IconPath = null, long LastPlayed
 record DesktopPin(Item Item, double X, double Y);
 enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture }
 enum FavoriteGameStyle { Icon, Cover, FullCover }
+enum CardShape { Regular, Square, Wide }
 enum WidgetMetric { Default, Cpu, Memory, FreeMemory, DiskUsed, DiskActive, DiskRead, DiskWrite, Download, Upload, Gpu }
 enum WidgetView { Number, Bar, Chart }
 sealed class MenuWidget
@@ -26,7 +27,12 @@ sealed class MenuWidget
     public Guid Id { get; set; } = Guid.NewGuid();
     public int Columns { get; set; } = 1;
     public int Rows { get; set; } = 1;
-    public bool CropPicture { get; set; }
+    public bool PictureFill { get; set; } = true;
+    public bool? PictureCaption { get; set; }
+    public double PictureX { get; set; } = .5;
+    public double PictureY { get; set; } = .5;
+    public double PictureZoom { get; set; } = 1;
+    public bool InAppGrid { get; set; }
     public MenuWidget Copy()
     {
         var copy = (MenuWidget)MemberwiseClone();
@@ -75,8 +81,13 @@ sealed class Preferences
     public bool DockEffects { get; set; }
     public bool ShowRunningApps { get; set; } = true;
     public FavoriteGameStyle GameStyle { get; set; }
+    public CardShape AppCardShape { get; set; }
+    public CardShape GameCardShape { get; set; } = CardShape.Wide;
+    public List<string> RecentThemeColors { get; set; } = new();
     public string Accent { get; set; } = "#B8F4D6";
     public bool UseWindowsKey { get; set; } = true;
+    public bool AutoCheckUpdates { get; set; } = true;
+    public bool AutoInstallUpdates { get; set; }
     public string Hotkey { get; set; } = "Space";
     public uint Modifiers { get; set; } = 3;
     public double Opacity { get; set; } = 0.92;

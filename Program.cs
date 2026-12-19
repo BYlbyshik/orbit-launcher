@@ -92,7 +92,6 @@ sealed partial class OrbitSession : IDisposable
     bool dismissing;
     bool refreshAfterMenu;
     int resultGeneration;
-    bool completeResultsImmediately;
     TextBox? search;
     TextBlock? feedback;
     ScrollViewer? results;
@@ -101,7 +100,6 @@ sealed partial class OrbitSession : IDisposable
     const string HiddenPage = "Скрытые приложения";
     string page = FavoritesPage;
     string query = "";
-    int visibleApps = 50;
     string notice = "";
     bool appsLoading;
     bool steamLoading;
@@ -155,6 +153,7 @@ sealed partial class OrbitSession : IDisposable
             if (refreshAfterMenu && !MenuTheme.IsMenuOpen) RenderResults();
         };
         widgetTimer.Tick += (_, _) => SampleWidgets();
+        updateTimer.Tick += (_, _) => UpdateTick();
         dockSizeSave.Tick += (_, _) => { dockSizeSave.Stop(); Save(); };
         steamTimer.Tick += async (_, _) => await LoadSteam();
         searchTimer.Tick += (_, _) => { searchTimer.Stop(); RenderResults(); };
@@ -187,6 +186,7 @@ sealed partial class OrbitSession : IDisposable
             RefreshRunningDock();
             proximity.Start();
             widgetTimer.Start();
+            updateTimer.Start();
             steamTimer.Start();
             desktop.Refresh();
             LayoutWindows();
@@ -197,10 +197,11 @@ sealed partial class OrbitSession : IDisposable
         if (previewPath is not null)
         {
             if (previewMode == "search") query = "7-Zip";
-            if (previewMode is "settings" or "appearance")
+            if (previewMode is "settings" or "appearance" or "updates")
             {
                 page = "Настройки";
                 if (previewMode == "appearance") settingsGroup = SettingsGroup.Appearance;
+                if (previewMode == "updates") settingsGroup = SettingsGroup.Updates;
             }
             if (previewMode == "game-cover")
             {
@@ -686,6 +687,8 @@ sealed partial class OrbitSession : IDisposable
     {
         builtPage = page;
         resultGeneration++;
+        CancelSearch();
+        displayedSearch = null;
         SetButtonTheme(settings.ThemeButtons, settings.ButtonOpacity);
         search = null;
         results = null;
@@ -761,17 +764,19 @@ sealed partial class OrbitSession : IDisposable
         searchBox.TextChanged += (_, _) =>
         {
             query = searchBox.Text;
-            visibleApps = 50;
+            resultGeneration++;
+            CancelSearch();
+            displayedSearch = null;
+            firstResult = null;
             clear.Visibility = query.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             searchTimer.Stop();
             searchTimer.Start();
         };
-        searchBox.PreviewKeyDown += (_, e) =>
+        searchBox.PreviewKeyDown += async (_, e) =>
         {
             if (e.Key != Key.Enter) return;
-            RenderResults();
-            if (firstResult is not null) Launch(firstResult);
             e.Handled = true;
+            await LaunchSearchResult();
         };
 
         var navigation = new DockPanel { Margin = new Thickness(0, 0, 0, 17) };
@@ -808,7 +813,6 @@ sealed partial class OrbitSession : IDisposable
             {
                 page = id;
                 query = "";
-                visibleApps = 50;
                 BuildLauncher();
                 search?.Focus();
                 AnimateResults();
@@ -852,15 +856,22 @@ sealed partial class OrbitSession : IDisposable
     {
         if (MenuTheme.IsMenuOpen && !preview) { refreshAfterMenu = true; return; }
         refreshAfterMenu = false;
-        if (results is null) return;
-        resultGeneration++;
+        if (results is not { } target) return;
+        CancelSearch();
+        int generation = ++resultGeneration;
         widgetUpdates.Clear();
-        var list = new StackPanel();
-        results.Content = list;
         firstResult = null;
+        displayedSearch = null;
         string term = query.Trim();
-        bool Match(Item item) => !Hidden(item) && item.Name.Contains(term, StringComparison.CurrentCultureIgnoreCase);
 
+        if (term.Length > 0 && (page != "Steam" || settings.Steam))
+        {
+            QueueSearch(target, term, generation);
+            return;
+        }
+
+        var list = new StackPanel();
+        target.Content = list;
         if (page == "Steam")
         {
             if (!settings.Steam)
@@ -870,15 +881,15 @@ sealed partial class OrbitSession : IDisposable
             }
             else
             {
-                var installed = games.Where(Match).ToArray();
-                var recent = installed.Where(x => x.LastPlayed > 0).Take(6).ToArray();
-                if (term.Length == 0) AddSection(list, "Недавно в Steam", recent, true);
+                var installed = games.Where(item => !Hidden(item)).ToArray();
+                var recent = installed.Where(item => item.LastPlayed > 0).Take(6).ToArray();
+                AddSection(list, "Недавно в Steam", recent, true);
                 AddSection(list, "Установленные игры", installed, true);
                 if (firstResult is null) list.Children.Add(Empty(steamLoading ? "Сканирование Steam…" : "Игры не найдены",
                     "Orbit показывает установленные игры из локальных библиотек Steam."));
             }
         }
-        else if (term.Length == 0)
+        else
         {
             var section = ActiveSection;
             var widgets = section?.Widgets ?? settings.FavoriteWidgets;
@@ -886,40 +897,8 @@ sealed partial class OrbitSession : IDisposable
             if (firstResult is null && widgets.Count == 0) list.Children.Add(Empty("Здесь пока пусто",
                 "Перетащите приложение, файл или ссылку либо добавьте карточку и виджет через кнопку «Добавить»."));
         }
-        else
-        {
-            int Rank(Item item) => item.Name.Equals(term, StringComparison.CurrentCultureIgnoreCase) ? 0
-                : item.Name.StartsWith(term, StringComparison.CurrentCultureIgnoreCase) ? 1 : 2;
-            var saved = favorites.Concat(settings.Sections.SelectMany(section => section.Items));
-            var applications = saved.Concat(settings.Pins).Concat(apps)
-                .Where(x => !IsGame(x)).DistinctBy(x => IsWeb(x) ? x.Target : x.Name, StringComparer.CurrentCultureIgnoreCase)
-                .Where(Match).OrderBy(Rank).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-            var installed = (settings.Steam ? games.Concat(saved) : saved)
-                .Where(x => IsGame(x) && Match(x)).DistinctBy(x => x.Target, StringComparer.OrdinalIgnoreCase)
-                .OrderBy(Rank).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
 
-            AddSection(list, "Приложения", applications.Take(visibleApps).ToArray(), total: applications.Length);
-            if (applications.Length > visibleApps)
-            {
-                var more = Button(Label("Показать ещё", 12, Accent, true), () =>
-                {
-                    double offset = results.VerticalOffset;
-                    visibleApps += 50;
-                    completeResultsImmediately = true;
-                    try { RenderResults(); }
-                    finally { completeResultsImmediately = false; }
-                    results.ScrollToVerticalOffset(offset);
-                }, Brush("#303953"));
-                more.HorizontalAlignment = HorizontalAlignment.Center;
-                list.Children.Add(more);
-            }
-            AddSection(list, "Steam", installed, true);
-            firstResult = applications.Concat(installed).OrderBy(Rank).FirstOrDefault();
-            if (firstResult is null) list.Children.Add(Empty(appsLoading ? "Собираем приложения…" : "Ничего не найдено",
-                "Попробуйте другое название или проверьте список скрытых приложений."));
-        }
-
-        results.ScrollToTop();
+        target.ScrollToTop();
     }
 
     void AddSection(StackPanel target, string title, IReadOnlyList<Item> items, bool game = false, int? total = null, bool featured = false)
@@ -936,7 +915,9 @@ sealed partial class OrbitSession : IDisposable
             target.Children.Add(heading);
         }
         int columns = featured ? Math.Min(Math.Max(2, items.Count), Math.Clamp(appColumns / 2, 2, 5))
-            : game ? Math.Max(2, appColumns / 2) : appColumns;
+            : game ? settings.GameCardShape == CardShape.Wide
+                ? Math.Clamp((int)((launcher.Width - 48) / 280), 1, 7)
+                : Math.Max(2, appColumns / 2) : appColumns;
         var cards = new System.Windows.Controls.Primitives.UniformGrid
         {
             Columns = columns, Margin = new Thickness(0, 0, 2, featured ? 19 : 10)
@@ -944,12 +925,14 @@ sealed partial class OrbitSession : IDisposable
         target.Children.Add(cards);
         int next = 0;
         int generation = resultGeneration;
-        int batch = preview || completeResultsImmediately ? items.Count : Math.Max(columns * 2, 12);
+        int batch = preview ? items.Count : Math.Max(columns, 6);
         void AddCards()
         {
             if (exiting || generation != resultGeneration) return;
             int end = Math.Min(next + batch, items.Count);
-            while (next < end) cards.Children.Add(CreateCard(items[next++], featured, game));
+            long started = Stopwatch.GetTimestamp();
+            do { cards.Children.Add(CreateCard(items[next++], featured, game)); }
+            while (next < end && (preview || Stopwatch.GetElapsedTime(started).TotalMilliseconds < 4));
             if (next < items.Count)
                 launcher.Dispatcher.BeginInvoke(AddCards, DispatcherPriority.Background);
         }
@@ -962,12 +945,18 @@ sealed partial class OrbitSession : IDisposable
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         FrameworkElement art;
         bool favoriteGame = featured && IsGame(item);
+        CardShape shape = game || featured ? ShapeFor(item) : CardShape.Regular;
         bool cover = (game || favoriteGame && settings.GameStyle != FavoriteGameStyle.Icon) && item.IconPath is not null;
         bool fullCover = cover && favoriteGame && settings.GameStyle == FavoriteGameStyle.FullCover;
         if (cover && !fullCover)
         {
             var thumbnail = Panel(Brush("#252B45"), 10, stroke: Brush("#40C5CBE5"));
-            thumbnail.Width = launcher.Width < 680 ? 108 : 142;
+            thumbnail.Width = shape switch
+            {
+                CardShape.Square => 78,
+                CardShape.Wide => launcher.Width < 680 ? 154 : 222,
+                _ => launcher.Width < 680 ? 108 : 142
+            };
             thumbnail.Child = AppIcon(item with { IconPath = null }, 37);
             IconLoader.Bind(thumbnail, item, source =>
             {
@@ -984,7 +973,7 @@ sealed partial class OrbitSession : IDisposable
             art = square;
         }
         else art = AppIcon(item, game ? 51 : featured ? 45 : 39);
-        art.Height = game ? 57 : featured ? 45 : 39;
+        art.Height = cover && shape == CardShape.Wide ? 61 : game ? 53 : featured ? 45 : 39;
         art.HorizontalAlignment = HorizontalAlignment.Center;
         var content = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         name.TextAlignment = TextAlignment.Center;
@@ -1001,9 +990,15 @@ sealed partial class OrbitSession : IDisposable
         button.Click += (_, _) => { LaunchFeedback(button); Launch(item); };
         button.Height = featured ? 104 : game ? 101 : 86;
         button.BorderBrush = featured ? Brush("#438D9BC4") : Brushes.Transparent;
+        if (shape == CardShape.Square)
+        {
+            button.Width = button.Height;
+            button.HorizontalAlignment = HorizontalAlignment.Center;
+            button.VerticalAlignment = VerticalAlignment.Center;
+        }
         if (fullCover)
         {
-            button.MaxWidth = 290;
+            if (shape != CardShape.Wide) button.MaxWidth = 290;
             System.Windows.Automation.AutomationProperties.SetName(button, item.Name);
             IconLoader.Bind(button, item, source =>
             {
@@ -1053,6 +1048,7 @@ sealed partial class OrbitSession : IDisposable
 
     FrameworkElement SettingsPage()
     {
+        if (settingsGroup == SettingsGroup.Updates) return SettingsLayout(UpdatePage());
         var panel = new StackPanel();
         void Section(SettingsGroup group, string title, string detail, FrameworkElement control)
         {
@@ -1141,7 +1137,11 @@ sealed partial class OrbitSession : IDisposable
             choice.Margin = new Thickness(3, 0, 0, 0);
             gameStyles.Children.Add(choice);
         }
-        Section(SettingsGroup.Appearance, "Карточки игр", "В избранном и своих разделах.", gameStyles);
+        Section(SettingsGroup.Appearance, "Карточки игр", "Значок или обложка в избранном и своих разделах.", gameStyles);
+        Section(SettingsGroup.Appearance, "Форма карточек игр", "В избранном, своих разделах и Steam.",
+            CardShapeChoices(settings.GameCardShape, value => settings.GameCardShape = value));
+        Section(SettingsGroup.Appearance, "Форма карточек приложений", "В избранном и своих разделах.",
+            CardShapeChoices(settings.AppCardShape, value => settings.AppCardShape = value));
         Section(SettingsGroup.Apps, "Библиотека Steam", "Установленные игры и недавние запуски из локальных файлов Steam.",
             Switch(settings.Steam, () => { settings.Steam = !settings.Steam; _ = LoadSteam(); }));
         Section(SettingsGroup.Desktop, "Часы на рабочем столе", "Перетащите за верхнюю полоску, чтобы поменять положение.",
@@ -1179,21 +1179,8 @@ sealed partial class OrbitSession : IDisposable
         if (!settings.UseWindowsKey || windowsKey?.Active != true && !preview)
             Section(SettingsGroup.Window, "Горячая клавиша", "Выберите сочетание для вызова Orbit.", key);
 
-        var colors = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var color in new[] { "#B8F4D6", "#C8B7FF", "#AED7FF", "#FFBBD5", "#FFD3A7" })
-        {
-            var choice = Button(Label(color == settings.Accent ? "✓" : " ", 13, Dark, true), () =>
-            {
-                settings.Accent = color;
-                Save();
-                BuildDock();
-                BuildLauncher();
-            }, Brush(color), new Thickness(5, 2, 5, 2));
-            choice.Width = 27;
-            choice.Margin = new Thickness(3, 0, 0, 0);
-            colors.Children.Add(choice);
-        }
-        Section(SettingsGroup.Appearance, "Акцент", "Цвет ручки панели и активных элементов.", colors);
+
+
         AddThemeSettings((title, detail, control) => Section(SettingsGroup.Appearance, title, detail, control));
         var slider = new Slider { Minimum = .6, Maximum = 1, Value = settings.Opacity, Width = 125 };
         slider.ValueChanged += (_, _) =>
@@ -1580,6 +1567,8 @@ sealed partial class OrbitSession : IDisposable
         exiting = true;
         monitor.Stop();
         proximity.Stop();
+        updateTimer.Stop();
+        updateLifetime.Cancel();
         windowsKey?.Dispose();
         deactivateCheck.Stop();
         widgetTimer.Stop();
@@ -1592,6 +1581,7 @@ sealed partial class OrbitSession : IDisposable
         }
         steamTimer.Stop();
         searchTimer.Stop();
+        CancelSearch();
         taskbar.Dispose();
         desktop.Dispose();
         tray.Dispose();

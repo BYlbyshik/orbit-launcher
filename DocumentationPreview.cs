@@ -40,12 +40,12 @@ sealed partial class OrbitSession
             var photo = new MenuWidget
             {
                 Kind = MenuWidgetKind.Picture, Title = "Surface study", Content = Path.GetFullPath("Assets/Satin.png"),
-                Columns = 2, Rows = 2, CropPicture = true
+                Columns = 2, Rows = 2, PictureFill = true, InAppGrid = true
             };
             var note = new MenuWidget
             {
                 Kind = MenuWidgetKind.Note, Title = "Studio notes", Content = "Refine the color palette.\nPrepare the next prototype.",
-                Columns = 2
+                Columns = 2, InAppGrid = true
             };
             studio.Widgets.AddRange(new[] { photo, note });
             studio.TileOrder.AddRange(new[] { AppTile(samples[0]), WidgetTile(photo), AppTile(samples[1]), AppTile(samples[2]),

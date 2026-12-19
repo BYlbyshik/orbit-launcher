@@ -209,7 +209,7 @@ sealed partial class OrbitSession
         {
             Kind = WidgetMetrics.IsDisk(kind.Value) ? MenuWidgetKind.Storage :
                 WidgetMetrics.IsNetwork(kind.Value) ? MenuWidgetKind.Network : MenuWidgetKind.System,
-            Id = source.Id, Columns = source.Columns, Rows = source.Rows,
+            Id = source.Id, Columns = source.Columns, Rows = source.Rows, InAppGrid = source.InAppGrid,
             Title = titleField.Text.Trim(),
             Metric = kind.Value, View = view.Value, Source = origin.Value, Color = color.Value,
             IntervalSeconds = interval.Value, HistoryMinutes = history.Value, ScaleMaximum = limit

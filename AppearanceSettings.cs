@@ -10,7 +10,7 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    enum SettingsGroup { Window, Dock, Appearance, Apps, Desktop, System }
+    enum SettingsGroup { Window, Dock, Appearance, Apps, Desktop, Updates, System }
     SettingsGroup settingsGroup;
 
     FrameworkElement SettingsLayout(Panel pagePanel)
@@ -23,7 +23,8 @@ sealed partial class OrbitSession
         {
             (SettingsGroup.Window, "Меню"), (SettingsGroup.Dock, "Док"),
             (SettingsGroup.Appearance, "Оформление"), (SettingsGroup.Apps, "Приложения"),
-            (SettingsGroup.Desktop, "Рабочий стол"), (SettingsGroup.System, "Система")
+            (SettingsGroup.Desktop, "Рабочий стол"), (SettingsGroup.Updates, "Обновления"),
+            (SettingsGroup.System, "Система")
         })
         {
             var active = group == settingsGroup;
@@ -40,6 +41,26 @@ sealed partial class OrbitSession
         scroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
         layout.Children.Add(scroll);
         return layout;
+    }
+
+    FrameworkElement CardShapeChoices(CardShape selected, Action<CardShape> choose)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (value, title) in new[]
+        {
+            (CardShape.Regular, "Обычные"), (CardShape.Square, "Квадратные"), (CardShape.Wide, "Широкие")
+        })
+        {
+            var button = Button(Label(title, 12, value == selected ? Dark : Text, true), () =>
+            {
+                choose(value);
+                Save();
+                BuildLauncher();
+            }, value == selected ? Accent : Brush("#394B70"), new Thickness(7, 5, 7, 5));
+            button.Margin = new Thickness(3, 0, 0, 0);
+            row.Children.Add(button);
+        }
+        return row;
     }
 
     void AddThemeSettings(Action<string, string, FrameworkElement> add)
@@ -72,24 +93,32 @@ sealed partial class OrbitSession
         }
         add("Тема", "Применяет цвета фона, кнопок и акцента.", presets);
 
-        Button ColorChoice(string title, string existing, string fallback, Action<string> change) =>
-            Button(Label(existing.Length > 0 ? existing : "Выбрать цвет", 12, Accent, true), () =>
+        Button ColorChoice(string title, string existing, string fallback, Action<string> change)
+        {
+            string initial = ReadThemeColor(existing) is not null ? existing : fallback;
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            var swatch = Panel(Brush(initial), 5, stroke: Brush("#8296B5"));
+            swatch.Width = swatch.Height = 17;
+            swatch.Margin = new Thickness(0, 0, 7, 0);
+            content.Children.Add(swatch);
+            content.Children.Add(Label(initial, 12, Text, true));
+            var button = Button(content, () =>
             {
-                string? value = EditText(title, "Цвет в формате #RRGGBB", existing.Length > 0 ? existing : fallback, 7);
-                if (value is null) return;
-                if (ReadThemeColor(value) is null)
-                {
-                    Report("Укажите цвет вида #3A4B70.");
-                    return;
-                }
-                change(value.ToUpperInvariant());
+                if (PickThemeColor(title, initial) is not { } value) return;
+                change(value);
                 ApplyTheme();
             }, Brush("#53536A91"));
+            System.Windows.Automation.AutomationProperties.SetName(button, title);
+            button.ToolTip = "Открыть палитру";
+            return button;
+        }
 
         add("Цвет фона", "Оттенок меню и дока.",
             ColorChoice("Цвет фона", settings.ThemeBackground, "#20263F", value => settings.ThemeBackground = value));
         add("Цвет кнопок", "Оттенок обычных кнопок, карточек и плашек.",
             ColorChoice("Цвет кнопок", settings.ThemeButtons, "#384866", value => settings.ThemeButtons = value));
+        add("Цвет акцента", "Тон ручки дока и активных элементов.",
+            ColorChoice("Цвет акцента", settings.Accent, "#B8F4D6", value => settings.Accent = value));
         add("Прозрачность кнопок", "Регулировка заливки кнопок и карточек.",
             ThemeOpacity(settings.ButtonOpacity, value => settings.ButtonOpacity = value, ApplyTheme));
         add("Прозрачность дока", "Регулировка фона дока.",
