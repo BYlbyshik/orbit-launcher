@@ -1,0 +1,54 @@
+[CmdletBinding()]
+param(
+    [string]$RuntimeVersion = '8.0.34',
+    [switch]$TestBuild
+)
+
+$ErrorActionPreference = 'Stop'
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    $payload = Join-Path $PSScriptRoot 'artifacts\setup-payload'
+    $packages = Join-Path $PSScriptRoot 'artifacts\packages'
+    $dist = Join-Path $PSScriptRoot 'dist'
+    New-Item -ItemType Directory -Force -Path $payload, $dist | Out-Null
+
+    $properties = @(
+        "-p:RuntimeFrameworkVersion=$RuntimeVersion"
+        '-p:PublishSingleFile=true'
+        '-p:SelfContained=true'
+        '-p:IncludeNativeLibrariesForSelfExtract=true'
+        '-p:EnableCompressionInSingleFile=true'
+        '-p:DebugType=None'
+    )
+
+    & dotnet restore Orbit.csproj -r win-x64 --packages $packages @properties
+    if ($LASTEXITCODE -ne 0) { throw 'Не удалось подготовить .NET Runtime.' }
+    & dotnet publish Orbit.csproj -c Release -r win-x64 --no-restore -o $payload @properties
+    if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать Orbit.' }
+
+    $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $manifest = Join-Path $PSScriptRoot 'Installer\Setup.manifest'
+    $source = Join-Path $PSScriptRoot 'Installer\Setup.cs'
+    $compile = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
+        '/reference:System.Windows.Forms.dll,System.Drawing.dll,Microsoft.CSharp.dll', "/win32manifest:$manifest")
+    $uninstaller = Join-Path $payload 'OrbitUninstall.exe'
+    $app = Join-Path $payload 'Orbit.exe'
+    $setup = Join-Path $dist 'Orbit-Setup-x64.exe'
+    $uninstallDefine = '/define:UNINSTALL'
+    $setupDefine = @()
+    if ($TestBuild) {
+        $uninstaller = Join-Path $payload 'OrbitUninstall-Test.exe'
+        $setup = Join-Path $payload 'Orbit-Setup-Test.exe'
+        $uninstallDefine = '/define:UNINSTALL;TEST_PATHS'
+        $setupDefine = @('/define:TEST_PATHS')
+    }
+
+    & $csc @compile $uninstallDefine "/out:$uninstaller" $source
+    if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать деинсталлятор.' }
+    & $csc @compile @setupDefine "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" $source
+    if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать установщик.' }
+    Get-Item -LiteralPath $setup
+}
+finally {
+    Pop-Location
+}

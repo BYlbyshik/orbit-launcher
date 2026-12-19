@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <Version>1.5.0</Version>
+    <StartupObject>Orbit.Program</StartupObject>
+    <ApplicationManifest>Orbit.manifest</ApplicationManifest>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\Satin.png" LogicalName="Orbit.Satin.png" />
+    <Compile Remove="Installer\**\*.cs" />
+  </ItemGroup>
+</Project>

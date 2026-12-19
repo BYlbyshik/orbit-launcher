@@ -1,0 +1,400 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
+
+namespace Orbit;
+
+record Item(string Name, string Target, string? IconPath = null, long LastPlayed = 0);
+record DesktopPin(Item Item, double X, double Y);
+enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture }
+enum FavoriteGameStyle { Icon, Cover, FullCover }
+enum WidgetMetric { Default, Cpu, Memory, FreeMemory, DiskUsed, DiskActive, DiskRead, DiskWrite, Download, Upload, Gpu }
+enum WidgetView { Number, Bar, Chart }
+sealed class MenuWidget
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public int Columns { get; set; } = 1;
+    public int Rows { get; set; } = 1;
+    public bool CropPicture { get; set; }
+    public MenuWidget Copy()
+    {
+        var copy = (MenuWidget)MemberwiseClone();
+        copy.Id = Guid.NewGuid();
+        return copy;
+    }
+    public MenuWidgetKind Kind { get; set; }
+    public string Content { get; set; } = "";
+    public string Title { get; set; } = "";
+    public WidgetMetric Metric { get; set; }
+    public WidgetView View { get; set; }
+    public string Source { get; set; } = "";
+    public string Color { get; set; } = "";
+    public int IntervalSeconds { get; set; } = 2;
+    public int HistoryMinutes { get; set; } = 2;
+    public double? ScaleMaximum { get; set; }
+}
+sealed class MenuSection
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Title { get; set; } = "";
+    public List<Item> Items { get; set; } = new();
+    public List<MenuWidget> Widgets { get; set; } = new();
+    public List<string> TileOrder { get; set; } = new();
+}
+sealed class DesktopMenuWidget
+{
+    public MenuWidget Widget { get; set; } = new();
+    public double X { get; set; } = 32;
+    public double Y { get; set; } = 150;
+    public double Width { get; set; } = 275;
+    public double Height { get; set; } = 195;
+}
+sealed class Preferences
+{
+    public bool Steam { get; set; }
+    public bool Clock { get; set; }
+    public bool CompactTaskbar { get; set; }
+    public bool DockTopmost { get; set; } = true;
+    public bool AutoHideDock { get; set; }
+    public bool AutoHideTray { get; set; }
+    public string DockSize { get; set; } = "compact";
+    public int? DockScalePercent { get; set; }
+    public int? MenuWidthPercent { get; set; }
+    public int? MenuHeightPercent { get; set; }
+    public bool DockEffects { get; set; }
+    public bool ShowRunningApps { get; set; } = true;
+    public FavoriteGameStyle GameStyle { get; set; }
+    public string Accent { get; set; } = "#B8F4D6";
+    public bool UseWindowsKey { get; set; } = true;
+    public string Hotkey { get; set; } = "Space";
+    public uint Modifiers { get; set; } = 3;
+    public double Opacity { get; set; } = 0.92;
+    public string ThemeBackground { get; set; } = "";
+    public string ThemeButtons { get; set; } = "";
+    public double ButtonOpacity { get; set; } = 1;
+    public double DockOpacity { get; set; } = .96;
+    public string MenuBackground { get; set; } = "satin";
+    public string? BackgroundPath { get; set; }
+    public List<Item> Pins { get; set; } = new()
+    {
+        new("Проводник", "explorer.exe"),
+        new("Параметры", "ms-settings:"),
+        new("Блокнот", "notepad.exe"),
+        new("Калькулятор", "calculator:")
+    };
+    public List<Item>? Favorites { get; set; }
+    public List<MenuWidget> FavoriteWidgets { get; set; } = new();
+    public List<string> FavoriteTileOrder { get; set; } = new();
+    public List<DesktopMenuWidget> DesktopMenuWidgets { get; set; } = new();
+    public List<MenuSection> Sections { get; set; } = new();
+    public List<Item> HiddenItems { get; set; } = new();
+    public List<DesktopPin> Desktop { get; set; } = new();
+    public double ClockX { get; set; } = 32;
+    public double ClockY { get; set; } = 32;
+}
+
+static class Catalog
+{
+    internal static readonly string Data = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitLauncher");
+    static readonly string Settings = Path.Combine(Data, "settings.json");
+
+    public static Preferences Load()
+    {
+        try { return JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Settings)) ?? new(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return new(); }
+    }
+
+    public static void Save(Preferences preferences)
+    {
+        Directory.CreateDirectory(Data);
+        string temporary = Settings + ".tmp";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(preferences, new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(temporary, Settings, true);
+    }
+
+    public static Item FromPath(string path)
+    {
+        var name = Directory.Exists(path) ? new DirectoryInfo(path).Name : Path.GetFileNameWithoutExtension(path);
+        return new Item(string.IsNullOrWhiteSpace(name) ? path : name, path);
+    }
+
+    public static IReadOnlyList<Item> Apps()
+    {
+        var apps = new List<Item>();
+        foreach (var folder in new[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms })
+        {
+            var root = Environment.GetFolderPath(folder);
+            if (!Directory.Exists(root)) continue;
+            foreach (var path in Directory.EnumerateFiles(root, "*", new EnumerationOptions
+            {
+                RecurseSubdirectories = true, IgnoreInaccessible = true,
+                AttributesToSkip = FileAttributes.ReparsePoint
+            }))
+            {
+                if (Path.GetExtension(path).ToLowerInvariant() is ".lnk" or ".appref-ms" or ".url")
+                    apps.Add(FromPath(path));
+            }
+        }
+
+        object? shell = null;
+        object? folderShell = null;
+        object? entries = null;
+        try
+        {
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!);
+            folderShell = ((dynamic)shell!).NameSpace("shell:AppsFolder");
+            entries = ((dynamic)folderShell!).Items();
+            int count = ((dynamic)entries!).Count;
+            for (int i = 0; i < count; i++)
+            {
+                dynamic entry = ((dynamic)entries!).Item(i);
+                try
+                {
+                    string name = entry.Name;
+                    string path = entry.Path;
+                    if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(path))
+                        apps.Add(new Item(name, "shell:AppsFolder\\" + path));
+                }
+                finally { Release(entry); }
+            }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { }
+        finally { Release(entries); Release(folderShell); Release(shell); }
+        return apps.GroupBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(g => g.First()).OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+    }
+
+    static void Release(object? obj)
+    {
+        if (obj is not null && Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj);
+    }
+
+    static string SteamRoot() => (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string
+        ?? Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath", null) as string
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam"))
+        .Replace('/', Path.DirectorySeparatorChar);
+
+    public static IReadOnlyList<Item> SteamGames()
+    {
+        string root = SteamRoot();
+        var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { root };
+        foreach (var pair in Pairs(Read(Path.Combine(root, "steamapps", "libraryfolders.vdf"))))
+        {
+            bool libraryPath = pair.Depth == 2 && pair.Key.Equals("path", StringComparison.OrdinalIgnoreCase);
+            bool legacyPath = pair.Depth == 1 && uint.TryParse(pair.Key, out _);
+            if ((libraryPath || legacyPath) && Path.IsPathFullyQualified(pair.Value))
+                libraries.Add(pair.Value);
+        }
+
+        var games = new List<Item>();
+        foreach (var library in libraries)
+        {
+            string manifests = Path.Combine(library, "steamapps");
+            foreach (var file in ManifestFiles(manifests))
+            {
+                var fields = Pairs(Read(file)).Where(pair => pair.Depth == 1)
+                    .GroupBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First().Value, StringComparer.OrdinalIgnoreCase);
+                if (!fields.TryGetValue("appid", out var id) || !uint.TryParse(id, out var appId) ||
+                    appId is 1007 or 228980 || !fields.TryGetValue("name", out var name) ||
+                    string.IsNullOrWhiteSpace(name)) continue;
+                if (!int.TryParse(fields.GetValueOrDefault("StateFlags"), out int state) || (state & 4) == 0) continue;
+                long.TryParse(fields.GetValueOrDefault("LastPlayed"), NumberStyles.None, CultureInfo.InvariantCulture, out long played);
+                games.Add(new Item(name, "steam://rungameid/" + id, SteamCover(root, id), played));
+            }
+        }
+
+        return games.OrderByDescending(g => g.LastPlayed).ThenBy(g => g.Name)
+            .DistinctBy(g => g.Target).ToArray();
+    }
+
+    static string? SteamCover(string root, string id)
+    {
+        string cache = Path.Combine(root, "appcache", "librarycache");
+        string folder = Path.Combine(cache, id);
+        var known = new[]
+        {
+            Path.Combine(cache, id + "_header.jpg"),
+            Path.Combine(folder, "library_header.jpg"),
+            Path.Combine(folder, "header.jpg")
+        };
+        var cover = known.FirstOrDefault(File.Exists);
+        if (cover is not null) return cover;
+        try
+        {
+            foreach (var group in Directory.EnumerateDirectories(folder))
+            {
+                foreach (var name in new[] { "library_header.jpg", "header.jpg" })
+                {
+                    string path = Path.Combine(group, name);
+                    if (File.Exists(path)) return path;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    static readonly Dictionary<string, string> SteamIcons = new(StringComparer.OrdinalIgnoreCase);
+
+    public static string? SteamGameIcon(string target)
+    {
+        const string prefix = "steam://rungameid/";
+        if (!target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !uint.TryParse(target.AsSpan(prefix.Length), out uint id)) return null;
+        if (SteamIcons.TryGetValue(target, out var saved) && File.Exists(saved)) return saved;
+
+        string cache = Path.Combine(SteamRoot(), "appcache", "librarycache");
+        string folder = Path.Combine(cache, id.ToString(CultureInfo.InvariantCulture));
+        var direct = new[] { Path.Combine(cache, id + "_icon.jpg"), Path.Combine(folder, "icon.png") };
+        try
+        {
+            var files = Directory.Exists(folder) ? Directory.EnumerateFiles(folder) : Enumerable.Empty<string>();
+            foreach (string path in direct.Concat(files))
+            {
+                if (Path.GetExtension(path).ToLowerInvariant() is not (".png" or ".jpg" or ".jpeg") || !File.Exists(path))
+                    continue;
+                try
+                {
+                    using var image = System.Drawing.Image.FromFile(path);
+                    if (image.Width == image.Height && image.Width is >= 24 and <= 256)
+                        return SteamIcons[target] = path;
+                }
+                catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or OutOfMemoryException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    static string Read(string path)
+    {
+        try { return File.ReadAllText(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ""; }
+    }
+
+    static string[] ManifestFiles(string directory)
+    {
+        try { return Directory.GetFiles(directory, "appmanifest_*.acf"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }
+    }
+
+    static readonly Regex VdfTokens = new("""//[^\r\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s"{}]+""");
+    static readonly Regex VdfEscapes = new("""\\([\\"])""");
+
+    static IEnumerable<(int Depth, string Key, string Value)> Pairs(string content)
+    {
+        int depth = 0;
+        string? key = null;
+        foreach (Match match in VdfTokens.Matches(content))
+        {
+            string token = match.Value;
+            if (token.StartsWith("//", StringComparison.Ordinal)) continue;
+            if (token is "{" or "}")
+            {
+                depth += token == "{" ? 1 : -1;
+                key = null;
+                if (depth < 0) yield break;
+                continue;
+            }
+            if (token[0] == '"') token = VdfEscapes.Replace(token[1..^1], "$1");
+            if (key is null) key = token;
+            else
+            {
+                yield return (depth, key, token);
+                key = null;
+            }
+        }
+    }
+
+    public static void Launch(Item item) =>
+        Process.Start(new ProcessStartInfo(item.Target) { UseShellExecute = true });
+
+    static readonly Dictionary<string, ImageSource?> Icons = new(StringComparer.OrdinalIgnoreCase);
+
+    public static ImageSource? Icon(Item item, int decodeWidth = 144)
+    {
+        string key = item.IconPath is { } imageFile ? $"{imageFile}|{decodeWidth}" : item.Target;
+        if (Icons.TryGetValue(key, out var cached)) return cached;
+        ImageSource? result = null;
+        try
+        {
+            if (item.IconPath is not null && File.Exists(item.IconPath))
+            {
+                var bitmap = new BitmapImage();
+                bitmap.BeginInit();
+                bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                bitmap.DecodePixelWidth = decodeWidth;
+                bitmap.UriSource = new Uri(item.IconPath);
+                bitmap.EndInit();
+                result = bitmap;
+            }
+            else
+            {
+                string iconTarget = item.Target;
+                if (iconTarget.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    result = ShellIcon(iconTarget);
+                }
+                else
+                {
+                    if (!Path.IsPathRooted(iconTarget) && iconTarget.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        iconTarget = iconTarget.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)
+                            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), iconTarget)
+                            : Path.Combine(Environment.SystemDirectory, iconTarget);
+                    if (File.Exists(iconTarget) || Directory.Exists(iconTarget)) result = ShellIcon(iconTarget);
+                }
+            }
+            result?.Freeze();
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or COMException) { }
+        return Icons[key] = result;
+    }
+
+    static ImageSource? ShellIcon(string path)
+    {
+        nint pidl = 0;
+        try
+        {
+            if (SHParseDisplayName(path, 0, out pidl, 0, out _) != 0) return null;
+            const uint ShellIconIndexFromPidl = 0x4000 | 0x0008;
+            const uint TransparentIcon = 0x0001;
+            nint images = SHGetFileInfo(pidl, 0, out var info, (uint)Marshal.SizeOf<ShellInfo>(), ShellIconIndexFromPidl);
+            if (images == 0) return null;
+            nint icon = ImageList_GetIcon(images, info.Index, TransparentIcon);
+            if (icon == 0) return null;
+            try { return Imaging.CreateBitmapSourceFromHIcon(icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions()); }
+            finally { DestroyIcon(icon); }
+        }
+        finally { if (pidl != 0) Marshal.FreeCoTaskMem(pidl); }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ShellInfo
+    {
+        public nint Icon;
+        public int Index;
+        public uint Attributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string Type;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SHParseDisplayName(string name, nint context, out nint pidl, uint mask, out uint attributes);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern nint SHGetFileInfo(nint pidl, uint attributes, out ShellInfo info, uint size, uint flags);
+    [DllImport("comctl32.dll")] static extern nint ImageList_GetIcon(nint images, int index, uint flags);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(nint icon);
+}

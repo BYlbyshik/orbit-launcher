@@ -1,0 +1,1599 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using static Orbit.Visuals;
+
+namespace Orbit;
+
+static class Program
+{
+    [STAThread]
+    public static void Main(string[] args)
+    {
+        if (args is ["--watch-taskbar", var owner] && int.TryParse(owner, out int pid))
+        {
+            Taskbar.Watch(pid);
+            return;
+        }
+
+        bool preview = args.Length >= 2 && args[0] == "--preview";
+        using var instance = new Mutex(true, @"Local\OrbitLauncher", out var first);
+        if (!first && !preview) return;
+        try
+        {
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            MenuTheme.Install(app);
+            using var orbit = new OrbitSession(app, preview);
+            using var shutdown = preview ? null : new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OrbitLauncher.Shutdown");
+            var wait = shutdown is null ? null : ThreadPool.RegisterWaitForSingleObject(shutdown,
+                (_, _) => app.Dispatcher.BeginInvoke(orbit.RequestExit), null, Timeout.Infinite, true);
+            app.Startup += (_, _) => orbit.Start(preview ? args[1] : null, preview && args.Length > 2 ? args[2] : null);
+            try { app.Run(); }
+            finally { wait?.Unregister(null); }
+        }
+        finally
+        {
+            if (first) instance.ReleaseMutex();
+        }
+    }
+}
+
+sealed partial class OrbitSession : IDisposable
+{
+    readonly Application app;
+    readonly bool preview;
+    readonly Window dock = Floating("Orbit · панель");
+    readonly Window launcher = Floating("Orbit");
+    readonly DockPanel chrome = new();
+    readonly Taskbar taskbar = new();
+    readonly DispatcherTimer monitor = new() { Interval = TimeSpan.FromMilliseconds(850) };
+    readonly DispatcherTimer steamTimer = new() { Interval = TimeSpan.FromMinutes(2) };
+    readonly DispatcherTimer searchTimer = new() { Interval = TimeSpan.FromMilliseconds(95) };
+    readonly System.Windows.Forms.NotifyIcon tray = new();
+    readonly Preferences settings;
+    readonly List<Item> favorites;
+    Item? dragging;
+    readonly DesktopWidgets desktop;
+    IReadOnlyList<Item> apps = Array.Empty<Item>();
+    IReadOnlyList<Item> games = Array.Empty<Item>();
+    HwndSource? dockSource;
+    Border? shell;
+    Border? backdrop;
+    readonly TranslateTransform fly = new();
+    readonly ScaleTransform grow = new(1, 1);
+    readonly ScaleTransform dockScale = new(1, 1);
+    readonly TranslateTransform dockSlide = new();
+    readonly DispatcherTimer proximity = new() { Interval = TimeSpan.FromMilliseconds(42) };
+    readonly DispatcherTimer deactivateCheck = new() { Interval = TimeSpan.FromMilliseconds(105) };
+    readonly DispatcherTimer dockSizeSave = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    bool dockWanted;
+    bool fullscreen;
+    double trayReveal;
+    long trayHoldUntil;
+    long dockHoldUntil;
+    int appColumns;
+    const double DefaultDockScale = .78;
+    const int MinimumDockPercent = 75;
+    const int MaximumDockPercent = 195;
+    double dockHeight = 70;
+    bool dismissing;
+    bool refreshAfterMenu;
+    int resultGeneration;
+    bool completeResultsImmediately;
+    TextBox? search;
+    TextBlock? feedback;
+    ScrollViewer? results;
+    Item? firstResult;
+    const string FavoritesPage = "Избранное";
+    const string HiddenPage = "Скрытые приложения";
+    string page = FavoritesPage;
+    string query = "";
+    int visibleApps = 50;
+    string notice = "";
+    bool appsLoading;
+    bool steamLoading;
+    bool compact;
+    bool hotkeyRegistered;
+    WindowsKey? windowsKey;
+    bool exiting;
+    Brush Accent => Brush(settings.Accent);
+
+    public OrbitSession(Application app, bool preview)
+    {
+        this.app = app;
+        this.preview = preview;
+        settings = preview ? new() : Catalog.Load();
+        favorites = settings.Favorites ??= new List<Item>(settings.Pins);
+        try { _ = Accent; } catch (FormatException) { settings.Accent = "#B8F4D6"; }
+        desktop = new DesktopWidgets(settings, Save, Launch,
+            entry => BuildWidget(new List<MenuWidget>(), entry.Widget, entry), desktopWidgetUpdates.Clear);
+        dock.ShowActivated = false;
+        dock.Topmost = settings.DockTopmost;
+        dock.SizeToContent = SizeToContent.WidthAndHeight;
+        dock.SourceInitialized += (_, _) =>
+        {
+            dockSource = (HwndSource)PresentationSource.FromVisual(dock);
+            dockSource.AddHook(WindowMessage);
+            if (!preview) ConfigureLauncherKey();
+        };
+        launcher.Topmost = true;
+        UpdateMenuSize(SystemParameters.WorkArea, SystemParameters.WorkArea.Height - 90);
+        var motion = new TransformGroup();
+        motion.Children.Add(grow);
+        motion.Children.Add(fly);
+        chrome.RenderTransformOrigin = new Point(.5, .96);
+        chrome.RenderTransform = motion;
+        launcher.Content = chrome;
+        launcher.Deactivated += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(CheckLauncherFocus, DispatcherPriority.Background);
+        deactivateCheck.Tick += (_, _) => CheckLauncherFocus();
+        launcher.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                HideLauncher();
+                e.Handled = true;
+            }
+        };
+        launcher.Closing += (_, e) => { if (!exiting) { e.Cancel = true; HideLauncher(); } };
+        monitor.Tick += (_, _) => { RefreshRunningDock(); LayoutWindows(); };
+        proximity.Tick += (_, _) =>
+        {
+            UpdateProximity();
+            if (refreshAfterMenu && !MenuTheme.IsMenuOpen) RenderResults();
+        };
+        widgetTimer.Tick += (_, _) => SampleWidgets();
+        dockSizeSave.Tick += (_, _) => { dockSizeSave.Stop(); Save(); };
+        steamTimer.Tick += async (_, _) => await LoadSteam();
+        searchTimer.Tick += (_, _) => { searchTimer.Stop(); RenderResults(); };
+    }
+
+    static Window Floating(string title) => new()
+    {
+        Title = title, WindowStyle = WindowStyle.None, AllowsTransparency = true,
+        Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+        FontFamily = new FontFamily("Segoe UI Variable, Segoe UI"),
+        UseLayoutRounding = true, SnapsToDevicePixels = true, WindowStartupLocation = WindowStartupLocation.Manual
+    };
+
+    public async void Start(string? previewPath, string? previewMode)
+    {
+        bool docs = previewMode?.StartsWith("docs-", StringComparison.Ordinal) == true;
+        if (previewMode == "small") UpdateMenuSize(new Rect(0, 0, 1280, 720), 640);
+        UpdateDockScale(previewMode == "small" ? 1280 : SystemParameters.WorkArea.Width);
+        if (previewMode == "running") runningApps = await Task.Run(RunningApps.Snapshot);
+        if (docs) SetDocumentationPreview(previewMode!);
+        BuildDock();
+        if (!preview)
+        {
+            dockWanted = !settings.AutoHideDock;
+            dock.Opacity = dockWanted ? 1 : 0;
+            dockSlide.Y = dockWanted ? 0 : dockHeight;
+            dock.Show();
+            SetupTray();
+            monitor.Start();
+            RefreshRunningDock();
+            proximity.Start();
+            widgetTimer.Start();
+            steamTimer.Start();
+            desktop.Refresh();
+            LayoutWindows();
+            if (windowsKey?.Active != true && !hotkeyRegistered && notice.Length == 0)
+                notice = "Сочетание занято. Выберите другое в настройках Orbit.";
+        }
+        if (!docs) await LoadApps();
+        if (previewPath is not null)
+        {
+            if (previewMode == "search") query = "7-Zip";
+            if (previewMode is "settings" or "appearance")
+            {
+                page = "Настройки";
+                if (previewMode == "appearance") settingsGroup = SettingsGroup.Appearance;
+            }
+            if (previewMode == "game-cover")
+            {
+                settings.Steam = true;
+                await LoadSteam();
+                if (games.FirstOrDefault(item => item.IconPath is not null) is { } sample) favorites.Add(sample);
+                settings.GameStyle = FavoriteGameStyle.FullCover;
+            }
+            if (previewMode is "workspace" or "monitoring")
+            {
+                var sampleSection = new MenuSection
+                {
+                    Title = "Работа",
+                    Items = new() { new("Проводник", "explorer.exe"), new("Справка Windows", "https://support.microsoft.com/windows") },
+                    Widgets = Enum.GetValues<MenuWidgetKind>().Where(kind => kind is not (MenuWidgetKind.Steam or MenuWidgetKind.Picture))
+                        .Select(kind => new MenuWidget { Kind = kind, Content = kind == MenuWidgetKind.Note ? "Проверить макеты и собрать обновление." : "" }).ToList()
+                };
+                settings.Sections.Add(sampleSection);
+                page = SectionPage(sampleSection);
+                if (previewMode == "monitoring")
+                {
+                    sampleSection.Widgets = new()
+                    {
+                        new() { Kind = MenuWidgetKind.System, Metric = WidgetMetric.Cpu, View = WidgetView.Chart, IntervalSeconds = 1 },
+                        new() { Kind = MenuWidgetKind.System, Metric = WidgetMetric.Memory, View = WidgetView.Bar },
+                        new() { Kind = MenuWidgetKind.Storage, Metric = WidgetMetric.DiskActive, View = WidgetView.Chart, IntervalSeconds = 1 },
+                        new() { Kind = MenuWidgetKind.Storage, Metric = WidgetMetric.DiskRead, View = WidgetView.Chart, IntervalSeconds = 1 },
+                        new() { Kind = MenuWidgetKind.Network, Metric = WidgetMetric.Download, View = WidgetView.Chart, IntervalSeconds = 1 }
+                    };
+                    for (int pass = 0; pass < 3; pass++)
+                    {
+                        SampleWidgets();
+                        await Task.Delay(1050);
+                    }
+                }
+            }
+            if (previewMode is "steam" or "favorite-game")
+            {
+                settings.Steam = true;
+                await LoadSteam();
+                if (previewMode == "steam") page = "Steam";
+                else if (games.FirstOrDefault() is { } sample) favorites.Add(sample);
+                Console.WriteLine($"Steam: {games.Count} installed, {games.Count(game => game.LastPlayed > 0)} recently played");
+            }
+            BuildLauncher();
+            await IconLoader.DrainPreview();
+            var content = (UIElement)launcher.Content;
+            var size = new Size(Math.Round(launcher.Width), Math.Round(launcher.Height));
+            content.Measure(size);
+            content.Arrange(new Rect(size));
+            content.UpdateLayout();
+            SavePreview(content, previewPath, (int)size.Width, (int)size.Height);
+            var dockContent = (UIElement)dock.Content;
+            dockContent.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var bounds = dockContent.DesiredSize;
+            dockContent.Arrange(new Rect(bounds));
+            SavePreview(dockContent, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(previewPath))!, "dock.png"),
+                (int)Math.Ceiling(bounds.Width), (int)Math.Ceiling(bounds.Height));
+            app.Shutdown();
+            return;
+        }
+        await LoadSteam();
+    }
+
+    static void SavePreview(Visual content, string path, int width, int height)
+    {
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(content);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(path);
+        encoder.Save(stream);
+    }
+
+    async Task LoadApps()
+    {
+        if (appsLoading) return;
+        appsLoading = true;
+        RenderResults();
+        try
+        {
+            var work = new TaskCompletionSource<IReadOnlyList<Item>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new Thread(() =>
+            {
+                try { work.SetResult(Catalog.Apps()); }
+                catch (Exception ex) { work.SetException(ex); }
+            }) { IsBackground = true };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            apps = await work.Task;
+        }
+        catch (Exception ex) { Report("Ошибка каталога. " + ex.Message); }
+        finally { appsLoading = false; RenderResults(); }
+    }
+
+    async Task LoadSteam()
+    {
+        if (steamLoading) return;
+        if (!settings.Steam) { games = Array.Empty<Item>(); RenderResults(); return; }
+        steamLoading = true;
+        RenderResults();
+        try
+        {
+            var found = await Task.Run(Catalog.SteamGames);
+            if (settings.Steam) games = found;
+        }
+        catch (Exception ex) { Report("Ошибка чтения Steam. " + ex.Message); }
+        finally { steamLoading = false; RenderResults(); }
+    }
+
+    void SetupTray()
+    {
+        tray.Icon = System.Drawing.SystemIcons.Application;
+        tray.Text = "Orbit";
+        var menu = new System.Windows.Forms.ContextMenuStrip();
+        menu.Items.Add("Открыть Orbit", null, (_, _) => Open());
+        menu.Items.Add("Настройки Orbit", null, (_, _) => Open("Настройки"));
+        menu.Items.Add("Выйти", null, (_, _) => Exit());
+        tray.ContextMenuStrip = menu;
+        tray.DoubleClick += (_, _) => Toggle();
+        tray.Visible = true;
+    }
+
+    nint WindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == 0x312 && wParam == 1) { Toggle(); handled = true; }
+        return 0;
+    }
+
+    void ConfigureLauncherKey()
+    {
+        if (preview || dockSource is null) return;
+        windowsKey?.Dispose();
+        windowsKey = null;
+        if (hotkeyRegistered) Native.UnregisterHotKey(dockSource.Handle, 1);
+        hotkeyRegistered = false;
+        if (settings.UseWindowsKey)
+        {
+            var dispatcher = launcher.Dispatcher;
+            windowsKey = new WindowsKey(() =>
+            {
+                if (!dispatcher.HasShutdownStarted)
+                    dispatcher.BeginInvoke(() => { if (!modal && !exiting) Toggle(); }, DispatcherPriority.Input);
+            });
+            if (windowsKey.Active) { Report(""); return; }
+            windowsKey.Dispose();
+            windowsKey = null;
+        }
+        hotkeyRegistered = Register(settings.Modifiers, settings.Hotkey);
+        Report(settings.UseWindowsKey ? (hotkeyRegistered
+            ? "Клавиша Win недоступна. Работает запасное сочетание."
+            : "Клавиша Win и запасное сочетание недоступны.")
+            : hotkeyRegistered ? "" : "Это сочетание недоступно.");
+    }
+
+    bool Register(uint modifiers, string key) =>
+        dockSource is not null && Enum.TryParse<Key>(key, out var value) &&
+        Native.RegisterHotKey(dockSource.Handle, 1, modifiers | 0x4000, (uint)KeyInterop.VirtualKeyFromKey(value));
+
+    string HotkeyLabel() => windowsKey?.Active == true || preview && settings.UseWindowsKey ? "Win" : string.Join(" + ", new[]
+    {
+        (settings.Modifiers & 2) != 0 ? "Ctrl" : "",
+        (settings.Modifiers & 1) != 0 ? "Alt" : "",
+        (settings.Modifiers & 4) != 0 ? "Shift" : "",
+        (settings.Modifiers & 8) != 0 ? "Win" : "",
+        settings.Hotkey == "Space" ? "Пробел" : settings.Hotkey
+    }.Where(part => part.Length > 0));
+
+    double PreferredDockScale(double width)
+    {
+        if (settings.DockScalePercent is int percent)
+            return DefaultDockScale * Math.Clamp(percent, MinimumDockPercent, MaximumDockPercent) / 100;
+        return settings.DockSize switch
+        {
+            "large" => 1.5,
+            "auto" => Math.Clamp(1.13 + (width - 1280) / 4400, 1.03, 1.5),
+            _ => DefaultDockScale
+        };
+    }
+
+    void UpdateDockScale(double width)
+    {
+        double baseWidth = Math.Max(340, Math.Ceiling(Math.Min(10, settings.Pins.Count) / 2.0) * 112 + 114);
+        double scale = Math.Min(PreferredDockScale(width), Math.Max(.42, (width - 24) / baseWidth));
+        dockScale.ScaleX = dockScale.ScaleY = scale;
+        SizeDockStrips(width);
+    }
+
+    void UpdateMenuSize(Rect area, double availableHeight)
+    {
+        double width = settings.MenuWidthPercent is int widthPercent
+            ? area.Width * Math.Clamp(widthPercent, 30, 99) / 100
+            : Math.Clamp(778 + (area.Width - 1280) * .23, 760, 1190);
+        double height = settings.MenuHeightPercent is int heightPercent
+            ? availableHeight * Math.Clamp(heightPercent, 30, 99) / 100
+            : Math.Clamp(area.Height * .64, 490, 760);
+        launcher.Width = Math.Max(260, Math.Min(area.Width - 24, width));
+        launcher.Height = Math.Max(240, Math.Min(availableHeight - 18, height));
+        int columns = Math.Clamp((int)((launcher.Width - 48) / 111), 3, 10);
+        if (columns == appColumns) return;
+        appColumns = columns;
+        if (launcher.IsVisible) RenderResults();
+    }
+
+    void LayoutWindows()
+    {
+        if (settings.CompactTaskbar) compact = taskbar.TryCompact(settings.AutoHideTray ? trayReveal : 1);
+        else { taskbar.Disable(); compact = false; }
+        fullscreen = Native.HasFullscreenWindow(dockSource?.Handle ?? 0, new WindowInteropHelper(launcher).Handle);
+
+        var area = SystemParameters.WorkArea;
+        var dpi = VisualTreeHelper.GetDpi(dock);
+        UpdateDockScale(area.Width);
+        var surface = (FrameworkElement)dock.Content;
+        surface.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double width = surface.DesiredSize.Width;
+        dockHeight = surface.DesiredSize.Height;
+        double bottom = compact ? SystemParameters.PrimaryScreenHeight : area.Bottom;
+        dock.Left = Math.Round((area.Left + (area.Width - width) / 2) * dpi.DpiScaleX) / dpi.DpiScaleX;
+        dock.Top = bottom - dockHeight - (compact ? 3 : 8);
+        UpdateMenuSize(area, dock.Top - area.Top);
+        launcher.Left = area.Left + (area.Width - launcher.Width) / 2;
+        launcher.Top = dock.Top - launcher.Height - 8;
+        UpdateProximity();
+    }
+
+    void UpdateProximity()
+    {
+        var cursor = System.Windows.Forms.Cursor.Position;
+        var screen = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
+        var dpi = VisualTreeHelper.GetDpi(dock);
+        var surface = (FrameworkElement)dock.Content;
+        double left = dock.Left * dpi.DpiScaleX;
+        double right = left + surface.DesiredSize.Width * dpi.DpiScaleX;
+        double top = dock.Top * dpi.DpiScaleY;
+        double margin = dockWanted ? 46 : 24;
+        bool dockNear = cursor.X >= left - margin && cursor.X <= right + margin &&
+            cursor.Y >= top - margin && cursor.Y < screen.Bottom;
+        long now = Environment.TickCount64;
+        if (dockNear || (surface.IsMouseOver && dockWanted)) dockHoldUntil = now + 190;
+        SetDockVisible(MenuTheme.IsMenuOpen || launcher.IsVisible || (!fullscreen &&
+            (!settings.AutoHideDock || dockNear || now < dockHoldUntil)));
+
+        if (!compact || !settings.AutoHideTray) return;
+        bool trayNear = !fullscreen && taskbar.IsNear(cursor, trayReveal > 0);
+        if (trayNear)
+            trayHoldUntil = Math.Max(trayHoldUntil, now + (System.Windows.Forms.Control.MouseButtons == System.Windows.Forms.MouseButtons.None ? 260 : 1200));
+        double target = trayNear || !fullscreen && now < trayHoldUntil ? 1 : 0;
+        double next = !SystemParameters.ClientAreaAnimation ? target :
+            trayReveal < target ? Math.Min(target, trayReveal + .28) : Math.Max(target, trayReveal - .23);
+        if (next == trayReveal) return;
+        trayReveal = next;
+        compact = taskbar.TryCompact(trayReveal);
+    }
+
+    void SetDockVisible(bool show)
+    {
+        if (show == dockWanted)
+        {
+            if (!show && dock.Opacity == 0 && dock.IsVisible) dock.Hide();
+            return;
+        }
+
+        dockWanted = show;
+        bool animated = SystemParameters.ClientAreaAnimation;
+        double duration = animated ? (show ? 290 : 195) : 1;
+        if (show && !dock.IsVisible)
+        {
+            dockSlide.Y = dockHeight;
+            dock.Show();
+        }
+
+        ((FrameworkElement)dock.Content).IsHitTestVisible = show;
+        var fade = Motion(show ? 1 : 0, duration);
+        fade.Completed += (_, _) => { if (!dockWanted && dock.IsVisible) dock.Hide(); };
+        dock.BeginAnimation(UIElement.OpacityProperty, fade);
+        dockSlide.BeginAnimation(TranslateTransform.YProperty,
+            Motion(show ? 0 : dockHeight, duration));
+    }
+
+    void BuildDock()
+    {
+        SetButtonTheme(settings.ThemeButtons, settings.ButtonOpacity);
+        var row = new Grid();
+        var motion = new DockMotion();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var left = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var right = new StackPanel { Orientation = Orientation.Horizontal };
+        dockIndicators.Clear();
+        dockStrips.Clear();
+        var rightStrip = DockStrip(right, HorizontalAlignment.Left);
+        Grid.SetColumn(rightStrip, 2);
+        row.Children.Add(DockStrip(left, HorizontalAlignment.Right));
+        row.Children.Add(rightStrip);
+        SizeDockStrips(SystemParameters.WorkArea.Width);
+        var entries = VisibleDockEntries().ToArray();
+        shownRunningKeys = entries.Where(entry => entry.WindowGroup is not null).Select(entry => entry.WindowGroup!).ToArray();
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var entry = entries[i];
+            var item = entry.Item;
+            var art = AppIcon(item, 31);
+            var icon = settings.DockEffects ? motion.Wrap(art, Accent) : art;
+            var card = new Grid { Height = 41, Width = 36 };
+            icon.VerticalAlignment = VerticalAlignment.Top;
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            card.Children.Add(icon);
+            var light = Panel(Accent, 2);
+            light.Width = light.Height = 4;
+            light.HorizontalAlignment = HorizontalAlignment.Center;
+            light.VerticalAlignment = VerticalAlignment.Bottom;
+            light.IsHitTestVisible = false;
+            card.Children.Add(light);
+            dockIndicators.Add((entry, light));
+            var button = Button(card, null, padding: new Thickness(9, settings.DockEffects ? 23 : 3, 9, 3));
+            button.Click += (_, _) => { LaunchFeedback(card); ActivateDockEntry(entry); };
+            button.ToolTip = new ToolTip { Content = item.Name, Placement = System.Windows.Controls.Primitives.PlacementMode.Top,
+                VerticalOffset = -5, IsHitTestVisible = false };
+            ToolTipService.SetInitialShowDelay(button, 600);
+            button.ContextMenu = DockContextMenu(entry);
+            (i % 2 == 0 ? left : right).Children.Add(button);
+        }
+        UpdateDockIndicators();
+
+        var handleFace = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        handleFace.Children.Add(Glyph("\uE70E", 12, Accent));
+        var grip = Panel(Accent, 2);
+        grip.Width = 21;
+        grip.Height = 3;
+        grip.Margin = new Thickness(0, 5, 0, 0);
+        handleFace.Children.Add(grip);
+        var handle = Button(handleFace, Toggle, Brush("#303953"));
+        handle.Width = 80;
+        handle.Height = 43;
+        var pull = new TranslateTransform();
+        handleFace.RenderTransform = pull;
+        handle.Margin = new Thickness(6, 0, 6, 0);
+        handle.ToolTip = "Потяните вверх · " + HotkeyLabel();
+        Point? start = null;
+        handle.PreviewMouseLeftButtonDown += (_, _) =>
+        {
+            var cursor = System.Windows.Forms.Cursor.Position;
+            start = new Point(cursor.X, cursor.Y);
+        };
+        handle.PreviewMouseMove += (_, e) =>
+        {
+            if (start is not { } origin || e.LeftButton != MouseButtonState.Pressed) return;
+            double distance = (origin.Y - System.Windows.Forms.Cursor.Position.Y) / VisualTreeHelper.GetDpi(dock).DpiScaleY;
+            if (SystemParameters.ClientAreaAnimation) pull.Y = -Math.Clamp(distance / 3, 0, 8);
+            if (distance < 18) return;
+            start = null;
+            pull.Y = 0;
+            handle.ReleaseMouseCapture();
+            Open();
+        };
+        handle.PreviewMouseLeftButtonUp += (_, _) => { start = null; pull.Y = 0; };
+        handle.LostMouseCapture += (_, _) => { start = null; pull.Y = 0; };
+        Grid.SetColumn(handle, 1);
+        row.Children.Add(handle);
+
+        var surface = Panel(Brushes.Transparent, 19);
+        var layers = new Grid();
+        surface.Child = layers;
+        var dockSkin = Panel(Material.Surface("glass", null, settings.ThemeBackground), 19, stroke: Material.Edge());
+        dockSkin.Margin = new Thickness(0, settings.DockEffects ? 14 : 0, 0, 0);
+        dockSkin.Opacity = Math.Clamp(settings.DockOpacity, .35, 1);
+        dockSkin.IsHitTestVisible = false;
+        layers.Children.Add(dockSkin);
+        row.Margin = new Thickness(8, 4, 8, 6);
+        layers.Children.Add(row);
+        surface.MinWidth = 340;
+        surface.LayoutTransform = dockScale;
+        surface.RenderTransform = dockSlide;
+        if (settings.DockEffects) motion.Attach(surface);
+        EnableDrop(surface, AddDock, acceptFiles: true);
+        var menu = new ContextMenu();
+        AddMenu(menu, "Настройки Orbit", () => Open("Настройки"));
+        AddMenu(menu, "Закрепить файл или папку", () => PickTarget(AddDock));
+        AddMenu(menu, "Перейти в системный трей", RevealNotificationArea);
+        AddMenu(menu, "Выход", Exit);
+        surface.ContextMenu = menu;
+        dock.Content = surface;
+    }
+
+    void Toggle() { if (launcher.IsVisible && !dismissing) HideLauncher(); else Open(); }
+
+    string? builtPage;
+
+    void Open(string tab = FavoritesPage)
+    {
+        bool needsBuild = builtPage != tab || query.Length != 0;
+        page = tab;
+        query = "";
+        LayoutWindows();
+        if (needsBuild) BuildLauncher();
+        if (!launcher.IsVisible)
+        {
+            var area = SystemParameters.WorkArea;
+            launcher.Left = area.Left + (area.Width - launcher.Width) / 2;
+            launcher.Top = Math.Max(area.Top, dock.Top - launcher.Height - 10);
+            launcher.Show();
+            Reveal();
+        }
+        if (dismissing) Reveal();
+        UpdateProximity();
+        launcher.Activate();
+        search?.Focus();
+    }
+
+    static DoubleAnimation Motion(double value, double milliseconds) => new(value, TimeSpan.FromMilliseconds(milliseconds))
+    {
+        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+    };
+
+    void Reveal()
+    {
+        bool opening = !dismissing;
+        dismissing = false;
+        chrome.IsHitTestVisible = true;
+        bool animated = SystemParameters.ClientAreaAnimation;
+        bool transform = animated && launcher.Width * launcher.Height < 1_600_000;
+        chrome.CacheMode = transform ? new BitmapCache(1) : null;
+        var fade = Motion(1, animated ? 160 : 1);
+        var slide = Motion(0, animated ? 235 : 1);
+        var widen = Motion(1, animated ? 235 : 1);
+        if (opening && animated) { fade.From = 0; slide.From = transform ? 23 : 12; widen.From = transform ? .978 : 1; }
+        slide.Completed += (_, _) => { if (!dismissing) chrome.CacheMode = null; };
+        launcher.BeginAnimation(UIElement.OpacityProperty, fade);
+        fly.BeginAnimation(TranslateTransform.YProperty, slide);
+        grow.BeginAnimation(ScaleTransform.ScaleXProperty, widen);
+        grow.BeginAnimation(ScaleTransform.ScaleYProperty, widen);
+    }
+
+    void CheckLauncherFocus()
+    {
+        if (preview || !launcher.IsVisible || launcher.IsActive || modal || dragging is not null || draggingWidget is not null)
+        {
+            deactivateCheck.Stop();
+            return;
+        }
+
+        if (MenuTheme.IsMenuOpen || (System.Windows.Forms.Control.MouseButtons & System.Windows.Forms.MouseButtons.Left) != 0)
+        {
+            deactivateCheck.Start();
+            return;
+        }
+        HideLauncher();
+    }
+
+    void HideLauncher()
+    {
+        deactivateCheck.Stop();
+        if (!launcher.IsVisible || dismissing) return;
+        dismissing = true;
+        chrome.IsHitTestVisible = false;
+        double duration = SystemParameters.ClientAreaAnimation ? 185 : 1;
+        var fade = Motion(0, duration);
+        fade.Completed += (_, _) =>
+        {
+            if (!dismissing) return;
+            launcher.Hide();
+            chrome.CacheMode = null;
+            dismissing = false;
+        };
+        launcher.BeginAnimation(UIElement.OpacityProperty, fade);
+        fly.BeginAnimation(TranslateTransform.YProperty, Motion(15, duration));
+    }
+
+    void AnimateResults()
+    {
+        if (results is null || !SystemParameters.ClientAreaAnimation) return;
+        var shift = new TranslateTransform();
+        results.RenderTransform = shift;
+        var easing = Motion(0, 225);
+        easing.From = 8;
+        shift.BeginAnimation(TranslateTransform.YProperty, easing);
+        results.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.25, 1, TimeSpan.FromMilliseconds(155)));
+    }
+
+    void BuildLauncher()
+    {
+        builtPage = page;
+        resultGeneration++;
+        SetButtonTheme(settings.ThemeButtons, settings.ButtonOpacity);
+        search = null;
+        results = null;
+        widgetUpdates.Clear();
+        firstResult = null;
+        shell = Panel(Brushes.Transparent, 29);
+        chrome.Children.Clear();
+        chrome.Children.Add(shell);
+        var layers = new Grid();
+        shell.Child = layers;
+        backdrop = Panel(Material.Surface(settings.MenuBackground, settings.BackgroundPath, settings.ThemeBackground), 29, stroke: Material.Edge());
+        backdrop.Opacity = settings.Opacity;
+        layers.Children.Add(backdrop);
+        layers.Children.Add(Material.Sheen());
+        var body = new DockPanel { Margin = new Thickness(25, 23, 25, 18) };
+        layers.Children.Add(body);
+
+        var top = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
+        DockPanel.SetDock(top, Dock.Top);
+        body.Children.Add(top);
+        bool inSettings = page == "Настройки";
+        bool inHidden = page == HiddenPage;
+        var settingsButton = Button(Glyph(inSettings || inHidden ? "\uE72B" : "\uE713", 17),
+            () => Open(inHidden ? "Настройки" : inSettings ? FavoritesPage : "Настройки"), Brush("#21CFDBFF"));
+        settingsButton.Width = 51;
+        settingsButton.Height = 50;
+        settingsButton.Margin = new Thickness(10, 0, 0, 0);
+        settingsButton.ToolTip = inHidden ? "К настройкам" : inSettings ? "К избранному" : "Настройки";
+        System.Windows.Automation.AutomationProperties.SetName(settingsButton, (string)settingsButton.ToolTip);
+        DockPanel.SetDock(settingsButton, Dock.Right);
+        top.Children.Add(settingsButton);
+
+        var footer = new DockPanel { Margin = new Thickness(0, 7, 0, 0) };
+        DockPanel.SetDock(footer, Dock.Bottom);
+        body.Children.Add(footer);
+        var hotkey = Label(Ui("Esc  Закрыть   ·   ", "Esc  Close   ·   ") + HotkeyLabel(), 11.5, Muted);
+        DockPanel.SetDock(hotkey, Dock.Right);
+        footer.Children.Add(hotkey);
+        feedback = Label(notice.Length > 0 ? notice : Ui("Правый клик — действия", "Right-click for actions"), 11, Muted);
+        feedback.TextTrimming = TextTrimming.CharacterEllipsis;
+        footer.Children.Add(feedback);
+
+        if (inSettings || inHidden)
+        {
+            top.Children.Add(Label(page, 28, bold: true));
+            body.Children.Add(inHidden ? HiddenItemsPage() : SettingsPage());
+            return;
+        }
+
+        var lenses = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var enterKey = Panel(Brush("#3B697DA4"), 7, new Thickness(7, 3, 7, 3));
+        enterKey.Child = Label("↵", 13, Muted);
+        enterKey.ToolTip = "Enter — открыть первый результат";
+        var clear = Button(Glyph("\uE711", 12, Muted), () =>
+        {
+            if (search is null) return;
+            search.Clear();
+            search.Focus();
+        }, padding: new Thickness(7, 5, 7, 5));
+        clear.Margin = new Thickness(0, 0, 5, 0);
+        clear.Visibility = query.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        System.Windows.Automation.AutomationProperties.SetName(clear, "Очистить поиск");
+        lenses.Children.Add(clear);
+        lenses.Children.Add(enterKey);
+        var magnify = Glyph("\uE721", 17, Accent);
+        magnify.Margin = new Thickness(0, 0, 11, 0);
+        var searchPanel = Input(out var searchBox, page == "Steam" ? "Найти игру Steam" :
+            Ui("Поиск приложений, игр и ссылок", "Search apps, games and links"),
+            Accent, query, magnify, lenses);
+        search = searchBox;
+        searchPanel.Height = 54;
+        top.Children.Add(searchPanel);
+        searchBox.TextChanged += (_, _) =>
+        {
+            query = searchBox.Text;
+            visibleApps = 50;
+            clear.Visibility = query.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            searchTimer.Stop();
+            searchTimer.Start();
+        };
+        searchBox.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            RenderResults();
+            if (firstResult is not null) Launch(firstResult);
+            e.Handled = true;
+        };
+
+        var navigation = new DockPanel { Margin = new Thickness(0, 0, 0, 17) };
+        DockPanel.SetDock(navigation, Dock.Top);
+        body.Children.Add(navigation);
+        var activeSection = ActiveSection;
+        if (page == FavoritesPage || activeSection is not null)
+        {
+            var add = SectionActions(activeSection);
+            DockPanel.SetDock(add, Dock.Right);
+            navigation.Children.Add(add);
+        }
+        else
+        {
+            var addSection = Button(Label("＋ Раздел", 13, Accent, true), NewSection, Brush("#39495880"));
+            DockPanel.SetDock(addSection, Dock.Right);
+            navigation.Children.Add(addSection);
+        }
+        var tabs = new WrapPanel();
+        var tabScroller = new ScrollViewer
+        {
+            Content = tabs, MaxHeight = 82, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false
+        };
+        tabScroller.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
+        navigation.Children.Add(tabScroller);
+        foreach (var (id, title, section) in MenuTabs())
+        {
+            bool current = page == id;
+            var caption = Label(title, 13, current ? Text : Muted, true);
+            caption.MaxWidth = 160;
+            caption.TextTrimming = TextTrimming.CharacterEllipsis;
+            var button = Button(caption, () =>
+            {
+                page = id;
+                query = "";
+                visibleApps = 50;
+                BuildLauncher();
+                search?.Focus();
+                AnimateResults();
+            }, current ? Brush("#45A8B1EC") : Brushes.Transparent, new Thickness(15, 7, 15, 7));
+            button.BorderBrush = current ? Brush("#5897A5D6") : Brushes.Transparent;
+            button.Margin = new Thickness(0, 0, 5, 5);
+            button.ToolTip = title;
+            if (section is not null) button.ContextMenu = SectionMenu(section);
+            if (id == FavoritesPage || section is not null) EnableDrop(button, item =>
+            {
+                if (section is null) PlaceFavorite(item); else AddToSection(section, item);
+                if (page != id || query.Length > 0) Open(id);
+            }, acceptFiles: true);
+            if (id == FavoritesPage || section is not null)
+                EnableWidgetDrop(button, widget =>
+                {
+                    TransferWidget(section?.Widgets ?? settings.FavoriteWidgets, widget);
+                    if (page != id) Open(id);
+                });
+            tabs.Children.Add(button);
+        }
+
+        results = new ScrollViewer
+        {
+            Background = Brushes.Transparent, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        results.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
+        body.Children.Add(results);
+        if (page == FavoritesPage || activeSection is not null) EnableDrop(results, item =>
+        {
+            if (activeSection is null) PlaceFavorite(item); else AddToSection(activeSection, item);
+        }, acceptFiles: true);
+        if (page == FavoritesPage || activeSection is not null)
+            EnableWidgetDrop(results, widget => TransferWidget(activeSection?.Widgets ?? settings.FavoriteWidgets, widget));
+
+        RenderResults();
+    }
+
+    void RenderResults()
+    {
+        if (MenuTheme.IsMenuOpen && !preview) { refreshAfterMenu = true; return; }
+        refreshAfterMenu = false;
+        if (results is null) return;
+        resultGeneration++;
+        widgetUpdates.Clear();
+        var list = new StackPanel();
+        results.Content = list;
+        firstResult = null;
+        string term = query.Trim();
+        bool Match(Item item) => !Hidden(item) && item.Name.Contains(term, StringComparison.CurrentCultureIgnoreCase);
+
+        if (page == "Steam")
+        {
+            if (!settings.Steam)
+            {
+                list.Children.Add(Empty("Библиотека Steam выключена", "Включите сканирование для быстрого запуска игр.",
+                    Button(Label("Открыть настройки", 13, Dark, true), () => Open("Настройки"), Accent)));
+            }
+            else
+            {
+                var installed = games.Where(Match).ToArray();
+                var recent = installed.Where(x => x.LastPlayed > 0).Take(6).ToArray();
+                if (term.Length == 0) AddSection(list, "Недавно в Steam", recent, true);
+                AddSection(list, "Установленные игры", installed, true);
+                if (firstResult is null) list.Children.Add(Empty(steamLoading ? "Сканирование Steam…" : "Игры не найдены",
+                    "Orbit показывает установленные игры из локальных библиотек Steam."));
+            }
+        }
+        else if (term.Length == 0)
+        {
+            var section = ActiveSection;
+            var widgets = section?.Widgets ?? settings.FavoriteWidgets;
+            AddWorkspace(list, section);
+            if (firstResult is null && widgets.Count == 0) list.Children.Add(Empty("Здесь пока пусто",
+                "Перетащите приложение, файл или ссылку либо добавьте карточку и виджет через кнопку «Добавить»."));
+        }
+        else
+        {
+            int Rank(Item item) => item.Name.Equals(term, StringComparison.CurrentCultureIgnoreCase) ? 0
+                : item.Name.StartsWith(term, StringComparison.CurrentCultureIgnoreCase) ? 1 : 2;
+            var saved = favorites.Concat(settings.Sections.SelectMany(section => section.Items));
+            var applications = saved.Concat(settings.Pins).Concat(apps)
+                .Where(x => !IsGame(x)).DistinctBy(x => IsWeb(x) ? x.Target : x.Name, StringComparer.CurrentCultureIgnoreCase)
+                .Where(Match).OrderBy(Rank).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+            var installed = (settings.Steam ? games.Concat(saved) : saved)
+                .Where(x => IsGame(x) && Match(x)).DistinctBy(x => x.Target, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(Rank).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+
+            AddSection(list, "Приложения", applications.Take(visibleApps).ToArray(), total: applications.Length);
+            if (applications.Length > visibleApps)
+            {
+                var more = Button(Label("Показать ещё", 12, Accent, true), () =>
+                {
+                    double offset = results.VerticalOffset;
+                    visibleApps += 50;
+                    completeResultsImmediately = true;
+                    try { RenderResults(); }
+                    finally { completeResultsImmediately = false; }
+                    results.ScrollToVerticalOffset(offset);
+                }, Brush("#303953"));
+                more.HorizontalAlignment = HorizontalAlignment.Center;
+                list.Children.Add(more);
+            }
+            AddSection(list, "Steam", installed, true);
+            firstResult = applications.Concat(installed).OrderBy(Rank).FirstOrDefault();
+            if (firstResult is null) list.Children.Add(Empty(appsLoading ? "Собираем приложения…" : "Ничего не найдено",
+                "Попробуйте другое название или проверьте список скрытых приложений."));
+        }
+
+        results.ScrollToTop();
+    }
+
+    void AddSection(StackPanel target, string title, IReadOnlyList<Item> items, bool game = false, int? total = null, bool featured = false)
+    {
+        if (items.Count == 0) return;
+        firstResult ??= items[0];
+        if (title.Length > 0)
+        {
+            var heading = new DockPanel { Margin = new Thickness(3, 0, 12, 8) };
+            var count = Label((total ?? items.Count).ToString(), 11, Muted);
+            DockPanel.SetDock(count, Dock.Right);
+            heading.Children.Add(count);
+            heading.Children.Add(Label(title, 16, bold: true));
+            target.Children.Add(heading);
+        }
+        int columns = featured ? Math.Min(Math.Max(2, items.Count), Math.Clamp(appColumns / 2, 2, 5))
+            : game ? Math.Max(2, appColumns / 2) : appColumns;
+        var cards = new System.Windows.Controls.Primitives.UniformGrid
+        {
+            Columns = columns, Margin = new Thickness(0, 0, 2, featured ? 19 : 10)
+        };
+        target.Children.Add(cards);
+        int next = 0;
+        int generation = resultGeneration;
+        int batch = preview || completeResultsImmediately ? items.Count : Math.Max(columns * 2, 12);
+        void AddCards()
+        {
+            if (exiting || generation != resultGeneration) return;
+            int end = Math.Min(next + batch, items.Count);
+            while (next < end) cards.Children.Add(CreateCard(items[next++], featured, game));
+            if (next < items.Count)
+                launcher.Dispatcher.BeginInvoke(AddCards, DispatcherPriority.Background);
+        }
+        AddCards();
+    }
+
+    Button CreateCard(Item item, bool featured, bool game)
+    {
+        var name = Label(item.Name, 11.5, Text, featured);
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        FrameworkElement art;
+        bool favoriteGame = featured && IsGame(item);
+        bool cover = (game || favoriteGame && settings.GameStyle != FavoriteGameStyle.Icon) && item.IconPath is not null;
+        bool fullCover = cover && favoriteGame && settings.GameStyle == FavoriteGameStyle.FullCover;
+        if (cover && !fullCover)
+        {
+            var thumbnail = Panel(Brush("#252B45"), 10, stroke: Brush("#40C5CBE5"));
+            thumbnail.Width = launcher.Width < 680 ? 108 : 142;
+            thumbnail.Child = AppIcon(item with { IconPath = null }, 37);
+            IconLoader.Bind(thumbnail, item, source =>
+            {
+                thumbnail.Child = null;
+                thumbnail.Background = new ImageBrush(source) { Stretch = Stretch.UniformToFill };
+            }, size: 192);
+            art = thumbnail;
+        }
+        else if (favoriteGame)
+        {
+            var square = Panel(Brush("#34415B79"), 11, new Thickness(3), Brush("#489AAECD"));
+            square.Width = square.Height = 45;
+            square.Child = AppIcon(item, 37, square: true);
+            art = square;
+        }
+        else art = AppIcon(item, game ? 51 : featured ? 45 : 39);
+        art.Height = game ? 57 : featured ? 45 : 39;
+        art.HorizontalAlignment = HorizontalAlignment.Center;
+        var content = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        name.TextAlignment = TextAlignment.Center;
+        name.TextWrapping = TextWrapping.Wrap;
+        name.LineHeight = 14;
+        name.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        name.MaxHeight = 28;
+        name.Margin = new Thickness(0, 7, 0, 0);
+        content.Children.Add(art);
+        content.Children.Add(name);
+
+        var fill = featured ? Brush("#3596A5D1") : game ? Brush("#285B669C") : Brushes.Transparent;
+        var button = Button(content, null, fill, new Thickness(featured ? 10 : 4, 5, featured ? 9 : 4, 5));
+        button.Click += (_, _) => { LaunchFeedback(button); Launch(item); };
+        button.Height = featured ? 104 : game ? 101 : 86;
+        button.BorderBrush = featured ? Brush("#438D9BC4") : Brushes.Transparent;
+        if (fullCover)
+        {
+            button.MaxWidth = 290;
+            System.Windows.Automation.AutomationProperties.SetName(button, item.Name);
+            IconLoader.Bind(button, item, source =>
+            {
+                button.Content = null;
+                button.Background = new ImageBrush(source) { Stretch = Stretch.UniformToFill };
+                button.BorderBrush = Brushes.Transparent;
+            }, size: 368);
+        }
+        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        button.Margin = new Thickness(0, 0, featured ? 8 : 5, 5);
+        button.ToolTip = IsWeb(item) ? item.Target : item.Name;
+        button.ContextMenuOpening += (_, e) =>
+        {
+            if (button.ContextMenu is not null) return;
+            e.Handled = true;
+            var menu = ItemMenu(item);
+            menu.PlacementTarget = button;
+            menu.Placement = e.CursorLeft < 0 ? System.Windows.Controls.Primitives.PlacementMode.Center
+                : System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            button.ContextMenu = menu;
+            menu.IsOpen = true;
+        };
+        EnableDrag(button, item);
+        if (!fullCover) InteractiveIcon(art, button, featured ? 1.09 : 1.15, featured ? 2 : 3);
+        return button;
+    }
+
+
+    static Border Empty(string title, string description, Button? button = null)
+    {
+        var card = Panel(Brush("#252B46"), 15, new Thickness(16), Line);
+        var text = new StackPanel();
+        text.Children.Add(Label(title, 16, bold: true));
+        var details = Label(description, 12, Muted);
+        details.TextWrapping = TextWrapping.Wrap;
+        details.Margin = new Thickness(0, 5, 0, 0);
+        text.Children.Add(details);
+        if (button is not null)
+        {
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            button.Margin = new Thickness(0, 10, 0, 0);
+            text.Children.Add(button);
+        }
+        card.Child = text;
+        return card;
+    }
+
+    FrameworkElement SettingsPage()
+    {
+        var panel = new StackPanel();
+        void Section(SettingsGroup group, string title, string detail, FrameworkElement control)
+        {
+            if (group != settingsGroup) return;
+            var block = Panel(ButtonSurface(Brush("#B62E3859")), 13, new Thickness(13, 10, 13, 10));
+            block.Margin = new Thickness(0, 0, 6, 7);
+            var row = new DockPanel();
+            control.Margin = new Thickness(12, 0, 0, 0);
+            control.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(control, Dock.Right);
+            row.Children.Add(control);
+            var label = new StackPanel();
+            label.Children.Add(Label(title, 14, bold: true));
+            var description = Label(detail, 11.5, Muted);
+            description.TextWrapping = TextWrapping.Wrap;
+            label.Children.Add(description);
+            row.Children.Add(label);
+            block.Child = row;
+            panel.Children.Add(block);
+        }
+
+        Button Switch(bool on, Action flip) => Button(Label(on ? "Вкл" : "Выкл", 12, on ? Dark : Text, true),
+            () => { flip(); Save(); BuildLauncher(); }, on ? Accent : Brush("#393F5D"));
+
+        Section(SettingsGroup.Dock, "Компактная панель Windows", "Экспериментально. Для основной панели внизу экрана; системный трей остаётся на месте.",
+            Switch(settings.CompactTaskbar, () =>
+            {
+                settings.CompactTaskbar = !settings.CompactTaskbar;
+                LayoutWindows();
+                Report(settings.CompactTaskbar && !compact ? "Компактный режим недоступен для текущей панели Windows." : "");
+            }));
+        var dockSizes = new StackPanel { Orientation = Orientation.Horizontal };
+        double displayWidth = SystemParameters.WorkArea.Width;
+        var dockSlider = new Slider
+        {
+            Minimum = MinimumDockPercent, Maximum = MaximumDockPercent, TickFrequency = 1,
+            IsSnapToTickEnabled = true, IsMoveToPointEnabled = true, SmallChange = 1, LargeChange = 10,
+            Value = Math.Round(100 * PreferredDockScale(displayWidth) / DefaultDockScale),
+            Width = 142, VerticalAlignment = VerticalAlignment.Center
+        };
+        System.Windows.Automation.AutomationProperties.SetName(dockSlider, "Размер дока");
+        var dockPercent = Label($"{dockSlider.Value:0}%", 12, Accent, true);
+        dockPercent.Width = 44;
+        dockPercent.TextAlignment = TextAlignment.Right;
+        dockSlider.ValueChanged += (_, e) =>
+        {
+            settings.DockScalePercent = (int)Math.Round(e.NewValue);
+            dockPercent.Text = $"{settings.DockScalePercent}%";
+            if (preview) UpdateDockScale(SystemParameters.WorkArea.Width);
+            else LayoutWindows();
+            dockSizeSave.Stop();
+            dockSizeSave.Start();
+        };
+        dockSizes.Children.Add(dockSlider);
+        dockSizes.Children.Add(dockPercent);
+        Section(SettingsGroup.Dock, "Размер дока", "Масштаб панели и значков.", dockSizes);
+        Section(SettingsGroup.Window, "Ширина окна", "Доля рабочей ширины экрана.", MenuSizeSlider(horizontal: true));
+        Section(SettingsGroup.Window, "Высота окна", "Доля пространства над доком.", MenuSizeSlider(horizontal: false));
+        Section(SettingsGroup.Window, "Размер окна автоматически", "Подобрать ширину и высоту по экрану.",
+            Button(Label("Сбросить размер", 12), () =>
+            {
+                settings.MenuWidthPercent = settings.MenuHeightPercent = null;
+                Save();
+                if (preview) UpdateMenuSize(SystemParameters.WorkArea, SystemParameters.WorkArea.Height - 90);
+                else LayoutWindows();
+                BuildLauncher();
+            }, Brush("#393F5D")));
+        Section(SettingsGroup.Dock, "Запущенные приложения", "Показывать открытые окна, включая незакреплённые приложения.",
+            Switch(settings.ShowRunningApps, () => { settings.ShowRunningApps = !settings.ShowRunningApps; BuildDock(); }));
+        Section(SettingsGroup.Dock, "Эффекты дока", "Иконки приподнимаются рядом с курсором.",
+            Switch(settings.DockEffects, () => { settings.DockEffects = !settings.DockEffects; BuildDock(); }));
+        Section(SettingsGroup.Dock, "Скрывать док", "Док появляется, когда курсор приближается к нижней части экрана по центру.",
+            Switch(settings.AutoHideDock, () => { settings.AutoHideDock = !settings.AutoHideDock; UpdateProximity(); }));
+        Section(SettingsGroup.Dock, "Скрывать системный трей", "В компактном режиме трей выезжает в правом углу.",
+            Switch(settings.AutoHideTray, () => { settings.AutoHideTray = !settings.AutoHideTray; LayoutWindows(); }));
+        Section(SettingsGroup.Dock, "Док поверх окон", "Скрывается при полноэкранной игре или видео.",
+            Switch(settings.DockTopmost, () => { settings.DockTopmost = !settings.DockTopmost; dock.Topmost = settings.DockTopmost; }));
+        var gameStyles = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (value, label) in new[]
+        {
+            (FavoriteGameStyle.Icon, "Значок"), (FavoriteGameStyle.Cover, "Обложка"), (FavoriteGameStyle.FullCover, "На всю карточку")
+        })
+        {
+            var choice = Button(Label(label, 12, value == settings.GameStyle ? Accent : Text),
+                () => { settings.GameStyle = value; Save(); BuildLauncher(); }, Brush("#393F5D"), new Thickness(7, 5, 7, 5));
+            choice.Margin = new Thickness(3, 0, 0, 0);
+            gameStyles.Children.Add(choice);
+        }
+        Section(SettingsGroup.Appearance, "Карточки игр", "В избранном и своих разделах.", gameStyles);
+        Section(SettingsGroup.Apps, "Библиотека Steam", "Установленные игры и недавние запуски из локальных файлов Steam.",
+            Switch(settings.Steam, () => { settings.Steam = !settings.Steam; _ = LoadSteam(); }));
+        Section(SettingsGroup.Desktop, "Часы на рабочем столе", "Перетащите за верхнюю полоску, чтобы поменять положение.",
+            Switch(settings.Clock, () => { settings.Clock = !settings.Clock; desktop.Refresh(); }));
+
+        var key = Button(Label(HotkeyLabel(), 12, Accent, true), () => { }, Brush("#393F5D"));
+        key.Click += (_, _) => { key.Content = Label("Нажмите сочетание", 12, Accent); key.Focus(); };
+        key.PreviewKeyDown += (_, e) =>
+        {
+            var candidate = e.Key == Key.System ? e.SystemKey : e.Key;
+            var mods = Keyboard.Modifiers;
+            if (candidate == Key.Escape || mods == ModifierKeys.None || candidate is Key.LeftCtrl or Key.RightCtrl or
+                Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) return;
+            e.Handled = true;
+            uint flags = (uint)mods;
+            if (dockSource is null) return;
+            if (hotkeyRegistered) Native.UnregisterHotKey(dockSource.Handle, 1);
+            if (!Register(flags, candidate.ToString()))
+            {
+                hotkeyRegistered = Register(settings.Modifiers, settings.Hotkey);
+                Report("Это сочетание недоступно. Попробуйте другое.");
+                key.Content = Label(HotkeyLabel(), 12, Accent, true);
+                return;
+            }
+            hotkeyRegistered = true;
+            settings.Modifiers = flags;
+            settings.Hotkey = candidate.ToString();
+            Report("Горячая клавиша сохранена.");
+            Save();
+            BuildDock();
+            BuildLauncher();
+        };
+        Section(SettingsGroup.Window, "Открывать по Win", "Одиночное нажатие открывает Orbit. Сочетания Windows сохраняются.",
+            Switch(settings.UseWindowsKey, () => { settings.UseWindowsKey = !settings.UseWindowsKey; ConfigureLauncherKey(); BuildDock(); }));
+        if (!settings.UseWindowsKey || windowsKey?.Active != true && !preview)
+            Section(SettingsGroup.Window, "Горячая клавиша", "Выберите сочетание для вызова Orbit.", key);
+
+        var colors = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var color in new[] { "#B8F4D6", "#C8B7FF", "#AED7FF", "#FFBBD5", "#FFD3A7" })
+        {
+            var choice = Button(Label(color == settings.Accent ? "✓" : " ", 13, Dark, true), () =>
+            {
+                settings.Accent = color;
+                Save();
+                BuildDock();
+                BuildLauncher();
+            }, Brush(color), new Thickness(5, 2, 5, 2));
+            choice.Width = 27;
+            choice.Margin = new Thickness(3, 0, 0, 0);
+            colors.Children.Add(choice);
+        }
+        Section(SettingsGroup.Appearance, "Акцент", "Цвет ручки панели и активных элементов.", colors);
+        AddThemeSettings((title, detail, control) => Section(SettingsGroup.Appearance, title, detail, control));
+        var slider = new Slider { Minimum = .6, Maximum = 1, Value = settings.Opacity, Width = 125 };
+        slider.ValueChanged += (_, _) =>
+        {
+            settings.Opacity = slider.Value;
+            if (backdrop is not null) backdrop.Opacity = slider.Value;
+            Save();
+        };
+        Section(SettingsGroup.Appearance, "Прозрачность окна", "Видимость рабочего стола сквозь меню.", slider);
+        var backgrounds = new StackPanel { Orientation = Orientation.Horizontal };
+        backgrounds.Children.Add(Button(Label("Стекло", 12), () => SetBackdrop("glass"), Brush("#393F5D")));
+        backgrounds.Children.Add(Button(Label("Атлас", 12), () => SetBackdrop("satin"), Brush("#393F5D")));
+        backgrounds.Children.Add(Button(Label("Фото…", 12, Accent), PickBackdrop, Brush("#393F5D")));
+        Section(SettingsGroup.Appearance, "Фон меню", "Мягкий градиент, атлас или своё изображение.", backgrounds);
+        Section(SettingsGroup.Desktop, "Обои Windows", "Выберите JPG, PNG или BMP.",
+            Button(Label("Выбрать", 12), Wallpaper, Brush("#393F5D")));
+        Section(SettingsGroup.Desktop, "Закрепить на рабочем столе", "Файл, фото, программа, папка или ссылка.",
+            Button(Label("Добавить", 12), () => PickTarget(AddDesktop), Brush("#393F5D")));
+        Section(SettingsGroup.Apps, "Приложения и игры", "Пересканировать меню приложений и библиотеки Steam.",
+            Button(Label("Обновить", 12), async () => { await LoadApps(); await LoadSteam(); Report("Каталог обновлён."); }, Brush("#393F5D")));
+        Section(SettingsGroup.Apps, "Скрытые приложения", "Вернуть приложения и игры в меню и поиск.",
+            Button(Label($"Управлять · {settings.HiddenItems.Count}", 12), () => Open(HiddenPage), Brush("#393F5D")));
+
+        var remover = Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe");
+        var uninstall = Button(Label("Удалить", 12, Brush("#FFC1C7"), true), () =>
+        {
+            try { Process.Start(new ProcessStartInfo(remover) { UseShellExecute = true }); }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+            { Report("Не удалось запустить удаление. " + ex.Message); }
+        }, Brush("#4C3A4B"));
+        uninstall.IsEnabled = File.Exists(remover);
+        System.Windows.Automation.AutomationProperties.SetName(uninstall, "Удалить Orbit");
+        Section(SettingsGroup.System, "Удалить Orbit", uninstall.IsEnabled
+            ? "Открывает деинсталлятор Windows-версии Orbit."
+            : "Доступно в версии, установленной через Orbit Setup.", uninstall);
+
+        return SettingsLayout(panel);
+    }
+
+    bool modal;
+
+    void SetBackdrop(string mode, string? path = null)
+    {
+        settings.MenuBackground = mode;
+        settings.BackgroundPath = path;
+        Save();
+        BuildLauncher();
+    }
+
+    void PickBackdrop()
+    {
+        modal = true;
+        try
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Изображения|*.jpg;*.jpeg;*.png;*.bmp" };
+            if (dialog.ShowDialog(launcher) != true) return;
+            _ = Material.LoadImage(dialog.FileName);
+            SetBackdrop("custom", dialog.FileName);
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException)
+        {
+            Report("Не удалось открыть выбранное изображение.");
+        }
+        finally { modal = false; launcher.Activate(); }
+    }
+
+    void Wallpaper()
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Изображения|*.jpg;*.jpeg;*.png;*.bmp" };
+        modal = true;
+        try
+        {
+            if (dialog.ShowDialog(launcher) != true) return;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.UriSource = new Uri(dialog.FileName);
+            bmp.EndInit();
+            Directory.CreateDirectory(Catalog.Data);
+            var path = Path.Combine(Catalog.Data, "wallpaper.bmp");
+            var encoder = new BmpBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bmp));
+            using (var stream = File.Create(path)) encoder.Save(stream);
+            Report(Native.SystemParametersInfo(0x14, 0, path, 3) ? "Обои обновлены." : "Windows не приняла выбранные обои.");
+        }
+        catch (Exception ex) { Report(ex.Message); }
+        finally { modal = false; launcher.Activate(); }
+    }
+
+    void PickTarget(Action<Item> add)
+    {
+        var (input, body) = CreateEditor("Закрепить в Orbit");
+        var fieldSurface = Input(out var field, "Путь к файлу, папке или веб-ссылка", Accent);
+        field.MaxLength = 4096;
+        body.Children.Add(fieldSurface);
+        var validation = Label("", 12, Brush("#FFC1C7"));
+        validation.Margin = new Thickness(0, 7, 0, 0);
+        validation.TextWrapping = TextWrapping.Wrap;
+        body.Children.Add(validation);
+        field.TextChanged += (_, _) => validation.Text = "";
+        EnableDrop(fieldSurface, item => field.Text = item.Target, acceptFiles: true);
+
+        var actions = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
+        body.Children.Add(actions);
+        Item? selected = null;
+        void Confirm()
+        {
+            string target = field.Text.Trim().Trim('"');
+            if (File.Exists(target) || Directory.Exists(target)) selected = Catalog.FromPath(Path.GetFullPath(target));
+            else selected = DroppedLinks.Parse(target);
+            if (selected is not null) input.DialogResult = true;
+            else validation.Text = "Укажите существующий путь или ссылку, начинающуюся с https:// или http://.";
+        }
+        var keep = Button(Label("Закрепить", 13, Dark, true), Confirm, Accent);
+        keep.IsDefault = true;
+        DockPanel.SetDock(keep, Dock.Right);
+        actions.Children.Add(keep);
+        var browse = new StackPanel { Orientation = Orientation.Horizontal };
+        actions.Children.Add(browse);
+        browse.Children.Add(Button(Label("Файл…", 13), () =>
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog();
+            if (dialog.ShowDialog(input) == true) field.Text = dialog.FileName;
+        }));
+        browse.Children.Add(Button(Label("Папка…", 13), () =>
+        {
+            var dialog = new Microsoft.Win32.OpenFolderDialog();
+            if (dialog.ShowDialog(input) == true) field.Text = dialog.FolderName;
+        }));
+        if (ShowEditor(input, field) && selected is not null) add(selected);
+    }
+
+    ScrollViewer HiddenItemsPage()
+    {
+        var list = new StackPanel();
+        if (settings.HiddenItems.Count == 0)
+            list.Children.Add(Empty("Список пуст", "Ненужное приложение можно скрыть через правый клик по карточке."));
+        foreach (var item in settings.HiddenItems.OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase))
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 0, 8, 7) };
+            var restore = Button(Label("Вернуть", 12, Accent, true), () =>
+            {
+                settings.HiddenItems.RemoveAll(x => SameTarget(x, item));
+                Save();
+                BuildDock();
+                BuildLauncher();
+            }, Brush("#303953"));
+            System.Windows.Automation.AutomationProperties.SetName(restore, "Вернуть " + item.Name);
+            DockPanel.SetDock(restore, Dock.Right);
+            row.Children.Add(restore);
+            var icon = AppIcon(item, 27);
+            icon.Margin = new Thickness(0, 0, 10, 0);
+            row.Children.Add(icon);
+            var name = Label(item.Name, 14);
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            row.Children.Add(name);
+            var card = Panel(Brush("#36546087"), 13, new Thickness(10));
+            card.Child = row;
+            list.Children.Add(card);
+        }
+        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        scroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
+        return scroll;
+    }
+
+    void EnableDrag(Button button, Item item)
+    {
+        Point? start = null;
+        button.PreviewMouseLeftButtonDown += (_, e) => start = e.GetPosition(button);
+        button.PreviewMouseLeftButtonUp += (_, _) => start = null;
+        button.PreviewMouseMove += (_, e) =>
+        {
+            if (e.LeftButton != MouseButtonState.Pressed || start is not { } origin) return;
+            Vector offset = e.GetPosition(button) - origin;
+            if (Math.Abs(offset.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(offset.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            start = null;
+            e.Handled = true;
+            button.ReleaseMouseCapture();
+            dragging = item;
+            bool animated = SystemParameters.ClientAreaAnimation;
+            double opacity = button.Opacity;
+            if (animated) button.BeginAnimation(UIElement.OpacityProperty,
+                new DoubleAnimation(.54, TimeSpan.FromMilliseconds(105)));
+            try
+            {
+                DragDrop.DoDragDrop(button, new DataObject("Orbit.FavoriteDrag", item.Target), DragDropEffects.Copy);
+            }
+            finally
+            {
+                dragging = null;
+                if (animated) button.BeginAnimation(UIElement.OpacityProperty,
+                    new DoubleAnimation(opacity, TimeSpan.FromMilliseconds(155)));
+            }
+        };
+    }
+
+    void EnableDrop(FrameworkElement target, Action<Item> add, bool acceptFiles = false)
+    {
+        target.AllowDrop = true;
+        var feedback = DropFeedback.Track(target);
+        target.DragLeave += (_, _) => feedback(false);
+        target.DragOver += (_, e) =>
+        {
+            if (dragging is null && (!acceptFiles ||
+                !(e.Data.GetDataPresent(DataFormats.FileDrop) || DroppedLinks.HasSupportedFormat(e.Data)))) return;
+            e.Effects = (e.AllowedEffects & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy
+                : (e.AllowedEffects & DragDropEffects.Link) != 0 ? DragDropEffects.Link : DragDropEffects.None;
+            feedback(e.Effects != DragDropEffects.None);
+            e.Handled = true;
+        };
+        target.Drop += (_, e) =>
+        {
+            feedback(false);
+            if (dragging is { } item)
+            {
+                e.Handled = true;
+                add(item);
+            }
+            else if (acceptFiles)
+            {
+                if (DroppedLinks.Read(e.Data) is { } link)
+                {
+                    e.Handled = true;
+                    add(link);
+                    if (launcher.IsVisible) launcher.Activate();
+                }
+                else if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
+                {
+                    e.Handled = true;
+                    foreach (string file in files.Where(path => File.Exists(path) || Directory.Exists(path)))
+                        add(Catalog.FromPath(file));
+                    if (launcher.IsVisible) launcher.Activate();
+                }
+            }
+        };
+    }
+
+    void PlaceFavorite(Item item, Item? before = null)
+    {
+        if (Hidden(item) || before is not null && SameTarget(item, before)) return;
+        int previous = favorites.FindIndex(x => SameTarget(x, item));
+        int destination = before is null ? -1 : favorites.FindIndex(x => SameTarget(x, before));
+        if (previous >= 0)
+        {
+            if (destination < 0) return;
+            (favorites[previous], favorites[destination]) = (favorites[destination], favorites[previous]);
+        }
+        else favorites.Add(item);
+        Save();
+        RenderResults();
+        if (previous < 0) Report("Добавлено в избранное.");
+    }
+
+    ContextMenu ItemMenu(Item item)
+    {
+        var menu = new ContextMenu();
+        if (favorites.Any(x => SameTarget(x, item)))
+        {
+            AddMenu(menu, "Убрать из избранного", () =>
+            {
+                favorites.RemoveAll(x => SameTarget(x, item));
+                Save();
+                RenderResults();
+            });
+        }
+        else AddMenu(menu, "Добавить в избранное", () => PlaceFavorite(item));
+        if (settings.Sections.Count > 0)
+        {
+            var sections = new MenuItem { Header = "Добавить в раздел" };
+            foreach (var section in settings.Sections)
+            {
+                if (section.Items.Any(x => SameTarget(x, item))) continue;
+                var entry = new MenuItem { Header = section.Title };
+                entry.Click += (_, _) => AddToSection(section, item);
+                sections.Items.Add(entry);
+            }
+            if (sections.Items.Count > 0) menu.Items.Add(sections);
+        }
+        if (ActiveSection is { } current && current.Items.Any(x => SameTarget(x, item)))
+            AddMenu(menu, "Убрать из раздела", () =>
+            {
+                current.Items.RemoveAll(x => SameTarget(x, item));
+                Save();
+                RenderResults();
+            });
+        if (Pinned(item))
+        {
+            AddMenu(menu, "Убрать из дока", () =>
+            {
+                settings.Pins.RemoveAll(x => SameTarget(x, item));
+                Save(); BuildDock(); RenderResults();
+            });
+            AddMenu(menu, "Переместить к началу дока", () =>
+            {
+                settings.Pins.RemoveAll(x => SameTarget(x, item));
+                settings.Pins.Insert(0, item);
+                Save(); BuildDock(); RenderResults();
+            });
+        }
+        else AddMenu(menu, "Закрепить в доке", () => AddDock(item));
+        AddMenu(menu, "Закрепить на рабочем столе", () => AddDesktop(item));
+        AddMenu(menu, "Скрыть в Orbit", () =>
+        {
+            if (Hidden(item)) return;
+            settings.HiddenItems.Add(item);
+            Save();
+            BuildDock();
+            RenderResults();
+            Report("Скрыто. Вернуть можно в настройках Orbit.");
+        });
+        return menu;
+    }
+
+    internal static void AddMenu(ContextMenu menu, string title, Action run)
+    {
+        var entry = new MenuItem { Header = title };
+        entry.Click += (_, _) => run();
+        menu.Items.Add(entry);
+    }
+
+    static bool SameTarget(Item a, Item b) => string.Equals(a.Target, b.Target, StringComparison.OrdinalIgnoreCase);
+    static bool IsGame(Item item) => item.Target.StartsWith("steam:", StringComparison.OrdinalIgnoreCase);
+    static bool IsWeb(Item item) => item.Target.StartsWith("https:", StringComparison.OrdinalIgnoreCase) ||
+        item.Target.StartsWith("http:", StringComparison.OrdinalIgnoreCase);
+    bool Hidden(Item item) => settings.HiddenItems.Any(x => SameTarget(x, item));
+    bool Pinned(Item item) => settings.Pins.Any(x => SameTarget(x, item));
+
+    void AddDock(Item item)
+    {
+        if (Pinned(item)) return;
+        if (settings.Pins.Count >= 10) { Report("В доке уже 10 элементов."); return; }
+        settings.Pins.Add(item);
+        Save();
+        BuildDock();
+        RenderResults();
+    }
+
+    void AddDesktop(Item item)
+    {
+        int n = settings.Desktop.Count;
+        settings.Desktop.Add(new(item, 32 + n % 6 * 116, 161 + n / 6 * 92));
+        Save();
+        desktop.Refresh();
+        Report("Закреплено на рабочем столе.");
+    }
+
+    async void Launch(Item item)
+    {
+        HideLauncher();
+        try { await Task.Run(() => Catalog.Launch(item)); }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
+        {
+            if (exiting) return;
+            Open();
+            Report("Не удалось открыть «" + item.Name + "». " + ex.Message);
+        }
+    }
+
+    void Save()
+    {
+        if (preview) return;
+        try { Catalog.Save(settings); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Report("Настройки не сохранены. " + ex.Message); }
+    }
+
+    void Report(string message)
+    {
+        notice = message;
+        if (feedback is not null) feedback.Text = message;
+    }
+
+    void Exit() => RequestExit();
+
+    internal void RequestExit()
+    {
+        if (exiting) return;
+        exiting = true;
+        app.Shutdown();
+    }
+
+    public void Dispose()
+    {
+        exiting = true;
+        monitor.Stop();
+        proximity.Stop();
+        windowsKey?.Dispose();
+        deactivateCheck.Stop();
+        widgetTimer.Stop();
+        foreach (var state in monitors.Values) _ = Task.Run(state.Dispose);
+        monitors.Clear();
+        if (dockSizeSave.IsEnabled)
+        {
+            dockSizeSave.Stop();
+            Save();
+        }
+        steamTimer.Stop();
+        searchTimer.Stop();
+        taskbar.Dispose();
+        desktop.Dispose();
+        tray.Dispose();
+    }
+}

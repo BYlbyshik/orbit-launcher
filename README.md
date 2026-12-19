@@ -1,0 +1,45 @@
+# Orbit Launcher
+
+Orbit is a customizable launcher and dock for Windows. Open it with a tap of **Win**, keep your favorite apps and links together, and build workspaces with movable widgets.
+
+![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
+
+## Install
+
+Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlbyshik/orbit-launcher/releases/latest) and run it on Windows 10 or 11 x64. The installer includes the .NET Desktop Runtime and installs for the current user. Running it again upgrades Orbit and keeps your settings.
+
+## Make it yours
+
+| Feature | How it works |
+| --- | --- |
+| Launcher | Tap **Win**, click the dock handle, or drag the handle upward. Search across local apps, pinned links, and your optional game library. |
+| Workspaces | Create your own tabs. Drag cards to swap positions. New cards are added at the end. Browser links can be dropped directly in a tab. |
+| Widgets | Place clocks, notes, pictures, or monitoring widgets among app cards. Choose a footprint from **1×1** to **3×3** in the widget menu. |
+| Desktop | Copy a widget to the desktop from its menu. Drag the top handle to move it and the bottom-right corner to resize it. |
+| Monitoring | Choose CPU, GPU, memory, disk, or network metrics and display them as a number, a bar, or a chart. Chart history is kept in memory while Orbit is running. GPU readings require Windows GPU Engine counters. |
+| Dock | Show pinned and running apps together. The dock can restore windows it saw before they hid. Apps that only reopen from their notification icon can be reached through the system tray command. |
+| Appearance | Adjust menu dimensions, dock scale, colors, opacity, and game card artwork. Choose whether to keep the default Windows Start behavior and taskbar. |
+
+![Orbit monitoring workspace with synthetic GPU, CPU, disk, and network samples](docs/screenshots/monitoring.png)
+
+![Orbit dock with fictional app icons](docs/screenshots/dock.png)
+
+The screenshots use fictional shortcuts, original artwork, and synthetic performance data. They are rendered from a separate English documentation preview. The current application UI uses Russian.
+
+## Build from source
+
+On Windows with the .NET 8 SDK installed:
+
+```powershell
+dotnet build -c Release
+.\Build-Installer.ps1
+```
+
+The installer is written to `dist/Orbit-Setup-x64.exe`. To regenerate the documentation screenshots from the repository root:
+
+```powershell
+.\bin\Release\net8.0-windows\Orbit.exe --preview docs\screenshots\workspace.png docs-workspace
+.\bin\Release\net8.0-windows\Orbit.exe --preview docs\screenshots\monitoring.png docs-monitoring
+```
+
+Orbit stores settings in `%LOCALAPPDATA%\OrbitLauncher\settings.json`. To uninstall, use **Orbit → Settings → System** or the Windows installed apps list. Personal settings are kept for a future reinstall.

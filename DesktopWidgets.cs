@@ -1,0 +1,235 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using static Orbit.Visuals;
+
+namespace Orbit;
+
+sealed class DesktopWidgets : IDisposable
+{
+    readonly Preferences settings;
+    readonly Action save;
+    readonly Action<Item> launch;
+    readonly Func<DesktopMenuWidget, FrameworkElement> buildWidget;
+    readonly Action clearWidgetUpdates;
+    readonly List<Window> windows = new();
+    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    TextBlock? time;
+    TextBlock? date;
+
+    public DesktopWidgets(Preferences settings, Action save, Action<Item> launch,
+        Func<DesktopMenuWidget, FrameworkElement> buildWidget, Action clearWidgetUpdates)
+    {
+        this.settings = settings;
+        this.save = save;
+        this.launch = launch;
+        this.buildWidget = buildWidget;
+        this.clearWidgetUpdates = clearWidgetUpdates;
+        timer.Tick += (_, _) => Tick();
+    }
+
+    public void Refresh()
+    {
+        Dispose();
+        if (settings.Clock)
+        {
+            var labels = new StackPanel();
+            time = Label("", 42, bold: true);
+            date = Label("", 14, Muted);
+            labels.Children.Add(time);
+            labels.Children.Add(date);
+            Show(labels, settings.ClockX, settings.ClockY, 220, (x, y) => { settings.ClockX = x; settings.ClockY = y; },
+                () => { settings.Clock = false; save(); Refresh(); });
+            Tick();
+            timer.Start();
+        }
+        foreach (var entry in settings.Desktop)
+        {
+            var pin = entry;
+            var item = pin.Item;
+            string extension = Path.GetExtension(item.Target).ToLowerInvariant();
+            bool photo = File.Exists(item.Target) && extension is ".jpg" or ".jpeg" or ".png" or ".bmp" or ".gif" or ".webp";
+            FrameworkElement icon = AppIcon(photo ? item with { IconPath = item.Target } : item, photo ? 122 : 28);
+            var contents = new StackPanel();
+            if (photo) icon.Height = 88;
+            contents.Children.Add(icon);
+            var name = Label(item.Name, 11);
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            name.TextAlignment = TextAlignment.Center;
+            name.Margin = new Thickness(0, 5, 0, 0);
+            contents.Children.Add(name);
+            var button = Button(contents, () => launch(item), padding: new Thickness(3));
+            button.ToolTip = item.Target;
+            Show(button, pin.X, pin.Y, photo ? 158 : 107,
+                (x, y) =>
+                {
+                    int i = settings.Desktop.IndexOf(pin);
+                    if (i >= 0) settings.Desktop[i] = pin with { X = x, Y = y };
+                    pin = pin with { X = x, Y = y };
+                },
+                () => { settings.Desktop.Remove(pin); save(); Refresh(); });
+        }
+        foreach (var entry in settings.DesktopMenuWidgets) ShowResizable(entry);
+    }
+
+    void ShowResizable(DesktopMenuWidget entry)
+    {
+        var work = SystemParameters.WorkArea;
+        double maxWidth = Math.Max(170, Math.Min(work.Width - 16, 1100));
+        double maxHeight = Math.Max(130, Math.Min(work.Height - 16, 850));
+        double width = Math.Clamp(entry.Width, 170, maxWidth);
+        double height = Math.Clamp(entry.Height, 130, maxHeight);
+        var window = new Window
+        {
+            Title = "Orbit · виджет", WindowStyle = WindowStyle.None, AllowsTransparency = true,
+            Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, Width = width, Height = height,
+            Left = Math.Clamp(entry.X, work.Left, Math.Max(work.Left, work.Right - width)),
+            Top = Math.Clamp(entry.Y, work.Top, Math.Max(work.Top, work.Bottom - height))
+        };
+
+        var root = new DockPanel { LastChildFill = true, Background = Brushes.Transparent };
+        var pill = Panel(Brush("#879AB8"), 2);
+        pill.Width = 22;
+        pill.Height = 3;
+        pill.VerticalAlignment = VerticalAlignment.Center;
+        var grip = new Border { Height = 14, Child = pill, Background = Brushes.Transparent,
+            Cursor = Cursors.SizeAll, ToolTip = "Переместить виджет" };
+        DockPanel.SetDock(grip, Dock.Top);
+        root.Children.Add(grip);
+        grip.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ButtonState != MouseButtonState.Pressed) return;
+            try { window.DragMove(); }
+            catch (InvalidOperationException) { return; }
+            entry.X = window.Left;
+            entry.Y = window.Top;
+            save();
+            Native.Back(window);
+        };
+
+        var footer = new Grid { Height = 15, Background = Brushes.Transparent };
+        DockPanel.SetDock(footer, Dock.Bottom);
+        root.Children.Add(footer);
+        var resize = new Thumb { Width = 17, Height = 15, Cursor = Cursors.SizeNWSE,
+            ToolTip = "Перетащите для изменения размера", HorizontalAlignment = HorizontalAlignment.Right };
+        resize.Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse("""
+            <ControlTemplate TargetType="Thumb" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+              <Border Background="#31203355" CornerRadius="3">
+                <Path Data="M 4,11 L 12,3 M 8,12 L 13,7" Stroke="#A1B3D4" StrokeThickness="1"/>
+              </Border>
+            </ControlTemplate>
+            """);
+        footer.Children.Add(resize);
+        double startX = 0, startY = 0, startWidth = 0, startHeight = 0;
+        resize.DragStarted += (_, _) =>
+        {
+            var pointer = System.Windows.Forms.Cursor.Position;
+            startX = pointer.X;
+            startY = pointer.Y;
+            startWidth = window.Width;
+            startHeight = window.Height;
+        };
+        resize.DragDelta += (_, _) =>
+        {
+            var pointer = System.Windows.Forms.Cursor.Position;
+            var dpi = VisualTreeHelper.GetDpi(window);
+            window.Width = Math.Clamp(startWidth + (pointer.X - startX) / dpi.DpiScaleX, 170, maxWidth);
+            window.Height = Math.Clamp(startHeight + (pointer.Y - startY) / dpi.DpiScaleY, 130, maxHeight);
+        };
+        resize.DragCompleted += (_, _) =>
+        {
+            entry.Width = window.Width;
+            entry.Height = window.Height;
+            save();
+            Native.Back(window);
+        };
+        var content = buildWidget(entry);
+        content.Margin = default;
+        root.Children.Add(content);
+        window.Content = root;
+        WidgetChart? chart = null;
+        window.Loaded += (_, _) => chart = FindChart(content);
+        window.SizeChanged += (_, e) =>
+        {
+            if (chart is not null) chart.Height = Math.Clamp(e.NewSize.Height - 138, 35, 645);
+        };
+        window.Show();
+        Native.Back(window);
+        windows.Add(window);
+    }
+
+    static WidgetChart? FindChart(DependencyObject node)
+    {
+        if (node is WidgetChart chart) return chart;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+            if (FindChart(VisualTreeHelper.GetChild(node, i)) is { } child) return child;
+        return null;
+    }
+
+    void Tick()
+    {
+        var now = DateTime.Now;
+        if (time is not null) time.Text = now.ToString("HH:mm");
+        if (date is not null) date.Text = now.ToString("dddd, d MMMM", CultureInfo.GetCultureInfo("ru-RU"));
+    }
+
+    void Show(UIElement content, double x, double y, double width, Action<double, double> moved, Action remove)
+    {
+        var work = SystemParameters.WorkArea;
+        var widget = new Window
+        {
+            Title = "Orbit · виджет", WindowStyle = WindowStyle.None, AllowsTransparency = true,
+            Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false,
+            Width = width, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = Math.Clamp(x, work.Left, Math.Max(work.Left, work.Right - width)),
+            Top = Math.Clamp(y, work.Top, Math.Max(work.Top, work.Bottom - 125))
+        };
+        var border = Panel(Brush("#E91C243B"), 17, new Thickness(9, 3, 9, 9), Line);
+        var stack = new StackPanel();
+        var grip = Panel(Brush("#76839F"), 2);
+        grip.Width = 22;
+        grip.Height = 3;
+        grip.VerticalAlignment = VerticalAlignment.Center;
+        grip.HorizontalAlignment = HorizontalAlignment.Center;
+        var drag = new Border { Height = 14, Background = Brushes.Transparent, Child = grip, Cursor = Cursors.SizeAll, ToolTip = "Перетащите виджет" };
+        drag.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ButtonState != MouseButtonState.Pressed) return;
+            try { widget.DragMove(); }
+            catch (InvalidOperationException) { return; }
+            moved(widget.Left, widget.Top);
+            save();
+            Native.Back(widget);
+        };
+        stack.Children.Add(drag);
+        stack.Children.Add(content);
+        border.Child = stack;
+        var menu = new ContextMenu();
+        OrbitSession.AddMenu(menu, "Убрать с рабочего стола", remove);
+        border.ContextMenu = menu;
+        widget.Content = border;
+        widget.Activated += (_, _) => widget.Dispatcher.BeginInvoke(() => Native.Back(widget), DispatcherPriority.Background);
+        widget.Show();
+        Native.Back(widget);
+        windows.Add(widget);
+    }
+
+    public void Dispose()
+    {
+        timer.Stop();
+        clearWidgetUpdates();
+        foreach (var window in windows) window.Close();
+        windows.Clear();
+        time = null;
+        date = null;
+    }
+}

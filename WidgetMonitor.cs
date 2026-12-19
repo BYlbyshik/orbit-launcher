@@ -1,0 +1,368 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Media;
+
+namespace Orbit;
+
+static class WidgetMetrics
+{
+    internal static WidgetMetric Resolve(MenuWidget widget) => widget.Metric != WidgetMetric.Default ? widget.Metric : widget.Kind switch
+    {
+        MenuWidgetKind.Storage => WidgetMetric.DiskUsed,
+        MenuWidgetKind.Network => WidgetMetric.Download,
+        _ => WidgetMetric.Memory
+    };
+
+    internal static bool IsMonitor(MenuWidget widget) =>
+        widget.Kind is MenuWidgetKind.System or MenuWidgetKind.Storage or MenuWidgetKind.Network;
+
+    internal static bool IsDisk(WidgetMetric metric) =>
+        metric is WidgetMetric.DiskUsed or WidgetMetric.DiskActive or WidgetMetric.DiskRead or WidgetMetric.DiskWrite;
+
+    internal static bool IsNetwork(WidgetMetric metric) => metric is WidgetMetric.Download or WidgetMetric.Upload;
+    internal static bool IsPercent(WidgetMetric metric) =>
+        metric is WidgetMetric.Cpu or WidgetMetric.Memory or WidgetMetric.DiskUsed or WidgetMetric.DiskActive or WidgetMetric.Gpu;
+
+    internal static string Label(WidgetMetric metric) => metric switch
+    {
+        WidgetMetric.Cpu => "Загрузка процессора",
+        WidgetMetric.Gpu => "Загрузка GPU",
+        WidgetMetric.Memory => "Загрузка ОЗУ",
+        WidgetMetric.FreeMemory => "Свободная ОЗУ",
+        WidgetMetric.DiskUsed => "Занято на диске",
+        WidgetMetric.DiskActive => "Активность диска",
+        WidgetMetric.DiskRead => "Чтение с диска",
+        WidgetMetric.DiskWrite => "Запись на диск",
+        WidgetMetric.Download => "Приём по сети",
+        WidgetMetric.Upload => "Передача по сети",
+        _ => "Мониторинг"
+    };
+
+    internal static string Unit(WidgetMetric metric) => IsPercent(metric) ? "%" : metric switch
+    {
+        WidgetMetric.FreeMemory => "ГиБ",
+        WidgetMetric.Download or WidgetMetric.Upload => "Мбит/с",
+        _ => "МБ/с"
+    };
+
+    internal static string SystemDrive => Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+
+    internal static IReadOnlyList<(string Id, string Title)> Sources(WidgetMetric metric)
+    {
+        if (IsDisk(metric))
+        {
+            var disks = new List<(string, string)>
+            {
+                metric == WidgetMetric.DiskUsed ? ("", "Системный диск") : ("", "Все диски")
+            };
+            disks.AddRange(DriveInfo.GetDrives().Where(drive => drive.DriveType is DriveType.Fixed or DriveType.Removable)
+                .Select(drive => (drive.Name, drive.Name.TrimEnd('\\'))));
+            return disks;
+        }
+        if (IsNetwork(metric))
+        {
+            var adapters = new List<(string, string)> { ("", "Все активные адаптеры") };
+            adapters.AddRange(Adapters().Select(adapter => (adapter.Id, adapter.Name)));
+            return adapters;
+        }
+        return new[] { ("", "Вся система") };
+    }
+
+    internal static NetworkInterface[] Adapters()
+    {
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces().Where(adapter =>
+                adapter.NetworkInterfaceType != NetworkInterfaceType.Loopback).ToArray();
+        }
+        catch (NetworkInformationException) { return Array.Empty<NetworkInterface>(); }
+    }
+}
+
+sealed class WidgetMonitor : IDisposable
+{
+    const double GiB = 1024d * 1024 * 1024;
+    readonly MenuWidget widget;
+    readonly List<double?> history = new();
+    Dictionary<string, long> bytes = new();
+    PerformanceQuery? query;
+    long nextTime;
+    long previousNetwork;
+    internal WidgetMetric Metric { get; }
+    internal int Capacity { get; }
+    sealed record SampleFrame(double?[] History, string Source, double Scale, int Revision);
+    volatile SampleFrame frame = new(Array.Empty<double?>(), "", 1, 0);
+    readonly object sampleLock = new();
+    string sourceLabel = "";
+    bool disposed;
+    internal IReadOnlyList<double?> History => frame.History;
+    internal string SourceLabel => frame.Source;
+    internal double? Value
+    {
+        get
+        {
+            var samples = frame.History;
+            return samples.Length == 0 ? null : samples[^1];
+        }
+    }
+    internal int Revision => frame.Revision;
+
+    internal WidgetMonitor(MenuWidget widget)
+    {
+        this.widget = widget;
+        Metric = WidgetMetrics.Resolve(widget);
+        Capacity = Math.Clamp(Math.Clamp(widget.HistoryMinutes, 1, 10) * 60 / Math.Clamp(widget.IntervalSeconds, 1, 30) + 1, 2, 601);
+    }
+
+    internal double Scale => frame.Scale;
+
+    double SampleScale() => WidgetMetrics.IsPercent(Metric) ? 100 :
+        widget.ScaleMaximum is double limit && double.IsFinite(limit) && limit > 0 ? limit :
+        Math.Max(1, history.Select(sample => sample.GetValueOrDefault()).DefaultIfEmpty().Max() * 1.15);
+
+    internal void Sample(long now)
+    {
+        lock (sampleLock)
+        {
+            if (disposed || now < nextTime) return;
+            nextTime = now + Math.Clamp(widget.IntervalSeconds, 1, 30) * 1000L;
+            double? value = Read(now);
+            history.Add(value is double finite && double.IsFinite(finite) ? Math.Max(0, finite) : null);
+            if (history.Count > Capacity) history.RemoveAt(0);
+            frame = new SampleFrame(history.ToArray(), sourceLabel, SampleScale(), frame.Revision + 1);
+        }
+    }
+
+    internal void SetPreviewHistory(double[] values)
+    {
+        lock (sampleLock)
+        {
+            history.Clear();
+            history.AddRange(values.TakeLast(Capacity).Select(value => (double?)value));
+            frame = new SampleFrame(history.ToArray(), "Demo data", SampleScale(), frame.Revision + 1);
+            nextTime = long.MaxValue;
+        }
+    }
+
+    double? Read(long now)
+    {
+        switch (Metric)
+        {
+            case WidgetMetric.Memory:
+            case WidgetMetric.FreeMemory:
+                sourceLabel = "Физическая память Windows";
+                var memory = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
+                if (!GlobalMemoryStatusEx(ref memory)) return null;
+                return Metric == WidgetMetric.Memory ? memory.Load : memory.AvailablePhysical / GiB;
+            case WidgetMetric.DiskUsed:
+                try
+                {
+                    var drive = new DriveInfo(widget.Source.Length == 0 ? WidgetMetrics.SystemDrive : widget.Source);
+                    sourceLabel = drive.Name.TrimEnd('\\');
+                    return drive.IsReady && drive.TotalSize > 0
+                        ? 100d * (drive.TotalSize - drive.TotalFreeSpace) / drive.TotalSize : null;
+                }
+                catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException) { return null; }
+            case WidgetMetric.Download:
+            case WidgetMetric.Upload:
+                return ReadNetwork(now);
+            case WidgetMetric.Gpu:
+                sourceLabel = "Самый загруженный движок GPU";
+                query ??= new PerformanceQuery(@"\GPU Engine(*)\Utilization Percentage");
+                return query.ReadGpu();
+            default:
+                return ReadCounter();
+        }
+    }
+
+    double? ReadNetwork(long now)
+    {
+        var current = new Dictionary<string, long>();
+        long transferred = 0;
+        int continuing = 0;
+        sourceLabel = widget.Source.Length == 0 ? "Все активные адаптеры" : "Адаптер недоступен";
+        foreach (var adapter in WidgetMetrics.Adapters())
+        {
+            if (widget.Source.Length > 0 && adapter.Id != widget.Source) continue;
+            if (widget.Source.Length > 0) sourceLabel = adapter.Name;
+            if (adapter.OperationalStatus != OperationalStatus.Up) continue;
+            try
+            {
+                var stats = adapter.GetIPStatistics();
+                long count = Metric == WidgetMetric.Download ? stats.BytesReceived : stats.BytesSent;
+                current[adapter.Id] = count;
+                if (bytes.TryGetValue(adapter.Id, out long previous) && count >= previous)
+                {
+                    transferred += count - previous;
+                    continuing++;
+                }
+            }
+            catch (NetworkInformationException) { }
+        }
+        bytes = current;
+        long elapsed = now - previousNetwork;
+        previousNetwork = now;
+        return continuing == 0 || elapsed <= 0 ? null : transferred * 8d / elapsed / 1000;
+    }
+
+    double? ReadCounter()
+    {
+        if (Metric == WidgetMetric.Cpu)
+        {
+            sourceLabel = "Все логические процессоры";
+            query ??= new PerformanceQuery(@"\Processor Information(_Total)\% Processor Time");
+            return query.Read() is double cpu ? Math.Clamp(cpu, 0, 100) : null;
+        }
+        string instance = widget.Source.Length == 0 ? "_Total" : widget.Source.TrimEnd('\\');
+        // A logical-drive instance is a letter and colon. Saved settings can survive device changes.
+        if (instance != "_Total" && (instance.Length != 2 || !char.IsAsciiLetter(instance[0]) || instance[1] != ':'))
+            return null;
+        sourceLabel = instance == "_Total" ? "Все диски" : instance;
+        string counter = Metric switch
+        {
+            WidgetMetric.DiskRead => "Disk Read Bytes/sec",
+            WidgetMetric.DiskWrite => "Disk Write Bytes/sec",
+            _ => "% Idle Time"
+        };
+        query ??= new PerformanceQuery($@"\LogicalDisk({instance})\{counter}");
+        if (query.Read() is not double amount) return null;
+        return Metric == WidgetMetric.DiskActive ? Math.Clamp(100 - amount, 0, 100) : amount / 1_000_000;
+    }
+
+    public void Dispose()
+    {
+        lock (sampleLock)
+        {
+            disposed = true;
+            query?.Dispose();
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MemoryStatus
+    {
+        public uint Length, Load;
+        public ulong TotalPhysical, AvailablePhysical, TotalPageFile, AvailablePageFile, TotalVirtual, AvailableVirtual, AvailableExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+
+    sealed class PerformanceQuery : IDisposable
+    {
+        nint query;
+        readonly nint counter;
+
+        internal PerformanceQuery(string path)
+        {
+            if (PdhOpenQuery(null, 0, out query) == 0) PdhAddEnglishCounter(query, path, 0, out counter);
+        }
+
+        internal double? Read()
+        {
+            if (query == 0 || counter == 0 || PdhCollectQueryData(query) != 0 ||
+                PdhGetFormattedCounterValue(counter, 0x200, 0, out var value) != 0 || value.Status > 1)
+                return null;
+            return value.Value;
+        }
+
+        internal double? ReadGpu()
+        {
+            if (query == 0 || counter == 0 || PdhCollectQueryData(query) != 0) return null;
+            uint size = 0, count = 0;
+            uint status = PdhGetFormattedCounterArray(counter, 0x200, ref size, ref count, 0);
+            if (status != 0x800007d2 || size == 0 || size > 16_000_000) return null;
+            nint buffer = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                if (PdhGetFormattedCounterArray(counter, 0x200, ref size, ref count, buffer) != 0) return null;
+                var engines = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                int stride = Marshal.SizeOf<ArrayValue>();
+                for (int i = 0; i < Math.Min((long)count, size / stride); i++)
+                {
+                    var item = Marshal.PtrToStructure<ArrayValue>(buffer + i * stride);
+                    if (item.Value.Status > 1 || !double.IsFinite(item.Value.Value)) continue;
+                    string? name = Marshal.PtrToStringUni(item.Name);
+                    if (name is null) continue;
+                    int marker = name.IndexOf("_luid_", StringComparison.OrdinalIgnoreCase);
+                    if (marker < 0) continue;
+                    string engine = name[marker..];
+                    engines[engine] = engines.GetValueOrDefault(engine) + item.Value.Value;
+                }
+                return engines.Count == 0 ? null : Math.Clamp(engines.Values.Max(), 0, 100);
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+
+        public void Dispose()
+        {
+            if (query == 0) return;
+            PdhCloseQuery(query);
+            query = 0;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct CounterValue { public uint Status; public double Value; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct ArrayValue { public nint Name; public CounterValue Value; }
+
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhOpenQuery(string? source, nuint user, out nint query);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhAddEnglishCounter(nint query, string path, nuint user, out nint counter);
+        [DllImport("pdh.dll")] static extern uint PdhCollectQueryData(nint query);
+        [DllImport("pdh.dll")] static extern uint PdhGetFormattedCounterValue(nint counter, uint flags, nint type, out CounterValue value);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhGetFormattedCounterArray(nint counter,
+            uint flags, ref uint size, ref uint count, nint values);
+        [DllImport("pdh.dll")] static extern uint PdhCloseQuery(nint query);
+    }
+}
+
+sealed class WidgetChart : FrameworkElement
+{
+    static readonly Pen GridLine = new(new SolidColorBrush(Color.FromArgb(65, 159, 180, 214)), 1);
+    readonly WidgetMonitor state;
+    readonly Brush ink;
+
+    internal WidgetChart(WidgetMonitor state, Brush ink)
+    {
+        this.state = state;
+        this.ink = ink;
+        Height = 50;
+        Margin = new Thickness(0, 5, 0, 4);
+        IsHitTestVisible = false;
+    }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        double width = ActualWidth - 4, height = ActualHeight - 4;
+        if (width <= 0 || height <= 0) return;
+        for (int line = 0; line < 3; line++)
+        {
+            double y = 2 + height * line / 2;
+            dc.DrawLine(GridLine, new Point(2, y), new Point(width + 2, y));
+        }
+        var samples = state.History;
+        if (samples.Count == 0) return;
+        double step = width / (state.Capacity - 1), max = state.Scale;
+        var stroke = new Pen(ink, 1.8);
+        Point? previous = null;
+        for (int index = 0; index < samples.Count; index++)
+        {
+            if (samples[index] is not double amount)
+            {
+                previous = null;
+                continue;
+            }
+            var next = new Point(2 + width - step * (samples.Count - index - 1),
+                2 + height * (1 - Math.Clamp(amount / max, 0, 1)));
+            if (previous is { } start) dc.DrawLine(stroke, start, next);
+            else dc.DrawEllipse(ink, null, next, 1.6, 1.6);
+            previous = next;
+        }
+    }
+}

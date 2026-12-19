@@ -1,0 +1,278 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace Orbit;
+
+record RunningWindow(nint Handle, string Title)
+{
+    public uint OwnerProcessId { get; init; }
+    public uint AppProcessId { get; init; }
+    public long ProcessStarted { get; init; }
+    public bool InBackground { get; init; }
+}
+record RunningApp(string Key, Item Item, string Executable, string ModelId, IReadOnlyList<RunningWindow> Windows);
+
+static class RunningApps
+{
+    const string AppsFolder = @"shell:AppsFolder\";
+    static readonly Dictionary<string, string> AppNames = new(StringComparer.OrdinalIgnoreCase);
+    static readonly Dictionary<string, string> ShortcutPaths = new(StringComparer.OrdinalIgnoreCase);
+
+    public static IReadOnlyList<RunningApp> Snapshot()
+    {
+        var entries = new Dictionary<string, RunningApp>(StringComparer.OrdinalIgnoreCase);
+        var processes = new Dictionary<uint, (string Path, string ModelId, long Started)>();
+        EnumWindows((window, _) =>
+        {
+            if (!IsWindowVisible(window) || (GetWindowLong(window, -16) & 0x40000000) != 0) return true;
+            int extended = GetWindowLong(window, -20);
+            bool task = (extended & 0x40000) != 0;
+            if ((extended & (0x80 | 0x08000000)) != 0 || !task && GetWindow(window, 4) != 0) return true;
+            if (DwmGetWindowAttribute(window, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
+
+            var title = new StringBuilder(512);
+            if (GetWindowText(window, title, title.Capacity) == 0) return true;
+            var kind = new StringBuilder(128);
+            GetClassName(window, kind, kind.Capacity);
+            string windowClass = kind.ToString();
+            if (windowClass is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow")
+                return true;
+
+            GetWindowThreadProcessId(window, out uint pid);
+            if (pid == 0 || pid == Environment.ProcessId) return true;
+            uint ownerProcess = pid;
+            if (windowClass == "ApplicationFrameWindow")
+            {
+                uint parent = pid;
+                EnumChildWindows(window, (child, _) =>
+                {
+                    GetWindowThreadProcessId(child, out uint childPid);
+                    if (childPid == 0 || childPid == parent) return true;
+                    pid = childPid;
+                    return false;
+                }, 0);
+            }
+
+            if (!processes.TryGetValue(pid, out var identity))
+                identity = processes[pid] = ProcessIdentity(pid);
+            var (path, modelId, started) = identity;
+            string target = modelId.Length > 0 ? AppsFolder + modelId : path;
+            string key = target.Length == 0 ? $"window:{window}" : target;
+            if (!entries.TryGetValue(key, out var group))
+            {
+                string name = AppName(path, title.ToString());
+                group = new RunningApp(key, new Item(name, target), path, modelId, new List<RunningWindow>());
+                entries.Add(key, group);
+            }
+            ((List<RunningWindow>)group.Windows).Add(new(window, title.ToString())
+            {
+                OwnerProcessId = ownerProcess, AppProcessId = pid, ProcessStarted = started
+            });
+            return true;
+        }, 0);
+        return entries.Values.OrderBy(entry => entry.Item.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static IReadOnlyList<RunningApp> IncludeBackground(IReadOnlyList<RunningApp> visible, IReadOnlyList<RunningApp> previous)
+    {
+        var result = visible.ToDictionary(group => group.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var old in previous)
+        {
+            result.TryGetValue(old.Key, out var current);
+            var windows = current?.Windows.ToList() ?? new List<RunningWindow>();
+            foreach (var before in old.Windows)
+            {
+                if (windows.Any(window => window.AppProcessId == before.AppProcessId && window.Handle == before.Handle)) continue;
+                if (!ProcessStillRunning(before)) continue;
+                if (before.Handle != 0 && GetWindowThreadProcessId(before.Handle, out uint owner) != 0 &&
+                    owner == before.OwnerProcessId && !IsWindowVisible(before.Handle) &&
+                    (DwmGetWindowAttribute(before.Handle, 14, out int cloaked, sizeof(int)) != 0 || cloaked == 0))
+                {
+                    windows.Add(before with { InBackground = true });
+                }
+                else if (current is null && !SystemHosts.Contains(Path.GetFileName(old.Executable)) &&
+                    (before.Handle == 0 || !IsWindow(before.Handle)) &&
+                    windows.All(window => window.AppProcessId != before.AppProcessId))
+                    windows.Add(before with { InBackground = true, Handle = 0 });
+            }
+            if (windows.Count > 0) result[old.Key] = (current ?? old) with { Windows = windows };
+        }
+        return result.Values.OrderBy(entry => entry.Item.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    static bool ProcessStillRunning(RunningWindow window)
+    {
+        if (!IsAppProcess(window)) return false;
+        nint process = OpenProcess(0x1000, false, window.AppProcessId);
+        if (process == 0) return false;
+        try
+        {
+            return GetProcessTimes(process, out long started, out _, out _, out _) && started == window.ProcessStarted &&
+                GetExitCodeProcess(process, out uint code) && code == 259;
+        }
+        finally { CloseHandle(process); }
+    }
+
+    internal static bool Restore(RunningWindow window)
+    {
+        if (window.Handle == 0 || GetWindowThreadProcessId(window.Handle, out uint owner) == 0 ||
+            owner != window.OwnerProcessId) return false;
+        if (window.InBackground && (!ProcessStillRunning(window) || !ShowWindowAsync(window.Handle, 9))) return false;
+        return Activate(window.Handle);
+    }
+
+    static (string Path, string ModelId, long Started) ProcessIdentity(uint id)
+    {
+        nint process = OpenProcess(0x1000, false, id);
+        if (process == 0) return ("", "", 0);
+        try
+        {
+            var name = new StringBuilder(32768);
+            int length = name.Capacity;
+            string path = QueryFullProcessImageName(process, 0, name, ref length) ? name.ToString() : "";
+            var model = new StringBuilder(512);
+            uint modelLength = (uint)model.Capacity;
+            GetProcessTimes(process, out long started, out _, out _, out _);
+            return (path, GetApplicationUserModelId(process, ref modelLength, model) == 0 ? model.ToString() : "", started);
+        }
+        finally { CloseHandle(process); }
+    }
+
+    static string AppName(string path, string fallback)
+    {
+        if (path.Length == 0) return fallback;
+        if (AppNames.TryGetValue(path, out string? saved)) return saved;
+        string? description = null;
+        try { description = FileVersionInfo.GetVersionInfo(path).FileDescription; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception) { }
+        return AppNames[path] = string.IsNullOrWhiteSpace(description) ? Path.GetFileNameWithoutExtension(path) : description;
+    }
+
+    public static bool Matches(Item pin, RunningApp app)
+    {
+        string target = pin.Target;
+        if (string.Equals(target, app.Item.Target, StringComparison.OrdinalIgnoreCase)) return target.Length > 0;
+        if (target.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+            return app.Windows.Any(window => string.Equals(window.Title, pin.Name, StringComparison.CurrentCultureIgnoreCase));
+        if (target.Equals("calculator:", StringComparison.OrdinalIgnoreCase))
+            return app.ModelId.StartsWith("Microsoft.WindowsCalculator_", StringComparison.OrdinalIgnoreCase);
+        if (target.Equals("ms-settings:", StringComparison.OrdinalIgnoreCase))
+            return Path.GetFileName(app.Executable).Equals("SystemSettings.exe", StringComparison.OrdinalIgnoreCase);
+
+        if (target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) target = ResolveShortcut(target);
+        if (!target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || app.Executable.Length == 0) return false;
+        target = Environment.ExpandEnvironmentVariables(target);
+        if (Path.IsPathRooted(target))
+        {
+            if (string.Equals(target, app.Executable, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!target.StartsWith(Environment.SystemDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return string.Equals(Path.GetFileName(target), Path.GetFileName(app.Executable), StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string ResolveShortcut(string path)
+    {
+        if (ShortcutPaths.TryGetValue(path, out var saved)) return saved;
+        string resolved = "";
+        object? shell = null;
+        object? link = null;
+        try
+        {
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!);
+            link = ((dynamic)shell!).CreateShortcut(path);
+            resolved = (string)((dynamic)link!).TargetPath;
+        }
+        catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or ArgumentNullException) { }
+        finally
+        {
+            if (link is not null && Marshal.IsComObject(link)) Marshal.ReleaseComObject(link);
+            if (shell is not null && Marshal.IsComObject(shell)) Marshal.ReleaseComObject(shell);
+        }
+        return ShortcutPaths[path] = resolved;
+    }
+
+    public static bool Close(RunningWindow window) =>
+        window.OwnerProcessId != 0 && GetWindowThreadProcessId(window.Handle, out uint pid) != 0 &&
+        pid == window.OwnerProcessId && PostMessage(window.Handle, 0x0010, 0, 0);
+
+    static readonly HashSet<string> SystemHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer.exe", "ApplicationFrameHost.exe", "ShellExperienceHost.exe", "StartMenuExperienceHost.exe",
+        "SearchHost.exe", "SearchApp.exe", "RuntimeBroker.exe", "sihost.exe", "dwm.exe",
+        "winlogon.exe", "wininit.exe", "csrss.exe", "lsass.exe", "services.exe", "svchost.exe", "taskhostw.exe"
+    };
+
+    public static bool CanTerminate(RunningApp app) =>
+        app.Executable.Length > 0 && !SystemHosts.Contains(Path.GetFileName(app.Executable))
+        && app.Windows.Any(IsAppProcess);
+
+    static bool IsAppProcess(RunningWindow window) => window.AppProcessId > 4 &&
+        window.AppProcessId != Environment.ProcessId && window.ProcessStarted > 0;
+
+    public static (int Requested, int Failed) Terminate(RunningApp app)
+    {
+        if (!CanTerminate(app)) return (0, 0);
+        int requested = 0, failed = 0;
+        foreach (var window in app.Windows.Where(IsAppProcess).DistinctBy(window => window.AppProcessId))
+        {
+            nint process = OpenProcess(0x1001, false, window.AppProcessId);
+            if (process == 0) { failed++; continue; }
+            try
+            {
+                if (GetProcessTimes(process, out long started, out _, out _, out _)
+                    && started == window.ProcessStarted && TerminateProcess(process, 1)) requested++;
+                else failed++;
+            }
+            finally { CloseHandle(process); }
+        }
+        return (requested, failed);
+    }
+
+    public static bool Activate(nint window)
+    {
+        if (!IsWindow(window)) return false;
+        if (IsIconic(window)) ShowWindowAsync(window, 9);
+        if (!SetForegroundWindow(window)) FlashWindow(window, true);
+        return true;
+    }
+
+    [return: MarshalAs(UnmanagedType.Bool)]
+    delegate bool WindowVisitor(nint window, nint state);
+    [DllImport("user32.dll")] static extern bool EnumWindows(WindowVisitor visitor, nint state);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(nint window, WindowVisitor visitor, nint state);
+    [DllImport("user32.dll")] static extern bool IsWindow(nint window);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll")] static extern bool IsIconic(nint window);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(nint window, int command);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32.dll")] static extern bool FlashWindow(nint window, bool invert);
+    [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] static extern nint GetWindow(nint window, uint command);
+    [DllImport("user32.dll")] static extern int GetWindowLong(nint window, int index);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(nint window, StringBuilder text, int length);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder text, int length);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint window, out uint process);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint window, int attribute, out int value, int size);
+    [DllImport("kernel32.dll")] static extern nint OpenProcess(uint access, bool inherit, uint process);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(nint handle);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(nint process, out long started, out long exit,
+        out long kernel, out long user);
+    [DllImport("kernel32.dll")] static extern bool TerminateProcess(nint process, uint exitCode);
+    [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(nint process, out uint exitCode);
+    [DllImport("user32.dll")] static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(nint process, int flags, StringBuilder name, ref int length);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int GetApplicationUserModelId(nint process, ref uint length, StringBuilder modelId);
+}
