@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
-    <Version>1.6.4-preview.2</Version>
+    <Version>1.6.4-preview.3</Version>
     <StartupObject>Orbit.Program</StartupObject>
     <ApplicationManifest>Orbit.manifest</ApplicationManifest>
     <NuGetAudit>false</NuGetAudit>
@@ -19,5 +19,6 @@
     <PackageReference Include="NuGet.Versioning" Version="6.14.0" />
     <EmbeddedResource Include="Assets\Satin.png" LogicalName="Orbit.Satin.png" />
     <Compile Remove="Installer\**\*.cs" />
+    <Compile Include="Installer\LoginStartup.cs" />
   </ItemGroup>
 </Project>

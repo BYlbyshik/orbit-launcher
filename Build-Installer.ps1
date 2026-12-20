@@ -30,6 +30,7 @@ try {
     $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $manifest = Join-Path $PSScriptRoot 'Installer\Setup.manifest'
     $source = Join-Path $PSScriptRoot 'Installer\Setup.cs'
+    $startupSource = Join-Path $PSScriptRoot 'Installer\LoginStartup.cs'
     $compile = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
         '/reference:System.Windows.Forms.dll,System.Drawing.dll,Microsoft.CSharp.dll', "/win32manifest:$manifest")
     $uninstaller = Join-Path $payload 'OrbitUninstall.exe'
@@ -44,9 +45,9 @@ try {
         $setupDefine = @('/define:TEST_PATHS')
     }
 
-    & $csc @compile $uninstallDefine "/out:$uninstaller" $source
+    & $csc @compile $uninstallDefine "/out:$uninstaller" $source $startupSource
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать деинсталлятор.' }
-    & $csc @compile @setupDefine "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" $source
+    & $csc @compile @setupDefine "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" $source $startupSource
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать установщик.' }
     Get-Item -LiteralPath $setup
 }

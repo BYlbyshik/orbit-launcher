@@ -1246,8 +1246,9 @@ sealed partial class OrbitSession : IDisposable
         Section(SettingsGroup.Apps, "Скрытые приложения", "Вернуть приложения и игры в меню и поиск.",
             Button(Label($"Управлять · {settings.HiddenItems.Count}", 12), () => Open(HiddenPage), Chrome(ThemeTone.Control, "#393F5D")));
 
-        Section(SettingsGroup.System, "Запуск вместе с Windows", "Orbit открывается при входе в вашу учётную запись.",
-            StartupControl());
+        if (settingsGroup == SettingsGroup.System)
+            Section(SettingsGroup.System, "Запуск вместе с Windows", "Orbit открывается при входе в вашу учётную запись.",
+                StartupControl());
 
         var remover = Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe");
         var uninstall = Button(Label("Удалить", 12, Chrome(ThemeTone.Danger, "#FFC1C7"), true), () =>

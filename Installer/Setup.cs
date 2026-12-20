@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Orbit;
 
 static class Setup
 {
@@ -82,7 +83,12 @@ static class Setup
 #else
             bool update = Array.IndexOf(args, "--update") >= 0;
             bool startAtLogin = Array.IndexOf(args, "--autostart") >= 0;
-            Action install = delegate { Install(paths); if (startAtLogin) SetStartup(paths, true); };
+            Action install = delegate
+            {
+                Install(paths);
+                if (startAtLogin) SetStartup(paths, true);
+                else MigrateStartup(paths);
+            };
             if (update)
             {
                 if (!paths.IsInstalled) throw new InvalidOperationException("Установленная версия Orbit не найдена.");
@@ -208,39 +214,50 @@ static class Setup
     {
         RequireOrdinaryFolder(paths.Root);
         if (!paths.IsInstalled) throw new InvalidOperationException("Установка Orbit не найдена.");
+        SetStartup(paths, false);
         RetryFile(delegate { File.Delete(paths.App); });
         File.Delete(paths.App + ".pending");
         File.Delete(paths.Uninstaller + ".pending");
         RequireOrdinaryFolder(paths.ShortcutFolder);
         File.Delete(paths.Shortcut);
         RemoveEmpty(paths.ShortcutFolder);
-        SetStartup(paths, false);
         Registry.CurrentUser.DeleteSubKeyTree(paths.RegistryKey, false);
         RetryFile(delegate { File.Delete(paths.Uninstaller); });
         File.Delete(paths.Ownership);
         RemoveEmpty(paths.Root);
     }
 
-    const string StartupValue = "OrbitLauncher";
-    const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-
     static bool StartsAtLogin(InstallPaths paths)
     {
 #if TEST_PATHS
         return false;
 #else
-        using (var key = Registry.CurrentUser.OpenSubKey(StartupKey))
-            return key != null && string.Equals(key.GetValue(StartupValue) as string, Quote(paths.App), StringComparison.OrdinalIgnoreCase);
+        LoginStartupMode mode;
+        try { mode = LoginStartup.Read(paths.App); }
+        catch (Exception ex)
+        {
+            if (!LoginStartup.IsUnavailable(ex)) throw;
+            mode = LoginStartup.ReadLegacy(paths.App);
+        }
+        return mode == LoginStartupMode.Scheduled || mode == LoginStartupMode.Legacy;
 #endif
     }
 
     static void SetStartup(InstallPaths paths, bool enabled)
     {
 #if !TEST_PATHS
-        using (var key = enabled ? Registry.CurrentUser.CreateSubKey(StartupKey) : Registry.CurrentUser.OpenSubKey(StartupKey, true))
+        LoginStartup.Set(paths.App, enabled);
+#endif
+    }
+
+    static void MigrateStartup(InstallPaths paths)
+    {
+#if !TEST_PATHS
+        try { LoginStartup.Migrate(paths.App); }
+        catch (Exception ex)
         {
-            if (enabled) key.SetValue(StartupValue, Quote(paths.App));
-            else if (StartsAtLogin(paths)) key.DeleteValue(StartupValue, false);
+            // Keep the previous entry when Task Scheduler cannot register the replacement.
+            if (!LoginStartup.IsUnavailable(ex)) throw;
         }
 #endif
     }
@@ -342,7 +359,8 @@ static class Setup
                 Location = new Point(25, 146), Size = new Size(430, 8),
                 Style = ProgressBarStyle.Marquee, Visible = false
             };
-            var startup = new CheckBox { Text = "Запускать при входе в Windows", Checked = StartsAtLogin(paths),
+            bool startsAtLogin = updating && StartsAtLogin(paths);
+            var startup = new CheckBox { Text = "Запускать при входе в Windows", Checked = startsAtLogin,
                 AutoSize = true, Location = new Point(26, 168) };
             var launch = new CheckBox { Text = "Запустить Orbit", Checked = true, AutoSize = true, Location = new Point(26, 197) };
             var install = new Button
@@ -366,7 +384,18 @@ static class Setup
                 progress.Visible = true;
                 busy = true;
                 string failure = null;
-                try { await Task.Run(delegate { Maintain(delegate { Install(paths); SetStartup(paths, enableStartup); }); }); }
+                try
+                {
+                    await Task.Run(delegate
+                    {
+                        Maintain(delegate
+                        {
+                            Install(paths);
+                            if (enableStartup != startsAtLogin) SetStartup(paths, enableStartup);
+                            else if (updating) MigrateStartup(paths);
+                        });
+                    });
+                }
                 catch (Exception ex) { failure = ex.Message; }
                 busy = false;
                 progress.Visible = false;

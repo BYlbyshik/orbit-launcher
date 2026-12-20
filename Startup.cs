@@ -1,56 +1,78 @@
 using System;
 using System.IO;
-using System.Security;
 using System.Windows;
 using System.Windows.Controls;
-using Microsoft.Win32;
 using static Orbit.Visuals;
 
 namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    Control StartupControl()
+    FrameworkElement StartupControl()
     {
-        const string keyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string entry = "OrbitLauncher";
-        string command = "\"" + Path.Combine(AppContext.BaseDirectory, "Orbit.exe") + "\"";
-        bool enabled = false;
-        try
-        {
-            if (!preview)
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(keyPath);
-                enabled = string.Equals(key?.GetValue(entry) as string, command, StringComparison.OrdinalIgnoreCase);
-            }
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException) { }
+        string path = Path.Combine(AppContext.BaseDirectory, "Orbit.exe");
+        var row = new StackPanel();
+        var toggle = new CheckBox { Content = "Запускать при входе", Foreground = Text, FontSize = 13,
+            VerticalContentAlignment = VerticalAlignment.Center };
+        var detail = Label("", 11, Muted);
+        detail.TextWrapping = TextWrapping.Wrap;
+        detail.MaxWidth = 250;
+        detail.Margin = new Thickness(0, 4, 0, 0);
+        var repair = Button(Label("Перенести в Планировщик", 11), null,
+            Chrome(ThemeTone.Control, "#39495880"));
+        repair.HorizontalAlignment = HorizontalAlignment.Left;
+        row.Children.Add(toggle);
+        row.Children.Add(detail);
+        row.Children.Add(repair);
+        bool changing = false;
 
-        var toggle = new CheckBox { Content = "Запускать при входе", Foreground = Text, FontSize = 13, IsChecked = enabled,
-            IsEnabled = preview || InstalledBySetup, VerticalContentAlignment = VerticalAlignment.Center };
-        if (!InstalledBySetup && !preview) toggle.ToolTip = "Доступно после установки через Orbit Setup.";
-        bool restoring = false;
-        void Set(bool value)
+        void Refresh()
         {
-            if (preview || restoring) return;
+            changing = true;
             try
             {
-                using var key = value ? Registry.CurrentUser.CreateSubKey(keyPath) : Registry.CurrentUser.OpenSubKey(keyPath, writable: true);
-                if (key is null) { if (value) throw new IOException("Windows Run key unavailable."); return; }
-                if (value) key.SetValue(entry, command, RegistryValueKind.String);
-                else if (string.Equals(key.GetValue(entry) as string, command, StringComparison.OrdinalIgnoreCase))
-                    key.DeleteValue(entry, throwOnMissingValue: false);
+                repair.Visibility = Visibility.Collapsed;
+                toggle.IsEnabled = preview || InstalledBySetup;
+                if (preview || !InstalledBySetup)
+                {
+                    if (!preview) detail.Text = "Доступно после установки через Orbit Setup.";
+                    return;
+                }
+
+                var mode = LoginStartup.Read(path);
+                toggle.IsChecked = mode is LoginStartupMode.Scheduled or LoginStartupMode.Legacy;
+                detail.Text = mode switch
+                {
+                    LoginStartupMode.Scheduled => "Планировщик Windows · через 15 секунд после входа",
+                    LoginStartupMode.Legacy => "Используется прежняя запись Windows",
+                    LoginStartupMode.Paused => "Автозапуск отключён в Windows",
+                    _ => "Автозапуск выключен"
+                };
+                if (mode == LoginStartupMode.Legacy) repair.Visibility = Visibility.Visible;
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException)
+            catch (Exception ex) when (LoginStartup.IsUnavailable(ex))
             {
-                restoring = true;
-                toggle.IsChecked = !value;
-                restoring = false;
-                Report("Не удалось изменить запись автозапуска Windows.");
+                toggle.IsEnabled = false;
+                detail.Text = "Не удалось прочитать состояние Планировщика Windows.";
             }
+            finally { changing = false; }
         }
+
+        void Set(bool enabled)
+        {
+            if (preview || changing) return;
+            try { LoginStartup.Set(path, enabled); }
+            catch (Exception ex) when (LoginStartup.IsUnavailable(ex))
+            {
+                Report("Не удалось изменить автозапуск Orbit в Планировщике Windows.");
+            }
+            Refresh();
+        }
+
+        repair.Click += (_, _) => Set(true);
         toggle.Checked += (_, _) => Set(true);
         toggle.Unchecked += (_, _) => Set(false);
-        return toggle;
+        Refresh();
+        return row;
     }
 }
