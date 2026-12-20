@@ -48,7 +48,7 @@ sealed partial class OrbitSession
             }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
             { hint.Text = "Не удалось открыть вход GitHub CLI."; }
-        }, Brush("#4D3D5378"));
+        }, Chrome(ThemeTone.Control, "#4D3D5378"));
         signIn.Margin = new Thickness(0, 8, 0, 0);
         signIn.HorizontalAlignment = HorizontalAlignment.Left;
         body.Children.Add(signIn);

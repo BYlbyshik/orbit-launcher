@@ -326,8 +326,8 @@ sealed class WidgetMonitor : IDisposable
 
 sealed class WidgetChart : FrameworkElement
 {
-    static readonly Pen GridLine = new(new SolidColorBrush(Color.FromArgb(65, 159, 180, 214)), 1);
-    static readonly Brush ProbeFill = Visuals.Brush("#EC182034");
+    static readonly Pen GridLine = new(OrbitPalette.Chrome(ThemeTone.Edge, Color.FromArgb(65, 159, 180, 214)), 1);
+    static readonly Brush ProbeFill = Visuals.Chrome(ThemeTone.Popup, "#EC182034");
     readonly WidgetMonitor state;
     readonly Brush ink;
     double? marker;

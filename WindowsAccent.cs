@@ -9,31 +9,46 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    readonly SolidColorBrush accentBrush = Brush(Preferences.DefaultAccent);
     UISettings? windowsColors;
-    Brush Accent => accentBrush;
+    Brush Accent => OrbitPalette.Accent;
 
     void ApplyAccent()
     {
-        Color? systemAccent = null;
-        if (settings.UseWindowsAccent)
+        if (!settings.UseWindowsAccent)
         {
-            try
-            {
-                if (windowsColors is null)
-                {
-                    var source = new UISettings();
-                    source.ColorValuesChanged += WindowsColorsChanged;
-                    windowsColors = source;
-                }
-                systemAccent = ReadWindowsAccent(windowsColors);
-            }
-            catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException) { }
+            StopWindowsAccent();
+            OrbitPalette.Apply(null, false, ManualAccent());
+            MenuTheme.SetWindowsControls(app, false);
+            return;
         }
-        else StopWindowsAccent();
 
-        Color next = systemAccent ?? ManualAccent();
-        if (accentBrush.Color != next) accentBrush.Color = next;
+        Color seed = ManualAccent();
+        bool light = false;
+        try
+        {
+            if (windowsColors is null)
+            {
+                var source = new UISettings();
+                source.ColorValuesChanged += WindowsColorsChanged;
+                windowsColors = source;
+            }
+            var value = windowsColors.GetColorValue(UIColorType.Accent);
+            seed = Color.FromRgb(value.R, value.G, value.B);
+            var foreground = windowsColors.GetColorValue(UIColorType.Foreground);
+            light = 5 * foreground.G + 2 * foreground.R + foreground.B <= 8 * 128;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException) { }
+        ApplyWindowsPalette(seed, light);
+    }
+
+    void ApplyWindowsPalette(Color seed, bool light)
+    {
+        bool modeChanged = !OrbitPalette.FollowsWindows || OrbitPalette.IsLight != light;
+        OrbitPalette.Apply(seed, light, ReadableAccent(seed, light));
+        MenuTheme.SetWindowsControls(app, true);
+        if (!modeChanged) return;
+        foreach (System.Windows.Window window in app.Windows)
+            if (window.WindowStyle != System.Windows.WindowStyle.None) Native.SetDarkTitle(window, !light);
     }
 
     static readonly Color FallbackAccent = Brush(Preferences.DefaultAccent).Color;
@@ -49,31 +64,20 @@ sealed partial class OrbitSession
         return FallbackAccent;
     }
 
-    static Color? ReadWindowsAccent(UISettings source)
+    internal static Color ReadableAccent(Color seed, bool light)
     {
-        // Use the nearest system shade that remains readable on Orbit's dark surfaces.
-        var controlSurface = Color.FromRgb(52, 65, 91);
-        double minimumLuminance = 4.5 * (Luminance(controlSurface) + .05) - .05;
-        var original = source.GetColorValue(UIColorType.Accent);
-        foreach (var shade in new[] { UIColorType.Accent, UIColorType.AccentLight1, UIColorType.AccentLight2, UIColorType.AccentLight3 })
+        var surface = OrbitPalette.Tone(ThemeTone.Selected, 255, seed, light);
+        var ink = OrbitPalette.Tone(ThemeTone.AccentInk, 255, seed, light);
+        int target = light ? 0 : 255;
+        for (int step = 0; step <= 32; step++)
         {
-            var value = source.GetColorValue(shade);
-            var color = Color.FromRgb(value.R, value.G, value.B);
-            if (Math.Max(color.R, Math.Max(color.G, color.B)) > 150 && Luminance(color) >= minimumLuminance) return color;
+            byte Shift(byte value) => (byte)(value + (target - value) * step / 32);
+            var candidate = Color.FromRgb(Shift(seed.R), Shift(seed.G), Shift(seed.B));
+            if (OrbitPalette.Contrast(candidate, surface) >= 4.5 && OrbitPalette.Contrast(candidate, ink) >= 4.5)
+                return candidate;
         }
-        // Some Windows themes expose the same dark shade for the entire palette.
-        int red = original.R, green = original.G, blue = original.B;
-        for (int step = 1; step <= 16; step++)
-        {
-            var lighter = Color.FromRgb((byte)(red + (255 - red) * step / 16),
-                (byte)(green + (255 - green) * step / 16), (byte)(blue + (255 - blue) * step / 16));
-            if (Math.Max(lighter.R, Math.Max(lighter.G, lighter.B)) > 150 && Luminance(lighter) >= minimumLuminance)
-                return lighter;
-        }
-        return null;
+        return light ? Colors.Black : Colors.White;
     }
-
-    static double Luminance(Color color) => .2126 * color.ScR + .7152 * color.ScG + .0722 * color.ScB;
 
     void WindowsColorsChanged(UISettings _, object __)
     {

@@ -42,7 +42,7 @@ sealed partial class OrbitSession
 
         if (PictureCaptionVisible(widget))
         {
-            var badge = Panel(Brush("#D21A2234"), 9, new Thickness(9, 5, 9, 5));
+            var badge = Panel(Chrome(ThemeTone.Popup, "#D21A2234"), 9, new Thickness(9, 5, 9, 5));
             badge.Margin = new Thickness(9);
             badge.HorizontalAlignment = HorizontalAlignment.Left;
             badge.VerticalAlignment = VerticalAlignment.Bottom;
@@ -59,7 +59,7 @@ sealed partial class OrbitSession
             Background = Brushes.Transparent
         };
         layer.Children.Add(toolbar);
-        options.Background = Brush("#D21A2234");
+        options.Background = Chrome(ThemeTone.Popup, "#D21A2234");
         options.Width = 32;
         DockPanel.SetDock(options, Dock.Right);
         toolbar.Children.Add(options);
@@ -109,7 +109,7 @@ sealed partial class OrbitSession
             Width = width * factor, Height = height * factor, HorizontalAlignment = HorizontalAlignment.Center
         };
         picture.SetFrame(widget.PictureFill, widget.PictureZoom, widget.PictureX, widget.PictureY);
-        var backdrop = Panel(Brush("#101727"), 13);
+        var backdrop = Panel(Chrome(ThemeTone.Inset, "#101727"), 13);
         backdrop.Child = picture;
         body.Children.Add(backdrop);
         BindPicture(picture, widget);

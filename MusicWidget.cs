@@ -92,7 +92,7 @@ sealed partial class OrbitSession
 
         var cover = new Border
         {
-            Width = 43, Height = 43, CornerRadius = new CornerRadius(8), Background = Brush("#466784AC"),
+            Width = 43, Height = 43, CornerRadius = new CornerRadius(8), Background = Chrome(ThemeTone.Inset, "#466784AC"),
             Margin = new Thickness(0, 0, 9, 0)
         };
         cover.Child = Glyph("\uE8D6", 20, Accent);
@@ -141,7 +141,7 @@ sealed partial class OrbitSession
 
         Button Control(string icon, string label, Action click, bool main = false)
         {
-            var button = Button(Glyph(icon, 14, main ? Dark : Text), click, main ? Accent : Brush("#453D5370"),
+            var button = Button(Glyph(icon, 14, main ? Dark : Text), click, main ? Accent : Chrome(ThemeTone.Control, "#453D5370"),
                 new Thickness(7, 3, 7, 3));
             button.Width = 32;
             button.Height = 25;
@@ -201,7 +201,7 @@ sealed partial class OrbitSession
             artist.Text = selected is { } item
                 ? (string.IsNullOrWhiteSpace(item.Artist) ? item.Source : item.Artist + " · " + item.Source)
                 : string.IsNullOrEmpty(widget.Source) ? "Откройте плеер" : "Источник недоступен";
-            cover.Background = selected?.Art is { } art ? new ImageBrush(art) { Stretch = Stretch.UniformToFill } : Brush("#466784AC");
+            cover.Background = selected?.Art is { } art ? new ImageBrush(art) { Stretch = Stretch.UniformToFill } : Chrome(ThemeTone.Inset, "#466784AC");
             cover.Child!.Visibility = selected?.Art is null ? Visibility.Visible : Visibility.Hidden;
             bool playing = selected?.Playing == true;
             if (lastPlaying != playing)

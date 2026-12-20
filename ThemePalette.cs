@@ -37,7 +37,7 @@ sealed partial class OrbitSession
         Border AddPatch(string label, Color color)
         {
             var stack = new StackPanel { Margin = new Thickness(0, 0, 5, 0) };
-            var patch = Panel(new SolidColorBrush(color), 9, stroke: Brush("#697C99"));
+            var patch = Panel(new SolidColorBrush(color), 9, stroke: Chrome(ThemeTone.Edge, "#697C99"));
             patch.Height = 27;
             stack.Children.Add(patch);
             var caption = Label(label, 10, Muted);
@@ -120,7 +120,7 @@ sealed partial class OrbitSession
                 if (!updating) SetFromRgb(Color.FromRgb((byte)sliders[0].Value, (byte)sliders[1].Value, (byte)sliders[2].Value), true);
             };
 
-        var status = Label("", 11, Brush("#FFC1C7"));
+        var status = Label("", 11, Chrome(ThemeTone.Danger, "#FFC1C7"));
         status.Margin = new Thickness(0, 6, 0, 0);
         body.Children.Add(status);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
@@ -149,7 +149,7 @@ sealed partial class OrbitSession
         foreach (var color in settings.RecentThemeColors.Take(12).Concat(common).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (ReadThemeColor(color) is not { } value) continue;
-            var dot = Panel(new SolidColorBrush(value), 6, stroke: Brush("#8BA0C2"));
+            var dot = Panel(new SolidColorBrush(value), 6, stroke: Chrome(ThemeTone.Edge, "#8BA0C2"));
             dot.Width = dot.Height = 22;
             var button = Button(dot, () => SetFromRgb(value, true), padding: new Thickness(3));
             button.ToolTip = color;

@@ -174,6 +174,8 @@ sealed partial class OrbitSession : IDisposable
         UpdateDockScale(previewMode == "small" ? 1280 : SystemParameters.WorkArea.Width);
         if (previewMode == "running") runningApps = await Task.Run(RunningApps.Snapshot);
         if (docs) SetDocumentationPreview(previewMode!);
+        if (previewMode is "docs-theme-light" or "docs-theme-dark")
+            ApplyWindowsPalette(Color.FromRgb(25, 117, 203), previewMode == "docs-theme-light");
         if (previewMode == "appearance-windows")
         {
             settings.UseWindowsAccent = true;
@@ -203,7 +205,7 @@ sealed partial class OrbitSession : IDisposable
         {
             if (previewMode == "widget-library")
             {
-                var library = Panel(Brush("#172137"), 0, new Thickness(18));
+                var library = Panel(Chrome(ThemeTone.Window, "#172137"), 0, new Thickness(18));
                 library.Child = WidgetLibraryBody(_ => { }, () => { });
                 var librarySize = new Size(670, 505);
                 library.Measure(librarySize);
@@ -552,7 +554,7 @@ sealed partial class OrbitSession : IDisposable
         grip.Height = 3;
         grip.Margin = new Thickness(0, 5, 0, 0);
         handleFace.Children.Add(grip);
-        var handle = Button(handleFace, Toggle, Brush("#303953"));
+        var handle = Button(handleFace, Toggle, Chrome(ThemeTone.Control, "#303953"));
         handle.Width = 80;
         handle.Height = 43;
         var pull = new TranslateTransform();
@@ -756,7 +758,7 @@ sealed partial class OrbitSession : IDisposable
         }
 
         var lenses = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var enterKey = Panel(Brush("#3B697DA4"), 7, new Thickness(7, 3, 7, 3));
+        var enterKey = Panel(Chrome(ThemeTone.Control, "#3B697DA4"), 7, new Thickness(7, 3, 7, 3));
         enterKey.Child = Label("↵", 13, Muted);
         enterKey.ToolTip = "Enter — открыть первый результат";
         var clear = Button(Glyph("\uE711", 12, Muted), () =>
@@ -808,7 +810,7 @@ sealed partial class OrbitSession : IDisposable
         }
         else
         {
-            var addSection = Button(Label("＋ Раздел", 13, Accent, true), NewSection, Brush("#39495880"));
+            var addSection = Button(Label("＋ Раздел", 13, Accent, true), NewSection, Chrome(ThemeTone.Control, "#39495880"));
             DockPanel.SetDock(addSection, Dock.Right);
             navigation.Children.Add(addSection);
         }
@@ -967,7 +969,7 @@ sealed partial class OrbitSession : IDisposable
         bool fullCover = cover && favoriteGame && settings.GameStyle == FavoriteGameStyle.FullCover;
         if (cover && !fullCover)
         {
-            var thumbnail = Panel(Brush("#252B45"), 10, stroke: Brush("#40C5CBE5"));
+            var thumbnail = Panel(Chrome(ThemeTone.Inset, "#252B45"), 10, stroke: Chrome(ThemeTone.Edge, "#40C5CBE5"));
             thumbnail.Width = shape switch
             {
                 CardShape.Square => 78,
@@ -984,7 +986,7 @@ sealed partial class OrbitSession : IDisposable
         }
         else if (favoriteGame)
         {
-            var square = Panel(Brush("#34415B79"), 11, new Thickness(3), Brush("#489AAECD"));
+            var square = Panel(Chrome(ThemeTone.Inset, "#34415B79"), 11, new Thickness(3), Chrome(ThemeTone.Edge, "#489AAECD"));
             square.Width = square.Height = 45;
             square.Child = AppIcon(item, 37, square: true);
             art = square;
@@ -1002,11 +1004,11 @@ sealed partial class OrbitSession : IDisposable
         content.Children.Add(art);
         content.Children.Add(name);
 
-        var fill = featured ? Brush("#3596A5D1") : game ? Brush("#285B669C") : Brushes.Transparent;
+        var fill = featured ? Chrome(ThemeTone.Surface, "#3596A5D1") : game ? Chrome(ThemeTone.Surface, "#285B669C") : Brushes.Transparent;
         var button = Button(content, null, fill, new Thickness(featured ? 10 : 4, 5, featured ? 9 : 4, 5));
         button.Click += (_, _) => { LaunchFeedback(button); Launch(item); };
         button.Height = featured ? 104 : game ? 101 : 86;
-        button.BorderBrush = featured ? Brush("#438D9BC4") : Brushes.Transparent;
+        button.BorderBrush = featured ? Chrome(ThemeTone.Edge, "#438D9BC4") : Brushes.Transparent;
         if (shape == CardShape.Square)
         {
             button.Width = button.Height;
@@ -1046,7 +1048,7 @@ sealed partial class OrbitSession : IDisposable
 
     static Border Empty(string title, string description, Button? button = null)
     {
-        var card = Panel(Brush("#252B46"), 15, new Thickness(16), Line);
+        var card = Panel(Chrome(ThemeTone.Surface, "#252B46"), 15, new Thickness(16), Line);
         var text = new StackPanel();
         text.Children.Add(Label(title, 16, bold: true));
         var details = Label(description, 12, Muted);
@@ -1070,7 +1072,7 @@ sealed partial class OrbitSession : IDisposable
         void Section(SettingsGroup group, string title, string detail, FrameworkElement control)
         {
             if (group != settingsGroup) return;
-            var block = Panel(ButtonSurface(Brush("#B62E3859")), 13, new Thickness(13, 10, 13, 10));
+            var block = Panel(ButtonSurface(Chrome(ThemeTone.Surface, "#B62E3859")), 13, new Thickness(13, 10, 13, 10));
             block.Margin = new Thickness(0, 0, 6, 7);
             var row = new DockPanel();
             control.Margin = new Thickness(12, 0, 0, 0);
@@ -1088,7 +1090,7 @@ sealed partial class OrbitSession : IDisposable
         }
 
         Button Switch(bool on, Action flip) => Button(Label(on ? "Вкл" : "Выкл", 12, on ? Dark : Text, true),
-            () => { flip(); Save(); BuildLauncher(); }, on ? Accent : Brush("#393F5D"));
+            () => { flip(); Save(); BuildLauncher(); }, on ? Accent : Chrome(ThemeTone.Control, "#393F5D"));
 
         Section(SettingsGroup.Dock, "Компактная панель Windows", "Экспериментально. Для основной панели внизу экрана; системный трей остаётся на месте.",
             Switch(settings.CompactTaskbar, () =>
@@ -1132,7 +1134,7 @@ sealed partial class OrbitSession : IDisposable
                 if (preview) UpdateMenuSize(SystemParameters.WorkArea, SystemParameters.WorkArea.Height - 90);
                 else LayoutWindows();
                 BuildLauncher();
-            }, Brush("#393F5D")));
+            }, Chrome(ThemeTone.Control, "#393F5D")));
         Section(SettingsGroup.Dock, "Запущенные приложения", "Показывать открытые окна, включая незакреплённые приложения.",
             Switch(settings.ShowRunningApps, () => { settings.ShowRunningApps = !settings.ShowRunningApps; BuildDock(); }));
         Section(SettingsGroup.Dock, "Эффекты дока", "Иконки приподнимаются рядом с курсором.",
@@ -1150,7 +1152,7 @@ sealed partial class OrbitSession : IDisposable
         })
         {
             var choice = Button(Label(label, 12, value == settings.GameStyle ? Accent : Text),
-                () => { settings.GameStyle = value; Save(); BuildLauncher(); }, Brush("#393F5D"), new Thickness(7, 5, 7, 5));
+                () => { settings.GameStyle = value; Save(); BuildLauncher(); }, Chrome(ThemeTone.Control, "#393F5D"), new Thickness(7, 5, 7, 5));
             choice.Margin = new Thickness(3, 0, 0, 0);
             gameStyles.Children.Add(choice);
         }
@@ -1164,7 +1166,7 @@ sealed partial class OrbitSession : IDisposable
         Section(SettingsGroup.Desktop, "Часы на рабочем столе", "Перетащите за верхнюю полоску, чтобы поменять положение.",
             Switch(settings.Clock, () => { settings.Clock = !settings.Clock; desktop.Refresh(); }));
 
-        var key = Button(Label(HotkeyLabel(), 12, Accent, true), () => { }, Brush("#393F5D"));
+        var key = Button(Label(HotkeyLabel(), 12, Accent, true), () => { }, Chrome(ThemeTone.Control, "#393F5D"));
         key.Click += (_, _) => { key.Content = Label("Нажмите сочетание", 12, Accent); key.Focus(); };
         key.PreviewKeyDown += (_, e) =>
         {
@@ -1208,24 +1210,24 @@ sealed partial class OrbitSession : IDisposable
         };
         Section(SettingsGroup.Appearance, "Прозрачность окна", "Видимость рабочего стола сквозь меню.", slider);
         var backgrounds = new StackPanel { Orientation = Orientation.Horizontal };
-        backgrounds.Children.Add(Button(Label("Стекло", 12), () => SetBackdrop("glass"), Brush("#393F5D")));
-        backgrounds.Children.Add(Button(Label("Атлас", 12), () => SetBackdrop("satin"), Brush("#393F5D")));
-        backgrounds.Children.Add(Button(Label("Фото…", 12, Accent), PickBackdrop, Brush("#393F5D")));
+        backgrounds.Children.Add(Button(Label("Стекло", 12), () => SetBackdrop("glass"), Chrome(ThemeTone.Control, "#393F5D")));
+        backgrounds.Children.Add(Button(Label("Атлас", 12), () => SetBackdrop("satin"), Chrome(ThemeTone.Control, "#393F5D")));
+        backgrounds.Children.Add(Button(Label("Фото…", 12, Accent), PickBackdrop, Chrome(ThemeTone.Control, "#393F5D")));
         Section(SettingsGroup.Appearance, "Фон меню", "Мягкий градиент, атлас или своё изображение.", backgrounds);
         Section(SettingsGroup.Desktop, "Обои Windows", "Выберите JPG, PNG или BMP.",
-            Button(Label("Выбрать", 12), Wallpaper, Brush("#393F5D")));
+            Button(Label("Выбрать", 12), Wallpaper, Chrome(ThemeTone.Control, "#393F5D")));
         Section(SettingsGroup.Desktop, "Закрепить на рабочем столе", "Файл, фото, программа, папка или ссылка.",
-            Button(Label("Добавить", 12), () => PickTarget(AddDesktop), Brush("#393F5D")));
+            Button(Label("Добавить", 12), () => PickTarget(AddDesktop), Chrome(ThemeTone.Control, "#393F5D")));
         Section(SettingsGroup.Apps, "Приложения и игры", "Пересканировать меню приложений и библиотеки Steam.",
-            Button(Label("Обновить", 12), async () => { await LoadApps(); await LoadSteam(); Report("Каталог обновлён."); }, Brush("#393F5D")));
+            Button(Label("Обновить", 12), async () => { await LoadApps(); await LoadSteam(); Report("Каталог обновлён."); }, Chrome(ThemeTone.Control, "#393F5D")));
         Section(SettingsGroup.Apps, "Скрытые приложения", "Вернуть приложения и игры в меню и поиск.",
-            Button(Label($"Управлять · {settings.HiddenItems.Count}", 12), () => Open(HiddenPage), Brush("#393F5D")));
+            Button(Label($"Управлять · {settings.HiddenItems.Count}", 12), () => Open(HiddenPage), Chrome(ThemeTone.Control, "#393F5D")));
 
         Section(SettingsGroup.System, "Запуск вместе с Windows", "Orbit открывается при входе в вашу учётную запись.",
             StartupControl());
 
         var remover = Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe");
-        var uninstall = Button(Label("Удалить", 12, Brush("#FFC1C7"), true), () =>
+        var uninstall = Button(Label("Удалить", 12, Chrome(ThemeTone.Danger, "#FFC1C7"), true), () =>
         {
             try { Process.Start(new ProcessStartInfo(remover) { UseShellExecute = true }); }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
@@ -1296,7 +1298,7 @@ sealed partial class OrbitSession : IDisposable
         var fieldSurface = Input(out var field, "Путь к файлу, папке или веб-ссылка", Accent);
         field.MaxLength = 4096;
         body.Children.Add(fieldSurface);
-        var validation = Label("", 12, Brush("#FFC1C7"));
+        var validation = Label("", 12, Chrome(ThemeTone.Danger, "#FFC1C7"));
         validation.Margin = new Thickness(0, 7, 0, 0);
         validation.TextWrapping = TextWrapping.Wrap;
         body.Children.Add(validation);
@@ -1347,7 +1349,7 @@ sealed partial class OrbitSession : IDisposable
                 Save();
                 BuildDock();
                 BuildLauncher();
-            }, Brush("#303953"));
+            }, Chrome(ThemeTone.Control, "#303953"));
             System.Windows.Automation.AutomationProperties.SetName(restore, "Вернуть " + item.Name);
             DockPanel.SetDock(restore, Dock.Right);
             row.Children.Add(restore);
@@ -1357,7 +1359,7 @@ sealed partial class OrbitSession : IDisposable
             var name = Label(item.Name, 14);
             name.TextTrimming = TextTrimming.CharacterEllipsis;
             row.Children.Add(name);
-            var card = Panel(Brush("#36546087"), 13, new Thickness(10));
+            var card = Panel(Chrome(ThemeTone.Surface, "#36546087"), 13, new Thickness(10));
             card.Child = row;
             list.Children.Add(card);
         }

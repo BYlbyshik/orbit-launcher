@@ -9,10 +9,11 @@ namespace Orbit;
 
 static class Visuals
 {
-    public static readonly Brush Text = Brush("#F2F4FF");
-    public static readonly Brush Muted = Brush("#BCC5DB");
-    public static readonly Brush Dark = Brush("#13162A");
-    public static readonly Brush Line = Brush("#3A425F");
+    public static readonly Brush Text = Chrome(ThemeTone.Text, "#F2F4FF");
+    public static readonly Brush Muted = Chrome(ThemeTone.Muted, "#BCC5DB");
+    public static readonly Brush Dark = Chrome(ThemeTone.AccentInk, "#13162A");
+    public static readonly Brush Line = Chrome(ThemeTone.Edge, "#3A425F");
+    public static SolidColorBrush Chrome(ThemeTone tone, string legacy) => OrbitPalette.Chrome(tone, legacy);
     public static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color));
     static Color? buttonTone;
     static double buttonOpacity = 1;
@@ -34,14 +35,20 @@ static class Visuals
     public static Brush ButtonSurface(Brush? fill)
     {
         if (fill is not SolidColorBrush solid) return fill ?? Brushes.Transparent;
-        Color original = solid.Color;
-        // Preserve the accent swatches and strong primary actions.
-        if (original.A == 0 || Math.Max(original.R, Math.Max(original.G, original.B)) > 150) return solid;
-        if (buttonTone is null && buttonOpacity == 1) return solid;
-        var tone = buttonTone ?? original;
-        double brightness = Math.Max(1, Math.Max(tone.R, Math.Max(tone.G, tone.B)) / 123d);
-        return new SolidColorBrush(Color.FromArgb((byte)(original.A * buttonOpacity),
-            (byte)(tone.R / brightness), (byte)(tone.G / brightness), (byte)(tone.B / brightness)));
+        if (ReferenceEquals(solid, OrbitPalette.Accent)) return solid;
+        var (role, original) = OrbitPalette.ButtonColor(solid);
+        if (original.A == 0) return solid;
+
+        // Preserve the manual button treatment and use the shared control tone in Windows mode.
+        Color fallback = original;
+        if (Math.Max(original.R, Math.Max(original.G, original.B)) <= 150 && (buttonTone is not null || buttonOpacity != 1))
+        {
+            var tone = buttonTone ?? original;
+            double brightness = Math.Max(1, Math.Max(tone.R, Math.Max(tone.G, tone.B)) / 123d);
+            fallback = Color.FromArgb((byte)(original.A * buttonOpacity),
+                (byte)(tone.R / brightness), (byte)(tone.G / brightness), (byte)(tone.B / brightness));
+        }
+        return OrbitPalette.Chrome(role, fallback);
     }
 
     public static TextBlock Label(string text, double size = 14, Brush? color = null, bool bold = false) => new()
@@ -65,9 +72,9 @@ static class Visuals
             <Grid.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Grid.RenderTransform>
             <Border CornerRadius="14" Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
-            <Border x:Name="Hover" CornerRadius="14" Background="#26D2E0FF" Opacity="0" IsHitTestVisible="False"/>
-            <Border x:Name="Press" CornerRadius="14" Background="#48323E66" Opacity="0" IsHitTestVisible="False"/>
-            <Border x:Name="Focus" CornerRadius="14" BorderBrush="#688BAED6" BorderThickness="1" Opacity="0" IsHitTestVisible="False"/>
+            <Border x:Name="Hover" CornerRadius="14" Background="{DynamicResource OrbitButtonHover}" Opacity="0" IsHitTestVisible="False"/>
+            <Border x:Name="Press" CornerRadius="14" Background="{DynamicResource OrbitButtonPress}" Opacity="0" IsHitTestVisible="False"/>
+            <Border x:Name="Focus" CornerRadius="14" BorderBrush="{DynamicResource OrbitButtonFocus}" BorderThickness="1" Opacity="0" IsHitTestVisible="False"/>
             <ContentPresenter Margin="{TemplateBinding Padding}"
                               HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                               VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
@@ -106,7 +113,7 @@ static class Visuals
           <Setter Property="Template">
             <Setter.Value>
               <ControlTemplate TargetType="ScrollBar">
-                <Border Background="#25222D50" CornerRadius="3">
+                <Border Background="{DynamicResource OrbitScrollTrack}" CornerRadius="3">
                   <Track x:Name="PART_Track" IsDirectionReversed="True">
                     <Track.DecreaseRepeatButton>
                       <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
@@ -115,7 +122,7 @@ static class Visuals
                       <Thumb MinHeight="20">
                         <Thumb.Template>
                           <ControlTemplate TargetType="Thumb">
-                            <Border CornerRadius="3" Margin="1" Background="#8290AD"/>
+                            <Border CornerRadius="3" Margin="1" Background="{DynamicResource OrbitScrollThumb}"/>
                           </ControlTemplate>
                         </Thumb.Template>
                       </Thumb>
@@ -143,7 +150,8 @@ static class Visuals
         UIElement? leading = null, UIElement? trailing = null, bool multiline = false)
     {
         var outline = Brush("#627B92BD");
-        var surface = Panel(Brush("#CC11172B"), 15, new Thickness(14, multiline ? 10 : 0, 10, multiline ? 10 : 0), outline);
+        var surface = Panel(Chrome(ThemeTone.Inset, "#CC11172B"), 15,
+            new Thickness(14, multiline ? 10 : 0, 10, multiline ? 10 : 0), outline);
         surface.Height = multiline ? 142 : 49;
         var row = new DockPanel();
         surface.Child = row;
@@ -162,7 +170,7 @@ static class Visuals
         editor.Children.Add(hint);
         var box = new TextBox
         {
-            Text = value, Foreground = Text, CaretBrush = accent, SelectionBrush = Brush("#9B5575A2"),
+            Text = value, Foreground = Text, CaretBrush = accent, SelectionBrush = Chrome(ThemeTone.Selected, "#9B5575A2"),
             Template = TextBoxTemplate, Background = Brushes.Transparent, BorderThickness = default,
             FontSize = 15, VerticalContentAlignment = multiline ? VerticalAlignment.Top : VerticalAlignment.Center,
             TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
@@ -173,16 +181,29 @@ static class Visuals
         editor.Children.Add(box);
         hint.Visibility = value.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         box.TextChanged += (_, _) => hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        var focusedColor = Color.FromArgb(155, 151, 174, 218);
+        var normalEdge = Chrome(ThemeTone.Edge, "#627B92BD");
+        var focusEdge = Chrome(ThemeTone.Edge, "#9B97AEDA");
         void FocusColor(Color next)
         {
             if (SystemParameters.ClientAreaAnimation) outline.BeginAnimation(SolidColorBrush.ColorProperty,
                 new ColorAnimation(next, TimeSpan.FromMilliseconds(160)));
             else outline.Color = next;
         }
-        var normalColor = outline.Color;
-        box.GotKeyboardFocus += (_, _) => FocusColor(focusedColor);
-        box.LostKeyboardFocus += (_, _) => FocusColor(normalColor);
+        box.GotKeyboardFocus += (_, _) => FocusColor(focusEdge.Color);
+        box.LostKeyboardFocus += (_, _) => FocusColor(normalEdge.Color);
+        void RefreshOutline() => FocusColor(box.IsKeyboardFocused ? focusEdge.Color : normalEdge.Color);
+        EventHandler changed = (_, _) => RefreshOutline();
+        box.Loaded += (_, _) =>
+        {
+            normalEdge.Changed += changed;
+            focusEdge.Changed += changed;
+            RefreshOutline();
+        };
+        box.Unloaded += (_, _) =>
+        {
+            normalEdge.Changed -= changed;
+            focusEdge.Changed -= changed;
+        };
         // The text box template is transparent, so the surrounding surface receives clicks in empty space.
         surface.MouseLeftButtonDown += (_, _) => box.Focus();
         field = box;

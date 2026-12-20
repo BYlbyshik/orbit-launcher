@@ -32,7 +32,7 @@ sealed partial class OrbitSession
             {
                 settingsGroup = group;
                 BuildLauncher();
-            }, active ? Brush("#B744567E") : Brushes.Transparent, new Thickness(10, 7, 10, 7));
+            }, active ? Chrome(ThemeTone.Selected, "#B744567E") : Brushes.Transparent, new Thickness(10, 7, 10, 7));
             tab.HorizontalContentAlignment = HorizontalAlignment.Left;
             tab.Margin = new Thickness(0, 0, 0, 4);
             navigation.Children.Add(tab);
@@ -56,7 +56,7 @@ sealed partial class OrbitSession
                 choose(value);
                 Save();
                 BuildLauncher();
-            }, value == selected ? Accent : Brush("#394B70"), new Thickness(7, 5, 7, 5));
+            }, value == selected ? Accent : Chrome(ThemeTone.Control, "#394B70"), new Thickness(7, 5, 7, 5));
             button.Margin = new Thickness(3, 0, 0, 0);
             row.Children.Add(button);
         }
@@ -72,6 +72,14 @@ sealed partial class OrbitSession
             BuildDock();
             BuildLauncher();
         }
+
+        var source = new MonitorPicker<bool>(new[] { (true, "Тема Windows"), (false, "Своя тема") }, settings.UseWindowsAccent);
+        source.Changed += () =>
+        {
+            settings.UseWindowsAccent = source.Value;
+            ApplyTheme();
+        };
+        add("Источник оформления", "Тема Windows задаёт светлый или тёмный режим, фон, карточки и акцент.", source.Control);
 
         var presets = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var (title, background, buttons, accent) in new[]
@@ -89,17 +97,17 @@ sealed partial class OrbitSession
                 settings.Accent = accent;
                 settings.UseWindowsAccent = false;
                 ApplyTheme();
-            }, Brush("#4C43577C"), new Thickness(7, 5, 7, 5));
+            }, Chrome(ThemeTone.Control, "#4C43577C"), new Thickness(7, 5, 7, 5));
             choice.Margin = new Thickness(3, 0, 0, 0);
             presets.Children.Add(choice);
         }
-        add("Тема", "Применяет цвета фона, кнопок и акцента.", presets);
+        add("Готовые темы", "Применяют цвета фона, кнопок и акцента.", presets);
 
         Button ColorChoice(string title, string existing, string fallback, Action<string> change)
         {
             string initial = ReadThemeColor(existing) is not null ? existing : fallback;
             var content = new StackPanel { Orientation = Orientation.Horizontal };
-            var swatch = Panel(Brush(initial), 5, stroke: Brush("#8296B5"));
+            var swatch = Panel(Brush(initial), 5, stroke: Chrome(ThemeTone.Edge, "#8296B5"));
             swatch.Width = swatch.Height = 17;
             swatch.Margin = new Thickness(0, 0, 7, 0);
             content.Children.Add(swatch);
@@ -109,24 +117,25 @@ sealed partial class OrbitSession
                 if (PickThemeColor(title, initial) is not { } value) return;
                 change(value);
                 ApplyTheme();
-            }, Brush("#53536A91"));
+            }, Chrome(ThemeTone.Control, "#53536A91"));
             System.Windows.Automation.AutomationProperties.SetName(button, title);
             button.ToolTip = "Открыть палитру";
             return button;
         }
 
         add("Цвет фона", "Оттенок меню и дока.",
-            ColorChoice("Цвет фона", settings.ThemeBackground, "#20263F", value => settings.ThemeBackground = value));
+            ColorChoice("Цвет фона", settings.ThemeBackground, "#20263F", value =>
+            {
+                settings.ThemeBackground = value;
+                settings.UseWindowsAccent = false;
+            }));
         add("Цвет кнопок", "Оттенок обычных кнопок, карточек и плашек.",
-            ColorChoice("Цвет кнопок", settings.ThemeButtons, "#384866", value => settings.ThemeButtons = value));
-        var source = new MonitorPicker<bool>(new[] { (true, "Из Windows"), (false, "Свой цвет") }, settings.UseWindowsAccent);
-        source.Changed += () =>
-        {
-            settings.UseWindowsAccent = source.Value;
-            ApplyTheme();
-        };
-        add("Источник акцента", "Акцент дока и активных элементов.", source.Control);
-        add("Свой цвет акцента", "Выбор в палитре переключает Orbit на свой цвет.",
+            ColorChoice("Цвет кнопок", settings.ThemeButtons, "#384866", value =>
+            {
+                settings.ThemeButtons = value;
+                settings.UseWindowsAccent = false;
+            }));
+        add("Свой цвет акцента", "Выбор в палитре переключает Orbit на свою тему.",
             ColorChoice("Свой цвет акцента", settings.Accent, Preferences.DefaultAccent, value =>
             {
                 settings.Accent = value;

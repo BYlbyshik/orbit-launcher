@@ -53,7 +53,7 @@ static class WidgetCalendar
         body.Children.Add(weekdays);
         body.Children.Add(monthGrid);
         body.Children.Add(day);
-        var surface = Panel(Brush("#F51B233B"), 14, new Thickness(12), Line);
+        var surface = Panel(Chrome(ThemeTone.Popup, "#F51B233B"), 14, new Thickness(12), Line);
         surface.Child = body;
         popup = new Popup { PlacementTarget = anchor, Placement = PlacementMode.Top, StaysOpen = false,
             AllowsTransparency = true, VerticalOffset = -5, Child = surface };

@@ -35,13 +35,14 @@ sealed partial class OrbitSession
                 ?? (launcher.IsVisible ? launcher : dock),
             Title = title, Width = width, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
-            ShowInTaskbar = false, Background = Brush("#161C30"), Foreground = Text, FontFamily = launcher.FontFamily
+            ShowInTaskbar = false, Background = Chrome(ThemeTone.Window, "#161C30"), Foreground = Text, FontFamily = launcher.FontFamily
         };
         var body = new StackPanel { Margin = new Thickness(22, 18, 22, 20) };
         var heading = Label(title, 23, bold: true);
         heading.Margin = new Thickness(0, 0, 0, 16);
         body.Children.Add(heading);
         dialog.Content = body;
+        if (settings.UseWindowsAccent) dialog.SourceInitialized += (_, _) => Native.SetDarkTitle(dialog, !OrbitPalette.IsLight);
         return (dialog, body);
     }
 
@@ -177,7 +178,7 @@ sealed partial class OrbitSession
             AddMenu(menu, "Библиотека виджетов…", () => OpenWidgetLibrary(section?.Widgets ?? settings.FavoriteWidgets));
             AddMenu(menu, "Новый раздел…", NewSection);
             menu.IsOpen = true;
-        }, Brush("#39495880"));
+        }, Chrome(ThemeTone.Control, "#39495880"));
         System.Windows.Automation.AutomationProperties.SetName(button, "Добавить в меню");
         return button;
     }
@@ -254,7 +255,7 @@ sealed partial class OrbitSession
 
     Border BuildWidget(List<MenuWidget> widgets, MenuWidget widget, DesktopMenuWidget? desktopEntry = null)
     {
-        var card = Panel(Brush("#D626304D"), 17, new Thickness(14), Brush("#5A8396BC"));
+        var card = Panel(Chrome(ThemeTone.Surface, "#D626304D"), 17, new Thickness(14), Chrome(ThemeTone.Edge, "#5A8396BC"));
         card.Margin = new Thickness(0, 0, 8, 8);
         card.MinHeight = 105;
         var body = new DockPanel();
@@ -388,7 +389,7 @@ sealed partial class OrbitSession
             {
                 var name = Label(item.Name, 12);
                 name.TextTrimming = TextTrimming.CharacterEllipsis;
-                var launch = Button(name, () => Launch(item), Brush("#35576E9C"), new Thickness(8, 3, 8, 3));
+                var launch = Button(name, () => Launch(item), Chrome(ThemeTone.Control, "#35576E9C"), new Thickness(8, 3, 8, 3));
                 launch.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 launch.Margin = new Thickness(0, 0, 0, 3);
                 recently.Children.Add(launch);

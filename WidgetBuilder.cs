@@ -60,7 +60,7 @@ sealed partial class OrbitSession
     {
         if (widget.Color.Length > 0)
         {
-            try { return Brush(widget.Color); }
+            try { return Chrome(ThemeTone.Data, widget.Color); }
             catch (FormatException) { }
         }
         return Accent;
@@ -87,7 +87,7 @@ sealed partial class OrbitSession
         }
         else if (widget.View == WidgetView.Bar)
         {
-            var meter = Panel(Brush("#427687A7"), 4);
+            var meter = Panel(Chrome(ThemeTone.Inset, "#427687A7"), 4);
             meter.Height = 6;
             meter.Margin = new Thickness(0, 9, 0, 7);
             scaleBar = new Grid();
@@ -183,7 +183,7 @@ sealed partial class OrbitSession
         range.Margin = new Thickness(0, 2, 0, 9);
         body.Children.Add(range);
 
-        var previewCard = Panel(Brush("#B42A3958"), 15, new Thickness(13), Brush("#7088AB"));
+        var previewCard = Panel(Chrome(ThemeTone.Surface, "#B42A3958"), 15, new Thickness(13), Chrome(ThemeTone.Edge, "#7088AB"));
         var previewStack = new StackPanel();
         previewCard.Child = previewStack;
         body.Children.Add(previewCard);
@@ -267,7 +267,7 @@ sealed partial class OrbitSession
         {
             if (!TryLimit(out double? limit))
             {
-                range.Foreground = Brush("#FFC1C7");
+                range.Foreground = Chrome(ThemeTone.Danger, "#FFC1C7");
                 range.Text = "Введите положительное число для верхней границы.";
                 limitField.Focus();
                 return;
@@ -304,7 +304,7 @@ sealed partial class OrbitSession
             row.Children.Add(mark);
             caption.TextTrimming = TextTrimming.CharacterEllipsis;
             row.Children.Add(caption);
-            Control = Button(row, Open, Brush("#573D5378"), new Thickness(10, 5, 10, 5));
+            Control = Button(row, Open, Chrome(ThemeTone.Control, "#573D5378"), new Thickness(10, 5, 10, 5));
             Control.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             Control.Height = 36;
             Replace(entries, selected, retainMissing);

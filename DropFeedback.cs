@@ -8,8 +8,8 @@ namespace Orbit;
 
 sealed class DropFeedback : Adorner
 {
-    static readonly Brush Fill = Visuals.Brush("#197CA8DA");
-    static readonly Pen Edge = new(Visuals.Brush("#969BC8ED"), 1.2);
+    static readonly Brush Fill = Visuals.Chrome(ThemeTone.Glow, "#197CA8DA");
+    static readonly Pen Edge = new(Visuals.Chrome(ThemeTone.Edge, "#969BC8ED"), 1.2);
 
     DropFeedback(UIElement element) : base(element)
     {

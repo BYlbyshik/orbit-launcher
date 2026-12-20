@@ -136,7 +136,7 @@ sealed partial class OrbitSession
                     });
                 if (RunningApps.CanTerminate(group))
                 {
-                    var terminate = new MenuItem { Header = "Завершить задачу…", Foreground = Brush("#FFB1BA") };
+                    var terminate = new MenuItem { Header = "Завершить задачу…", Foreground = Chrome(ThemeTone.Danger, "#FFB1BA") };
                     terminate.Click += (_, _) => EndDockTask(entry);
                     menu.Items.Add(terminate);
                 }

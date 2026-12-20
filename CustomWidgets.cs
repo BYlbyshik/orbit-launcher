@@ -150,14 +150,14 @@ sealed partial class OrbitSession
         text.TextWrapping = TextWrapping.Wrap;
         body.Children.Add(text);
         var bar = new ProgressBar { Height = 5, Maximum = 1, Margin = new Thickness(0, 8, 0, 0),
-            Background = Brush("#46537395"), Foreground = Accent, Visibility = Visibility.Collapsed };
+            Background = Chrome(ThemeTone.Inset, "#46537395"), Foreground = Accent, Visibility = Visibility.Collapsed };
         body.Children.Add(bar);
 
         CustomWidgetContent? previous = null;
         var link = Button(Label("Открыть", 12, Accent, true), () =>
         {
             if (previous?.Link is { } url) Launch(new Item(widget.Title, url));
-        }, Brush("#4A566D96"));
+        }, Chrome(ThemeTone.Control, "#4A566D96"));
         link.HorizontalAlignment = HorizontalAlignment.Left;
         link.Margin = new Thickness(0, 7, 0, 0);
         link.Visibility = Visibility.Collapsed;
@@ -176,7 +176,7 @@ sealed partial class OrbitSession
             bar.Value = data?.Progress ?? 0;
             link.Visibility = data?.Link is null ? Visibility.Collapsed : Visibility.Visible;
             link.Content = Label(data is { LinkLabel.Length: > 0 } ? data.LinkLabel : "Открыть", 12, Accent, true);
-            bar.Foreground = value.Foreground = data is { Accent.Length: > 0 } ? Brush(data.Accent) : Accent;
+            bar.Foreground = value.Foreground = data is { Accent.Length: > 0 } ? Chrome(ThemeTone.Data, data.Accent) : Accent;
         });
         return body;
     }

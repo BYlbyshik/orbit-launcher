@@ -171,6 +171,16 @@ static class Native
         SetWindowPos(handle, 0, left, top, 0, 0, 0x15);
     }
 
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+
+    internal static void SetDarkTitle(Window window, bool dark)
+    {
+        nint handle = new WindowInteropHelper(window).Handle;
+        int enabled = dark ? 1 : 0;
+        if (handle != 0) DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int));
+    }
+
     public static void Back(Window window)
     {
         nint handle = new WindowInteropHelper(window).Handle;

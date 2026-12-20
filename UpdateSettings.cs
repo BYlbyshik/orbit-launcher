@@ -154,7 +154,7 @@ sealed partial class OrbitSession
     StackPanel UpdatePage()
     {
         var list = new StackPanel();
-        var summary = Panel(Brush("#CC293653"), 15, new Thickness(15), Line);
+        var summary = Panel(Chrome(ThemeTone.Surface, "#CC293653"), 15, new Thickness(15), Line);
         var body = new StackPanel();
         var version = Label($"Orbit {InstalledVersion.ToString(3)}", 22, bold: true);
         body.Children.Add(version);
@@ -164,7 +164,7 @@ sealed partial class OrbitSession
         body.Children.Add(updateStatus);
 
         var actions = new WrapPanel();
-        checkUpdateButton = Button(Label("Проверить сейчас", 13, Text, true), async () => await CheckUpdates(), Brush("#494F6D"));
+        checkUpdateButton = Button(Label("Проверить сейчас", 13, Text, true), async () => await CheckUpdates(), Chrome(ThemeTone.Control, "#494F6D"));
         checkUpdateButton.Margin = new Thickness(0, 0, 7, 5);
         actions.Children.Add(checkUpdateButton);
         installUpdateButton = Button(Label("Установить обновление", 13, Dark, true), async () => await InstallUpdate(), Accent);

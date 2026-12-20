@@ -32,7 +32,7 @@ sealed partial class OrbitSession
         if (widgets.Count > 0)
         {
             var shelfTitle = Visuals.Label(Ui("Полка виджетов", "Widget shelf"), 15, bold: true);
-            var shelf = Visuals.Panel(Visuals.Brush("#21304366"), 14, new Thickness(12, 8, 12, 3));
+            var shelf = Visuals.Panel(Visuals.Chrome(ThemeTone.Inset, "#21304366"), 14, new Thickness(12, 8, 12, 3));
             shelf.Margin = new Thickness(0, 0, 2, 12);
             var rows = new StackPanel();
             shelf.Child = rows;
@@ -141,7 +141,7 @@ sealed partial class OrbitSession
         }
         else if (!shelf && widgets.Count > 0)
         {
-            var drop = Visuals.Panel(Visuals.Brush("#21304366"), 12, new Thickness(12, 8, 12, 8));
+            var drop = Visuals.Panel(Visuals.Chrome(ThemeTone.Inset, "#21304366"), 12, new Thickness(12, 8, 12, 8));
             drop.Child = Visuals.Label(Ui("Перетащите виджет сюда, чтобы разместить его среди приложений.", "Drop a widget here to place it among the apps."), 12, Visuals.Muted);
             EnableWidgetDrop(drop, move => MoveWorkspaceWidget(widgets, stored, items, move, toApps: true));
             content.Children.Add(drop);

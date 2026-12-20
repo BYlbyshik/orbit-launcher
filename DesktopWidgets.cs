@@ -99,7 +99,7 @@ sealed class DesktopWidgets : IDisposable
         };
 
         var root = new DockPanel { LastChildFill = true, Background = Brushes.Transparent };
-        var pill = Panel(Brush("#879AB8"), 2);
+        var pill = Panel(Chrome(ThemeTone.Muted, "#879AB8"), 2);
         pill.Width = 22;
         pill.Height = 3;
         pill.VerticalAlignment = VerticalAlignment.Center;
@@ -197,9 +197,9 @@ sealed class DesktopWidgets : IDisposable
             Left = Math.Clamp(x, work.Left, Math.Max(work.Left, work.Right - width)),
             Top = Math.Clamp(y, work.Top, Math.Max(work.Top, work.Bottom - 125))
         };
-        var border = Panel(Brush("#E91C243B"), 17, new Thickness(9, 3, 9, 9), Line);
+        var border = Panel(Chrome(ThemeTone.Popup, "#E91C243B"), 17, new Thickness(9, 3, 9, 9), Line);
         var stack = new StackPanel();
-        var grip = Panel(Brush("#76839F"), 2);
+        var grip = Panel(Chrome(ThemeTone.Muted, "#76839F"), 2);
         grip.Width = 22;
         grip.Height = 3;
         grip.VerticalAlignment = VerticalAlignment.Center;

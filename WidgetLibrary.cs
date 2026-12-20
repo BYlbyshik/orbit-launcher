@@ -31,7 +31,7 @@ sealed partial class OrbitSession
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 16) };
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
-        var dismiss = Button(Glyph("\uE711", 13, Muted), close, Brush("#303D5B"), new Thickness(10, 7, 10, 7));
+        var dismiss = Button(Glyph("\uE711", 13, Muted), close, Chrome(ThemeTone.Control, "#303D5B"), new Thickness(10, 7, 10, 7));
         dismiss.IsCancel = true;
         System.Windows.Automation.AutomationProperties.SetName(dismiss, "Закрыть библиотеку виджетов");
         DockPanel.SetDock(dismiss, Dock.Right);
@@ -47,7 +47,7 @@ sealed partial class OrbitSession
         var footer = new WrapPanel { Margin = new Thickness(0, 9, 0, 0) };
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(footer);
-        var folder = Button(Label("Папка виджетов", 12, Text), ShowCustomWidgetFolder, Brush("#453D5370"));
+        var folder = Button(Label("Папка виджетов", 12, Text), ShowCustomWidgetFolder, Chrome(ThemeTone.Control, "#453D5370"));
         footer.Children.Add(folder);
         var reload = Button(Label("Обновить", 12, Muted), null);
         footer.Children.Add(reload);
@@ -73,7 +73,7 @@ sealed partial class OrbitSession
             addGlyph.VerticalAlignment = VerticalAlignment.Top;
             DockPanel.SetDock(addGlyph, Dock.Right);
             content.Children.Add(addGlyph);
-            var icon = Panel(Brush("#365F7E9F"), 11, new Thickness(9, 8, 9, 8));
+            var icon = Panel(Chrome(ThemeTone.Inset, "#365F7E9F"), 11, new Thickness(9, 8, 9, 8));
             icon.Child = Glyph(WidgetGlyph(kind), 19, Accent);
             icon.VerticalAlignment = VerticalAlignment.Top;
             icon.Margin = new Thickness(0, 1, 10, 0);
@@ -87,7 +87,7 @@ sealed partial class OrbitSession
             details.TextWrapping = TextWrapping.Wrap;
             labels.Children.Add(details);
             content.Children.Add(labels);
-            var button = Button(content, onClick, Brush("#662D3C58"), new Thickness(11));
+            var button = Button(content, onClick, Chrome(ThemeTone.Surface, "#662D3C58"), new Thickness(11));
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             button.VerticalContentAlignment = VerticalAlignment.Top;
             button.MinHeight = 75;
@@ -143,13 +143,13 @@ sealed partial class OrbitSession
             Title = "Библиотека виджетов", Owner = owner, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
             Width = width, Height = Math.Min(505, Math.Max(270, SystemParameters.WorkArea.Height - 55)),
-            Background = Brush("#172137"), Foreground = Text, FontFamily = launcher.FontFamily
+            Background = Chrome(ThemeTone.Window, "#172137"), Foreground = Text, FontFamily = launcher.FontFamily
         };
         MenuWidgetKind? selected = null;
         CustomWidgetDefinition? custom = null;
         var library = WidgetLibraryBody(kind => { selected = kind; dialog.DialogResult = true; },
             () => dialog.DialogResult = false, entry => { custom = entry; dialog.DialogResult = true; });
-        var frame = Panel(Brush("#172137"), 0, new Thickness(18), Brush("#617391BC"));
+        var frame = Panel(Chrome(ThemeTone.Window, "#172137"), 0, new Thickness(18), Chrome(ThemeTone.Edge, "#617391BC"));
         frame.Child = library;
         dialog.Content = frame;
         if (!ShowEditor(dialog, library)) return;
