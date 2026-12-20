@@ -123,6 +123,51 @@ static class RunningApps
         finally { CloseHandle(process); }
     }
 
+    internal static Point? WindowCenter(RunningWindow window)
+    {
+        var handle = window.Handle;
+        if (handle == 0 || GetWindowThreadProcessId(handle, out uint pid) == 0 || pid != window.OwnerProcessId)
+            return null;
+
+        var screen = System.Windows.Forms.Screen.FromHandle(handle);
+        Taskbar.RectI rect;
+        if (IsIconic(handle))
+        {
+            var placement = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+            if (!GetWindowPlacement(handle, ref placement)) return null;
+            if ((placement.Flags & 2) != 0)
+                return new Point(screen.WorkingArea.Left + screen.WorkingArea.Width / 2d,
+                    screen.WorkingArea.Top + screen.WorkingArea.Height / 2d);
+            rect = placement.Normal;
+            if ((GetWindowLong(handle, -20) & 0x80) == 0)
+            {
+                int dx = screen.WorkingArea.Left - screen.Bounds.Left;
+                int dy = screen.WorkingArea.Top - screen.Bounds.Top;
+                rect.Left += dx; rect.Right += dx;
+                rect.Top += dy; rect.Bottom += dy;
+            }
+        }
+        else if (!Native.GetWindowRect(handle, out rect)) return null;
+
+        if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return null;
+        var center = new Point(rect.Left + (rect.Right - rect.Left) / 2d, rect.Top + (rect.Bottom - rect.Top) / 2d);
+        var pixel = new System.Drawing.Point((int)center.X, (int)center.Y);
+        if (System.Windows.Forms.Screen.AllScreens.Any(display => display.Bounds.Contains(pixel))) return center;
+        return new Point(Math.Clamp(center.X, screen.Bounds.Left, screen.Bounds.Right - 1),
+            Math.Clamp(center.Y, screen.Bounds.Top, screen.Bounds.Bottom - 1));
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WindowPlacement
+    {
+        internal int Length, Flags, ShowCommand;
+        internal int MinX, MinY, MaxX, MaxY;
+        internal Taskbar.RectI Normal;
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool GetWindowPlacement(nint window, ref WindowPlacement placement);
+
     internal static bool Restore(RunningWindow window)
     {
         if (window.Handle == 0 || GetWindowThreadProcessId(window.Handle, out uint owner) == 0 ||

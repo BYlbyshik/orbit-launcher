@@ -20,19 +20,21 @@ sealed class DesktopWidgets : IDisposable
     readonly Action<Item> launch;
     readonly Func<DesktopMenuWidget, FrameworkElement> buildWidget;
     readonly Action clearWidgetUpdates;
+    readonly Brush accent;
     readonly List<Window> windows = new();
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     TextBlock? time;
     TextBlock? date;
 
     public DesktopWidgets(Preferences settings, Action save, Action<Item> launch,
-        Func<DesktopMenuWidget, FrameworkElement> buildWidget, Action clearWidgetUpdates)
+        Func<DesktopMenuWidget, FrameworkElement> buildWidget, Action clearWidgetUpdates, Brush accent)
     {
         this.settings = settings;
         this.save = save;
         this.launch = launch;
         this.buildWidget = buildWidget;
         this.clearWidgetUpdates = clearWidgetUpdates;
+        this.accent = accent;
         timer.Tick += (_, _) => Tick();
     }
 
@@ -46,7 +48,7 @@ sealed class DesktopWidgets : IDisposable
             date = Label("", 14, Muted);
             labels.Children.Add(time);
             labels.Children.Add(date);
-            Show(labels, settings.ClockX, settings.ClockY, 220, (x, y) => { settings.ClockX = x; settings.ClockY = y; },
+            Show(WidgetCalendar.Attach(labels, accent), settings.ClockX, settings.ClockY, 220, (x, y) => { settings.ClockX = x; settings.ClockY = y; },
                 () => { settings.Clock = false; save(); Refresh(); });
             Tick();
             timer.Start();
@@ -108,6 +110,7 @@ sealed class DesktopWidgets : IDisposable
         grip.MouseLeftButtonDown += (_, e) =>
         {
             if (e.ButtonState != MouseButtonState.Pressed) return;
+            e.Handled = true;
             try { window.DragMove(); }
             catch (InvalidOperationException) { return; }
             entry.X = window.Left;
@@ -162,6 +165,7 @@ sealed class DesktopWidgets : IDisposable
         {
             if (chart is not null) chart.Height = Math.Clamp(e.NewSize.Height - 138, 35, 645);
         };
+        window.Deactivated += (_, _) => Native.Back(window);
         window.Show();
         Native.Back(window);
         windows.Add(window);
@@ -217,7 +221,7 @@ sealed class DesktopWidgets : IDisposable
         OrbitSession.AddMenu(menu, "Убрать с рабочего стола", remove);
         border.ContextMenu = menu;
         widget.Content = border;
-        widget.Activated += (_, _) => widget.Dispatcher.BeginInvoke(() => Native.Back(widget), DispatcherPriority.Background);
+        widget.Deactivated += (_, _) => Native.Back(widget);
         widget.Show();
         Native.Back(widget);
         windows.Add(widget);

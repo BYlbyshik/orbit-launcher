@@ -29,6 +29,7 @@ Create a folder named `focus-timer` and save this UTF-8 file as `manifest.json`.
 | `text`, `value` | Optional body and large value. Orbit displays up to 600 and 80 characters respectively. |
 | `progress` | Optional progress meter from 0 to 1. |
 | `accent` | Optional six-digit RGB color. |
+| `link`, `linkLabel` | Optional HTTP or HTTPS link and the button label. The link opens on click. |
 
 ## Live data
 

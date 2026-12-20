@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -24,6 +25,15 @@ sealed partial class OrbitSession
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch
         };
         layer.Children.Add(picture);
+        picture.IsHitTestVisible = true;
+        picture.Cursor = Cursors.Hand;
+        picture.ToolTip = "Дважды нажмите, чтобы открыть изображение";
+        picture.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount != 2) return;
+            e.Handled = true;
+            OpenWidgetPicture(widget);
+        };
         picture.SetFrame(widget.PictureFill, widget.PictureZoom, widget.PictureX, widget.PictureY);
         var pending = Label("Изображение", 12, Muted);
         pending.HorizontalAlignment = HorizontalAlignment.Center;
@@ -70,6 +80,12 @@ sealed partial class OrbitSession
             EnableWidgetDrag(toolbar, options, widgets, widget);
         }
         return card;
+    }
+
+    void OpenWidgetPicture(MenuWidget widget)
+    {
+        if (File.Exists(widget.Content)) Launch(new Item("Изображение", widget.Content));
+        else Report("Изображение не найдено.");
     }
 
     static void BindPicture(PictureViewport viewport, MenuWidget widget, Action? ready = null) =>

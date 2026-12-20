@@ -72,7 +72,7 @@ sealed partial class OrbitSession
         }
     }
 
-    void ActivateDockEntry(DockEntry entry)
+    void ActivateDockEntry(DockEntry entry, FrameworkElement origin)
     {
         var group = WindowGroupFor(entry);
         if (group is not null)
@@ -80,22 +80,32 @@ sealed partial class OrbitSession
             nint foreground = RunningApps.GetForegroundWindow();
             var target = group.Windows.FirstOrDefault(window => window.Handle != 0 && !window.InBackground && window.Handle != foreground)
                 ?? group.Windows.FirstOrDefault(window => window.Handle != 0);
-            if (target is not null && RunningApps.Restore(target))
-            {
-                HideLauncher();
-                return;
-            }
+            if (target is not null && RestoreDockWindow(entry, target, origin)) return;
             if (group.Windows.All(window => window.InBackground))
             {
                 RevealNotificationArea();
                 return;
             }
         }
-        if (entry.WindowGroup is null) Launch(entry.Item);
+        if (entry.WindowGroup is null)
+        {
+            ShowDockLaunch(entry.Item, origin);
+            Launch(entry.Item);
+        }
         else RefreshRunningDock();
     }
 
-    ContextMenu DockContextMenu(DockEntry entry)
+    bool RestoreDockWindow(DockEntry entry, RunningWindow window, FrameworkElement origin)
+    {
+        bool animate = RunningApps.GetForegroundWindow() != window.Handle;
+        var center = animate && settings.DockEffects ? RunningApps.WindowCenter(window) : null;
+        if (!RunningApps.Restore(window)) return false;
+        if (center is { } destination) ShowDockLaunch(entry.Item, origin, destination);
+        HideLauncher();
+        return true;
+    }
+
+    ContextMenu DockContextMenu(DockEntry entry, FrameworkElement origin)
     {
         var menu = new ContextMenu();
         void Fill()
@@ -109,8 +119,7 @@ sealed partial class OrbitSession
                     string caption = window.Title.Length <= 70 ? window.Title : window.Title[..67] + "…";
                     AddMenu(menu, window.InBackground ? "Восстановить: " + caption : caption, () =>
                     {
-                        if (RunningApps.Restore(window)) HideLauncher();
-                        else if (window.InBackground) RevealNotificationArea();
+                        if (!RestoreDockWindow(entry, window, origin) && window.InBackground) RevealNotificationArea();
                     });
                 }
                 if (group.Windows.Any(window => window.InBackground))

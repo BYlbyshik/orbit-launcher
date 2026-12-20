@@ -67,6 +67,7 @@ sealed partial class OrbitSession
     {
         void ApplyTheme()
         {
+            ApplyAccent();
             Save();
             BuildDock();
             BuildLauncher();
@@ -86,6 +87,7 @@ sealed partial class OrbitSession
                 settings.ThemeBackground = background;
                 settings.ThemeButtons = buttons;
                 settings.Accent = accent;
+                settings.UseWindowsAccent = false;
                 ApplyTheme();
             }, Brush("#4C43577C"), new Thickness(7, 5, 7, 5));
             choice.Margin = new Thickness(3, 0, 0, 0);
@@ -117,8 +119,19 @@ sealed partial class OrbitSession
             ColorChoice("Цвет фона", settings.ThemeBackground, "#20263F", value => settings.ThemeBackground = value));
         add("Цвет кнопок", "Оттенок обычных кнопок, карточек и плашек.",
             ColorChoice("Цвет кнопок", settings.ThemeButtons, "#384866", value => settings.ThemeButtons = value));
-        add("Цвет акцента", "Тон ручки дока и активных элементов.",
-            ColorChoice("Цвет акцента", settings.Accent, "#B8F4D6", value => settings.Accent = value));
+        var source = new MonitorPicker<bool>(new[] { (true, "Из Windows"), (false, "Свой цвет") }, settings.UseWindowsAccent);
+        source.Changed += () =>
+        {
+            settings.UseWindowsAccent = source.Value;
+            ApplyTheme();
+        };
+        add("Источник акцента", "Акцент дока и активных элементов.", source.Control);
+        add("Свой цвет акцента", "Выбор в палитре переключает Orbit на свой цвет.",
+            ColorChoice("Свой цвет акцента", settings.Accent, Preferences.DefaultAccent, value =>
+            {
+                settings.Accent = value;
+                settings.UseWindowsAccent = false;
+            }));
         add("Прозрачность кнопок", "Регулировка заливки кнопок и карточек.",
             ThemeOpacity(settings.ButtonOpacity, value => settings.ButtonOpacity = value, ApplyTheme));
         add("Прозрачность дока", "Регулировка фона дока.",

@@ -110,13 +110,21 @@ sealed partial class OrbitSession
             detail.Text = data.Detail;
             detail.ToolTip = data.Detail;
             rows.Children.Clear();
-            foreach (string value in data.Rows.Where(value => !string.IsNullOrWhiteSpace(value)))
+
+            foreach (var row in data.Rows.Where(row => !string.IsNullOrWhiteSpace(row.Title)))
             {
-                var label = Label(value, 12, Text);
+                var label = Label(row.Title, 12, row.Url is null ? Text : Accent);
                 label.TextTrimming = TextTrimming.CharacterEllipsis;
-                label.ToolTip = value;
+                label.ToolTip = row.Title;
                 label.Margin = new Thickness(0, 2, 0, 0);
-                rows.Children.Add(label);
+                if (row.Url is not { } linkUrl) rows.Children.Add(label);
+                else
+                {
+                    var open = Button(label, () => Launch(new Item(row.Title, linkUrl)), padding: new Thickness(0));
+                    open.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                    System.Windows.Automation.AutomationProperties.SetName(open, "Открыть " + row.Title);
+                    rows.Children.Add(open);
+                }
             }
         });
         return body;

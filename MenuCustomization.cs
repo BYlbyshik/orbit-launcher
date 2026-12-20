@@ -31,7 +31,8 @@ sealed partial class OrbitSession
     {
         var dialog = new Window
         {
-            Owner = launcher.IsVisible ? launcher : dock,
+            Owner = app.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive && window.Title == "Orbit · виджет")
+                ?? (launcher.IsVisible ? launcher : dock),
             Title = title, Width = width, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = false, Background = Brush("#161C30"), Foreground = Text, FontFamily = launcher.FontFamily
@@ -57,7 +58,8 @@ sealed partial class OrbitSession
         finally
         {
             modal = wasModal;
-            if (launcher.IsVisible) launcher.Activate();
+            if (dialog.Owner is { IsVisible: true } owner && owner != dock) owner.Activate();
+            else if (launcher.IsVisible) launcher.Activate();
         }
     }
 
@@ -261,15 +263,15 @@ sealed partial class OrbitSession
         DockPanel.SetDock(header, Dock.Top);
         body.Children.Add(header);
         var menu = new ContextMenu();
-        if (widget.Kind == MenuWidgetKind.Note)
-            AddMenu(menu, "Изменить заметку…", () =>
-            {
-                string? updated = EditText("Изменить заметку", "Текст заметки", widget.Content, 3000, multiline: true);
-                if (updated is null) return;
-                widget.Content = updated;
-                Save();
-                if (desktopEntry is null) RenderResults(); else desktop.Refresh();
-            });
+        void EditNote()
+        {
+            string? updated = EditText("Изменить заметку", "Текст заметки", widget.Content, 3000, multiline: true);
+            if (updated is null) return;
+            widget.Content = updated;
+            Save();
+            if (desktopEntry is null) RenderResults(); else desktop.Refresh();
+        }
+        if (widget.Kind == MenuWidgetKind.Note) AddMenu(menu, "Изменить заметку…", EditNote);
         if (WidgetMetrics.IsMonitor(widget))
             AddMenu(menu, "Настроить виджет…", () =>
             {
@@ -294,6 +296,7 @@ sealed partial class OrbitSession
             AddMenu(menu, "Настроить GitHub…", () => { if (EditGitHubWidget(widget)) RefreshWidget(); });
         if (widget.Kind == MenuWidgetKind.Picture)
         {
+            AddMenu(menu, "Открыть изображение", () => OpenWidgetPicture(widget));
             AddMenu(menu, "Выбрать картинку…", () =>
             {
                 if (PickWidgetImage() is not { } path) return;
@@ -345,6 +348,7 @@ sealed partial class OrbitSession
         var options = Button(Glyph("\uE712", 13, Muted), () => { menu.IsOpen = true; }, padding: new Thickness(6, 3, 6, 3));
         menu.PlacementTarget = options;
         menu.Placement = PlacementMode.Bottom;
+        card.ContextMenu = menu;
         options.ToolTip = "Действия с виджетом";
         System.Windows.Automation.AutomationProperties.SetName(options, "Действия: " + WidgetTitle(widget.Kind));
         if (widget.Kind == MenuWidgetKind.Picture)
@@ -406,8 +410,11 @@ sealed partial class OrbitSession
             note.TextTrimming = TextTrimming.CharacterEllipsis;
             note.MaxHeight = 102;
             note.VerticalAlignment = VerticalAlignment.Top;
-            note.ToolTip = widget.Content;
-            body.Children.Add(note);
+            var edit = Button(note, EditNote, padding: new Thickness(0));
+            edit.ToolTip = "Нажмите, чтобы изменить заметку";
+            edit.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            edit.VerticalContentAlignment = VerticalAlignment.Top;
+            body.Children.Add(edit);
             return card;
         }
 
@@ -423,7 +430,7 @@ sealed partial class OrbitSession
         }
 
         var values = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        body.Children.Add(values);
+        body.Children.Add(WidgetCalendar.Attach(values, Accent));
         var primary = Label("", widget.Kind == MenuWidgetKind.Clock ? 31 : 21, bold: true);
         primary.TextTrimming = TextTrimming.CharacterEllipsis;
         var secondary = Label("", 12, Muted);

@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Input;
 
 namespace Orbit;
 
@@ -325,8 +327,11 @@ sealed class WidgetMonitor : IDisposable
 sealed class WidgetChart : FrameworkElement
 {
     static readonly Pen GridLine = new(new SolidColorBrush(Color.FromArgb(65, 159, 180, 214)), 1);
+    static readonly Brush ProbeFill = Visuals.Brush("#EC182034");
     readonly WidgetMonitor state;
     readonly Brush ink;
+    double? marker;
+    bool pinned;
 
     internal WidgetChart(WidgetMonitor state, Brush ink)
     {
@@ -334,13 +339,60 @@ sealed class WidgetChart : FrameworkElement
         this.ink = ink;
         Height = 50;
         Margin = new Thickness(0, 5, 0, 4);
-        IsHitTestVisible = false;
+        Cursor = Cursors.Cross;
+        Focusable = true;
+        System.Windows.Automation.AutomationProperties.SetName(this, WidgetMetrics.Label(state.Metric) + " · график");
+    }
+
+    void Probe(double x)
+    {
+        marker = Math.Clamp((x - 2) / Math.Max(1, ActualWidth - 4), 0, 1);
+        InvalidateVisual();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (!pinned) Probe(e.GetPosition(this).X);
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (!pinned) { marker = null; InvalidateVisual(); }
+    }
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        Focus();
+        pinned = !pinned;
+        Probe(e.GetPosition(this).X);
+        e.Handled = true;
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            pinned = false;
+            marker = null;
+        }
+        else if (e.Key is Key.Left or Key.Right)
+        {
+            pinned = true;
+            double offset = (e.Key == Key.Left ? -1d : 1d) / Math.Max(1, state.Capacity - 1);
+            marker = Math.Clamp((marker ?? 1) + offset, 0, 1);
+        }
+        else { base.OnKeyDown(e); return; }
+        e.Handled = true;
+        InvalidateVisual();
     }
 
     protected override void OnRender(DrawingContext dc)
     {
         double width = ActualWidth - 4, height = ActualHeight - 4;
         if (width <= 0 || height <= 0) return;
+        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, ActualHeight));
         for (int line = 0; line < 3; line++)
         {
             double y = 2 + height * line / 2;
@@ -364,5 +416,20 @@ sealed class WidgetChart : FrameworkElement
             else dc.DrawEllipse(ink, null, next, 1.6, 1.6);
             previous = next;
         }
+        if (marker is not { } position) return;
+        int offset = (int)Math.Round((1 - position) * (state.Capacity - 1));
+        int selected = samples.Count - 1 - offset;
+        if (selected < 0 || samples[selected] is not double value) return;
+        double x = 2 + width - offset * step;
+        double yPoint = 2 + height * (1 - Math.Clamp(value / max, 0, 1));
+        dc.DrawLine(GridLine, new Point(x, 2), new Point(x, height + 2));
+        dc.DrawEllipse(ink, null, new Point(x, yPoint), 3.2, 3.2);
+        var text = new FormattedText($"{value:0.##} {WidgetMetrics.Unit(state.Metric)}", CultureInfo.CurrentUICulture,
+            FlowDirection.LeftToRight, new Typeface("Segoe UI"), 11, Visuals.Text, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        double tx = Math.Clamp(x + 6, 2, Math.Max(2, ActualWidth - text.Width - 9));
+        double ty = yPoint > 20 ? 2 : Math.Max(2, ActualHeight - text.Height - 5);
+        dc.DrawRoundedRectangle(ProbeFill, null,
+            new Rect(tx - 2, ty, text.Width + 6, text.Height + 2), 4, 4);
+        dc.DrawText(text, new Point(tx + 1, ty + 1));
     }
 }

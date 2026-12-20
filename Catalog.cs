@@ -86,7 +86,9 @@ sealed class Preferences
     public CardShape AppCardShape { get; set; }
     public CardShape GameCardShape { get; set; } = CardShape.Wide;
     public List<string> RecentThemeColors { get; set; } = new();
-    public string Accent { get; set; } = "#B8F4D6";
+    internal const string DefaultAccent = "#B8F4D6";
+    public string Accent { get; set; } = DefaultAccent;
+    public bool UseWindowsAccent { get; set; }
     public bool UseWindowsKey { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
     public bool AutoInstallUpdates { get; set; }
@@ -123,9 +125,13 @@ static class Catalog
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitLauncher");
     static readonly string Settings = Path.Combine(Data, "settings.json");
 
-    public static Preferences Load()
+    public static Preferences Load() => LoadFrom(Settings);
+
+    internal static Preferences LoadFrom(string path)
     {
-        try { return JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Settings)) ?? new(); }
+        try { return JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path)) ?? new(); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        { return new Preferences { UseWindowsAccent = true }; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return new(); }
     }
 

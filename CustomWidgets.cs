@@ -15,7 +15,7 @@ using static Orbit.Visuals;
 namespace Orbit;
 
 sealed record CustomWidgetDefinition(string Id, string Title, string Description, int Columns, int Rows);
-sealed record CustomWidgetContent(string Text, string Value, double? Progress, string Accent);
+sealed record CustomWidgetContent(string Text, string Value, double? Progress, string Accent, string? Link, string LinkLabel);
 
 static class CustomWidgets
 {
@@ -24,7 +24,7 @@ static class CustomWidgets
     static readonly Regex ColorPattern = new(@"\A#[a-fA-F0-9]{6}\z", RegexOptions.CultureInvariant);
     static readonly JsonSerializerOptions Protocol = new(JsonSerializerDefaults.Web);
     sealed record Manifest(int SchemaVersion, string? Title, string? Description, int Columns, int Rows,
-        string? Text, string? Value, double? Progress, string? Accent);
+        string? Text, string? Value, double? Progress, string? Accent, string? Link, string? LinkLabel);
     sealed record State(string? Text, string? Value, double? Progress, string? Accent);
 
     internal static CustomWidgetDefinition[] List()
@@ -54,8 +54,13 @@ static class CustomWidgets
         var color = state?.Accent ?? manifest.Accent ?? "";
         var progress = state?.Progress ?? manifest.Progress;
         return new CustomWidgetContent(Limit(state?.Text ?? manifest.Text, 600), Limit(state?.Value ?? manifest.Value, 80),
-            progress is { } fraction ? Math.Clamp(fraction, 0, 1) : null, ColorPattern.IsMatch(color) ? color : "");
+            progress is { } fraction ? Math.Clamp(fraction, 0, 1) : null, ColorPattern.IsMatch(color) ? color : "",
+            LinkAddress(manifest.Link), Limit(manifest.LinkLabel, 42));
     }
+
+    internal static string? LinkAddress(string? link) =>
+        link is { Length: > 0 and <= 2000 } && Uri.TryCreate(link, UriKind.Absolute, out var url) &&
+        url.Scheme is ("http" or "https") && !string.IsNullOrEmpty(url.Host) && url.UserInfo.Length == 0 ? url.AbsoluteUri : null;
 
     static Manifest? ReadManifest(string id)
     {
@@ -149,6 +154,14 @@ sealed partial class OrbitSession
         body.Children.Add(bar);
 
         CustomWidgetContent? previous = null;
+        var link = Button(Label("Открыть", 12, Accent, true), () =>
+        {
+            if (previous?.Link is { } url) Launch(new Item(widget.Title, url));
+        }, Brush("#4A566D96"));
+        link.HorizontalAlignment = HorizontalAlignment.Left;
+        link.Margin = new Thickness(0, 7, 0, 0);
+        link.Visibility = Visibility.Collapsed;
+        body.Children.Add(link);
         bool first = true;
         RefreshVisible(body, TimeSpan.FromSeconds(2), async () =>
         {
@@ -161,6 +174,8 @@ sealed partial class OrbitSession
             text.Text = data?.Text ?? "Папка пользовательского виджета недоступна.";
             bar.Visibility = data?.Progress is null ? Visibility.Collapsed : Visibility.Visible;
             bar.Value = data?.Progress ?? 0;
+            link.Visibility = data?.Link is null ? Visibility.Collapsed : Visibility.Visible;
+            link.Content = Label(data is { LinkLabel.Length: > 0 } ? data.LinkLabel : "Открыть", 12, Accent, true);
             bar.Foreground = value.Foreground = data is { Accent.Length: > 0 } ? Brush(data.Accent) : Accent;
         });
         return body;

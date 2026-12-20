@@ -107,7 +107,6 @@ sealed partial class OrbitSession : IDisposable
     bool hotkeyRegistered;
     WindowsKey? windowsKey;
     bool exiting;
-    Brush Accent => Brush(settings.Accent);
 
     public OrbitSession(Application app, bool preview)
     {
@@ -115,9 +114,9 @@ sealed partial class OrbitSession : IDisposable
         this.preview = preview;
         settings = preview ? new() : Catalog.Load();
         favorites = settings.Favorites ??= new List<Item>(settings.Pins);
-        try { _ = Accent; } catch (FormatException) { settings.Accent = "#B8F4D6"; }
+        ApplyAccent();
         desktop = new DesktopWidgets(settings, Save, Launch,
-            entry => BuildWidget(new List<MenuWidget>(), entry.Widget, entry), desktopWidgetUpdates.Clear);
+            entry => BuildWidget(new List<MenuWidget>(), entry.Widget, entry), desktopWidgetUpdates.Clear, Accent);
         dock.ShowActivated = false;
         dock.Topmost = settings.DockTopmost;
         dock.SizeToContent = SizeToContent.WidthAndHeight;
@@ -175,6 +174,11 @@ sealed partial class OrbitSession : IDisposable
         UpdateDockScale(previewMode == "small" ? 1280 : SystemParameters.WorkArea.Width);
         if (previewMode == "running") runningApps = await Task.Run(RunningApps.Snapshot);
         if (docs) SetDocumentationPreview(previewMode!);
+        if (previewMode == "appearance-windows")
+        {
+            settings.UseWindowsAccent = true;
+            ApplyAccent();
+        }
         BuildDock();
         if (!preview)
         {
@@ -210,10 +214,10 @@ sealed partial class OrbitSession : IDisposable
                 return;
             }
             if (previewMode == "search") query = "7-Zip";
-            if (previewMode is "settings" or "appearance" or "updates")
+            if (previewMode is "settings" or "appearance" or "appearance-windows" or "updates")
             {
                 page = "Настройки";
-                if (previewMode == "appearance") settingsGroup = SettingsGroup.Appearance;
+                if (previewMode is "appearance" or "appearance-windows") settingsGroup = SettingsGroup.Appearance;
                 if (previewMode == "updates") settingsGroup = SettingsGroup.Updates;
             }
             if (previewMode == "game-cover")
@@ -519,8 +523,9 @@ sealed partial class OrbitSession : IDisposable
             var entry = entries[i];
             var item = entry.Item;
             var art = AppIcon(item, 31);
-            var icon = settings.DockEffects ? motion.Wrap(art, Accent) : art;
-            var card = new Grid { Height = 41, Width = 36 };
+            var card = new Grid { Height = 41, Width = 36, IsHitTestVisible = false };
+            var button = Button(card, null, padding: new Thickness(9, settings.DockEffects ? 23 : 3, 9, 3));
+            var icon = settings.DockEffects ? motion.Wrap(art, Accent, button, card) : art;
             icon.VerticalAlignment = VerticalAlignment.Top;
             icon.HorizontalAlignment = HorizontalAlignment.Center;
             card.Children.Add(icon);
@@ -531,12 +536,11 @@ sealed partial class OrbitSession : IDisposable
             light.IsHitTestVisible = false;
             card.Children.Add(light);
             dockIndicators.Add((entry, light));
-            var button = Button(card, null, padding: new Thickness(9, settings.DockEffects ? 23 : 3, 9, 3));
-            button.Click += (_, _) => { LaunchFeedback(card); ActivateDockEntry(entry); };
+            button.Click += (_, _) => { LaunchFeedback(card); ActivateDockEntry(entry, art); };
             button.ToolTip = new ToolTip { Content = item.Name, Placement = System.Windows.Controls.Primitives.PlacementMode.Top,
                 VerticalOffset = -5, IsHitTestVisible = false };
             ToolTipService.SetInitialShowDelay(button, 600);
-            button.ContextMenu = DockContextMenu(entry);
+            button.ContextMenu = DockContextMenu(entry, art);
             (i % 2 == 0 ? left : right).Children.Add(button);
         }
         UpdateDockIndicators();
@@ -1584,6 +1588,7 @@ sealed partial class OrbitSession : IDisposable
         monitor.Stop();
         proximity.Stop();
         updateTimer.Stop();
+        StopWindowsAccent();
         updateLifetime.Cancel();
         windowsKey?.Dispose();
         deactivateCheck.Stop();

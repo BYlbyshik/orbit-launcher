@@ -14,7 +14,8 @@ using System.Threading.Tasks;
 namespace Orbit;
 
 enum GitHubView { Profile, Repository, Releases, Issues, PullRequests, Actions }
-sealed record GitHubCardData(string Heading, string Detail, string[] Rows, string Url);
+sealed record GitHubRow(string Title, string? Url = null);
+sealed record GitHubCardData(string Heading, string Detail, GitHubRow[] Rows, string Url);
 
 static class GitHubWidgetData
 {
@@ -77,11 +78,11 @@ static class GitHubWidgetData
             using var json = signedIn ? await ReadSignedIn(endpoint).ConfigureAwait(false) : await ReadPublic(endpoint).ConfigureAwait(false);
             return Parse(view, target, json.RootElement);
         }
-        catch (InvalidDataException ex) { return new GitHubCardData(target, ex.Message, Array.Empty<string>(), ""); }
+        catch (InvalidDataException ex) { return new GitHubCardData(target, ex.Message, Array.Empty<GitHubRow>(), ""); }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException or OperationCanceledException
             or Win32Exception or InvalidOperationException or KeyNotFoundException)
         {
-            return new GitHubCardData(target, "Нет ответа от GitHub. Проверим ещё раз позже.", Array.Empty<string>(), "");
+            return new GitHubCardData(target, "Нет ответа от GitHub. Проверим ещё раз позже.", Array.Empty<GitHubRow>(), "");
         }
     }
 
@@ -157,27 +158,37 @@ static class GitHubWidgetData
             string name = Line(root, "name", "login");
             return new GitHubCardData(name, "@" + login, new[]
             {
-                $"{Count("public_repos")} публичных реп.   ·   {Count("followers")} подписчиков",
-                Text(root, "bio")
+                new GitHubRow($"{Count("public_repos")} публичных реп.   ·   {Count("followers")} подписчиков"),
+                new GitHubRow(Text(root, "bio"))
             }, "https://github.com/" + Uri.EscapeDataString(login));
         }
         string url = "https://github.com/" + target;
         if (view == GitHubView.Repository)
             return new GitHubCardData(target, Text(root, "description"), new[]
             {
-                $"★ {Count("stargazers_count")}   ·   Форков {Count("forks_count")}",
-                string.Join("   ·   ", new[] { Text(root, "language"), Text(root, "default_branch") }.Where(s => s.Length > 0))
+                new GitHubRow($"★ {Count("stargazers_count")}   ·   Форков {Count("forks_count")}"),
+                new GitHubRow(string.Join("   ·   ", new[] { Text(root, "language"), Text(root, "default_branch") }.Where(s => s.Length > 0)))
             }, url);
 
-        string[] rows = view switch
+        GitHubRow Row(JsonElement item, string title)
         {
-            GitHubView.Releases => root.EnumerateArray().Take(3).Select(item => Line(item, "name", "tag_name")).ToArray(),
+            string? link = null;
+            if (Uri.TryCreate(Text(item, "html_url"), UriKind.Absolute, out var address) &&
+                address.Scheme == "https" && address.Host == "github.com" && address.IsDefaultPort &&
+                address.UserInfo.Length == 0 && address.AbsolutePath.StartsWith("/" + target + "/", StringComparison.OrdinalIgnoreCase))
+                link = address.AbsoluteUri;
+            return new GitHubRow(title, link);
+        }
+
+        GitHubRow[] rows = view switch
+        {
+            GitHubView.Releases => root.EnumerateArray().Take(3).Select(item => Row(item, Line(item, "name", "tag_name"))).ToArray(),
             GitHubView.Issues => root.EnumerateArray().Where(item => !item.TryGetProperty("pull_request", out _)).Take(3)
-                .Select(item => Line(item, "title")).ToArray(),
-            GitHubView.PullRequests => root.EnumerateArray().Take(3).Select(item => Line(item, "title")).ToArray(),
+                .Select(item => Row(item, Line(item, "title"))).ToArray(),
+            GitHubView.PullRequests => root.EnumerateArray().Take(3).Select(item => Row(item, Line(item, "title"))).ToArray(),
             GitHubView.Actions => root.GetProperty("workflow_runs").EnumerateArray().Take(3)
-                .Select(item => Line(item, "name") + " · " + Line(item, "conclusion", "status")).ToArray(),
-            _ => Array.Empty<string>()
+                .Select(item => Row(item, Line(item, "name") + " · " + Line(item, "conclusion", "status"))).ToArray(),
+            _ => Array.Empty<GitHubRow>()
         };
         var (label, suffix) = view switch
         {
@@ -186,6 +197,6 @@ static class GitHubWidgetData
             GitHubView.PullRequests => ("Открытые pull requests", "/pulls"),
             _ => ("Последние запуски Actions", "/actions")
         };
-        return new GitHubCardData(target, label, rows.Length > 0 ? rows : new[] { "Новых записей нет." }, url + suffix);
+        return new GitHubCardData(target, label, rows.Length > 0 ? rows : new[] { new GitHubRow("Новых записей нет.") }, url + suffix);
     }
 }

@@ -153,6 +153,24 @@ static class Native
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint handle, out Taskbar.RectI rect);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint handle, int attribute, out int value, int size);
 
+    [DllImport("user32.dll")] static extern int SetWindowLong(nint handle, int index, int value);
+
+    internal static void MakeOverlayClickThrough(nint handle)
+    {
+        const int extendedStyle = -20;
+        const int noActivate = 0x08000000;
+        const int transparent = 0x20;
+        SetWindowLong(handle, extendedStyle, GetWindowLong(handle, extendedStyle) | noActivate | transparent);
+    }
+
+    internal static void PlaceOverlay(nint handle, Point center)
+    {
+        if (!GetWindowRect(handle, out var current)) return;
+        int left = (int)Math.Round(center.X - (current.Right - current.Left) / 2d);
+        int top = (int)Math.Round(center.Y - (current.Bottom - current.Top) / 2d);
+        SetWindowPos(handle, 0, left, top, 0, 0, 0x15);
+    }
+
     public static void Back(Window window)
     {
         nint handle = new WindowInteropHelper(window).Handle;
