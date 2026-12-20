@@ -35,6 +35,7 @@ sealed class MenuWidget
     public bool InAppGrid { get; set; }
     public GitHubView GitHubView { get; set; } = GitHubView.Repository;
     public bool GitHubSignedIn { get; set; }
+    public int GitHubRowLimit { get; set; } = 8;
     public MenuWidget Copy()
     {
         var copy = (MenuWidget)MemberwiseClone();

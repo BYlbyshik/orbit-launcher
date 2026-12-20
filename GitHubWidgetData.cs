@@ -25,7 +25,7 @@ static class GitHubWidgetData
     {
         Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 512 * 1024
     };
-    sealed record CacheEntry(Task<GitHubCardData> Fetch, DateTimeOffset Expires);
+    sealed record CacheEntry(Task<GitHubCardData> Fetch, DateTimeOffset Started);
     static readonly Dictionary<(GitHubView, string, bool), CacheEntry> Cache = new();
     static readonly object CacheGate = new();
 
@@ -43,19 +43,24 @@ static class GitHubWidgetData
             parts[1] is not ("." or "..") ? value : null;
     }
 
-    internal static Task<GitHubCardData> Read(GitHubView view, string target, bool signedIn)
+    internal static Task<GitHubCardData> Read(GitHubView view, string target, bool signedIn, bool refresh = false)
     {
         lock (CacheGate)
         {
             var key = (view, target.ToLowerInvariant(), signedIn);
             var now = DateTimeOffset.UtcNow;
-            if (Cache.TryGetValue(key, out var current) && current.Expires > now &&
-                !(current.Fetch.IsCompletedSuccessfully && current.Fetch.Result.Url.Length == 0 && current.Expires - now < TimeSpan.FromMinutes(9)))
-                return current.Fetch;
-            foreach (var old in Cache.Where(entry => entry.Value.Expires <= now).Select(entry => entry.Key).ToArray())
+            if (Cache.TryGetValue(key, out var current))
+            {
+                if (!current.Fetch.IsCompleted) return current.Fetch;
+                bool failed = current.Fetch.IsCompletedSuccessfully && current.Fetch.Result.Url.Length == 0;
+                var lifetime = refresh ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(failed ? 1 : 10);
+                if (now - current.Started < lifetime) return current.Fetch;
+            }
+            foreach (var old in Cache.Where(entry => entry.Value.Fetch.IsCompleted &&
+                now - entry.Value.Started >= TimeSpan.FromMinutes(10)).Select(entry => entry.Key).ToArray())
                 Cache.Remove(old);
             var fetch = Fetch(view, target, signedIn);
-            Cache[key] = new CacheEntry(fetch, now.AddMinutes(10));
+            Cache[key] = new CacheEntry(fetch, now);
             return fetch;
         }
     }
@@ -69,10 +74,11 @@ static class GitHubWidgetData
             string endpoint = view switch
             {
                 GitHubView.Profile => target.Length == 0 ? "user" : "users/" + target,
-                GitHubView.Releases => "repos/" + target + "/releases?per_page=3",
-                GitHubView.Issues => "repos/" + target + "/issues?state=open&per_page=20",
-                GitHubView.PullRequests => "repos/" + target + "/pulls?state=open&per_page=3",
-                GitHubView.Actions => "repos/" + target + "/actions/runs?per_page=3",
+                GitHubView.Releases => "repos/" + target + "/releases?per_page=8",
+                GitHubView.Issues => "search/issues?q=" + Uri.EscapeDataString($"repo:{target} is:issue is:open") +
+                    "&sort=updated&order=desc&per_page=8",
+                GitHubView.PullRequests => "repos/" + target + "/pulls?state=open&sort=updated&per_page=8",
+                GitHubView.Actions => "repos/" + target + "/actions/runs?per_page=8",
                 _ => "repos/" + target
             };
             using var json = signedIn ? await ReadSignedIn(endpoint).ConfigureAwait(false) : await ReadPublic(endpoint).ConfigureAwait(false);
@@ -180,14 +186,18 @@ static class GitHubWidgetData
             return new GitHubRow(title, link);
         }
 
+        string NumberedTitle(JsonElement item) =>
+            item.TryGetProperty("number", out var number) && number.TryGetInt64(out long id)
+                ? $"#{id}  {Line(item, "title")}" : Line(item, "title");
+
         GitHubRow[] rows = view switch
         {
-            GitHubView.Releases => root.EnumerateArray().Take(3).Select(item => Row(item, Line(item, "name", "tag_name"))).ToArray(),
-            GitHubView.Issues => root.EnumerateArray().Where(item => !item.TryGetProperty("pull_request", out _)).Take(3)
-                .Select(item => Row(item, Line(item, "title"))).ToArray(),
-            GitHubView.PullRequests => root.EnumerateArray().Take(3).Select(item => Row(item, Line(item, "title"))).ToArray(),
-            GitHubView.Actions => root.GetProperty("workflow_runs").EnumerateArray().Take(3)
-                .Select(item => Row(item, Line(item, "name") + " · " + Line(item, "conclusion", "status"))).ToArray(),
+            GitHubView.Releases => root.EnumerateArray().Take(8).Select(item => Row(item, Line(item, "name", "tag_name"))).ToArray(),
+            GitHubView.Issues => root.GetProperty("items").EnumerateArray().Take(8)
+                .Select(item => Row(item, NumberedTitle(item))).ToArray(),
+            GitHubView.PullRequests => root.EnumerateArray().Take(8).Select(item => Row(item, NumberedTitle(item))).ToArray(),
+            GitHubView.Actions => root.GetProperty("workflow_runs").EnumerateArray().Take(8)
+                .Select(item => Row(item, Line(item, "name") + " · " + WorkflowStatus(Line(item, "conclusion", "status")))).ToArray(),
             _ => Array.Empty<GitHubRow>()
         };
         var (label, suffix) = view switch
@@ -199,4 +209,14 @@ static class GitHubWidgetData
         };
         return new GitHubCardData(target, label, rows.Length > 0 ? rows : new[] { new GitHubRow("Новых записей нет.") }, url + suffix);
     }
+
+    static string WorkflowStatus(string status) => status switch
+    {
+        "success" => "успешно",
+        "failure" => "ошибка",
+        "cancelled" => "отменён",
+        "queued" => "в очереди",
+        "in_progress" => "выполняется",
+        _ => status
+    };
 }

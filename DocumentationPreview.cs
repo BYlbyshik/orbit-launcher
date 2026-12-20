@@ -35,7 +35,12 @@ sealed partial class OrbitSession
         settings.Sections.Add(studio);
         page = SectionPage(studio);
 
-        if (mode == "docs-music")
+        if (mode is "docs-github" or "docs-github-compact")
+        {
+            studio.Widgets.Add(new MenuWidget { Kind = MenuWidgetKind.GitHub, Title = "GitHub", Content = "waypoint/studio",
+                GitHubView = GitHubView.Issues, Columns = mode == "docs-github" ? 3 : 1, Rows = mode == "docs-github" ? 2 : 1 });
+        }
+        else if (mode == "docs-music")
         {
             studio.Widgets.Add(new MenuWidget { Kind = MenuWidgetKind.Music, Title = "Music", Columns = 2 });
             var song = new MusicTrack(AuraMusicBridge.SourceId, "Aura", "Quiet Horizon", "Lake Survey", null,

@@ -53,7 +53,8 @@ sealed partial class OrbitSession
         finally { samplingWidgets = false; }
     }
 
-    string DisplayWidgetTitle(MenuWidget widget) => !string.IsNullOrWhiteSpace(widget.Title) ? widget.Title :
+    string DisplayWidgetTitle(MenuWidget widget) => !string.IsNullOrWhiteSpace(widget.Title) &&
+        !(widget.Kind == MenuWidgetKind.GitHub && widget.Title.StartsWith("GitHub · ", StringComparison.Ordinal)) ? widget.Title :
         WidgetMetrics.IsMonitor(widget) ? WidgetMetrics.Label(WidgetMetrics.Resolve(widget)) : WidgetTitle(widget.Kind);
 
     Brush MonitorColor(MenuWidget widget)
