@@ -31,7 +31,7 @@ sealed class AuraMusicBridge
     sealed record Visual(int Version, long Stamp, string? Session, string? Track, double[]? Bands, string? Style,
         string? Palette, double Intensity, bool Motion);
 
-    internal AuraMusic? Read()
+    internal AuraMusic? Read(bool includeVisual)
     {
         var now = DateTimeOffset.UtcNow;
         if (now - interestAt >= TimeSpan.FromSeconds(2))
@@ -71,7 +71,7 @@ sealed class AuraMusicBridge
             current.Queue, current.Queue, current.Duration > 0, Math.Max(0, current.Position), Math.Clamp(current.Duration, 0, 604800),
             Math.Clamp(current.Rate, .25, 4), DateTimeOffset.FromUnixTimeMilliseconds(current.Stamp));
         AuraVisual? visual = null;
-        if (current.Playing && ReadFile<Visual>("visual.json", 4096) is { Version: 1, Bands: { Length: 36 } levels } frame &&
+        if (includeVisual && current.Playing && ReadFile<Visual>("visual.json", 4096) is { Version: 1, Bands: { Length: 36 } levels } frame &&
             frame.Session == session && frame.Track == id && Fresh(frame.Stamp, now, 650))
         {
             for (int i = 0; i < levels.Length; i++) levels[i] = Math.Clamp(levels[i], 0, 1);

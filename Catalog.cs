@@ -21,6 +21,9 @@ enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Mus
 enum FavoriteGameStyle { Icon, Cover, FullCover }
 enum CardShape { Regular, Square, Wide }
 enum ClockPlacement { Free, TopLeft, TopRight, BottomLeft, BottomRight }
+enum DesktopClockFace { Digital, Dial, Minimal }
+enum MusicLayout { Compact, Artwork }
+enum IslandAnchor { Center, Left, Right }
 enum DockMinimizeEffect { Off, Glide, Fold }
 enum WidgetMetric { Default, Cpu, Memory, FreeMemory, DiskUsed, DiskActive, DiskRead, DiskWrite, Download, Upload, Gpu }
 enum WidgetView { Number, Bar, Chart }
@@ -40,6 +43,7 @@ sealed class MenuWidget
     public bool MusicArtwork { get; set; } = true;
     public bool MusicSpectrum { get; set; } = true;
     public bool MusicSeek { get; set; } = true;
+    public MusicLayout MusicLayout { get; set; }
     public bool SteamRecentOnly { get; set; } = true;
     public int SteamWidgetLimit { get; set; } = 3;
     public int GitHubRowLimit { get; set; } = 8;
@@ -84,6 +88,13 @@ sealed class Preferences
     public ClockPlacement ClockPlacement { get; set; }
     public bool ClockShowSeconds { get; set; }
     public bool ClockExpandDate { get; set; } = true;
+    public DesktopClockFace ClockFace { get; set; }
+    public int ClockSize { get; set; } = 100;
+    public bool IslandEnabled { get; set; }
+    public bool IslandOnHover { get; set; } = true;
+    public bool IslandHideFullscreen { get; set; } = true;
+    public IslandAnchor IslandAnchor { get; set; }
+    public MenuWidget IslandPlayer { get; set; } = new() { Kind = MenuWidgetKind.Music };
     public bool CompactTaskbar { get; set; }
     public bool DockTopmost { get; set; } = true;
     public bool AutoHideDock { get; set; }

@@ -169,6 +169,12 @@ sealed partial class OrbitSession : IDisposable
 
     public async void Start(string? previewPath, string? previewMode)
     {
+        if (previewPath is not null && previewMode == "island")
+        {
+            PreviewIsland(previewPath);
+            app.Shutdown();
+            return;
+        }
         bool docs = previewMode?.StartsWith("docs-", StringComparison.Ordinal) == true;
         if (previewMode == "small") UpdateMenuSize(new Rect(0, 0, 1280, 720), 640);
         UpdateDockScale(previewMode == "small" ? 1280 : SystemParameters.WorkArea.Width);
@@ -339,6 +345,9 @@ sealed partial class OrbitSession : IDisposable
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("Открыть Orbit", null, (_, _) => Open());
         menu.Items.Add("Настройки Orbit", null, (_, _) => Open("Настройки"));
+        var islandItem = menu.Items.Add("Показать остров", null, (_, _) => ToggleIsland());
+        menu.Opening += (_, _) => islandItem.Text = settings.IslandEnabled ? "Скрыть остров" : "Показать остров";
+        menu.Items.Add("Добавить виджет на рабочий стол", null, (_, _) => OpenWidgetLibrary(null));
         menu.Items.Add("Выйти", null, (_, _) => Exit());
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => Toggle();
@@ -431,6 +440,7 @@ sealed partial class OrbitSession : IDisposable
         if (settings.CompactTaskbar) compact = taskbar.TryCompact(settings.AutoHideTray ? trayReveal : 1);
         else { taskbar.Disable(); compact = false; }
         fullscreen = Native.HasFullscreenWindow(dockSource?.Handle ?? 0, new WindowInteropHelper(launcher).Handle);
+        LayoutIsland();
 
         var area = SystemParameters.WorkArea;
         var dpi = VisualTreeHelper.GetDpi(dock);
@@ -1170,7 +1180,13 @@ sealed partial class OrbitSession : IDisposable
             Switch(settings.Steam, () => { settings.Steam = !settings.Steam; _ = LoadSteam(); }));
         Section(SettingsGroup.Desktop, "Часы на рабочем столе", "Перетащите за верхнюю полоску, чтобы поменять положение.",
             Switch(settings.Clock, () => { settings.Clock = !settings.Clock; if (!preview) desktop.Refresh(); }));
-        Section(SettingsGroup.Desktop, "Настольные часы", "Положение, секунды и раскрытие даты.", ClockOptions());
+        Section(SettingsGroup.Desktop, "Настольные часы", "Оформление, размер, положение и раскрытие даты.", ClockOptions());
+        Section(SettingsGroup.Desktop, "Библиотека виджетов", "Выберите плеер, часы, фото или свой HTML-виджет.",
+            Button(Label("Добавить виджет", 12), () => OpenWidgetLibrary(null), Chrome(ThemeTone.Control, "#393F5D")));
+        Section(SettingsGroup.Island, "Остров Orbit", "Компактная панель с часами, музыкой и доступом к виджетам.",
+            Switch(settings.IslandEnabled, ToggleIsland));
+        if (settingsGroup == SettingsGroup.Island)
+            Section(SettingsGroup.Island, "Поведение", "Расположение, способ раскрытия и источник музыки.", IslandOptions());
 
         var key = Button(Label(HotkeyLabel(), 12, Accent, true), () => { }, Chrome(ThemeTone.Control, "#393F5D"));
         key.Click += (_, _) => { key.Content = Label("Нажмите сочетание", 12, Accent); key.Focus(); };
@@ -1616,6 +1632,7 @@ sealed partial class OrbitSession : IDisposable
         searchTimer.Stop();
         CancelSearch();
         taskbar.Dispose();
+        island?.Dispose();
         desktop.Dispose();
         tray.Dispose();
     }

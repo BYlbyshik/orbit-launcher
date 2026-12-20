@@ -16,20 +16,20 @@ sealed partial class OrbitSession
     readonly SystemMusic systemMusic = new();
     readonly AuraMusicBridge auraMusic = new();
     readonly DispatcherTimer musicTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(100) };
-    readonly Dictionary<FrameworkElement, Action> musicViews = new();
+    readonly Dictionary<FrameworkElement, (Action Update, bool Visuals)> musicViews = new();
     MusicTrack[] systemTracks = Array.Empty<MusicTrack>();
     AuraMusic? auraTrack;
     string? systemCurrent;
     long nextSystemMusic;
     bool samplingMusic, sendingMusic;
 
-    void WatchMusic(FrameworkElement element, Action update)
+    void WatchMusic(FrameworkElement element, Action update, bool visuals = false)
     {
         void VisibilityChanged()
         {
             if (element.IsLoaded && element.IsVisible)
             {
-                musicViews[element] = update;
+                musicViews[element] = (update, visuals);
                 if (!preview && !musicTimer.IsEnabled)
                 {
                     musicTimer.Start();
@@ -41,6 +41,7 @@ sealed partial class OrbitSession
                 musicViews.Remove(element);
                 if (musicViews.Count == 0) musicTimer.Stop();
             }
+            musicTimer.Interval = TimeSpan.FromMilliseconds(musicViews.Values.Any(view => view.Visuals) ? 100 : 450);
         }
         element.Loaded += (_, _) => VisibilityChanged();
         element.Unloaded += (_, _) => VisibilityChanged();
@@ -53,14 +54,15 @@ sealed partial class OrbitSession
         samplingMusic = true;
         try
         {
-            auraTrack = await Task.Run(auraMusic.Read);
+            bool visuals = musicViews.Values.Any(view => view.Visuals);
+            auraTrack = await Task.Run(() => auraMusic.Read(visuals));
             if (exiting) return;
-            foreach (var update in musicViews.Values.ToArray()) update();
+            foreach (var view in musicViews.Values.ToArray()) view.Update();
             if (Environment.TickCount64 < nextSystemMusic) return;
             nextSystemMusic = Environment.TickCount64 + 1100;
             systemTracks = await Task.Run(systemMusic.Read);
             systemCurrent = systemMusic.CurrentId;
-            if (!exiting) foreach (var update in musicViews.Values.ToArray()) update();
+            if (!exiting) foreach (var view in musicViews.Values.ToArray()) view.Update();
         }
         finally { samplingMusic = false; }
     }
@@ -90,9 +92,11 @@ sealed partial class OrbitSession
         var body = new DockPanel { LastChildFill = false };
         root.Children.Add(body);
 
+        bool artworkLayout = widget.MusicLayout == MusicLayout.Artwork;
         var cover = new Border
         {
-            Width = 43, Height = 43, CornerRadius = new CornerRadius(8), Background = Chrome(ThemeTone.Inset, "#466784AC"),
+            Width = artworkLayout ? 65 : 43, Height = artworkLayout ? 65 : 43,
+            CornerRadius = new CornerRadius(artworkLayout ? 12 : 8), Background = Chrome(ThemeTone.Inset, "#466784AC"),
             Margin = new Thickness(0, 0, 9, 0)
         };
         cover.Child = Glyph("\uE8D6", 20, Accent);
@@ -104,7 +108,7 @@ sealed partial class OrbitSession
 
         var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         trackRow.Children.Add(lines);
-        var title = Label("", 14, Text, true);
+        var title = Label("", artworkLayout ? 16 : 14, Text, true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         lines.Children.Add(title);
         var artist = Label("", 11, Muted);
@@ -158,10 +162,14 @@ sealed partial class OrbitSession
             await Invoke(selected is { Playing: true } ? MusicCommand.Pause : MusicCommand.Play), main: true);
         var next = Control("\uE893", "Следующий трек", async () => await Invoke(MusicCommand.Next));
         var timeline = new Slider { Minimum = 0, Maximum = 1, LargeChange = .05, SmallChange = .01,
-            IsMoveToPointEnabled = true, Margin = new Thickness(0, 4, 0, 0), Height = 15 };
+            IsMoveToPointEnabled = true, Margin = new Thickness(0, 4, 0, 0), Height = 15, Style = MenuTheme.PlaybackSlider };
         System.Windows.Automation.AutomationProperties.SetName(timeline, "Позиция воспроизведения");
         DockPanel.SetDock(timeline, Dock.Top);
         controls.Children.Add(timeline);
+        var times = Label("", 10, Muted);
+        times.HorizontalAlignment = HorizontalAlignment.Right;
+        DockPanel.SetDock(times, Dock.Top);
+        if (artworkLayout) controls.Children.Add(times);
         timeline.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => seeking = true), true);
         timeline.AddHandler(UIElement.PreviewMouseLeftButtonUpEvent, new MouseButtonEventHandler(async (_, _) =>
         {
@@ -176,6 +184,7 @@ sealed partial class OrbitSession
         timeline.LostMouseCapture += (_, _) => seeking = false;
 
         bool? lastPlaying = null;
+        ImageSource? currentArt = null;
         var sourceMenu = new ContextMenu { PlacementTarget = title, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         title.ToolTip = "Нажмите, чтобы выбрать источник музыки";
         title.Cursor = Cursors.Hand;
@@ -202,7 +211,12 @@ sealed partial class OrbitSession
             artist.Text = selected is { } item
                 ? (string.IsNullOrWhiteSpace(item.Artist) ? item.Source : item.Artist + " · " + item.Source)
                 : string.IsNullOrEmpty(widget.Source) ? "Откройте плеер" : "Источник недоступен";
-            cover.Background = selected?.Art is { } art ? new ImageBrush(art) { Stretch = Stretch.UniformToFill } : Chrome(ThemeTone.Inset, "#466784AC");
+            if (selected?.Art != currentArt)
+            {
+                currentArt = selected?.Art;
+                cover.Background = currentArt is not null ? new ImageBrush(currentArt) { Stretch = Stretch.UniformToFill }
+                    : Chrome(ThemeTone.Inset, "#466784AC");
+            }
             cover.Child!.Visibility = selected?.Art is null ? Visibility.Visible : Visibility.Hidden;
             bool playing = selected?.Playing == true;
             if (lastPlaying != playing)
@@ -218,11 +232,17 @@ sealed partial class OrbitSession
             timeline.IsEnabled = selected?.CanSeek == true;
             timeline.Visibility = widget.MusicSeek && selected is { Duration: > 0 } ? Visibility.Visible : Visibility.Collapsed;
             if (!seeking) timeline.Value = selected is { Duration: > 0 } live ? live.CurrentPosition / live.Duration : 0;
+            if (artworkLayout)
+            {
+                static string FormatTime(double seconds) => TimeSpan.FromSeconds(seconds).ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"m\:ss");
+                times.Text = widget.MusicSeek && selected is { Duration: > 0 } timed
+                    ? FormatTime(timed.CurrentPosition) + " / " + FormatTime(timed.Duration) : "";
+            }
             effects.Update(widget.MusicSpectrum && selected?.Id == AuraMusicBridge.SourceId ? auraTrack?.Visual : null);
         }
 
         Refresh();
-        WatchMusic(root, Refresh);
+        WatchMusic(root, Refresh, widget.MusicSpectrum);
         return root;
     }
 }

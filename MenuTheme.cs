@@ -28,7 +28,13 @@ static class MenuTheme
             return;
         }
 
-        windowsControls ??= (ResourceDictionary)XamlReader.Parse("""
+        if (!app.Resources.MergedDictionaries.Contains(WindowsControls))
+            app.Resources.MergedDictionaries.Add(WindowsControls);
+    }
+
+    internal static Style PlaybackSlider => (Style)WindowsControls[typeof(Slider)];
+
+    static ResourceDictionary WindowsControls => windowsControls ??= (ResourceDictionary)XamlReader.Parse("""
             <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
               <Style TargetType="Slider">
@@ -106,9 +112,6 @@ static class MenuTheme
               </Style>
             </ResourceDictionary>
             """);
-        if (!app.Resources.MergedDictionaries.Contains(windowsControls))
-            app.Resources.MergedDictionaries.Add(windowsControls);
-    }
 
     public static void Install(Application app)
     {

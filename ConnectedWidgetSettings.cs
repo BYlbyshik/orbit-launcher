@@ -24,12 +24,16 @@ sealed partial class OrbitSession
         var player = new MonitorPicker<string>(available, widget.Source, retainMissing: true);
         var steamMode = new MonitorPicker<bool>(new[] { (true, "Недавние игры"), (false, "Установленные игры") }, widget.SteamRecentOnly);
         var gameCount = new MonitorPicker<int>(new[] { (3, "До 3 игр"), (5, "До 5 игр"), (8, "До 8 игр") }, widget.SteamWidgetLimit);
+        var layout = new MonitorPicker<MusicLayout>(new[] { (MusicLayout.Compact, "Компактный плеер"),
+            (MusicLayout.Artwork, "Плеер с крупной обложкой") }, widget.MusicLayout);
         var art = Option("Обложка трека", widget.MusicArtwork);
         var spectrum = Option("Визуализация Aura", widget.MusicSpectrum);
         var seek = Option("Полоса воспроизведения", widget.MusicSeek);
         if (music)
         {
             body.Children.Add(player.Control);
+            layout.Control.Margin = new Thickness(0, 7, 0, 0);
+            body.Children.Add(layout.Control);
             body.Children.Add(art);
             body.Children.Add(spectrum);
             body.Children.Add(seek);
@@ -49,6 +53,7 @@ sealed partial class OrbitSession
         if (music)
         {
             widget.Source = player.Value;
+            widget.MusicLayout = layout.Value;
             widget.MusicArtwork = art.IsChecked == true;
             widget.MusicSpectrum = spectrum.IsChecked == true;
             widget.MusicSeek = seek.IsChecked == true;
@@ -71,12 +76,18 @@ sealed partial class OrbitSession
     {
         var row = new StackPanel();
         var placement = new MonitorPicker<ClockPlacement>(ClockPositions, settings.ClockPlacement);
+        var face = new MonitorPicker<DesktopClockFace>(new[] { (DesktopClockFace.Digital, "Цифровые"),
+            (DesktopClockFace.Dial, "Циферблат"), (DesktopClockFace.Minimal, "Минимал") }, settings.ClockFace);
+        var size = new MonitorPicker<int>(new[] { (85, "85%"), (100, "100%"), (125, "125%"), (155, "155%") }, settings.ClockSize);
+        face.Control.Margin = size.Control.Margin = new Thickness(0, 5, 0, 0);
         var seconds = Option("Секунды", settings.ClockShowSeconds);
         var expand = Option("Дата при наведении", settings.ClockExpandDate);
 
         void Refresh()
         {
             settings.ClockPlacement = placement.Value;
+            settings.ClockFace = face.Value;
+            settings.ClockSize = size.Value;
             settings.ClockShowSeconds = seconds.IsChecked == true;
             settings.ClockExpandDate = expand.IsChecked == true;
             Save();
@@ -84,11 +95,15 @@ sealed partial class OrbitSession
         }
 
         placement.Changed += Refresh;
+        face.Changed += Refresh;
+        size.Changed += Refresh;
         seconds.Checked += (_, _) => Refresh();
         seconds.Unchecked += (_, _) => Refresh();
         expand.Checked += (_, _) => Refresh();
         expand.Unchecked += (_, _) => Refresh();
         row.Children.Add(placement.Control);
+        row.Children.Add(face.Control);
+        row.Children.Add(size.Control);
         row.Children.Add(seconds);
         row.Children.Add(expand);
         return row;

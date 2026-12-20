@@ -135,7 +135,7 @@ sealed partial class OrbitSession
         return root;
     }
 
-    void OpenWidgetLibrary(List<MenuWidget> widgets)
+    void OpenWidgetLibrary(List<MenuWidget>? widgets)
     {
         var owner = launcher.IsVisible ? launcher : dock;
         var width = Math.Clamp(owner.ActualWidth - 30, 360, 670);
@@ -154,7 +154,17 @@ sealed partial class OrbitSession
         frame.Child = library;
         dialog.Content = frame;
         if (!ShowEditor(dialog, library)) return;
-        if (selected is { } choice) NewWidget(widgets, choice);
-        if (custom is not null) AddCustomWidget(widgets, custom);
+        MenuWidget? widget = selected is { } choice ? CreateWidget(choice) : custom is not null
+            ? new MenuWidget { Kind = MenuWidgetKind.Custom, Source = custom.Id, Title = custom.Title,
+                Columns = custom.Columns, Rows = custom.Rows }
+            : null;
+        if (widget is null) return;
+        if (widgets is null) PinDesktopWidget(widget);
+        else
+        {
+            AppendWorkspaceWidget(widgets, widget);
+            Save();
+            RenderResults();
+        }
     }
 }

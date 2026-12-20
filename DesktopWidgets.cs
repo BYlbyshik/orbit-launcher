@@ -25,6 +25,7 @@ sealed class DesktopWidgets : IDisposable
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     TextBlock? time;
     TextBlock? date;
+    DesktopClockDial? dial;
 
     public DesktopWidgets(Preferences settings, Action save, Action<Item> launch,
         Func<DesktopMenuWidget, FrameworkElement> buildWidget, Action clearWidgetUpdates, Brush accent)
@@ -44,14 +45,27 @@ sealed class DesktopWidgets : IDisposable
         if (settings.Clock)
         {
             var labels = new StackPanel();
-            time = Label("", 30, bold: true);
-            time.HorizontalAlignment = HorizontalAlignment.Center;
-            date = Label("", 11, Muted);
+            double scale = Math.Clamp(settings.ClockSize, 85, 155) / 100d;
+            double width = (settings.ClockShowSeconds ? 166 : 143) * scale;
+            if (settings.ClockFace == DesktopClockFace.Dial)
+            {
+                dial = new DesktopClockDial(accent, settings.ClockShowSeconds) { Width = 96 * scale, Height = 96 * scale,
+                    HorizontalAlignment = HorizontalAlignment.Center };
+                labels.Children.Add(dial);
+            }
+            else
+            {
+                bool minimal = settings.ClockFace == DesktopClockFace.Minimal;
+                time = Label("", (minimal ? 29 : 30) * scale, minimal ? accent : Text, bold: !minimal);
+                if (minimal) time.FontFamily = new FontFamily("Bahnschrift");
+                time.HorizontalAlignment = HorizontalAlignment.Center;
+                labels.Children.Add(time);
+            }
+            date = Label("", 11 * Math.Min(scale, 1.35), Muted);
             date.HorizontalAlignment = HorizontalAlignment.Center;
             var reveal = new Border { Child = date, Height = settings.ClockExpandDate ? 0 : 20, ClipToBounds = true };
-            labels.Children.Add(time);
             labels.Children.Add(reveal);
-            Show(WidgetCalendar.Attach(labels, accent), settings.ClockX, settings.ClockY, settings.ClockShowSeconds ? 166 : 143,
+            Show(WidgetCalendar.Attach(labels, accent), settings.ClockX, settings.ClockY, width,
                 (x, y) => { settings.ClockPlacement = ClockPlacement.Free; settings.ClockX = x; settings.ClockY = y; },
                 () => { settings.Clock = false; save(); Refresh(); }, (window, menu) =>
                 {
@@ -229,6 +243,7 @@ sealed class DesktopWidgets : IDisposable
     void Tick()
     {
         var now = DateTime.Now;
+        dial?.SetTime(now);
         if (time is not null) time.Text = now.ToString(settings.ClockShowSeconds ? "HH:mm:ss" : "HH:mm");
         if (date is not null) date.Text = now.ToString("dddd, d MMMM", CultureInfo.GetCultureInfo("ru-RU"));
     }
@@ -276,6 +291,49 @@ sealed class DesktopWidgets : IDisposable
         windows.Add(widget);
     }
 
+    sealed class DesktopClockDial(Brush accent, bool seconds) : FrameworkElement
+    {
+        DateTime time;
+
+        public void SetTime(DateTime now)
+        {
+            if (time == now) return;
+            time = now;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            var center = new Point(ActualWidth / 2, ActualHeight / 2);
+            double radius = Math.Min(ActualWidth, ActualHeight) / 2 - 2;
+            if (radius <= 0) return;
+
+            Point At(double turns, double distance)
+            {
+                double angle = turns * Math.Tau;
+                return new Point(center.X + Math.Sin(angle) * radius * distance,
+                    center.Y - Math.Cos(angle) * radius * distance);
+            }
+
+            var ring = new Pen(Chrome(ThemeTone.Edge, "#705E82A8"), 1);
+            dc.DrawEllipse(Chrome(ThemeTone.Inset, "#47354761"), ring, center, radius, radius);
+            var markers = new Pen(Muted, 1);
+            var quarters = new Pen(accent, 2);
+            for (int tick = 0; tick < 12; tick++)
+            {
+                bool major = tick % 3 == 0;
+                dc.DrawLine(major ? quarters : markers, At(tick / 12d, major ? .77 : .83), At(tick / 12d, .91));
+            }
+
+            Pen Hand(Brush color, double width) =>
+                new(color, width) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            dc.DrawLine(Hand(Text, 3.2), center, At((time.Hour + time.Minute / 60d) / 12d, .47));
+            dc.DrawLine(Hand(Text, 2.2), center, At((time.Minute + time.Second / 60d) / 60d, .67));
+            if (seconds) dc.DrawLine(Hand(accent, 1), center, At(time.Second / 60d, .75));
+            dc.DrawEllipse(accent, null, center, 2.5, 2.5);
+        }
+    }
+
     public void Dispose()
     {
         timer.Stop();
@@ -284,5 +342,6 @@ sealed class DesktopWidgets : IDisposable
         windows.Clear();
         time = null;
         date = null;
+        dial = null;
     }
 }

@@ -214,42 +214,40 @@ sealed partial class OrbitSession
         _ => "\uE7FC"
     };
 
-    void NewWidget(List<MenuWidget> widgets, MenuWidgetKind kind)
+    MenuWidget? CreateWidget(MenuWidgetKind kind)
     {
         var widget = new MenuWidget { Kind = kind };
         if (kind == MenuWidgetKind.Music) widget.Columns = 2;
         if (WidgetMetrics.IsMonitor(widget))
         {
             widget.View = WidgetView.Chart;
-            if (EditMonitor(widget) is not { } configured) return;
+            if (EditMonitor(widget) is not { } configured) return null;
             widget = configured;
         }
         else if (kind == MenuWidgetKind.GitHub)
         {
             widget.Columns = 2;
-            if (!EditGitHubWidget(widget)) return;
+            if (!EditGitHubWidget(widget)) return null;
         }
         else if (kind == MenuWidgetKind.Html)
         {
-            if (ImportHtmlWidget() is not { } id) return;
+            if (ImportHtmlWidget() is not { } id) return null;
             widget.Content = id;
             widget.Columns = widget.Rows = 2;
         }
         else if (kind == MenuWidgetKind.Picture)
         {
-            if (PickWidgetImage() is not { } path) return;
+            if (PickWidgetImage() is not { } path) return null;
             widget.Content = path;
             widget.Columns = 2;
         }
         else if (kind == MenuWidgetKind.Note)
         {
             string? text = EditText("Новая заметка", "Текст заметки", "", 3000, multiline: true);
-            if (text is null) return;
+            if (text is null) return null;
             widget.Content = text;
         }
-        AppendWorkspaceWidget(widgets, widget);
-        Save();
-        RenderResults();
+        return widget;
     }
 
     void AddWidgets(StackPanel target, List<MenuWidget> widgets)

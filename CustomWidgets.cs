@@ -108,15 +108,6 @@ sealed partial class OrbitSession
         { Report("Не удалось открыть папку виджетов."); }
     }
 
-    void AddCustomWidget(List<MenuWidget> widgets, CustomWidgetDefinition entry)
-    {
-        var widget = new MenuWidget { Kind = MenuWidgetKind.Custom, Source = entry.Id, Title = entry.Title,
-            Columns = entry.Columns, Rows = entry.Rows };
-        AppendWorkspaceWidget(widgets, widget);
-        Save();
-        RenderResults();
-    }
-
     void RefreshVisible(FrameworkElement element, TimeSpan interval, Func<Task> refresh)
     {
         bool busy = false;

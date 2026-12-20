@@ -10,7 +10,7 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    enum SettingsGroup { Window, Dock, Appearance, Apps, Desktop, Updates, System }
+    enum SettingsGroup { Window, Dock, Island, Appearance, Apps, Desktop, Updates, System }
     SettingsGroup settingsGroup;
 
     FrameworkElement SettingsLayout(Panel pagePanel)
@@ -21,7 +21,7 @@ sealed partial class OrbitSession
         layout.Children.Add(navigation);
         foreach (var (group, title) in new[]
         {
-            (SettingsGroup.Window, "Меню"), (SettingsGroup.Dock, "Док"),
+            (SettingsGroup.Window, "Меню"), (SettingsGroup.Dock, "Док"), (SettingsGroup.Island, "Остров"),
             (SettingsGroup.Appearance, "Оформление"), (SettingsGroup.Apps, "Приложения"),
             (SettingsGroup.Desktop, "Рабочий стол"), (SettingsGroup.Updates, "Обновления"),
             (SettingsGroup.System, "Система")
