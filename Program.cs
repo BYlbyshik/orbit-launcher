@@ -757,15 +757,18 @@ sealed partial class OrbitSession : IDisposable
         DockPanel.SetDock(settingsButton, Dock.Right);
         top.Children.Add(settingsButton);
 
-        var footer = new DockPanel { Margin = new Thickness(0, 7, 0, 0) };
+        var footer = new StackPanel { Margin = new Thickness(0, 7, 0, 0) };
         DockPanel.SetDock(footer, Dock.Bottom);
         body.Children.Add(footer);
+        var footerStatus = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+        footer.Children.Add(footerStatus);
+        footer.Children.Add(SystemActionsBar());
         var hotkey = Label(Ui("Esc  Закрыть   ·   ", "Esc  Close   ·   ") + HotkeyLabel(), 11.5, Muted);
         DockPanel.SetDock(hotkey, Dock.Right);
-        footer.Children.Add(hotkey);
+        footerStatus.Children.Add(hotkey);
         feedback = Label(notice.Length > 0 ? notice : Ui("Правый клик — действия", "Right-click for actions"), 11, Muted);
         feedback.TextTrimming = TextTrimming.CharacterEllipsis;
-        footer.Children.Add(feedback);
+        footerStatus.Children.Add(feedback);
 
         if (inSettings || inHidden)
         {
