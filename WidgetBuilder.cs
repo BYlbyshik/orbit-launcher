@@ -25,7 +25,7 @@ sealed partial class OrbitSession
 
     async void SampleWidgets()
     {
-        if (samplingWidgets || exiting) return;
+        if (samplingWidgets || exiting || fullscreen) return;
         samplingWidgets = true;
         try
         {
@@ -45,7 +45,7 @@ sealed partial class OrbitSession
             if (launcher.Dispatcher.HasShutdownStarted) return;
             await launcher.Dispatcher.InvokeAsync(() =>
             {
-                if (exiting) return;
+                if (exiting || fullscreen) return;
                 if (launcher.IsVisible) foreach (var refresh in widgetUpdates) refresh();
                 foreach (var refresh in desktopWidgetUpdates) refresh();
             }, DispatcherPriority.Background);

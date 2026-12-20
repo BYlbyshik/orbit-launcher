@@ -43,11 +43,11 @@ sealed partial class OrbitSession
             StringComparison.OrdinalIgnoreCase) &&
         File.Exists(Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe"));
 
-    bool BusyWithMenu => launcher.IsVisible || modal || dragging is not null || draggingWidget is not null || MenuTheme.IsMenuOpen;
+    bool BusyWithMenu => fullscreen || launcher.IsVisible || modal || dragging is not null || draggingWidget is not null || MenuTheme.IsMenuOpen;
 
     async void UpdateTick()
     {
-        if (exiting || updating || installerStarted) return;
+        if (exiting || fullscreen || updating || installerStarted) return;
         var now = DateTime.UtcNow;
         if (availableUpdate is not null && settings.AutoInstallUpdates && InstalledBySetup &&
             now >= nextAutomaticInstall && !BusyWithMenu)

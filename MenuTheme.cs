@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,6 +10,7 @@ static class MenuTheme
 {
     static readonly HashSet<ContextMenu> OpenMenus = new();
     static bool registered;
+    internal static event Action? MenuClosed;
     public static bool IsMenuOpen
     {
         get
@@ -217,6 +219,10 @@ static class MenuTheme
         EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.OpenedEvent,
             new RoutedEventHandler((sender, _) => OpenMenus.Add((ContextMenu)sender)));
         EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.ClosedEvent,
-            new RoutedEventHandler((sender, _) => OpenMenus.Remove((ContextMenu)sender)));
+            new RoutedEventHandler((sender, _) =>
+            {
+                OpenMenus.Remove((ContextMenu)sender);
+                MenuClosed?.Invoke();
+            }));
     }
 }

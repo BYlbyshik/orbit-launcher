@@ -27,42 +27,39 @@ sealed partial class OrbitSession
     {
         void VisibilityChanged()
         {
-            if (element.IsLoaded && element.IsVisible)
-            {
-                musicViews[element] = (update, visuals);
-                if (!preview && !musicTimer.IsEnabled)
-                {
-                    musicTimer.Start();
-                    SampleMusic();
-                }
-            }
-            else
-            {
-                musicViews.Remove(element);
-                if (musicViews.Count == 0) musicTimer.Stop();
-            }
-            musicTimer.Interval = TimeSpan.FromMilliseconds(musicViews.Values.Any(view => view.Visuals) ? 100 : 450);
+            if (element.IsLoaded && element.IsVisible) musicViews[element] = (update, visuals);
+            else musicViews.Remove(element);
+            RefreshMusicSampling();
         }
         element.Loaded += (_, _) => VisibilityChanged();
         element.Unloaded += (_, _) => VisibilityChanged();
         element.IsVisibleChanged += (_, _) => VisibilityChanged();
     }
 
+    void RefreshMusicSampling()
+    {
+        if (exiting || preview || fullscreen || musicViews.Count == 0) { musicTimer.Stop(); return; }
+        musicTimer.Interval = TimeSpan.FromMilliseconds(musicViews.Values.Any(view => view.Visuals) ? 100 : 450);
+        if (musicTimer.IsEnabled) return;
+        musicTimer.Start();
+        SampleMusic();
+    }
+
     async void SampleMusic()
     {
-        if (exiting || samplingMusic || musicViews.Count == 0) return;
+        if (exiting || fullscreen || samplingMusic || musicViews.Count == 0) return;
         samplingMusic = true;
         try
         {
             bool visuals = musicViews.Values.Any(view => view.Visuals);
             auraTrack = await Task.Run(() => auraMusic.Read(visuals));
-            if (exiting) return;
+            if (exiting || fullscreen) return;
             foreach (var view in musicViews.Values.ToArray()) view.Update();
             if (Environment.TickCount64 < nextSystemMusic) return;
             nextSystemMusic = Environment.TickCount64 + 1100;
             systemTracks = await Task.Run(systemMusic.Read);
             systemCurrent = systemMusic.CurrentId;
-            if (!exiting) foreach (var view in musicViews.Values.ToArray()) view.Update();
+            if (!exiting && !fullscreen) foreach (var view in musicViews.Values.ToArray()) view.Update();
         }
         finally { samplingMusic = false; }
     }

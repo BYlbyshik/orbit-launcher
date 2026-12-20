@@ -60,7 +60,7 @@ sealed partial class OrbitSession : IDisposable
     readonly Window launcher = Floating("Orbit");
     readonly DockPanel chrome = new();
     readonly Taskbar taskbar = new();
-    readonly DispatcherTimer monitor = new() { Interval = TimeSpan.FromMilliseconds(850) };
+    readonly DispatcherTimer monitor = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(950) };
     readonly DispatcherTimer steamTimer = new() { Interval = TimeSpan.FromMinutes(2) };
     readonly DispatcherTimer searchTimer = new() { Interval = TimeSpan.FromMilliseconds(95) };
     readonly System.Windows.Forms.NotifyIcon tray = new();
@@ -72,12 +72,13 @@ sealed partial class OrbitSession : IDisposable
     IReadOnlyList<Item> games = Array.Empty<Item>();
     HwndSource? dockSource;
     Border? shell;
-    Border? backdrop;
+    Border? backdrop, launcherSheen;
+    Brush? launcherMaterial;
     readonly TranslateTransform fly = new();
     readonly ScaleTransform grow = new(1, 1);
     readonly ScaleTransform dockScale = new(1, 1);
     readonly TranslateTransform dockSlide = new();
-    readonly DispatcherTimer proximity = new() { Interval = TimeSpan.FromMilliseconds(42) };
+    readonly DispatcherTimer proximity = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(70) };
     readonly DispatcherTimer deactivateCheck = new() { Interval = TimeSpan.FromMilliseconds(105) };
     readonly DispatcherTimer dockSizeSave = new() { Interval = TimeSpan.FromMilliseconds(220) };
     bool dockWanted;
@@ -123,8 +124,8 @@ sealed partial class OrbitSession : IDisposable
         dock.SizeToContent = SizeToContent.WidthAndHeight;
         dock.SourceInitialized += (_, _) =>
         {
-            dockSource = (HwndSource)PresentationSource.FromVisual(dock);
-            dockSource.AddHook(WindowMessage);
+            dockSource = HwndSource.FromHwnd(new WindowInteropHelper(dock).Handle);
+            dockSource?.AddHook(WindowMessage);
             if (!preview) ConfigureLauncherKey();
         };
         launcher.Topmost = true;
@@ -146,12 +147,8 @@ sealed partial class OrbitSession : IDisposable
             }
         };
         launcher.Closing += (_, e) => { if (!exiting) { e.Cancel = true; HideLauncher(); } };
-        monitor.Tick += (_, _) => { RefreshRunningDock(); LayoutWindows(); };
-        proximity.Tick += (_, _) =>
-        {
-            UpdateProximity();
-            if (refreshAfterMenu && !MenuTheme.IsMenuOpen) RenderResults();
-        };
+        monitor.Tick += (_, _) => MaintainWindows();
+        proximity.Tick += (_, _) => UpdateProximity();
         widgetTimer.Tick += (_, _) => SampleWidgets();
         musicTimer.Tick += (_, _) => SampleMusic();
         islandTimer.Tick += (_, _) => UpdateIslandTimer();
@@ -192,20 +189,21 @@ sealed partial class OrbitSession : IDisposable
         BuildDock();
         if (!preview)
         {
-            dockWanted = !settings.AutoHideDock;
+            dockWanted = !settings.AutoHideDock && !Native.IsFullscreenWindow(Native.GetForegroundWindow());
             dock.Opacity = dockWanted ? 1 : 0;
             dockSlide.Y = dockWanted ? 0 : dockHeight;
-            dock.Show();
+            _ = new WindowInteropHelper(dock).EnsureHandle();
+            if (dockWanted) dock.Show();
             StartMinimizeEffects();
+            StartForegroundMonitor();
+            MenuTheme.MenuClosed += OnContextMenuClosed;
             SetupTray();
             monitor.Start();
-            RefreshRunningDock();
-            proximity.Start();
             widgetTimer.Start();
             updateTimer.Start();
             steamTimer.Start();
+            MaintainWindows();
             desktop.Refresh();
-            LayoutWindows();
             if (windowsKey?.Active != true && !hotkeyRegistered && notice.Length == 0)
                 notice = "Сочетание занято. Выберите другое в настройках Orbit.";
             if (login && settings.OpenLauncherAtLogin) Open();
@@ -440,16 +438,17 @@ sealed partial class OrbitSession : IDisposable
 
     void LayoutWindows()
     {
-        if (settings.CompactTaskbar) compact = taskbar.TryCompact(settings.AutoHideTray ? trayReveal : 1);
-        else { taskbar.Disable(); compact = false; }
-        fullscreen = Native.HasFullscreenWindow(dockSource?.Handle ?? 0, new WindowInteropHelper(launcher).Handle);
-        LayoutIsland();
+        if (!fullscreen)
+        {
+            if (settings.CompactTaskbar) compact = taskbar.TryCompact(settings.AutoHideTray ? trayReveal : 1);
+            else { taskbar.Disable(); compact = false; }
+        }
 
         var area = SystemParameters.WorkArea;
         var dpi = VisualTreeHelper.GetDpi(dock);
         UpdateDockScale(area.Width);
         var surface = (FrameworkElement)dock.Content;
-        surface.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        if (!surface.IsMeasureValid) surface.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = surface.DesiredSize.Width;
         dockHeight = surface.DesiredSize.Height;
         double bottom = compact ? SystemParameters.PrimaryScreenHeight : area.Bottom;
@@ -458,15 +457,21 @@ sealed partial class OrbitSession : IDisposable
         UpdateMenuSize(area, dock.Top - area.Top);
         launcher.Left = area.Left + (area.Width - launcher.Width) / 2;
         launcher.Top = dock.Top - launcher.Height - 8;
+        LayoutIsland();
+        UpdateProximityTimer();
         UpdateProximity();
     }
 
     void UpdateProximity()
     {
+        if (dock.Content is not FrameworkElement surface) return;
+        if (fullscreen) { SetDockVisible(false, immediate: true); return; }
+        bool autoTray = compact && settings.AutoHideTray;
+        if (!settings.AutoHideDock && !autoTray) { SetDockVisible(true); return; }
+
         var cursor = System.Windows.Forms.Cursor.Position;
         var screen = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
         var dpi = VisualTreeHelper.GetDpi(dock);
-        var surface = (FrameworkElement)dock.Content;
         double left = dock.Left * dpi.DpiScaleX;
         double right = left + surface.DesiredSize.Width * dpi.DpiScaleX;
         double top = dock.Top * dpi.DpiScaleY;
@@ -475,14 +480,14 @@ sealed partial class OrbitSession : IDisposable
             cursor.Y >= top - margin && cursor.Y < screen.Bottom;
         long now = Environment.TickCount64;
         if (dockNear || (surface.IsMouseOver && dockWanted)) dockHoldUntil = now + 190;
-        SetDockVisible(MenuTheme.IsMenuOpen || DockPointerHeld || launcher.IsVisible || (!fullscreen &&
-            (!settings.AutoHideDock || dockNear || now < dockHoldUntil)));
+        SetDockVisible(!settings.AutoHideDock || launcher.IsVisible || dockNear || now < dockHoldUntil ||
+            DockPointerHeld || MenuTheme.IsMenuOpen);
 
-        if (!compact || !settings.AutoHideTray) return;
-        bool trayNear = !fullscreen && taskbar.IsNear(cursor, trayReveal > 0);
+        if (!autoTray) return;
+        bool trayNear = taskbar.IsNear(cursor, trayReveal > 0);
         if (trayNear)
             trayHoldUntil = Math.Max(trayHoldUntil, now + (System.Windows.Forms.Control.MouseButtons == System.Windows.Forms.MouseButtons.None ? 260 : 1200));
-        double target = trayNear || !fullscreen && now < trayHoldUntil ? 1 : 0;
+        double target = trayNear || now < trayHoldUntil ? 1 : 0;
         double next = !SystemParameters.ClientAreaAnimation ? target :
             trayReveal < target ? Math.Min(target, trayReveal + .28) : Math.Max(target, trayReveal - .23);
         if (next == trayReveal) return;
@@ -490,9 +495,20 @@ sealed partial class OrbitSession : IDisposable
         compact = taskbar.TryCompact(trayReveal);
     }
 
-    void SetDockVisible(bool show)
+    void SetDockVisible(bool show, bool immediate = false)
     {
-        ((UIElement)dock.Content).IsHitTestVisible = show;
+        if (dock.Content is UIElement surface) surface.IsHitTestVisible = show;
+        if (immediate && !show)
+        {
+            if (!dockWanted && !dock.IsVisible) return;
+            dockWanted = false;
+            dock.BeginAnimation(UIElement.OpacityProperty, null);
+            dockSlide.BeginAnimation(TranslateTransform.YProperty, null);
+            dock.Opacity = 0;
+            dockSlide.Y = dockHeight;
+            dock.Hide();
+            return;
+        }
         if (show == dockWanted)
         {
             if (!show && dock.Opacity == 0 && dock.IsVisible) dock.Hide();
@@ -500,7 +516,7 @@ sealed partial class OrbitSession : IDisposable
         }
 
         dockWanted = show;
-        bool animated = SystemParameters.ClientAreaAnimation;
+        bool animated = UseMotion;
         double duration = animated ? (show ? 290 : 195) : 1;
         if (show && !dock.IsVisible)
         {
@@ -601,6 +617,7 @@ sealed partial class OrbitSession : IDisposable
         row.Children.Add(handle);
 
         var surface = Panel(Brushes.Transparent, 19);
+        surface.IsHitTestVisible = preview || dockWanted;
         var layers = new Grid();
         surface.Child = layers;
         var dockSkin = Panel(Material.Surface("glass", null, settings.ThemeBackground), 19, stroke: Material.Edge());
@@ -630,7 +647,8 @@ sealed partial class OrbitSession : IDisposable
 
     void Open(string tab = FavoritesPage)
     {
-        bool needsBuild = builtPage != tab || query.Length != 0;
+        RefreshFullscreen();
+        bool needsBuild = builtPage != tab || query.Length != 0 || refreshAfterMenu;
         page = tab;
         query = "";
         LayoutWindows();
@@ -659,13 +677,18 @@ sealed partial class OrbitSession : IDisposable
         bool opening = !dismissing;
         dismissing = false;
         chrome.IsHitTestVisible = true;
-        bool animated = SystemParameters.ClientAreaAnimation;
-        bool transform = animated && launcher.Width * launcher.Height < 1_600_000;
+        if (!UseMotion)
+        {
+            SetLauncherFrame(1);
+            return;
+        }
+
+        bool transform = launcher.Width * launcher.Height < 1_600_000;
         chrome.CacheMode = transform ? new BitmapCache(1) : null;
-        var fade = Motion(1, animated ? 160 : 1);
-        var slide = Motion(0, animated ? 235 : 1);
-        var widen = Motion(1, animated ? 235 : 1);
-        if (opening && animated) { fade.From = 0; slide.From = transform ? 23 : 12; widen.From = transform ? .978 : 1; }
+        var fade = Motion(1, 160);
+        var slide = Motion(0, 235);
+        var widen = Motion(1, 235);
+        if (opening) { fade.From = 0; slide.From = transform ? 23 : 12; widen.From = transform ? .978 : 1; }
         slide.Completed += (_, _) => { if (!dismissing) chrome.CacheMode = null; };
         launcher.BeginAnimation(UIElement.OpacityProperty, fade);
         fly.BeginAnimation(TranslateTransform.YProperty, slide);
@@ -689,10 +712,33 @@ sealed partial class OrbitSession : IDisposable
         HideLauncher();
     }
 
+    void SetLauncherFrame(double opacity)
+    {
+        launcher.BeginAnimation(UIElement.OpacityProperty, null);
+        fly.BeginAnimation(TranslateTransform.YProperty, null);
+        grow.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        grow.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        launcher.Opacity = opacity;
+        fly.Y = 0;
+        grow.ScaleX = grow.ScaleY = 1;
+        chrome.CacheMode = null;
+    }
+
     void HideLauncher()
     {
         deactivateCheck.Stop();
-        if (!launcher.IsVisible || dismissing) return;
+        if (!launcher.IsVisible) return;
+        if (fullscreen)
+        {
+            dismissing = false;
+            searchTimer.Stop();
+            CancelSearch();
+            chrome.IsHitTestVisible = false;
+            SetLauncherFrame(0);
+            launcher.Hide();
+            return;
+        }
+        if (dismissing) return;
         dismissing = true;
         chrome.IsHitTestVisible = false;
         double duration = SystemParameters.ClientAreaAnimation ? 185 : 1;
@@ -710,13 +756,22 @@ sealed partial class OrbitSession : IDisposable
 
     void AnimateResults()
     {
-        if (results is null || !SystemParameters.ClientAreaAnimation) return;
+        if (results is null || !UseMotion) return;
         var shift = new TranslateTransform();
         results.RenderTransform = shift;
         var easing = Motion(0, 225);
         easing.From = 8;
         shift.BeginAnimation(TranslateTransform.YProperty, easing);
         results.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.25, 1, TimeSpan.FromMilliseconds(155)));
+    }
+
+    void ApplyLauncherMaterial()
+    {
+        if (backdrop is null || launcherSheen is null) return;
+        backdrop.Background = fullscreen ? Chrome(ThemeTone.Window, "#182137")
+            : launcherMaterial ??= Material.Surface(settings.MenuBackground, settings.BackgroundPath, settings.ThemeBackground);
+        backdrop.Opacity = fullscreen ? 1 : settings.Opacity;
+        launcherSheen.Visibility = fullscreen ? Visibility.Collapsed : Visibility.Visible;
     }
 
     void BuildLauncher()
@@ -735,10 +790,12 @@ sealed partial class OrbitSession : IDisposable
         chrome.Children.Add(shell);
         var layers = new Grid();
         shell.Child = layers;
-        backdrop = Panel(Material.Surface(settings.MenuBackground, settings.BackgroundPath, settings.ThemeBackground), 29, stroke: Material.Edge());
-        backdrop.Opacity = settings.Opacity;
+        launcherMaterial = null;
+        backdrop = Panel(Brushes.Transparent, 29, stroke: Material.Edge());
+        launcherSheen = Material.Sheen();
+        ApplyLauncherMaterial();
         layers.Children.Add(backdrop);
-        layers.Children.Add(Material.Sheen());
+        layers.Children.Add(launcherSheen);
         var body = new DockPanel { Margin = new Thickness(25, 23, 25, 18) };
         layers.Children.Add(body);
 
@@ -1162,7 +1219,12 @@ sealed partial class OrbitSession : IDisposable
             Switch(settings.DockEffects, () => { settings.DockEffects = !settings.DockEffects; BuildDock(); }));
         Section(SettingsGroup.Dock, "Сворачивание в док", "Переход окна к иконке приложения при сворачивании.", DockMinimizeOptions());
         Section(SettingsGroup.Dock, "Скрывать док", "Док появляется, когда курсор приближается к нижней части экрана по центру.",
-            Switch(settings.AutoHideDock, () => { settings.AutoHideDock = !settings.AutoHideDock; UpdateProximity(); }));
+            Switch(settings.AutoHideDock, () =>
+            {
+                settings.AutoHideDock = !settings.AutoHideDock;
+                UpdateProximityTimer();
+                UpdateProximity();
+            }));
         Section(SettingsGroup.Dock, "Скрывать системный трей", "В компактном режиме трей выезжает в правом углу.",
             Switch(settings.AutoHideTray, () => { settings.AutoHideTray = !settings.AutoHideTray; LayoutWindows(); }));
         Section(SettingsGroup.Dock, "Док поверх окон", "Скрывается при полноэкранной игре или видео.",
@@ -1615,6 +1677,9 @@ sealed partial class OrbitSession : IDisposable
         updateTimer.Stop();
         StopWindowsAccent();
         StopMinimizeEffects();
+        StopForegroundMonitor();
+        MenuTheme.MenuClosed -= OnContextMenuClosed;
+        CloseDockFlights();
         updateLifetime.Cancel();
         windowsKey?.Dispose();
         deactivateCheck.Stop();

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,9 +11,16 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
+    readonly HashSet<Window> dockFlights = new();
+
+    void CloseDockFlights()
+    {
+        foreach (var flight in new List<Window>(dockFlights)) flight.Close();
+    }
+
     void ShowDockLaunch(Item item, FrameworkElement origin, Point? destination = null)
     {
-        if (exiting || !settings.DockEffects || !SystemParameters.ClientAreaAnimation ||
+        if (exiting || !settings.DockEffects || !UseMotion ||
             !origin.IsLoaded || PresentationSource.FromVisual(origin) is null) return;
 
         var start = origin.PointToScreen(new Point(origin.ActualWidth / 2, origin.ActualHeight / 2));
@@ -94,9 +102,15 @@ sealed partial class OrbitSession
         }
 
         watchdog.Tick += (_, _) => motion.Close();
-        motion.Closed += (_, _) => { watchdog.Stop(); CompositionTarget.Rendering -= Draw; };
+        motion.Closed += (_, _) =>
+        {
+            watchdog.Stop();
+            CompositionTarget.Rendering -= Draw;
+            dockFlights.Remove(motion);
+        };
         try { motion.Show(); }
         catch (InvalidOperationException) { return; }
+        dockFlights.Add(motion);
         handle = new WindowInteropHelper(motion).Handle;
         Native.PlaceOverlay(handle, start);
         CompositionTarget.Rendering += Draw;

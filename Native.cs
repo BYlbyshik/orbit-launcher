@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
@@ -14,6 +15,7 @@ sealed class Taskbar : IDisposable
     EventWaitHandle? ready;
     Process? watchdog;
     nint clipped;
+    long nextWatchdogAttempt;
     RectI lastRegion;
 
     RectI trayBounds;
@@ -21,7 +23,7 @@ sealed class Taskbar : IDisposable
     public bool TryCompact(double reveal)
     {
         nint bar = FindWindow("Shell_TrayWnd", null);
-        nint tray = FindWindowEx(bar, 0, "TrayNotifyWnd", null);
+        nint tray = bar == 0 ? 0 : FindWindowEx(bar, 0, "TrayNotifyWnd", null);
         var screen = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
         if (bar == 0 || tray == 0 || !GetWindowRect(bar, out var bounds) ||
             !GetWindowRect(tray, out var notify) || bounds.Bottom != screen.Bottom ||
@@ -73,7 +75,11 @@ sealed class Taskbar : IDisposable
     bool StartWatchdog()
     {
         if (watchdog is { HasExited: false }) return ready?.WaitOne(0) == true;
+        long now = Environment.TickCount64;
+        if (now < nextWatchdogAttempt) return false;
+        nextWatchdogAttempt = now + 5000;
         watchdog?.Dispose();
+        watchdog = null;
         string? executable = Environment.ProcessPath;
         if (executable is null || System.IO.Path.GetFileNameWithoutExtension(executable)
             .Equals("dotnet", StringComparison.OrdinalIgnoreCase)) return false;
@@ -84,7 +90,7 @@ sealed class Taskbar : IDisposable
             ready.Reset();
             watchdog = Process.Start(new ProcessStartInfo(executable, $"--watch-taskbar {Environment.ProcessId}")
             { UseShellExecute = false, CreateNoWindow = true });
-            return watchdog is not null && ready.WaitOne(100);
+            return watchdog is not null && ready.WaitOne(0);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or UnauthorizedAccessException) { return false; }
     }
@@ -146,7 +152,7 @@ static class Native
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint handle, nint after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern bool SystemParametersInfo(uint action, uint param, string value, uint flags);
-    [DllImport("user32.dll")] static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] static extern nint GetShellWindow();
     [DllImport("user32.dll")] static extern nint GetWindow(nint window, uint command);
     [DllImport("user32.dll")] static extern int GetWindowLong(nint window, int index);
@@ -192,15 +198,54 @@ static class Native
         SetWindowPos(handle, aboveDesktop, 0, 0, 0, 0, 0x13);
     }
 
-    public static bool HasFullscreenWindow(nint dock, nint launcher)
+    internal static bool IsOwnWindow(nint window) =>
+        GetWindowThreadProcessId(window, out uint pid) != 0 && pid == Environment.ProcessId;
+
+    internal static bool IsFullscreenWindow(nint window)
     {
-        nint active = GetForegroundWindow();
-        if (active == 0 || active == dock || active == launcher ||
-            active == Taskbar.FindWindow("Progman", null) || active == Taskbar.FindWindow("WorkerW", null) ||
-            active == Taskbar.FindWindow("Shell_TrayWnd", null) ||
-            !GetWindowRect(active, out var rect) || DwmGetWindowAttribute(active, 14, out var cloaked, 4) == 0 && cloaked != 0)
+        const int extendedFrameBounds = 9;
+        const int cloakedAttribute = 14;
+        const int caption = 0x00C00000;
+        if (window == 0 || window == GetShellWindow() || !IsWindowVisible(window) || IsIconic(window)) return false;
+        bool decorated = (GetWindowLong(window, -16) & caption) == caption;
+        if (decorated && IsZoomed(window)) return false;
+
+        nint monitor = MonitorFromWindow(window, 2);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (monitor == 0 || !GetMonitorInfo(monitor, ref info)) return false;
+        if (DwmGetWindowAttribute(window, extendedFrameBounds, out Taskbar.RectI bounds, Marshal.SizeOf<Taskbar.RectI>()) != 0 &&
+            !GetWindowRect(window, out bounds)) return false;
+        bool covers = CoversMonitor(bounds, info.Bounds) || !decorated && CoversMonitor(bounds, info.WorkArea);
+        if (!covers ||
+            DwmGetWindowAttribute(window, cloakedAttribute, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
             return false;
-        var screen = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
-        return rect.Left <= screen.Left && rect.Top <= screen.Top && rect.Right >= screen.Right && rect.Bottom >= screen.Bottom;
+
+        var name = new StringBuilder(96);
+        return GetClassName(window, name, name.Capacity) == 0 ||
+            name.ToString() is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd");
     }
+
+    internal static bool CoversMonitor(Taskbar.RectI bounds, Taskbar.RectI monitor)
+    {
+        const int tolerance = 2;
+        return bounds.Left <= monitor.Left + tolerance && bounds.Top <= monitor.Top + tolerance &&
+            bounds.Right >= monitor.Right - tolerance && bounds.Bottom >= monitor.Bottom - tolerance;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfo
+    {
+        public int Size;
+        public Taskbar.RectI Bounds, WorkArea;
+        public uint Flags;
+    }
+
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint window, out uint process);
+    [DllImport("user32.dll")] static extern bool IsIconic(nint window);
+    [DllImport("user32.dll")] static extern bool IsZoomed(nint window);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll")] static extern nint MonitorFromWindow(nint window, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder name, int capacity);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint window, int attribute, out Taskbar.RectI value, int size);
 }

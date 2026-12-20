@@ -23,6 +23,7 @@ sealed class DesktopWidgets : IDisposable
     readonly Brush accent;
     readonly List<Window> windows = new();
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    bool suspended;
     TextBlock? time;
     TextBlock? date;
     DesktopClockDial? dial;
@@ -112,7 +113,7 @@ sealed class DesktopWidgets : IDisposable
                     menu.Items.Insert(0, positions);
                 });
             Tick();
-            timer.Start();
+            if (!suspended) timer.Start();
         }
         foreach (var entry in settings.Desktop)
         {
@@ -227,9 +228,7 @@ sealed class DesktopWidgets : IDisposable
             if (chart is not null) chart.Height = Math.Clamp(e.NewSize.Height - 138, 35, 645);
         };
         window.Deactivated += (_, _) => Native.Back(window);
-        window.Show();
-        Native.Back(window);
-        windows.Add(window);
+        RegisterWindow(window);
     }
 
     static WidgetChart? FindChart(DependencyObject node)
@@ -286,9 +285,39 @@ sealed class DesktopWidgets : IDisposable
         customize?.Invoke(widget, menu);
         widget.Content = border;
         widget.Deactivated += (_, _) => Native.Back(widget);
-        widget.Show();
-        Native.Back(widget);
-        windows.Add(widget);
+        RegisterWindow(widget);
+    }
+
+    void RegisterWindow(Window window)
+    {
+        windows.Add(window);
+        if (!suspended) ShowAtBack(window);
+    }
+
+    static void ShowAtBack(Window window)
+    {
+        window.Show();
+        Native.Back(window);
+    }
+
+    public void SetSuspended(bool value)
+    {
+        if (suspended == value) return;
+        suspended = value;
+        if (suspended)
+        {
+            timer.Stop();
+            foreach (var window in windows) window.Hide();
+        }
+        else
+        {
+            foreach (var window in windows) ShowAtBack(window);
+            if (settings.Clock)
+            {
+                Tick();
+                timer.Start();
+            }
+        }
     }
 
     sealed class DesktopClockDial(Brush accent, bool seconds) : FrameworkElement

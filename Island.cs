@@ -144,7 +144,7 @@ sealed partial class OrbitSession
         readonly DispatcherTimer clock = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         readonly StackPanel meter = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         Rect work;
-        bool expanded, pinned, playing;
+        bool expanded, pinned, meterAnimated;
         ImageSource? artwork;
         string dateSummary = "", compactSymbol = "";
         Action? refreshCountdownControls;
@@ -503,17 +503,14 @@ sealed partial class OrbitSession
                     : new ImageBrush(art) { Stretch = Stretch.UniformToFill };
                 thumbnail.Child = art is null ? Glyph(symbol, 14, owner.Accent) : null;
             }
-            if (playing == playingNow)
-            {
-                meter.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
-                return;
-            }
-            playing = playingNow;
-            meter.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
+            meter.Visibility = playingNow ? Visibility.Visible : Visibility.Collapsed;
+            bool animate = playingNow && !owner.preview && window.IsVisible && owner.UseMotion;
+            if (meterAnimated == animate) return;
+            meterAnimated = animate;
             for (int i = 0; i < meter.Children.Count; i++)
             {
                 var transform = (ScaleTransform)((Border)meter.Children[i]).RenderTransform;
-                var animation = playing && !owner.preview && SystemParameters.ClientAreaAnimation
+                var animation = animate
                     ? new DoubleAnimation(.32, 1, TimeSpan.FromMilliseconds(235 + i * 95))
                     { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() } : null;
                 transform.BeginAnimation(ScaleTransform.ScaleYProperty, animation);
@@ -532,7 +529,7 @@ sealed partial class OrbitSession
                  bridge.Visibility = flyout.Visibility = Visibility.Visible;
             }
 
-            if (!animate || owner.preview || !SystemParameters.ClientAreaAnimation)
+            if (!animate || owner.preview || !owner.UseMotion)
             {
                 flyout.BeginAnimation(UIElement.OpacityProperty, null);
                 rise.BeginAnimation(TranslateTransform.YProperty, null);
@@ -587,6 +584,7 @@ sealed partial class OrbitSession
                 collapse.Stop();
                 clock.Stop();
                 window.Hide();
+                UpdateMusic();
             }
             if (visible) Position();
         }

@@ -58,17 +58,19 @@ sealed class HtmlWidgetView : Grid
         Children.Add(status);
         Loaded += async (_, _) => await Load();
         Unloaded += (_, _) => Release();
-        IsVisibleChanged += async (_, _) =>
+        IsVisibleChanged += async (_, _) => await SyncBrowserVisibility();
+    }
+
+    async Task SyncBrowserVisibility()
+    {
+        if (receiver?.CoreWebView2 is not { } browser) return;
+        try
         {
-            if (receiver?.CoreWebView2 is not { } browser) return;
-            try
-            {
-                if (IsVisible) browser.Resume();
-                else await browser.TrySuspendAsync();
-                if (IsVisible && receiver?.CoreWebView2 == browser) browser.Resume();
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or COMException) { }
-        };
+            if (IsVisible) browser.Resume();
+            else await browser.TrySuspendAsync();
+            if (IsVisible && receiver?.CoreWebView2 == browser) browser.Resume();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or COMException) { }
     }
 
     internal static string Import(string path)
@@ -153,6 +155,7 @@ sealed class HtmlWidgetView : Grid
             };
             browser.Navigate(Origin);
             status.Visibility = Visibility.Collapsed;
+            if (!IsVisible) await SyncBrowserVisibility();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
             COMException or WebView2RuntimeNotFoundException or DllNotFoundException)

@@ -44,7 +44,7 @@ sealed partial class OrbitSession
 
     async void RefreshRunningDock()
     {
-        if (scanningWindows || exiting) return;
+        if (scanningWindows || exiting || fullscreen) return;
         scanningWindows = true;
         try
         {
@@ -53,7 +53,7 @@ sealed partial class OrbitSession
             if (dock.Dispatcher.HasShutdownStarted) return;
             await dock.Dispatcher.InvokeAsync(() =>
             {
-                if (exiting) return;
+                if (exiting || fullscreen) return;
                 runningApps = snapshot;
                 var visible = VisibleDockEntries().Where(entry => entry.WindowGroup is not null)
                     .Select(entry => entry.WindowGroup!).ToArray();
