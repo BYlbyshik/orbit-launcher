@@ -91,6 +91,7 @@ sealed class Preferences
     public DesktopClockFace ClockFace { get; set; }
     public int ClockSize { get; set; } = 100;
     public bool IslandEnabled { get; set; }
+    public string IslandName { get; set; } = "";
     public bool IslandOnHover { get; set; } = true;
     public bool IslandHideFullscreen { get; set; } = true;
     public IslandAnchor IslandAnchor { get; set; }

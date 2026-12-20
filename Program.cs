@@ -153,6 +153,7 @@ sealed partial class OrbitSession : IDisposable
         };
         widgetTimer.Tick += (_, _) => SampleWidgets();
         musicTimer.Tick += (_, _) => SampleMusic();
+        islandTimer.Tick += (_, _) => UpdateIslandTimer();
         updateTimer.Tick += (_, _) => UpdateTick();
         dockSizeSave.Tick += (_, _) => { dockSizeSave.Stop(); Save(); };
         steamTimer.Tick += async (_, _) => await LoadSteam();
@@ -169,9 +170,9 @@ sealed partial class OrbitSession : IDisposable
 
     public async void Start(string? previewPath, string? previewMode)
     {
-        if (previewPath is not null && previewMode == "island")
+        if (previewPath is not null && previewMode is "island" or "island-timer")
         {
-            PreviewIsland(previewPath);
+            PreviewIsland(previewPath, previewMode == "island-timer");
             app.Shutdown();
             return;
         }
@@ -346,7 +347,7 @@ sealed partial class OrbitSession : IDisposable
         menu.Items.Add("Открыть Orbit", null, (_, _) => Open());
         menu.Items.Add("Настройки Orbit", null, (_, _) => Open("Настройки"));
         var islandItem = menu.Items.Add("Показать остров", null, (_, _) => ToggleIsland());
-        menu.Opening += (_, _) => islandItem.Text = settings.IslandEnabled ? "Скрыть остров" : "Показать остров";
+        menu.Opening += (_, _) => islandItem.Text = $"{(settings.IslandEnabled ? "Скрыть" : "Показать")} «{IslandName}»";
         menu.Items.Add("Добавить виджет на рабочий стол", null, (_, _) => OpenWidgetLibrary(null));
         menu.Items.Add("Выйти", null, (_, _) => Exit());
         tray.ContextMenuStrip = menu;
@@ -1183,7 +1184,7 @@ sealed partial class OrbitSession : IDisposable
         Section(SettingsGroup.Desktop, "Настольные часы", "Оформление, размер, положение и раскрытие даты.", ClockOptions());
         Section(SettingsGroup.Desktop, "Библиотека виджетов", "Выберите плеер, часы, фото или свой HTML-виджет.",
             Button(Label("Добавить виджет", 12), () => OpenWidgetLibrary(null), Chrome(ThemeTone.Control, "#393F5D")));
-        Section(SettingsGroup.Island, "Остров Orbit", "Компактная панель с часами, музыкой и доступом к виджетам.",
+        Section(SettingsGroup.Island, IslandName, "Компактная панель с музыкой, таймером и быстрым запуском.",
             Switch(settings.IslandEnabled, ToggleIsland));
         if (settingsGroup == SettingsGroup.Island)
             Section(SettingsGroup.Island, "Поведение", "Расположение, способ раскрытия и источник музыки.", IslandOptions());
@@ -1621,6 +1622,7 @@ sealed partial class OrbitSession : IDisposable
         deactivateCheck.Stop();
         widgetTimer.Stop();
         musicTimer.Stop();
+        islandTimer.Stop();
         foreach (var state in monitors.Values) _ = Task.Run(state.Dispose);
         monitors.Clear();
         if (dockSizeSave.IsEnabled)
