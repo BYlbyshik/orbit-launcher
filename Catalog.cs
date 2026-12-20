@@ -67,6 +67,7 @@ sealed class MenuSection
     public List<Item> Items { get; set; } = new();
     public List<MenuWidget> Widgets { get; set; } = new();
     public List<string> TileOrder { get; set; } = new();
+    public Dictionary<string, WorkspacePosition> TilePositions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 sealed class DesktopMenuWidget
 {
@@ -123,6 +124,7 @@ sealed class Preferences
     public List<Item>? Favorites { get; set; }
     public List<MenuWidget> FavoriteWidgets { get; set; } = new();
     public List<string> FavoriteTileOrder { get; set; } = new();
+    public Dictionary<string, WorkspacePosition> FavoriteTilePositions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<DesktopMenuWidget> DesktopMenuWidgets { get; set; } = new();
     public List<MenuSection> Sections { get; set; } = new();
     public List<Item> HiddenItems { get; set; } = new();

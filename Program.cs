@@ -874,7 +874,7 @@ sealed partial class OrbitSession : IDisposable
         RenderResults();
     }
 
-    void RenderResults()
+    void RenderResults(double? scrollOffset = null)
     {
         if (MenuTheme.IsMenuOpen && !preview) { refreshAfterMenu = true; return; }
         refreshAfterMenu = false;
@@ -920,7 +920,8 @@ sealed partial class OrbitSession : IDisposable
                 "Перетащите приложение, файл или ссылку либо добавьте карточку и виджет через кнопку «Добавить»."));
         }
 
-        target.ScrollToTop();
+        if (scrollOffset is double offset) target.ScrollToVerticalOffset(offset);
+        else target.ScrollToTop();
     }
 
     void AddSection(StackPanel target, string title, IReadOnlyList<Item> items, bool game = false, int? total = null, bool featured = false)
@@ -1470,6 +1471,7 @@ sealed partial class OrbitSession : IDisposable
             AddMenu(menu, "Убрать из избранного", () =>
             {
                 favorites.RemoveAll(x => SameTarget(x, item));
+                settings.FavoriteTilePositions.Remove(AppTile(item));
                 Save();
                 RenderResults();
             });
@@ -1491,6 +1493,7 @@ sealed partial class OrbitSession : IDisposable
             AddMenu(menu, "Убрать из раздела", () =>
             {
                 current.Items.RemoveAll(x => SameTarget(x, item));
+                current.TilePositions.Remove(AppTile(item));
                 Save();
                 RenderResults();
             });

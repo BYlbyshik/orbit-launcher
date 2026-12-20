@@ -42,7 +42,7 @@ sealed partial class OrbitSession
                 AddWorkspaceGrid(rows, section, items, widgets, stored, shelf: true);
             else
                 rows.Children.Add(Visuals.Label(Ui("Перетащите виджет сюда, чтобы вернуть его на полку.", "Drop a widget here to return it to the shelf."), 12, Visuals.Muted));
-            EnableWidgetDrop(shelf, widget => MoveWorkspaceWidget(widgets, stored, items, widget, toApps: false));
+            EnableWidgetDrop(shelf, widget => MoveWorkspaceWidget(widgets, widget, toApps: false));
             content.Children.Add(shelf);
         }
         AddWorkspaceGrid(content, section, items, widgets, stored, shelf: false);
@@ -50,19 +50,26 @@ sealed partial class OrbitSession
 
     CardShape ShapeFor(Item item) => IsGame(item) ? settings.GameCardShape : settings.AppCardShape;
 
-    void MoveWorkspaceWidget(List<MenuWidget> widgets, List<string> stored, List<Item> items,
-        MenuWidget widget, bool toApps, string? targetKey = null)
-    {
-        bool moved = widget.InAppGrid != toApps;
-        widget.InAppGrid = toApps;
-        if (!widgets.Contains(widget))
-        {
-            TransferWidget(widgets, widget);
-            return;
-        }
+    Dictionary<string, WorkspacePosition> TilePositions(MenuSection? section) =>
+        section?.TilePositions ?? settings.FavoriteTilePositions;
 
-        if (targetKey is not null && SwapWorkspaceTiles(stored, items, widgets, WidgetTile(widget), targetKey)) return;
-        if (moved) { Save(); RenderResults(); }
+    WorkspaceSlot AppSlot(Item item, int columns) =>
+        new(0, 0, 1, ShapeFor(item) == CardShape.Wide ? Math.Min(2, columns) : 1);
+
+    static WorkspaceSlot WidgetSlot(MenuWidget widget, int columns) =>
+        new(0, 0, Math.Clamp(widget.Rows, 1, 3), Math.Clamp(widget.Columns, 1, Math.Min(columns, 3)));
+
+    void MoveWorkspaceWidget(List<MenuWidget> widgets, MenuWidget widget, bool toApps)
+    {
+        if (widgets.Contains(widget))
+        {
+            if (widget.InAppGrid == toApps) return;
+        }
+        else if (!TryTransferWidget(widgets, widget)) return;
+
+        widget.InAppGrid = toApps;
+        Save();
+        RenderResults();
     }
 
     void AddWorkspaceGrid(StackPanel content, MenuSection? section, List<Item> items,
@@ -72,102 +79,131 @@ sealed partial class OrbitSession
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
         var widgetsById = widgets.Where(widget => widget.InAppGrid != shelf).GroupBy(WidgetTile)
             .ToDictionary(group => group.Key, group => group.First());
-        var grid = new Grid { Margin = new Thickness(0, 0, 3, 10), Background = Brushes.Transparent };
         int columns = Math.Clamp((int)((launcher.Width - 48) / 176), 1, 10);
-        for (int i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
-        var occupied = new HashSet<(int Row, int Column)>();
-        int next = 0;
-        var order = OrderedTiles(stored, items, widgets);
+        var sizes = new Dictionary<string, WorkspaceSlot>(StringComparer.OrdinalIgnoreCase);
+        foreach (string key in OrderedTiles(stored, items, widgets))
+        {
+            if (widgetsById.TryGetValue(key, out var widget)) sizes.Add(key, WidgetSlot(widget, columns));
+            else if (apps.TryGetValue(key, out var item)) sizes.Add(key, AppSlot(item, columns));
+        }
 
-        foreach (string key in order)
+        if (sizes.Count == 0)
+        {
+            if (!shelf && widgets.Count > 0)
+            {
+                var drop = Visuals.Panel(Visuals.Chrome(ThemeTone.Inset, "#21304366"), 12, new Thickness(12, 8, 12, 8));
+                drop.Child = Visuals.Label(Ui("Перетащите виджет сюда, чтобы разместить его среди приложений.", "Drop a widget here to place it among the apps."), 12, Visuals.Muted);
+                EnableWidgetDrop(drop, move => MoveWorkspaceWidget(widgets, move, toApps: true));
+                content.Children.Add(drop);
+            }
+            return;
+        }
+
+        var positions = TilePositions(section);
+        var layout = WorkspaceGridLayout.Arrange(sizes,
+            new Dictionary<string, WorkspacePosition>(positions, StringComparer.OrdinalIgnoreCase), columns, shelf);
+        var grid = new Grid { Margin = new Thickness(0, 0, 3, 10), Background = Brushes.Transparent };
+        int rows = layout.Values.Max(slot => slot.Row + slot.Rows);
+        double rowHeight = widgetsById.Count > 0 ? 170 : 110;
+        for (int i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int i = 0; i < rows; i++) grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(rowHeight) });
+
+        foreach (var (key, slot) in layout.OrderBy(pair => pair.Value.Row).ThenBy(pair => pair.Value.Column))
         {
             FrameworkElement tile;
-            int width = 1, height = 1;
-            if (widgetsById.TryGetValue(key, out var widget))
+            if (widgetsById.TryGetValue(key, out var widget)) tile = BuildWidget(widgets, widget);
+            else
             {
-                width = Math.Clamp(widget.Columns, 1, Math.Min(columns, 3));
-                height = Math.Clamp(widget.Rows, 1, 3);
-                tile = BuildWidget(widgets, widget);
-            }
-            else if (apps.TryGetValue(key, out var item))
-            {
+                var item = apps[key];
                 firstResult ??= item;
                 var button = CreateCard(item, featured: true, game: false);
-                var shape = ShapeFor(item);
-                if (shape == CardShape.Wide) width = Math.Min(2, columns);
-                if (shape != CardShape.Square) button.Height = double.NaN;
+                if (ShapeFor(item) != CardShape.Square) button.Height = double.NaN;
                 tile = button;
             }
-            else continue;
-
-            int row, column;
-            while (true)
-            {
-                row = next / columns;
-                column = next++ % columns;
-                if (column + width > columns) continue;
-                bool free = true;
-                for (int y = row; y < row + height; y++)
-                    for (int x = column; x < column + width; x++)
-                        free &= !occupied.Contains((y, x));
-                if (free) break;
-            }
-            for (int y = row; y < row + height; y++)
-                for (int x = column; x < column + width; x++)
-                    occupied.Add((y, x));
-            while (grid.RowDefinitions.Count < row + height)
-                grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(widgetsById.Count > 0 ? 170 : 110) });
 
             var clipped = new Border { Child = tile, Margin = new Thickness(0, 0, 7, 7), Background = Brushes.Transparent, ClipToBounds = true };
             tile.Margin = default;
-            Grid.SetRow(clipped, row);
-            Grid.SetColumn(clipped, column);
-            Grid.SetColumnSpan(clipped, width);
-            Grid.SetRowSpan(clipped, height);
-            if (!shelf) EnableDrop(clipped, move =>
-            {
-                string incoming = AppTile(move);
-                if (items.Any(app => SameTarget(app, move))) SwapWorkspaceTiles(stored, items, widgets, incoming, key);
-                else if (section is null) PlaceFavorite(move);
-                else AddToSection(section, move);
-            });
-            EnableWidgetDrop(clipped, move => MoveWorkspaceWidget(widgets, stored, items, move, !shelf, key));
+            SetWorkspaceSlot(clipped, slot);
             grid.Children.Add(clipped);
         }
-        if (grid.Children.Count > 0)
+
+        var highlight = new Border
         {
-            EnableWidgetDrop(grid, move => MoveWorkspaceWidget(widgets, stored, items, move, !shelf));
-            content.Children.Add(grid);
-        }
-        else if (!shelf && widgets.Count > 0)
+            Margin = new Thickness(1, 1, 8, 8), CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1), BorderBrush = Visuals.Chrome(ThemeTone.Edge, "#969BC8ED"),
+            Background = Visuals.Chrome(ThemeTone.Glow, "#197CA8DA"), IsHitTestVisible = false, Visibility = Visibility.Collapsed
+        };
+        grid.Children.Add(highlight);
+        grid.AllowDrop = true;
+        grid.DragLeave += (_, _) => highlight.Visibility = Visibility.Collapsed;
+        grid.PreviewDragOver += (_, e) => PlaceTile(e, commit: false);
+        grid.PreviewDrop += (_, e) => PlaceTile(e, commit: true);
+        content.Children.Add(grid);
+
+        void PlaceTile(DragEventArgs e, bool commit)
         {
-            var drop = Visuals.Panel(Visuals.Chrome(ThemeTone.Inset, "#21304366"), 12, new Thickness(12, 8, 12, 8));
-            drop.Child = Visuals.Label(Ui("Перетащите виджет сюда, чтобы разместить его среди приложений.", "Drop a widget here to place it among the apps."), 12, Visuals.Muted);
-            EnableWidgetDrop(drop, move => MoveWorkspaceWidget(widgets, stored, items, move, toApps: true));
-            content.Children.Add(drop);
+            var widget = draggingWidget;
+            var app = shelf ? null : dragging;
+            if (widget is null && (app is null || Hidden(app))) return;
+
+            var pointer = e.GetPosition(grid);
+            int row = Math.Clamp((int)(pointer.Y / rowHeight), 0, rows - 1);
+            int column = Math.Clamp((int)(pointer.X * columns / grid.ActualWidth), 0, columns - 1);
+            string key = widget is not null ? WidgetTile(widget) : AppTile(app!);
+            var size = widget is not null ? WidgetSlot(widget, columns) : AppSlot(app!, columns);
+            bool fits = WorkspaceGridLayout.TryMove(layout, key, size, row, column, columns, out var slot, out var swap);
+            bool alreadyPlaced = layout.TryGetValue(key, out var previous);
+            if (fits && !commit)
+            {
+                SetWorkspaceSlot(highlight, slot with { Rows = Math.Min(slot.Rows, rows - slot.Row) });
+                highlight.Visibility = Visibility.Visible;
+            }
+            else highlight.Visibility = Visibility.Collapsed;
+
+            if (!fits && swap is not null && !alreadyPlaced) return;
+            e.Handled = true;
+            e.Effects = !fits ? DragDropEffects.None : widget is not null ? DragDropEffects.Move : DragDropEffects.Copy;
+            if (!commit || !fits || alreadyPlaced && previous == slot && swap is null) return;
+
+            if (widget is not null)
+            {
+                if (!widgets.Contains(widget) && !TryTransferWidget(widgets, widget)) return;
+                widget.InAppGrid = !shelf;
+            }
+            else if (app is not null && !items.Any(item => SameTarget(item, app))) items.Add(app);
+
+            foreach (var (other, current) in layout)
+                positions[other] = new WorkspacePosition(current.Row, current.Column, shelf);
+            if (swap is not null)
+                positions[swap] = new WorkspacePosition(previous.Row, previous.Column, shelf);
+            positions[key] = new WorkspacePosition(slot.Row, slot.Column, shelf);
+            Save();
+            RenderResults(results?.VerticalOffset);
         }
     }
 
-    bool SwapWorkspaceTiles(List<string> stored, List<Item> items, List<MenuWidget> widgets, string from, string to)
+    static void SetWorkspaceSlot(UIElement element, WorkspaceSlot slot)
     {
-        var order = OrderedTiles(stored, items, widgets);
-        int start = order.FindIndex(value => string.Equals(value, from, StringComparison.OrdinalIgnoreCase));
-        int end = order.FindIndex(value => string.Equals(value, to, StringComparison.OrdinalIgnoreCase));
-        if (start < 0 || end < 0 || start == end) return false;
-        (order[start], order[end]) = (order[end], order[start]);
-        stored.Clear();
-        stored.AddRange(order);
-        Save();
-        RenderResults();
-        return true;
+        Grid.SetRow(element, slot.Row);
+        Grid.SetColumn(element, slot.Column);
+        Grid.SetRowSpan(element, slot.Rows);
+        Grid.SetColumnSpan(element, slot.Columns);
     }
 
     void TransferWidget(List<MenuWidget> destination, MenuWidget widget)
     {
-        if (destination.Contains(widget) || widgetDragSource is not { } source || !source.Remove(widget)) return;
-        AppendWorkspaceWidget(destination, widget);
+        if (!TryTransferWidget(destination, widget)) return;
         Save();
         RenderResults();
+    }
+
+    bool TryTransferWidget(List<MenuWidget> destination, MenuWidget widget)
+    {
+        if (destination.Contains(widget) || widgetDragSource is not { } source || !source.Remove(widget)) return false;
+        var section = settings.Sections.FirstOrDefault(entry => ReferenceEquals(entry.Widgets, source));
+        TilePositions(section).Remove(WidgetTile(widget));
+        AppendWorkspaceWidget(destination, widget);
+        return true;
     }
 
     void AppendWorkspaceWidget(List<MenuWidget> widgets, MenuWidget widget)

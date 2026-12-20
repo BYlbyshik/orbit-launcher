@@ -375,7 +375,12 @@ sealed partial class OrbitSession
         }
         AddMenu(menu, "Убрать виджет", () =>
         {
-            if (desktopEntry is null) widgets.Remove(widget);
+            if (desktopEntry is null)
+            {
+                widgets.Remove(widget);
+                var section = settings.Sections.FirstOrDefault(entry => ReferenceEquals(entry.Widgets, widgets));
+                TilePositions(section).Remove(WidgetTile(widget));
+            }
             else settings.DesktopMenuWidgets.Remove(desktopEntry);
             SampleWidgets();
             RefreshWidget();
