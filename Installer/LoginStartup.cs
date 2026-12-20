@@ -16,7 +16,8 @@ namespace Orbit
         const string ApprovalKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         const string Entry = "OrbitLauncher";
         const string Description = "Starts Orbit Launcher in the current user's desktop session.";
-         const int TaskCreateOrUpdate = 6;
+        internal const string LoginArgument = "--login";
+        const int TaskCreateOrUpdate = 6;
         const int LogonInteractiveToken = 3;
         const int TriggerLogon = 9;
         const int ActionExecute = 0;
@@ -82,7 +83,6 @@ namespace Orbit
 
             dynamic trigger = definition.Triggers.Create(TriggerLogon);
             trigger.UserId = userId;
-            trigger.Delay = "PT15S";
 
             dynamic options = definition.Settings;
             options.MultipleInstances = IgnoreNewInstance;
@@ -94,6 +94,7 @@ namespace Orbit
 
             dynamic action = definition.Actions.Create(ActionExecute);
             action.Path = appPath;
+            action.Arguments = LoginArgument;
             action.WorkingDirectory = Path.GetDirectoryName(appPath);
             return definition;
         }

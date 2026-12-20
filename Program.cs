@@ -40,7 +40,8 @@ static class Program
             using var shutdown = preview ? null : new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OrbitLauncher.Shutdown");
             var wait = shutdown is null ? null : ThreadPool.RegisterWaitForSingleObject(shutdown,
                 (_, _) => app.Dispatcher.BeginInvoke(orbit.RequestExit), null, Timeout.Infinite, true);
-            app.Startup += (_, _) => orbit.Start(preview ? args[1] : null, preview && args.Length > 2 ? args[2] : null);
+            bool login = args is [LoginStartup.LoginArgument];
+            app.Startup += (_, _) => orbit.Start(preview ? args[1] : null, preview && args.Length > 2 ? args[2] : null, login);
             try { app.Run(); }
             finally { wait?.Unregister(null); }
         }
@@ -168,7 +169,7 @@ sealed partial class OrbitSession : IDisposable
         UseLayoutRounding = true, SnapsToDevicePixels = true, WindowStartupLocation = WindowStartupLocation.Manual
     };
 
-    public async void Start(string? previewPath, string? previewMode)
+    public async void Start(string? previewPath, string? previewMode, bool login)
     {
         if (previewPath is not null && previewMode is "island" or "island-timer")
         {
@@ -207,6 +208,7 @@ sealed partial class OrbitSession : IDisposable
             LayoutWindows();
             if (windowsKey?.Active != true && !hotkeyRegistered && notice.Length == 0)
                 notice = "Сочетание занято. Выберите другое в настройках Orbit.";
+            if (login && settings.OpenLauncherAtLogin) Open();
         }
         if (!docs) await LoadApps();
         if (previewPath is not null)

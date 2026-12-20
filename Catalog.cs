@@ -115,6 +115,7 @@ sealed class Preferences
     public string Accent { get; set; } = DefaultAccent;
     public bool UseWindowsAccent { get; set; }
     public bool UseWindowsKey { get; set; } = true;
+    public bool OpenLauncherAtLogin { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
     public bool AutoInstallUpdates { get; set; }
     public string Hotkey { get; set; } = "Space";

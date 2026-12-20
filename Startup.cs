@@ -14,6 +14,7 @@ sealed partial class OrbitSession
         var row = new StackPanel();
         var toggle = new CheckBox { Content = "Запускать при входе", Foreground = Text, FontSize = 13,
             VerticalContentAlignment = VerticalAlignment.Center };
+        var showMenu = Option("Открывать меню Orbit сразу", settings.OpenLauncherAtLogin);
         var detail = Label("", 11, Muted);
         detail.TextWrapping = TextWrapping.Wrap;
         detail.MaxWidth = 250;
@@ -22,6 +23,7 @@ sealed partial class OrbitSession
             Chrome(ThemeTone.Control, "#39495880"));
         repair.HorizontalAlignment = HorizontalAlignment.Left;
         row.Children.Add(toggle);
+        row.Children.Add(showMenu);
         row.Children.Add(detail);
         row.Children.Add(repair);
         bool changing = false;
@@ -33,6 +35,7 @@ sealed partial class OrbitSession
             {
                 repair.Visibility = Visibility.Collapsed;
                 toggle.IsEnabled = preview || InstalledBySetup;
+                showMenu.IsEnabled = preview;
                 if (preview || !InstalledBySetup)
                 {
                     if (!preview) detail.Text = "Доступно после установки через Orbit Setup.";
@@ -41,9 +44,10 @@ sealed partial class OrbitSession
 
                 var mode = LoginStartup.Read(path);
                 toggle.IsChecked = mode is LoginStartupMode.Scheduled or LoginStartupMode.Legacy;
+                showMenu.IsEnabled = mode == LoginStartupMode.Scheduled;
                 detail.Text = mode switch
                 {
-                    LoginStartupMode.Scheduled => "Планировщик Windows · через 15 секунд после входа",
+                    LoginStartupMode.Scheduled => "Планировщик Windows · при входе в систему",
                     LoginStartupMode.Legacy => "Используется прежняя запись Windows",
                     LoginStartupMode.Paused => "Автозапуск отключён в Windows",
                     _ => "Автозапуск выключен"
@@ -69,6 +73,14 @@ sealed partial class OrbitSession
             Refresh();
         }
 
+        void SetMenu()
+        {
+            settings.OpenLauncherAtLogin = showMenu.IsChecked == true;
+            Save();
+        }
+
+        showMenu.Checked += (_, _) => SetMenu();
+        showMenu.Unchecked += (_, _) => SetMenu();
         repair.Click += (_, _) => Set(true);
         toggle.Checked += (_, _) => Set(true);
         toggle.Unchecked += (_, _) => Set(false);
