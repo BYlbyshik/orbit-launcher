@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using static Orbit.Visuals;
 
 namespace Orbit;
@@ -35,6 +38,9 @@ sealed partial class OrbitSession
         : RunningApps.Matches(entry.Item, app));
 
     volatile bool scanningWindows;
+    int appActivation;
+
+    bool DockPointerHeld => Mouse.Captured is DependencyObject captured && ReferenceEquals(Window.GetWindow(captured), dock);
 
     async void RefreshRunningDock()
     {
@@ -51,7 +57,7 @@ sealed partial class OrbitSession
                 runningApps = snapshot;
                 var visible = VisibleDockEntries().Where(entry => entry.WindowGroup is not null)
                     .Select(entry => entry.WindowGroup!).ToArray();
-                if (!MenuTheme.IsMenuOpen && !dock.IsMouseOver &&
+                if (!MenuTheme.IsMenuOpen && !dock.IsMouseOver && !DockPointerHeld &&
                     !shownRunningKeys.SequenceEqual(visible, StringComparer.OrdinalIgnoreCase)) BuildDock();
                 else UpdateDockIndicators();
             }, System.Windows.Threading.DispatcherPriority.Background);
@@ -72,37 +78,62 @@ sealed partial class OrbitSession
         }
     }
 
-    void ActivateDockEntry(DockEntry entry, FrameworkElement origin)
-    {
-        var group = WindowGroupFor(entry);
-        if (group is not null)
-        {
-            nint foreground = RunningApps.GetForegroundWindow();
-            var target = group.Windows.FirstOrDefault(window => window.Handle != 0 && !window.InBackground && window.Handle != foreground)
-                ?? group.Windows.FirstOrDefault(window => window.Handle != 0);
-            if (target is not null && RestoreDockWindow(entry, target, origin)) return;
-            if (group.Windows.All(window => window.InBackground))
-            {
-                RevealNotificationArea();
-                return;
-            }
-        }
-        if (entry.WindowGroup is null)
-        {
-            ShowDockLaunch(entry.Item, origin);
-            Launch(entry.Item);
-        }
-        else RefreshRunningDock();
-    }
+    void ActivateDockEntry(DockEntry entry, FrameworkElement origin) =>
+        _ = ActivateApp(entry.Item, origin, WindowGroupFor(entry));
 
-    bool RestoreDockWindow(DockEntry entry, RunningWindow window, FrameworkElement origin)
+    static RunningWindow? PickWindow(RunningApp? group) =>
+        group?.Windows.FirstOrDefault(window => window.Handle != 0 && !window.InBackground)
+        ?? group?.Windows.FirstOrDefault(window => window.Handle != 0);
+
+    async Task ActivateApp(Item item, FrameworkElement? origin = null, RunningApp? group = null, RunningWindow? selected = null)
     {
-        bool animate = RunningApps.GetForegroundWindow() != window.Handle;
-        var center = animate && settings.DockEffects ? RunningApps.WindowCenter(window) : null;
-        if (!RunningApps.Restore(window)) return false;
-        if (center is { } destination) ShowDockLaunch(entry.Item, origin, destination);
-        HideLauncher();
-        return true;
+        int request = ++appActivation;
+        bool Current() => !exiting && request == appActivation;
+        try
+        {
+            // Let the menu close before asking Windows to transfer foreground focus.
+            if (MenuTheme.IsMenuOpen) await Dispatcher.Yield(DispatcherPriority.Input);
+            if (!Current()) return;
+
+            group ??= runningApps.FirstOrDefault(app => RunningApps.Matches(item, app));
+            var target = selected ?? PickWindow(group);
+            if (target is null)
+                target = PickWindow(await Task.Run(() => RunningApps.FindForLaunch(item)));
+            if (exiting || target is not null && !Current()) return;
+
+            if (target is not null)
+            {
+                var center = origin is not null && settings.DockEffects && RunningApps.GetForegroundWindow() != target.Handle
+                    ? RunningApps.WindowCenter(target) : null;
+                var restored = await RunningApps.Restore(target, Current);
+                if (!Current()) return;
+                if (restored == WindowActivation.Foreground)
+                {
+                    if (origin is not null && center is { } destination) ShowDockLaunch(item, origin, destination);
+                    HideLauncher();
+                    return;
+                }
+                if (restored == WindowActivation.AttentionRequired && !target.InBackground && !RunningApps.IsTaskManager(item))
+                {
+                    HideLauncher();
+                    return;
+                }
+            }
+
+            if (Current())
+            {
+                HideLauncher();
+                if (origin is not null && target is null) ShowDockLaunch(item, origin);
+            }
+            if (item.Target.Length == 0) { RefreshRunningDock(); return; }
+            await Task.Run(() => Catalog.Launch(item));
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
+        {
+            if (!Current()) return;
+            Open();
+            Report("Не удалось открыть «" + item.Name + "». " + ex.Message);
+        }
     }
 
     ContextMenu DockContextMenu(DockEntry entry, FrameworkElement origin)
@@ -117,10 +148,8 @@ sealed partial class OrbitSession
                 foreach (var window in windows)
                 {
                     string caption = window.Title.Length <= 70 ? window.Title : window.Title[..67] + "…";
-                    AddMenu(menu, window.InBackground ? "Восстановить: " + caption : caption, () =>
-                    {
-                        if (!RestoreDockWindow(entry, window, origin) && window.InBackground) RevealNotificationArea();
-                    });
+                    AddMenu(menu, window.InBackground ? "Восстановить: " + caption : caption,
+                        () => _ = ActivateApp(entry.Item, origin, group, window));
                 }
                 if (group.Windows.Any(window => window.InBackground))
                     AddMenu(menu, "Перейти в системный трей", RevealNotificationArea);

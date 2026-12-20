@@ -475,7 +475,7 @@ sealed partial class OrbitSession : IDisposable
             cursor.Y >= top - margin && cursor.Y < screen.Bottom;
         long now = Environment.TickCount64;
         if (dockNear || (surface.IsMouseOver && dockWanted)) dockHoldUntil = now + 190;
-        SetDockVisible(MenuTheme.IsMenuOpen || launcher.IsVisible || (!fullscreen &&
+        SetDockVisible(MenuTheme.IsMenuOpen || DockPointerHeld || launcher.IsVisible || (!fullscreen &&
             (!settings.AutoHideDock || dockNear || now < dockHoldUntil)));
 
         if (!compact || !settings.AutoHideTray) return;
@@ -492,6 +492,7 @@ sealed partial class OrbitSession : IDisposable
 
     void SetDockVisible(bool show)
     {
+        ((UIElement)dock.Content).IsHitTestVisible = show;
         if (show == dockWanted)
         {
             if (!show && dock.Opacity == 0 && dock.IsVisible) dock.Hide();
@@ -507,7 +508,6 @@ sealed partial class OrbitSession : IDisposable
             dock.Show();
         }
 
-        ((FrameworkElement)dock.Content).IsHitTestVisible = show;
         var fade = Motion(show ? 1 : 0, duration);
         fade.Completed += (_, _) => { if (!dockWanted && dock.IsVisible) dock.Hide(); };
         dock.BeginAnimation(UIElement.OpacityProperty, fade);
@@ -589,6 +589,7 @@ sealed partial class OrbitSession : IDisposable
             double distance = (origin.Y - System.Windows.Forms.Cursor.Position.Y) / VisualTreeHelper.GetDpi(dock).DpiScaleY;
             if (SystemParameters.ClientAreaAnimation) pull.Y = -Math.Clamp(distance / 3, 0, 8);
             if (distance < 18) return;
+            e.Handled = true;
             start = null;
             pull.Y = 0;
             handle.ReleaseMouseCapture();
@@ -1399,6 +1400,7 @@ sealed partial class OrbitSession : IDisposable
         Point? start = null;
         button.PreviewMouseLeftButtonDown += (_, e) => start = e.GetPosition(button);
         button.PreviewMouseLeftButtonUp += (_, _) => start = null;
+        button.LostMouseCapture += (_, _) => start = null;
         button.PreviewMouseMove += (_, e) =>
         {
             if (e.LeftButton != MouseButtonState.Pressed || start is not { } origin) return;
@@ -1578,17 +1580,7 @@ sealed partial class OrbitSession : IDisposable
         Report("Закреплено на рабочем столе.");
     }
 
-    async void Launch(Item item)
-    {
-        HideLauncher();
-        try { await Task.Run(() => Catalog.Launch(item)); }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
-        {
-            if (exiting) return;
-            Open();
-            Report("Не удалось открыть «" + item.Name + "». " + ex.Message);
-        }
-    }
+    void Launch(Item item) => _ = ActivateApp(item);
 
     void Save()
     {
