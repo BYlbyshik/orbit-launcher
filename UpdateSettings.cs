@@ -3,19 +3,21 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using NuGet.Versioning;
 using static Orbit.Visuals;
 
 namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    static readonly Version InstalledVersion = typeof(OrbitSession).Assembly.GetName().Version ?? new Version(1, 6, 2);
+    static readonly SemanticVersion InstalledVersion = ReadInstalledVersion();
     readonly CancellationTokenSource updateLifetime = new();
     readonly DispatcherTimer updateTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
     DateTime nextUpdateCheck = DateTime.UtcNow;
@@ -25,6 +27,15 @@ sealed partial class OrbitSession
     string updateMessage = "Проверка обновлений ещё не выполнялась.";
     TextBlock? updateStatus;
     Button? checkUpdateButton, installUpdateButton;
+
+    static SemanticVersion ReadInstalledVersion()
+    {
+        var assembly = typeof(OrbitSession).Assembly;
+        var informationalVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (informationalVersion is not null && SemanticVersion.TryParse(informationalVersion, out var version)) return version;
+        var number = assembly.GetName().Version!;
+        return new SemanticVersion(number.Major, number.Minor, number.Build);
+    }
 
     static bool InstalledBySetup =>
         Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory).Equals(
@@ -60,7 +71,7 @@ sealed partial class OrbitSession
             if (exiting) return;
             nextUpdateCheck = DateTime.UtcNow.AddHours(6);
             nextAutomaticInstall = DateTime.UtcNow;
-            SetUpdateMessage(availableUpdate is { } release ? $"Доступна версия {release.Version}." : "Доступных обновлений нет.");
+            SetUpdateMessage(availableUpdate is { } release ? $"Доступна версия {release.Version.ToNormalizedString()}." : "Доступных обновлений нет.");
         }
         catch (OperationCanceledException) when (exiting) { }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException or InvalidOperationException
@@ -81,14 +92,15 @@ sealed partial class OrbitSession
     {
         if (availableUpdate is not { } release || updating || exiting || installerStarted) return;
         updating = true;
-        SetUpdateMessage($"Скачиваем Orbit {release.Version}…");
+        string version = release.Version.ToNormalizedString();
+        SetUpdateMessage($"Скачиваем Orbit {version}…");
         try
         {
             var path = await GitHubUpdates.Download(release, Path.Combine(Catalog.Data, "Updates"), updateLifetime.Token);
             if (exiting) return;
             if (automatic && (!settings.AutoInstallUpdates || !InstalledBySetup || BusyWithMenu))
             {
-                SetUpdateMessage($"Orbit {release.Version} скачан и проверен.");
+                SetUpdateMessage($"Orbit {version} скачан и проверен.");
                 return;
             }
             SetUpdateMessage("Проверяем установщик перед запуском…");
@@ -101,6 +113,7 @@ sealed partial class OrbitSession
                 if (exiting || automatic && (!settings.AutoInstallUpdates || BusyWithMenu)) return;
                 var start = new ProcessStartInfo(path) { UseShellExecute = false };
                 if (applyInstalled) start.ArgumentList.Add("--update");
+                if (automatic) start.ArgumentList.Add("--quiet");
                 process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить установщик.");
             }
 
@@ -156,8 +169,9 @@ sealed partial class OrbitSession
         var list = new StackPanel();
         var summary = Panel(Chrome(ThemeTone.Surface, "#CC293653"), 15, new Thickness(15), Line);
         var body = new StackPanel();
-        var version = Label($"Orbit {InstalledVersion.ToString(3)}", 22, bold: true);
+        var version = Label($"Orbit {InstalledVersion.ToNormalizedString()}", 22, bold: true);
         body.Children.Add(version);
+        body.Children.Add(Label("Стабильные и предварительные версии", 12, Muted));
         updateStatus = Label(updateMessage, 13, Muted);
         updateStatus.TextWrapping = TextWrapping.Wrap;
         updateStatus.Margin = new Thickness(0, 6, 0, 12);

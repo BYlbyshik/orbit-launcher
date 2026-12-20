@@ -1,21 +1,23 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using NuGet.Versioning;
 
 namespace Orbit;
 
-sealed record OrbitRelease(Version Version, Uri Installer, long Size, string Digest);
+sealed record OrbitRelease(SemanticVersion Version, Uri Installer, long Size, string Digest);
 
 static class GitHubUpdates
 {
     internal const string Repository = "https://github.com/BYlbyshik/orbit-launcher";
     internal const string AssetName = "Orbit-Setup-x64.exe";
-    const string Latest = "https://api.github.com/repos/BYlbyshik/orbit-launcher/releases/latest";
+    const string Releases = "https://api.github.com/repos/BYlbyshik/orbit-launcher/releases";
     const long MaximumInstallerSize = 512L * 1024 * 1024;
     static readonly HttpClient Http = CreateClient();
 
@@ -31,42 +33,70 @@ static class GitHubUpdates
         return client;
     }
 
-    internal static async Task<OrbitRelease?> FindLatest(Version installed, CancellationToken token)
+    internal static async Task<OrbitRelease?> FindLatest(SemanticVersion installed, CancellationToken token)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, Latest);
-        request.Headers.Accept.ParseAdd("application/vnd.github+json");
-        using var response = await Http.SendAsync(request, token).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        if (response.RequestMessage?.RequestUri is not { Scheme: "https", Host: "api.github.com" })
-            throw new InvalidDataException("Неизвестный адрес GitHub Releases.");
-        var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
-        using var json = JsonDocument.Parse(bytes);
-        return ReadRelease(json.RootElement, installed);
+        OrbitRelease? latest = null;
+        SemanticVersion? missingInstaller = null;
+        for (int page = 1; ; page++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{Releases}?per_page=10&page={page}");
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using var response = await Http.SendAsync(request, token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            if (response.RequestMessage?.RequestUri is not { Scheme: "https", Host: "api.github.com" })
+                throw new InvalidDataException("Неизвестный адрес GitHub Releases.");
+            var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+            using var json = JsonDocument.Parse(bytes);
+            foreach (var release in json.RootElement.EnumerateArray())
+            {
+                var version = ReadVersion(release);
+                if (version is null || version.CompareTo(latest?.Version ?? installed) <= 0) continue;
+
+                var candidate = ReadInstaller(release, version);
+                if (candidate is not null) latest = candidate;
+                else if (missingInstaller is null || version.CompareTo(missingInstaller) > 0) missingInstaller = version;
+            }
+
+            if (!response.Headers.TryGetValues("Link", out var links) ||
+                !links.Any(link => link.Contains("rel=\"next\"", StringComparison.Ordinal))) break;
+        }
+
+        if (latest is null && missingInstaller is not null)
+            throw new InvalidDataException($"Для версии {missingInstaller.ToNormalizedString()} нет установщика с контрольной суммой.");
+        return latest;
     }
 
-    internal static OrbitRelease? ReadRelease(JsonElement release, Version installed)
+    static SemanticVersion? ReadVersion(JsonElement release)
     {
-        if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean()) return null;
+        if (release.GetProperty("draft").GetBoolean()) return null;
         string? tag = release.GetProperty("tag_name").GetString();
-        if (tag is null || !Regex.IsMatch(tag, @"\Av[0-9]+\.[0-9]+\.[0-9]+\z")
-            || !Version.TryParse(tag[1..], out var version) || version <= installed) return null;
-        string url = $"{Repository}/releases/download/{tag}/{AssetName}";
+        return tag is not null && Regex.IsMatch(tag, @"\Av[0-9][0-9A-Za-z.+-]*\z")
+            && SemanticVersion.TryParse(tag[1..], out var version)
+            ? version : null;
+    }
+
+    static OrbitRelease? ReadInstaller(JsonElement release, SemanticVersion version)
+    {
+        string tag = release.GetProperty("tag_name").GetString()!;
+        string url = $"{Repository}/releases/download/{Uri.EscapeDataString(tag)}/{AssetName}";
+        string unescapedUrl = $"{Repository}/releases/download/{tag}/{AssetName}";
         foreach (var asset in release.GetProperty("assets").EnumerateArray())
         {
+            string? downloadUrl = asset.GetProperty("browser_download_url").GetString();
             if (asset.GetProperty("name").GetString() != AssetName || asset.GetProperty("state").GetString() != "uploaded"
-                || asset.GetProperty("browser_download_url").GetString() != url) continue;
+                || downloadUrl != url && downloadUrl != unescapedUrl) continue;
             if (!asset.GetProperty("size").TryGetInt64(out long size) || size <= 0 || size > MaximumInstallerSize) continue;
             string? digest = asset.TryGetProperty("digest", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
             if (digest is null || !Regex.IsMatch(digest, @"\Asha256:[0-9a-f]{64}\z", RegexOptions.IgnoreCase)) continue;
             return new OrbitRelease(version, new Uri(url), size, digest[7..]);
         }
-        throw new InvalidDataException($"Для версии {version} нет установщика с контрольной суммой.");
+        return null;
     }
 
     internal static async Task<string> Download(OrbitRelease release, string directory, CancellationToken token)
     {
         Directory.CreateDirectory(directory);
-        string destination = Path.Combine(directory, $"Orbit-{release.Version}-Setup-x64.exe");
+        string destination = Path.Combine(directory, $"Orbit-{release.Version.ToNormalizedString()}-Setup-x64.exe");
         if (File.Exists(destination))
         {
             using var cached = File.OpenRead(destination);
