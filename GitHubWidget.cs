@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
-using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -23,7 +24,7 @@ sealed partial class OrbitSession
         var count = new MonitorPicker<int>(new[] { (3, "До 3 записей"), (5, "До 5 записей"), (8, "До 8 записей") },
             Math.Clamp(widget.GitHubRowLimit, 3, 8));
         var view = new MonitorPicker<GitHubView>(GitHubViews, widget.GitHubView);
-        var access = new MonitorPicker<bool>(new[] { (false, "Публичные данные"), (true, "Мой аккаунт · GitHub CLI") }, widget.GitHubSignedIn);
+        var access = new MonitorPicker<bool>(new[] { (false, "Публичные данные"), (true, "Мой аккаунт GitHub") }, widget.GitHubSignedIn);
         body.Children.Add(view.Control);
         access.Control.Margin = new Thickness(0, 8, 0, 8);
         body.Children.Add(access.Control);
@@ -35,24 +36,49 @@ sealed partial class OrbitSession
         hint.TextWrapping = TextWrapping.Wrap;
         hint.Margin = new Thickness(0, 6, 0, 0);
         body.Children.Add(hint);
-        var signIn = Button(Label("Войти в GitHub", 13, Text, true), () =>
+        var loginState = Label("", 12, Muted);
+        loginState.TextWrapping = TextWrapping.Wrap;
+        loginState.Margin = new Thickness(0, 7, 0, 0);
+        body.Children.Add(loginState);
+        var signIn = Button(Label("Подключить GitHub", 13, Text, true), null, Chrome(ThemeTone.Control, "#4D3D5378"));
+        bool connecting = false;
+        async Task CheckAccount()
         {
-            if (GitHubWidgetData.FindCli() is not { } cli)
-            {
-                try { using var browser = Process.Start(new ProcessStartInfo("https://cli.github.com/") { UseShellExecute = true }); }
-                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { hint.Text = "Откройте cli.github.com для установки."; }
-                return;
-            }
+            if (!access.Value || connecting) return;
+            var login = await GitHubWidgetData.SignedInUser();
+            if (dialog.IsLoaded && !connecting)
+                loginState.Text = login is null ? "Подключите аккаунт одним нажатием." : $"Подключён @{login}";
+        }
+        signIn.Click += async (_, _) =>
+        {
+            connecting = true;
+            signIn.IsEnabled = false;
+            loginState.Text = "Проверяем вход…";
             try
             {
-                var start = new ProcessStartInfo(cli) { UseShellExecute = true };
-                foreach (string argument in new[] { "auth", "login", "--hostname", "github.com", "--web", "--skip-ssh-key" })
-                    start.ArgumentList.Add(argument);
-                using var process = Process.Start(start);
+                var login = await GitHubWidgetData.SignedInUser();
+                if (login is null)
+                {
+                    if (GitHubWidgetData.FindCli() is null) loginState.Text = "Готовим подключение GitHub…";
+                    string cli = await GitHubWidgetAuth.EnsureCli();
+                    loginState.Text = "Подтвердите вход в браузере. Если GitHub просит код устройства, вставьте его из буфера.";
+                    await GitHubWidgetAuth.SignIn(cli);
+                    login = await GitHubWidgetData.SignedInUser();
+                }
+                GitHubWidgetData.ClearSignedInCache();
+                loginState.Text = login is null ? "GitHub ещё не вернул данные аккаунта." : $"Подключён @{login}";
             }
-            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-            { hint.Text = "Не удалось открыть вход GitHub CLI."; }
-        }, Chrome(ThemeTone.Control, "#4D3D5378"));
+            catch (Exception ex) when (ex is Win32Exception or IOException or InvalidDataException or InvalidOperationException or
+                UnauthorizedAccessException or HttpRequestException or OperationCanceledException)
+            {
+                loginState.Text = "Не удалось подключиться. Попробуйте ещё раз.";
+            }
+            finally
+            {
+                connecting = false;
+                signIn.IsEnabled = true;
+            }
+        };
         signIn.Margin = new Thickness(0, 8, 0, 0);
         signIn.HorizontalAlignment = HorizontalAlignment.Left;
         body.Children.Add(signIn);
@@ -70,12 +96,13 @@ sealed partial class OrbitSession
             hint.Text = view.Value == GitHubView.Profile
                 ? (access.Value ? "Имя пользователя или пустое поле для своего профиля." : "Имя пользователя, например octocat.")
                 : "Владелец и репозиторий, например octocat/hello-world.";
-            signIn.Visibility = access.Value ? Visibility.Visible : Visibility.Collapsed;
+            signIn.Visibility = loginState.Visibility = access.Value ? Visibility.Visible : Visibility.Collapsed;
             count.Control.Visibility = view.Value == GitHubView.Profile ? Visibility.Collapsed : Visibility.Visible;
             save.IsEnabled = GitHubWidgetData.Target(view.Value, target.Text, access.Value) is not null;
         }
         view.Changed += Refresh;
-        access.Changed += Refresh;
+        access.Changed += async () => { Refresh(); await CheckAccount(); };
+        dialog.Loaded += async (_, _) => await CheckAccount();
         target.TextChanged += (_, _) => Refresh();
         Refresh();
         if (!ShowEditor(dialog, target) || GitHubWidgetData.Target(view.Value, target.Text, access.Value) is not { } value) return false;

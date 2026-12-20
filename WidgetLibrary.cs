@@ -16,6 +16,7 @@ sealed partial class OrbitSession
     {
         (MenuWidgetKind.Music, "Плеер, обложка, управление и визуализация Aura"),
         (MenuWidgetKind.GitHub, "Профили, репозитории, релизы, задачи и Actions"),
+        (MenuWidgetKind.Html, "Локальная HTML-карточка с CSS и JavaScript"),
         (MenuWidgetKind.Clock, "Местное время и дата"),
         (MenuWidgetKind.Note, "Текст, который всегда под рукой"),
         (MenuWidgetKind.Picture, "Своя фотография с кадрированием"),

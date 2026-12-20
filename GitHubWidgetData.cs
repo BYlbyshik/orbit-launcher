@@ -112,8 +112,29 @@ static class GitHubWidgetData
         {
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GitHub CLI", "gh.exe"),
             Path.Combine(local, "Programs", "GitHub CLI", "gh.exe"),
-            Path.Combine(local, "Microsoft", "WinGet", "Links", "gh.exe")
+            Path.Combine(local, "Microsoft", "WinGet", "Links", "gh.exe"),
+            GitHubWidgetAuth.BundledCli
         }.FirstOrDefault(File.Exists);
+    }
+
+    internal static async Task<string?> SignedInUser()
+    {
+        if (FindCli() is null) return null;
+        try
+        {
+            using var user = await ReadSignedIn("user").ConfigureAwait(false);
+            return user.RootElement.TryGetProperty("login", out var login) ? login.GetString() : null;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or JsonException or Win32Exception or OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    internal static void ClearSignedInCache()
+    {
+        lock (CacheGate)
+            foreach (var key in Cache.Keys.Where(key => key.Item3).ToArray()) Cache.Remove(key);
     }
 
     static async Task<JsonDocument> ReadSignedIn(string endpoint)
@@ -123,9 +144,7 @@ static class GitHubWidgetData
             RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var argument in new[] { "api", "--hostname", "github.com", "--method", "GET", endpoint })
             start.ArgumentList.Add(argument);
-        start.Environment["GH_PROMPT_DISABLED"] = "1";
-        start.Environment.Remove("GH_TOKEN");
-        start.Environment.Remove("GITHUB_TOKEN");
+        GitHubWidgetAuth.Isolate(start);
         using var process = Process.Start(start) ?? throw new InvalidDataException("Не удалось запустить GitHub CLI.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         try

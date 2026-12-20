@@ -100,6 +100,7 @@ sealed partial class OrbitSession
         DockPanel.SetDock(trackRow, Dock.Top);
         body.Children.Add(trackRow);
         trackRow.Children.Add(cover);
+        cover.Visibility = widget.MusicArtwork ? Visibility.Visible : Visibility.Collapsed;
 
         var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         trackRow.Children.Add(lines);
@@ -215,9 +216,9 @@ sealed partial class OrbitSession
             play.IsEnabled = playing ? selected?.CanPause == true : selected?.CanPlay == true;
             next.IsEnabled = selected?.CanNext == true;
             timeline.IsEnabled = selected?.CanSeek == true;
-            timeline.Visibility = selected is { Duration: > 0 } ? Visibility.Visible : Visibility.Hidden;
+            timeline.Visibility = widget.MusicSeek && selected is { Duration: > 0 } ? Visibility.Visible : Visibility.Collapsed;
             if (!seeking) timeline.Value = selected is { Duration: > 0 } live ? live.CurrentPosition / live.Duration : 0;
-            effects.Update(selected?.Id == AuraMusicBridge.SourceId ? auraTrack?.Visual : null);
+            effects.Update(widget.MusicSpectrum && selected?.Id == AuraMusicBridge.SourceId ? auraTrack?.Visual : null);
         }
 
         Refresh();

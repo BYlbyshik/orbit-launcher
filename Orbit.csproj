@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
-    <Version>1.6.1</Version>
+    <Version>1.6.2</Version>
     <StartupObject>Orbit.Program</StartupObject>
     <ApplicationManifest>Orbit.manifest</ApplicationManifest>
     <NuGetAudit>false</NuGetAudit>
@@ -15,6 +15,7 @@
       LatestRuntimeFrameworkVersion="$(OrbitRuntimeVersion)" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4022.49" />
     <EmbeddedResource Include="Assets\Satin.png" LogicalName="Orbit.Satin.png" />
     <Compile Remove="Installer\**\*.cs" />
   </ItemGroup>

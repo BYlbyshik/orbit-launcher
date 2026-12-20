@@ -44,12 +44,59 @@ sealed class DesktopWidgets : IDisposable
         if (settings.Clock)
         {
             var labels = new StackPanel();
-            time = Label("", 42, bold: true);
-            date = Label("", 14, Muted);
+            time = Label("", 30, bold: true);
+            time.HorizontalAlignment = HorizontalAlignment.Center;
+            date = Label("", 11, Muted);
+            date.HorizontalAlignment = HorizontalAlignment.Center;
+            var reveal = new Border { Child = date, Height = settings.ClockExpandDate ? 0 : 20, ClipToBounds = true };
             labels.Children.Add(time);
-            labels.Children.Add(date);
-            Show(WidgetCalendar.Attach(labels, accent), settings.ClockX, settings.ClockY, 220, (x, y) => { settings.ClockX = x; settings.ClockY = y; },
-                () => { settings.Clock = false; save(); Refresh(); });
+            labels.Children.Add(reveal);
+            Show(WidgetCalendar.Attach(labels, accent), settings.ClockX, settings.ClockY, settings.ClockShowSeconds ? 166 : 143,
+                (x, y) => { settings.ClockPlacement = ClockPlacement.Free; settings.ClockX = x; settings.ClockY = y; },
+                () => { settings.Clock = false; save(); Refresh(); }, (window, menu) =>
+                {
+                    void Align()
+                    {
+                        if (settings.ClockPlacement == ClockPlacement.Free) return;
+                        var work = SystemParameters.WorkArea;
+                        bool right = settings.ClockPlacement is ClockPlacement.TopRight or ClockPlacement.BottomRight;
+                        bool bottom = settings.ClockPlacement is ClockPlacement.BottomLeft or ClockPlacement.BottomRight;
+                        window.Left = right ? work.Right - window.ActualWidth - 24 : work.Left + 24;
+                        window.Top = bottom ? work.Bottom - window.ActualHeight - 24 : work.Top + 24;
+                    }
+                    void Expand(bool expanded)
+                    {
+                        if (!settings.ClockExpandDate) return;
+                        var animation = new System.Windows.Media.Animation.DoubleAnimation(expanded ? 20 : 0,
+                            TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation ? 185 : 1))
+                        {
+                            EasingFunction = new System.Windows.Media.Animation.CubicEase
+                            { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+                        };
+                        reveal.BeginAnimation(FrameworkElement.HeightProperty, animation);
+                    }
+                    window.Loaded += (_, _) => Align();
+                    window.SizeChanged += (_, _) => Align();
+                    window.MouseEnter += (_, _) => Expand(true);
+                    window.MouseLeave += (_, _) => Expand(window.IsKeyboardFocusWithin);
+                    window.IsKeyboardFocusWithinChanged += (_, _) => Expand(window.IsKeyboardFocusWithin || window.IsMouseOver);
+                    var positions = new MenuItem { Header = "Расположение часов" };
+                    foreach (var (position, title) in OrbitSession.ClockPositions)
+                    {
+                        var choice = new MenuItem { Header = title, IsCheckable = true };
+                        positions.SubmenuOpened += (_, _) => choice.IsChecked = settings.ClockPlacement == position;
+                        choice.Click += (_, _) =>
+                        {
+                            settings.ClockPlacement = position;
+                            Align();
+                            settings.ClockX = window.Left;
+                            settings.ClockY = window.Top;
+                            save();
+                        };
+                        positions.Items.Add(choice);
+                    }
+                    menu.Items.Insert(0, positions);
+                });
             Tick();
             timer.Start();
         }
@@ -182,11 +229,12 @@ sealed class DesktopWidgets : IDisposable
     void Tick()
     {
         var now = DateTime.Now;
-        if (time is not null) time.Text = now.ToString("HH:mm");
+        if (time is not null) time.Text = now.ToString(settings.ClockShowSeconds ? "HH:mm:ss" : "HH:mm");
         if (date is not null) date.Text = now.ToString("dddd, d MMMM", CultureInfo.GetCultureInfo("ru-RU"));
     }
 
-    void Show(UIElement content, double x, double y, double width, Action<double, double> moved, Action remove)
+    void Show(UIElement content, double x, double y, double width, Action<double, double> moved, Action remove,
+        Action<Window, ContextMenu>? customize = null)
     {
         var work = SystemParameters.WorkArea;
         var widget = new Window
@@ -220,6 +268,7 @@ sealed class DesktopWidgets : IDisposable
         var menu = new ContextMenu();
         OrbitSession.AddMenu(menu, "Убрать с рабочего стола", remove);
         border.ContextMenu = menu;
+        customize?.Invoke(widget, menu);
         widget.Content = border;
         widget.Deactivated += (_, _) => Native.Back(widget);
         widget.Show();

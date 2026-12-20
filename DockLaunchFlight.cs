@@ -23,15 +23,33 @@ sealed partial class OrbitSession
             destination = new Point(screen.Left + screen.Width / 2d, screen.Top + screen.Height / 2d);
         }
 
-        Point end = destination.Value;
+        PlayDockFlight(item, start, destination.Value);
+    }
+
+    void PlayDockFlight(Item item, Point start, Point end, DockMinimizeEffect minimize = DockMinimizeEffect.Off)
+    {
+        bool shrinking = minimize != DockMinimizeEffect.Off;
         var motion = new Window
         {
             Title = "Orbit", WindowStyle = WindowStyle.None, AllowsTransparency = true,
             Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
             ShowActivated = false, Topmost = true, Focusable = false, IsHitTestVisible = false,
-            Width = 94, Height = 94, Opacity = 0
+            Width = shrinking ? 156 : 94, Height = shrinking ? 106 : 94, Opacity = 0
         };
         var body = new Grid { IsHitTestVisible = false };
+        if (shrinking)
+        {
+            var windowFace = Panel(Chrome(ThemeTone.Popup, "#F0293651"), 17,
+                new Thickness(10, 7, 10, 7), Chrome(ThemeTone.Edge, "#86A7C9F0"));
+            windowFace.Margin = new Thickness(10, 9, 10, 9);
+            var grip = Panel(Accent, 2);
+            grip.Width = 22;
+            grip.Height = 3;
+            grip.Opacity = .55;
+            grip.VerticalAlignment = VerticalAlignment.Top;
+            windowFace.Child = grip;
+            body.Children.Add(windowFace);
+        }
         var halo = new System.Windows.Shapes.Ellipse
         {
             Width = 81, Height = 81,
@@ -39,7 +57,7 @@ sealed partial class OrbitSession
             Opacity = .38
         };
         body.Children.Add(halo);
-        var icon = AppIcon(item, 46);
+        var icon = AppIcon(item, shrinking ? 38 : 46);
         icon.HorizontalAlignment = HorizontalAlignment.Center;
         icon.VerticalAlignment = VerticalAlignment.Center;
         body.Children.Add(icon);
@@ -50,6 +68,7 @@ sealed partial class OrbitSession
         motion.SourceInitialized += (_, _) => Native.MakeOverlayClickThrough(new WindowInteropHelper(motion).Handle);
 
         var clock = Stopwatch.StartNew();
+        var watchdog = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(680) };
         nint handle = 0;
         double duration = Math.Clamp((end - start).Length * .26 + 240, 280, 475);
         void Draw(object? _, EventArgs __)
@@ -57,19 +76,30 @@ sealed partial class OrbitSession
             double t = Math.Clamp(clock.Elapsed.TotalMilliseconds / duration, 0, 1);
             if (t >= 1 || exiting) { motion.Close(); return; }
             double travel = t * t * (3 - 2 * t);
-            double bend = Math.Min(90, (end - start).Length * .14) * Math.Sin(Math.PI * travel);
+            double bend = Math.Min(shrinking ? 50 : 90, (end - start).Length * .14) * Math.Sin(Math.PI * travel);
             var position = new Point(start.X + (end.X - start.X) * travel,
                 start.Y + (end.Y - start.Y) * travel - bend);
             Native.PlaceOverlay(handle, position);
-            scale.ScaleX = scale.ScaleY = .74 + Math.Sin(travel * Math.PI) * .44 - .36 * travel;
-            motion.Opacity = Math.Min(1, .2 + t * 9) * (1 - Math.Pow(travel, 4));
+            if (shrinking)
+            {
+                scale.ScaleX = 1 - .86 * Math.Pow(travel, .75);
+                scale.ScaleY = 1 - .91 * Math.Pow(travel, minimize == DockMinimizeEffect.Fold ? .42 : .8);
+                motion.Opacity = (1 - Math.Pow(travel, 5)) * .96;
+            }
+            else
+            {
+                scale.ScaleX = scale.ScaleY = .74 + Math.Sin(travel * Math.PI) * .44 - .36 * travel;
+                motion.Opacity = Math.Min(1, .2 + t * 9) * (1 - Math.Pow(travel, 4));
+            }
         }
 
-        motion.Closed += (_, _) => CompositionTarget.Rendering -= Draw;
+        watchdog.Tick += (_, _) => motion.Close();
+        motion.Closed += (_, _) => { watchdog.Stop(); CompositionTarget.Rendering -= Draw; };
         try { motion.Show(); }
         catch (InvalidOperationException) { return; }
         handle = new WindowInteropHelper(motion).Handle;
         Native.PlaceOverlay(handle, start);
         CompositionTarget.Rendering += Draw;
+        watchdog.Start();
     }
 }

@@ -190,11 +190,12 @@ sealed partial class OrbitSession
         MenuWidgetKind.System => "Система",
         MenuWidgetKind.Storage => "Место на диске",
         MenuWidgetKind.Network => "Сеть",
-        MenuWidgetKind.Steam => "Недавнее в Steam",
+        MenuWidgetKind.Steam => "Steam",
         MenuWidgetKind.Picture => "Картинка",
         MenuWidgetKind.Music => "Музыка",
         MenuWidgetKind.Custom => "Пользовательский виджет",
         MenuWidgetKind.GitHub => "GitHub",
+        MenuWidgetKind.Html => "HTML-виджет",
         _ => "Виджет"
     };
 
@@ -209,6 +210,7 @@ sealed partial class OrbitSession
         MenuWidgetKind.Music => "\uE8D6",
         MenuWidgetKind.Custom => "\uE943",
         MenuWidgetKind.GitHub => "\uE943",
+        MenuWidgetKind.Html => "\uE943",
         _ => "\uE7FC"
     };
 
@@ -226,6 +228,12 @@ sealed partial class OrbitSession
         {
             widget.Columns = 2;
             if (!EditGitHubWidget(widget)) return;
+        }
+        else if (kind == MenuWidgetKind.Html)
+        {
+            if (ImportHtmlWidget() is not { } id) return;
+            widget.Content = id;
+            widget.Columns = widget.Rows = 2;
         }
         else if (kind == MenuWidgetKind.Picture)
         {
@@ -295,6 +303,32 @@ sealed partial class OrbitSession
         }
         if (widget.Kind == MenuWidgetKind.GitHub)
             AddMenu(menu, "Настроить GitHub…", () => { if (EditGitHubWidget(widget)) RefreshWidget(); });
+        if (widget.Kind == MenuWidgetKind.Html)
+        {
+            AddMenu(menu, "Название…", () =>
+            {
+                if (EditText("Название HTML-виджета", "Название", DisplayWidgetTitle(widget), 60) is not { } title)
+                    return;
+                widget.Title = title;
+                RefreshWidget();
+            });
+            AddMenu(menu, "Заменить HTML…", () =>
+            {
+                if (ImportHtmlWidget() is not { } id) return;
+                widget.Content = id;
+                RefreshWidget();
+            });
+        }
+        if (widget.Kind == MenuWidgetKind.Steam)
+        {
+            AddMenu(menu, "Библиотека Steam в Orbit", () => Open("Steam"));
+            AddMenu(menu, "Обновить список игр", async () => await LoadSteam());
+        }
+        if (widget.Kind is MenuWidgetKind.Music or MenuWidgetKind.Steam)
+            AddMenu(menu, "Настроить виджет…", () =>
+            {
+                if (EditConnectedWidget(widget)) RefreshWidget();
+            });
         if (widget.Kind == MenuWidgetKind.Picture)
         {
             AddMenu(menu, "Открыть изображение", () => OpenWidgetPicture(widget));
@@ -372,35 +406,20 @@ sealed partial class OrbitSession
 
 
 
-        if (widget.Kind is MenuWidgetKind.Music or MenuWidgetKind.Custom or MenuWidgetKind.GitHub)
+        if (widget.Kind is MenuWidgetKind.Music or MenuWidgetKind.Custom or MenuWidgetKind.GitHub or MenuWidgetKind.Html)
         {
             body.Children.Add(widget.Kind switch
             {
                 MenuWidgetKind.Music => MusicBody(widget),
                 MenuWidgetKind.Custom => CustomWidgetBody(widget),
+                MenuWidgetKind.Html => new HtmlWidgetView(widget.Content),
                 _ => GitHubWidgetBody(widget)
             });
             return card;
         }
         if (widget.Kind == MenuWidgetKind.Steam)
         {
-            var recently = new StackPanel();
-            foreach (var item in games.Where(item => item.LastPlayed > 0 && !Hidden(item)).Take(3))
-            {
-                var name = Label(item.Name, 12);
-                name.TextTrimming = TextTrimming.CharacterEllipsis;
-                var launch = Button(name, () => Launch(item), Chrome(ThemeTone.Control, "#35576E9C"), new Thickness(8, 3, 8, 3));
-                launch.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                launch.Margin = new Thickness(0, 0, 0, 3);
-                recently.Children.Add(launch);
-            }
-            if (recently.Children.Count == 0)
-            {
-                var info = Label(settings.Steam ? "Пока нет списка недавних запусков." : "Включите библиотеку Steam в настройках.", 12, Muted);
-                info.TextWrapping = TextWrapping.Wrap;
-                recently.Children.Add(info);
-            }
-            body.Children.Add(recently);
+            body.Children.Add(SteamWidgetBody(widget));
             return card;
         }
 

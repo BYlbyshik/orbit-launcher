@@ -17,9 +17,11 @@ namespace Orbit;
 
 record Item(string Name, string Target, string? IconPath = null, long LastPlayed = 0);
 record DesktopPin(Item Item, double X, double Y);
-enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub }
+enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub, Html }
 enum FavoriteGameStyle { Icon, Cover, FullCover }
 enum CardShape { Regular, Square, Wide }
+enum ClockPlacement { Free, TopLeft, TopRight, BottomLeft, BottomRight }
+enum DockMinimizeEffect { Off, Glide, Fold }
 enum WidgetMetric { Default, Cpu, Memory, FreeMemory, DiskUsed, DiskActive, DiskRead, DiskWrite, Download, Upload, Gpu }
 enum WidgetView { Number, Bar, Chart }
 sealed class MenuWidget
@@ -35,6 +37,11 @@ sealed class MenuWidget
     public bool InAppGrid { get; set; }
     public GitHubView GitHubView { get; set; } = GitHubView.Repository;
     public bool GitHubSignedIn { get; set; }
+    public bool MusicArtwork { get; set; } = true;
+    public bool MusicSpectrum { get; set; } = true;
+    public bool MusicSeek { get; set; } = true;
+    public bool SteamRecentOnly { get; set; } = true;
+    public int SteamWidgetLimit { get; set; } = 3;
     public int GitHubRowLimit { get; set; } = 8;
     public MenuWidget Copy()
     {
@@ -73,6 +80,9 @@ sealed class Preferences
 {
     public bool Steam { get; set; }
     public bool Clock { get; set; }
+    public ClockPlacement ClockPlacement { get; set; }
+    public bool ClockShowSeconds { get; set; }
+    public bool ClockExpandDate { get; set; } = true;
     public bool CompactTaskbar { get; set; }
     public bool DockTopmost { get; set; } = true;
     public bool AutoHideDock { get; set; }
@@ -82,6 +92,7 @@ sealed class Preferences
     public int? MenuWidthPercent { get; set; }
     public int? MenuHeightPercent { get; set; }
     public bool DockEffects { get; set; }
+    public DockMinimizeEffect MinimizeEffect { get; set; } = DockMinimizeEffect.Glide;
     public bool ShowRunningApps { get; set; } = true;
     public FavoriteGameStyle GameStyle { get; set; }
     public CardShape AppCardShape { get; set; }

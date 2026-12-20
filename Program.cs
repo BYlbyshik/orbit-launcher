@@ -188,6 +188,7 @@ sealed partial class OrbitSession : IDisposable
             dock.Opacity = dockWanted ? 1 : 0;
             dockSlide.Y = dockWanted ? 0 : dockHeight;
             dock.Show();
+            StartMinimizeEffects();
             SetupTray();
             monitor.Start();
             RefreshRunningDock();
@@ -235,7 +236,7 @@ sealed partial class OrbitSession : IDisposable
                 {
                     Title = "Работа",
                     Items = new() { new("Проводник", "explorer.exe"), new("Справка Windows", "https://support.microsoft.com/windows") },
-                    Widgets = Enum.GetValues<MenuWidgetKind>().Where(kind => kind is not (MenuWidgetKind.Steam or MenuWidgetKind.Picture or MenuWidgetKind.Custom or MenuWidgetKind.GitHub or MenuWidgetKind.Music))
+                    Widgets = Enum.GetValues<MenuWidgetKind>().Where(kind => kind is not (MenuWidgetKind.Steam or MenuWidgetKind.Picture or MenuWidgetKind.Custom or MenuWidgetKind.GitHub or MenuWidgetKind.Music or MenuWidgetKind.Html))
                         .Select(kind => new MenuWidget { Kind = kind, Content = kind == MenuWidgetKind.Note ? "Проверить макеты и собрать обновление." : "" }).ToList()
                 };
                 settings.Sections.Add(sampleSection);
@@ -319,7 +320,7 @@ sealed partial class OrbitSession : IDisposable
     async Task LoadSteam()
     {
         if (steamLoading) return;
-        if (!settings.Steam) { games = Array.Empty<Item>(); RenderResults(); return; }
+        if (!settings.Steam) { games = Array.Empty<Item>(); RefreshSteamWidgets(); RenderResults(); return; }
         steamLoading = true;
         RenderResults();
         try
@@ -328,7 +329,7 @@ sealed partial class OrbitSession : IDisposable
             if (settings.Steam) games = found;
         }
         catch (Exception ex) { Report("Ошибка чтения Steam. " + ex.Message); }
-        finally { steamLoading = false; RenderResults(); }
+        finally { steamLoading = false; RefreshSteamWidgets(); RenderResults(); }
     }
 
     void SetupTray()
@@ -512,6 +513,7 @@ sealed partial class OrbitSession : IDisposable
         var left = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var right = new StackPanel { Orientation = Orientation.Horizontal };
         dockIndicators.Clear();
+        dockFlightTargets.Clear();
         dockStrips.Clear();
         var rightStrip = DockStrip(right, HorizontalAlignment.Left);
         Grid.SetColumn(rightStrip, 2);
@@ -538,6 +540,7 @@ sealed partial class OrbitSession : IDisposable
             light.IsHitTestVisible = false;
             card.Children.Add(light);
             dockIndicators.Add((entry, light));
+            dockFlightTargets.Add((entry, art));
             button.Click += (_, _) => { LaunchFeedback(card); ActivateDockEntry(entry, art); };
             button.ToolTip = new ToolTip { Content = item.Name, Placement = System.Windows.Controls.Primitives.PlacementMode.Top,
                 VerticalOffset = -5, IsHitTestVisible = false };
@@ -1139,6 +1142,7 @@ sealed partial class OrbitSession : IDisposable
             Switch(settings.ShowRunningApps, () => { settings.ShowRunningApps = !settings.ShowRunningApps; BuildDock(); }));
         Section(SettingsGroup.Dock, "Эффекты дока", "Иконки приподнимаются рядом с курсором.",
             Switch(settings.DockEffects, () => { settings.DockEffects = !settings.DockEffects; BuildDock(); }));
+        Section(SettingsGroup.Dock, "Сворачивание в док", "Переход окна к иконке приложения при сворачивании.", DockMinimizeOptions());
         Section(SettingsGroup.Dock, "Скрывать док", "Док появляется, когда курсор приближается к нижней части экрана по центру.",
             Switch(settings.AutoHideDock, () => { settings.AutoHideDock = !settings.AutoHideDock; UpdateProximity(); }));
         Section(SettingsGroup.Dock, "Скрывать системный трей", "В компактном режиме трей выезжает в правом углу.",
@@ -1164,7 +1168,8 @@ sealed partial class OrbitSession : IDisposable
         Section(SettingsGroup.Apps, "Библиотека Steam", "Установленные игры и недавние запуски из локальных файлов Steam.",
             Switch(settings.Steam, () => { settings.Steam = !settings.Steam; _ = LoadSteam(); }));
         Section(SettingsGroup.Desktop, "Часы на рабочем столе", "Перетащите за верхнюю полоску, чтобы поменять положение.",
-            Switch(settings.Clock, () => { settings.Clock = !settings.Clock; desktop.Refresh(); }));
+            Switch(settings.Clock, () => { settings.Clock = !settings.Clock; if (!preview) desktop.Refresh(); }));
+        Section(SettingsGroup.Desktop, "Настольные часы", "Положение, секунды и раскрытие даты.", ClockOptions());
 
         var key = Button(Label(HotkeyLabel(), 12, Accent, true), () => { }, Chrome(ThemeTone.Control, "#393F5D"));
         key.Click += (_, _) => { key.Content = Label("Нажмите сочетание", 12, Accent); key.Focus(); };
@@ -1591,6 +1596,7 @@ sealed partial class OrbitSession : IDisposable
         proximity.Stop();
         updateTimer.Stop();
         StopWindowsAccent();
+        StopMinimizeEffects();
         updateLifetime.Cancel();
         windowsKey?.Dispose();
         deactivateCheck.Stop();

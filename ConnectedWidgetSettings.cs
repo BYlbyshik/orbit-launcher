@@ -1,0 +1,96 @@
+using System;
+using System.Windows;
+using System.Windows.Controls;
+using static Orbit.Visuals;
+
+namespace Orbit;
+
+sealed partial class OrbitSession
+{
+    internal static readonly (ClockPlacement, string)[] ClockPositions =
+    {
+        (ClockPlacement.Free, "Свободно"), (ClockPlacement.TopLeft, "Сверху слева"),
+        (ClockPlacement.TopRight, "Сверху справа"), (ClockPlacement.BottomLeft, "Снизу слева"),
+        (ClockPlacement.BottomRight, "Снизу справа")
+    };
+
+    bool EditConnectedWidget(MenuWidget widget)
+    {
+        bool music = widget.Kind == MenuWidgetKind.Music;
+        var (dialog, body) = CreateEditor(music ? "Виджет музыки" : "Виджет Steam");
+        MusicTrack[] sources = System.Linq.Enumerable.ToArray(MusicSources());
+        var available = new System.Collections.Generic.List<(string, string)> { ("", "Автоматический источник") };
+        foreach (var source in sources) available.Add((source.Id, source.Source));
+        var player = new MonitorPicker<string>(available, widget.Source, retainMissing: true);
+        var steamMode = new MonitorPicker<bool>(new[] { (true, "Недавние игры"), (false, "Установленные игры") }, widget.SteamRecentOnly);
+        var gameCount = new MonitorPicker<int>(new[] { (3, "До 3 игр"), (5, "До 5 игр"), (8, "До 8 игр") }, widget.SteamWidgetLimit);
+        var art = Option("Обложка трека", widget.MusicArtwork);
+        var spectrum = Option("Визуализация Aura", widget.MusicSpectrum);
+        var seek = Option("Полоса воспроизведения", widget.MusicSeek);
+        if (music)
+        {
+            body.Children.Add(player.Control);
+            body.Children.Add(art);
+            body.Children.Add(spectrum);
+            body.Children.Add(seek);
+        }
+        else
+        {
+            body.Children.Add(steamMode.Control);
+            gameCount.Control.Margin = new Thickness(0, 7, 0, 0);
+            body.Children.Add(gameCount.Control);
+        }
+        var accept = Button(Label("Сохранить", 13, Dark, true), () => dialog.DialogResult = true, Accent);
+        accept.IsDefault = true;
+        accept.HorizontalAlignment = HorizontalAlignment.Right;
+        accept.Margin = new Thickness(0, 11, 0, 0);
+        body.Children.Add(accept);
+        if (!ShowEditor(dialog, music ? player.Control : steamMode.Control)) return false;
+        if (music)
+        {
+            widget.Source = player.Value;
+            widget.MusicArtwork = art.IsChecked == true;
+            widget.MusicSpectrum = spectrum.IsChecked == true;
+            widget.MusicSeek = seek.IsChecked == true;
+        }
+        else
+        {
+            widget.SteamRecentOnly = steamMode.Value;
+            widget.SteamWidgetLimit = gameCount.Value;
+        }
+        return true;
+    }
+
+    static CheckBox Option(string label, bool enabled) => new()
+    {
+        Content = label, Foreground = Text, FontSize = 13, IsChecked = enabled,
+        Margin = new Thickness(0, 7, 0, 0), VerticalContentAlignment = VerticalAlignment.Center
+    };
+
+    FrameworkElement ClockOptions()
+    {
+        var row = new StackPanel();
+        var placement = new MonitorPicker<ClockPlacement>(ClockPositions, settings.ClockPlacement);
+        var seconds = Option("Секунды", settings.ClockShowSeconds);
+        var expand = Option("Дата при наведении", settings.ClockExpandDate);
+
+        void Refresh()
+        {
+            settings.ClockPlacement = placement.Value;
+            settings.ClockShowSeconds = seconds.IsChecked == true;
+            settings.ClockExpandDate = expand.IsChecked == true;
+            Save();
+            if (!preview) desktop.Refresh();
+        }
+
+        placement.Changed += Refresh;
+        seconds.Checked += (_, _) => Refresh();
+        seconds.Unchecked += (_, _) => Refresh();
+        expand.Checked += (_, _) => Refresh();
+        expand.Unchecked += (_, _) => Refresh();
+        row.Children.Add(placement.Control);
+        row.Children.Add(seconds);
+        row.Children.Add(expand);
+        return row;
+    }
+}
