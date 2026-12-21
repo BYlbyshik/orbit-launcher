@@ -24,6 +24,8 @@ enum ClockPlacement { Free, TopLeft, TopRight, BottomLeft, BottomRight }
 enum DesktopClockFace { Digital, Dial, Minimal }
 enum MusicLayout { Compact, Artwork }
 enum IslandAnchor { Center, Left, Right }
+enum IslandSize { Standard, Compact, Wide }
+enum DesktopWidgetFrame { Original, Glass, Minimal }
 enum DockMinimizeEffect { Off, Glide, Fold }
 enum WidgetMetric { Default, Cpu, Memory, FreeMemory, DiskUsed, DiskActive, DiskRead, DiskWrite, Download, Upload, Gpu }
 enum WidgetView { Number, Bar, Chart }
@@ -80,6 +82,8 @@ sealed class DesktopMenuWidget
     public double Y { get; set; } = 150;
     public double Width { get; set; } = 275;
     public double Height { get; set; } = 195;
+    public DesktopWidgetFrame Frame { get; set; }
+    public bool Locked { get; set; }
 }
 sealed class Preferences
 {
@@ -95,6 +99,8 @@ sealed class Preferences
     public bool IslandOnHover { get; set; } = true;
     public bool IslandHideFullscreen { get; set; } = true;
     public IslandAnchor IslandAnchor { get; set; }
+    public IslandSize IslandSize { get; set; }
+    public string IslandNote { get; set; } = "";
     public MenuWidget IslandPlayer { get; set; } = new() { Kind = MenuWidgetKind.Music };
     public bool CompactTaskbar { get; set; }
     public bool DockTopmost { get; set; } = true;

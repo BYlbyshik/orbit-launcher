@@ -168,9 +168,9 @@ sealed partial class OrbitSession : IDisposable
 
     public async void Start(string? previewPath, string? previewMode, bool login)
     {
-        if (previewPath is not null && previewMode is "island" or "island-timer")
+        if (previewPath is not null && previewMode is "island" or "island-timer" or "island-note")
         {
-            PreviewIsland(previewPath, previewMode == "island-timer");
+            PreviewIsland(previewPath, previewMode);
             app.Shutdown();
             return;
         }
@@ -1252,10 +1252,10 @@ sealed partial class OrbitSession : IDisposable
         Section(SettingsGroup.Desktop, "Настольные часы", "Оформление, размер, положение и раскрытие даты.", ClockOptions());
         Section(SettingsGroup.Desktop, "Библиотека виджетов", "Выберите плеер, часы, фото или свой HTML-виджет.",
             Button(Label("Добавить виджет", 12), () => OpenWidgetLibrary(null), Chrome(ThemeTone.Control, "#393F5D")));
-        Section(SettingsGroup.Island, IslandName, "Компактная панель с музыкой, таймером и быстрым запуском.",
+        Section(SettingsGroup.Island, IslandName, "Музыка, таймер, быстрый запуск и заметка.",
             Switch(settings.IslandEnabled, ToggleIsland));
         if (settingsGroup == SettingsGroup.Island)
-            Section(SettingsGroup.Island, "Поведение", "Расположение, способ раскрытия и источник музыки.", IslandOptions());
+            Section(SettingsGroup.Island, "Поведение", "Расположение, размер, раскрытие и источник музыки.", IslandOptions());
 
         var key = Button(Label(HotkeyLabel(), 12, Accent, true), () => { }, Chrome(ThemeTone.Control, "#393F5D"));
         key.Click += (_, _) => { key.Content = Label("Нажмите сочетание", 12, Accent); key.Focus(); };

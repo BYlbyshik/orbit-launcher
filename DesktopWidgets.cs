@@ -8,6 +8,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using static Orbit.Visuals;
 
@@ -171,7 +172,7 @@ sealed class DesktopWidgets : IDisposable
         root.Children.Add(grip);
         grip.MouseLeftButtonDown += (_, e) =>
         {
-            if (e.ButtonState != MouseButtonState.Pressed) return;
+            if (entry.Locked || e.ButtonState != MouseButtonState.Pressed) return;
             e.Handled = true;
             try { window.DragMove(); }
             catch (InvalidOperationException) { return; }
@@ -205,6 +206,7 @@ sealed class DesktopWidgets : IDisposable
         };
         resize.DragDelta += (_, _) =>
         {
+            if (entry.Locked) return;
             var pointer = System.Windows.Forms.Cursor.Position;
             var dpi = VisualTreeHelper.GetDpi(window);
             window.Width = Math.Clamp(startWidth + (pointer.X - startX) / dpi.DpiScaleX, 170, maxWidth);
@@ -217,9 +219,85 @@ sealed class DesktopWidgets : IDisposable
             save();
             Native.Back(window);
         };
+        pill.Opacity = resize.Opacity = 0;
+        bool controlsVisible = false;
+        void RefreshControls(bool nearby)
+        {
+            grip.IsHitTestVisible = resize.IsHitTestVisible = !entry.Locked;
+            bool show = nearby && !entry.Locked;
+            if (controlsVisible == show) return;
+            controlsVisible = show;
+            double target = show ? 1 : 0;
+            foreach (var control in new FrameworkElement[] { pill, resize })
+            {
+                if (!suspended && window.IsVisible && SystemParameters.ClientAreaAnimation)
+                    control.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(target, TimeSpan.FromMilliseconds(145)));
+                else
+                {
+                    control.BeginAnimation(UIElement.OpacityProperty, null);
+                    control.Opacity = target;
+                }
+            }
+        }
+        window.MouseEnter += (_, _) => RefreshControls(true);
+        window.MouseLeave += (_, _) => RefreshControls(resize.IsMouseCaptured);
+        resize.LostMouseCapture += (_, _) => RefreshControls(window.IsMouseOver);
+        window.IsVisibleChanged += (_, _) => RefreshControls(window.IsVisible && window.IsMouseOver);
+        RefreshControls(false);
+
         var content = buildWidget(entry);
         content.Margin = default;
-        root.Children.Add(content);
+        var widgetLayer = new Grid();
+        widgetLayer.Children.Add(content);
+        var outline = new Border { CornerRadius = new CornerRadius(17), BorderThickness = new Thickness(1),
+            IsHitTestVisible = false };
+        widgetLayer.Children.Add(outline);
+        root.Children.Add(widgetLayer);
+        if (content is Border card && content.ContextMenu is { } menu)
+        {
+            var originalFill = card.Background;
+            void ApplyFrame()
+            {
+                card.Background = entry.Frame switch
+                {
+                    DesktopWidgetFrame.Glass => Material.Surface("glass", null, settings.ThemeBackground),
+                    DesktopWidgetFrame.Minimal => Chrome(ThemeTone.Window, "#83151B2B"),
+                    _ => originalFill
+                };
+                outline.BorderBrush = entry.Frame switch
+                {
+                    DesktopWidgetFrame.Glass => Material.Edge(),
+                    DesktopWidgetFrame.Minimal => Chrome(ThemeTone.Edge, "#41567D9E"),
+                    _ => Brushes.Transparent
+                };
+            }
+
+            var frames = new MenuItem { Header = "Оформление на рабочем столе" };
+            foreach (var (value, label) in new[]
+            {
+                (DesktopWidgetFrame.Original, "Обычное"),
+                (DesktopWidgetFrame.Glass, "Стекло"),
+                (DesktopWidgetFrame.Minimal, "Минимал")
+            })
+            {
+                var choice = new MenuItem { Header = label, IsCheckable = true };
+                frames.SubmenuOpened += (_, _) => choice.IsChecked = entry.Frame == value;
+                choice.Click += (_, _) => { entry.Frame = value; ApplyFrame(); save(); };
+                frames.Items.Add(choice);
+            }
+
+            var locked = new MenuItem { Header = "Зафиксировать положение и размер", IsCheckable = true, IsChecked = entry.Locked };
+            locked.Click += (_, _) =>
+            {
+                entry.Locked = locked.IsChecked;
+                RefreshControls(window.IsMouseOver);
+                save();
+            };
+            menu.Items.Insert(0, frames);
+            menu.Items.Insert(1, locked);
+            ApplyFrame();
+        }
+
         window.Content = root;
         WidgetChart? chart = null;
         window.Loaded += (_, _) => chart = FindChart(content);
