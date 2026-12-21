@@ -147,7 +147,9 @@ sealed partial class OrbitSession
         readonly OrbitSession owner;
         readonly Window window = Floating("Orbit · Остров");
         readonly StackPanel root = new();
-        readonly Border flyout;
+        readonly Grid islandLayer = new();
+        readonly IslandContour contour = new(PillWidth) { IsHitTestVisible = false, Opacity = 0, Visibility = Visibility.Collapsed };
+        readonly Border flyout, shell;
         readonly Border bridge = new() { Height = 6, Width = PillWidth, Background = Brushes.Transparent };
         readonly Button pill;
         readonly Border thumbnail;
@@ -175,7 +177,9 @@ sealed partial class OrbitSession
             window.Topmost = true;
             window.ShowActivated = false;
             window.SizeToContent = SizeToContent.WidthAndHeight;
-            window.Content = root;
+            islandLayer.Children.Add(contour);
+            islandLayer.Children.Add(root);
+            window.Content = islandLayer;
             window.SizeChanged += (_, _) => Position();
 
             var compact = new DockPanel();
@@ -215,20 +219,18 @@ sealed partial class OrbitSession
             pill.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             pill.Width = PillWidth;
             pill.Height = 42;
-            var shell = Panel(Chrome(ThemeTone.Popup, "#F2192336"), 23, stroke: Chrome(ThemeTone.Edge, "#766D90AD"));
-            shell.HorizontalAlignment = HorizontalAlignment.Center;
-            shell.Child = pill;
-            root.Children.Add(shell);
-            var connector = Panel(Chrome(ThemeTone.Edge, "#654C789A"), 2);
-            connector.Width = 58;
-            connector.IsHitTestVisible = false;
-            bridge.Child = connector;
+            shell = Panel(Chrome(ThemeTone.Popup, "#F2192336"), 23, stroke: Chrome(ThemeTone.Edge, "#766D90AD"));
+            shell.IsHitTestVisible = false;
+            var cap = new Grid { HorizontalAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent };
+            cap.Children.Add(shell);
+            cap.Children.Add(pill);
+            root.Children.Add(cap);
             root.Children.Add(bridge);
 
             var content = new Grid();
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(131) });
-            var left = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+            var left = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
             left.Children.Add(BuildActivityTabs(owner.MusicBody(owner.settings.IslandPlayer)));
             content.Children.Add(left);
 
@@ -261,19 +263,16 @@ sealed partial class OrbitSession
             Grid.SetColumn(rail, 1);
             content.Children.Add(rail);
 
-            flyout = Panel(Chrome(ThemeTone.Window, "#F51C2940"), 22, new Thickness(13), Material.Edge());
+            flyout = Panel(Brushes.Transparent, 22, new Thickness(13, 16, 13, 13));
             ConfigureSize();
-            var layers = new Grid();
-            layers.Children.Add(Material.Sheen());
-            layers.Children.Add(content);
-            flyout.Child = layers;
+            flyout.Child = content;
             flyout.RenderTransformOrigin = new Point(.5, 0);
             flyout.RenderTransform = new TransformGroup { Children = { scale, rise } };
             flyout.Opacity = 0;
             root.Children.Add(flyout);
             bridge.Visibility = flyout.Visibility = Visibility.Collapsed;
 
-            shell.MouseEnter += (_, _) =>
+            cap.MouseEnter += (_, _) =>
             {
                 collapse.Stop();
                 if (owner.settings.IslandOnHover && !owner.modal) Expand(true);
@@ -301,7 +300,7 @@ sealed partial class OrbitSession
             };
             clock.Tick += (_, _) => UpdateClock(DateTime.Now);
             noteSave.Tick += (_, _) => FlushNote();
-            owner.WatchMusic(shell, UpdateMusic);
+            owner.WatchMusic(cap, UpdateMusic);
             UpdateClock(DateTime.Now);
             RefreshName();
         }
@@ -322,9 +321,14 @@ sealed partial class OrbitSession
 
         FrameworkElement BuildActivityTabs(FrameworkElement music)
         {
-            var root = new StackPanel();
-            var tabs = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, 9) };
-            root.Children.Add(tabs);
+            var root = new DockPanel();
+            var nav = Panel(Chrome(ThemeTone.Inset, "#69101C30"), 13, new Thickness(4));
+            nav.Width = 78;
+            nav.Margin = new Thickness(0, 0, 10, 0);
+            DockPanel.SetDock(nav, Dock.Left);
+            var tabs = new StackPanel();
+            nav.Child = tabs;
+            root.Children.Add(nav);
             root.Children.Add(activityContents);
 
             var shortcuts = new UniformGrid { Columns = 2, VerticalAlignment = VerticalAlignment.Top };
@@ -356,9 +360,10 @@ sealed partial class OrbitSession
                     shortcuts.Children.Add(Label("Закрепите приложения в доке", 12, Muted));
             }
 
-            var pages = new (string Label, FrameworkElement Body)[]
+            var pages = new (string Label, string Symbol, FrameworkElement Body)[]
             {
-                ("Музыка", music), ("Таймер", BuildCountdownControls()), ("Запуск", shortcuts), ("Заметка", BuildNote())
+                ("Музыка", "\uE8D6", music), ("Таймер", "\uE916", BuildCountdownControls()),
+                ("Запуск", "\uE7FC", shortcuts), ("Заметка", "\uE70B", BuildNote())
             };
             var buttons = new Button[pages.Length];
             int currentPage = 0;
@@ -374,8 +379,8 @@ sealed partial class OrbitSession
                 for (int i = 0; i < pages.Length; i++)
                 {
                     pages[i].Body.Visibility = i == selected ? Visibility.Visible : Visibility.Collapsed;
-                    buttons[i].Background = Chrome(i == selected ? ThemeTone.Selected : ThemeTone.Control,
-                        i == selected ? "#7461759D" : "#404A5E7A");
+                    buttons[i].Background = i == selected ? Chrome(ThemeTone.Selected, "#8C405C7A") : Brushes.Transparent;
+                    buttons[i].BorderBrush = i == selected ? Chrome(ThemeTone.Edge, "#5C7C9ABB") : Brushes.Transparent;
                 }
                 if (selected == previous || !window.IsVisible || !owner.UseMotion) return;
                 var body = pages[selected].Body;
@@ -392,9 +397,16 @@ sealed partial class OrbitSession
             {
                 int index = i;
                 var entry = pages[i];
-                var tab = Button(Label(entry.Label, 11, Text), () => Select(index), padding: new Thickness(5, 6, 5, 6));
+                var caption = new StackPanel { Orientation = Orientation.Horizontal };
+                var icon = Glyph(entry.Symbol, 12, owner.Accent);
+                icon.Margin = new Thickness(0, 0, 5, 0);
+                caption.Children.Add(icon);
+                caption.Children.Add(Label(entry.Label, 10.5, Text));
+                var tab = Button(caption, () => Select(index), padding: new Thickness(4, 6, 4, 6));
+                tab.HorizontalContentAlignment = HorizontalAlignment.Left;
+                System.Windows.Automation.AutomationProperties.SetName(tab, entry.Label);
                 buttons[i] = tab;
-                tab.Margin = new Thickness(0, 0, 4, 0);
+                tab.Margin = new Thickness(0, 0, 0, 3);
                 tabs.Children.Add(tab);
                 activityContents.Children.Add(entry.Body);
             }
@@ -604,20 +616,23 @@ sealed partial class OrbitSession
             {
                 if (owner.islandCountdown.State != CountdownState.Ready) showTimer?.Invoke();
                 else refreshVisibleShortcuts?.Invoke();
-                bridge.Visibility = flyout.Visibility = Visibility.Visible;
-            }
+                contour.Visibility = bridge.Visibility = flyout.Visibility = Visibility.Visible;
+             }
 
             if (!animate || owner.preview || !owner.UseMotion)
             {
                 flyout.BeginAnimation(UIElement.OpacityProperty, null);
+                contour.BeginAnimation(UIElement.OpacityProperty, null);
+                shell.BeginAnimation(UIElement.OpacityProperty, null);
                 rise.BeginAnimation(TranslateTransform.YProperty, null);
                 scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
                 scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                flyout.Opacity = open ? 1 : 0;
+                flyout.Opacity = contour.Opacity = open ? 1 : 0;
+                shell.Opacity = open ? 0 : 1;
                 rise.Y = open ? 0 : -9;
                 scale.ScaleX = open ? 1 : .965;
                 scale.ScaleY = open ? 1 : .93;
-                if (!open) bridge.Visibility = flyout.Visibility = Visibility.Collapsed;
+                if (!open) CollapseSurface();
                 return;
             }
 
@@ -627,15 +642,24 @@ sealed partial class OrbitSession
             var slide = new DoubleAnimation(rise.Y, open ? 0 : -9, duration) { EasingFunction = ease };
             fade.Completed += (_, _) =>
             {
-                if (request == transition && !open) bridge.Visibility = flyout.Visibility = Visibility.Collapsed;
+                if (request == transition && !open) CollapseSurface();
             };
             flyout.BeginAnimation(UIElement.OpacityProperty, fade);
+            contour.BeginAnimation(UIElement.OpacityProperty,
+                new DoubleAnimation(contour.Opacity, open ? 1 : 0, duration) { EasingFunction = ease });
+            shell.BeginAnimation(UIElement.OpacityProperty,
+                new DoubleAnimation(shell.Opacity, open ? 0 : 1, duration) { EasingFunction = ease });
             rise.BeginAnimation(TranslateTransform.YProperty, slide);
             scale.BeginAnimation(ScaleTransform.ScaleXProperty,
                 new DoubleAnimation(scale.ScaleX, open ? 1 : .965, duration) { EasingFunction = ease });
             scale.BeginAnimation(ScaleTransform.ScaleYProperty,
                 new DoubleAnimation(scale.ScaleY, open ? 1 : .93, duration) { EasingFunction = ease });
         }
+
+        void CollapseSurface()
+        {
+            contour.Visibility = bridge.Visibility = flyout.Visibility = Visibility.Collapsed;
+         }
 
         void Position()
         {
@@ -687,9 +711,9 @@ sealed partial class OrbitSession
             Expand(true, animate: false);
             if (note) showNote?.Invoke();
             window.Content = null;
-            var frame = new Border { Background = Brush("#172539"), Padding = new Thickness(22), Child = root };
-            var size = new Size(flyout.Width + 44, activityContents.Height + 158);
-            frame.Measure(size);
+            var frame = new Border { Background = Brush("#172539"), Padding = new Thickness(22), Child = islandLayer };
+            frame.Measure(new Size(flyout.Width + 44, double.PositiveInfinity));
+            var size = new Size(Math.Ceiling(frame.DesiredSize.Width), Math.Ceiling(frame.DesiredSize.Height));
             frame.Arrange(new Rect(size));
             frame.UpdateLayout();
             SavePreview(frame, output, (int)size.Width, (int)size.Height);
