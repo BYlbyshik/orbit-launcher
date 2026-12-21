@@ -5,6 +5,20 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Assert-GuiExecutable([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $reader = [IO.BinaryReader]::new($stream)
+        $stream.Position = 0x3c
+        $stream.Position = $reader.ReadInt32()
+        if ($reader.ReadUInt32() -ne 0x4550) { throw "Некорректный EXE: $Path" }
+        $stream.Position += 20 + 68
+        if ($reader.ReadUInt16() -ne 2) { throw "Ожидается Windows GUI EXE: $Path" }
+    }
+    finally { $stream.Dispose() }
+}
+
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $payload = Join-Path $PSScriptRoot 'artifacts\setup-payload'
@@ -49,6 +63,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать деинсталлятор.' }
     & $csc @compile @setupDefine "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" $source $startupSource
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать установщик.' }
+    Assert-GuiExecutable $app
+    Assert-GuiExecutable $uninstaller
+    Assert-GuiExecutable $setup
     Get-Item -LiteralPath $setup
 }
 finally {

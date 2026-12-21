@@ -202,7 +202,7 @@ sealed partial class OrbitSession
 
         void Refresh()
         {
-            selected = SelectedMusic(widget);
+            selected = ReferenceEquals(widget, settings.IslandPlayer) ? IslandTrack() : SelectedMusic(widget);
             title.Text = selected?.Title ?? "Музыка не играет";
             title.ToolTip = selected is null ? "Выбрать источник музыки" : selected.Title + " · выбрать источник";
             artist.Text = selected is { } item

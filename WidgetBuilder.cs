@@ -30,12 +30,17 @@ sealed partial class OrbitSession
         try
         {
             var current = settings.FavoriteWidgets.Concat(settings.Sections.SelectMany(section => section.Widgets))
-                .Concat(settings.DesktopMenuWidgets.Select(entry => entry.Widget)).Where(WidgetMetrics.IsMonitor).ToHashSet();
+                .Concat(settings.DesktopMenuWidgets.Select(entry => entry.Widget)).Concat(settings.IslandWidgets)
+                .Where(WidgetMetrics.IsMonitor).ToHashSet();
             var removed = monitors.Keys.Where(widget => !current.Contains(widget)).ToArray();
             var retired = removed.Select(widget => monitors[widget]).ToArray();
             foreach (var widget in removed) monitors.Remove(widget);
             var active = current.Select(MonitorFor).ToArray();
-            if (active.Length == 0 && retired.Length == 0) return;
+            if (active.Length == 0 && retired.Length == 0)
+            {
+                RefreshWidgetViews();
+                return;
+            }
             await System.Threading.Tasks.Task.Run(() =>
             {
                 foreach (var state in retired) state.Dispose();
@@ -46,11 +51,18 @@ sealed partial class OrbitSession
             await launcher.Dispatcher.InvokeAsync(() =>
             {
                 if (exiting || fullscreen) return;
-                if (launcher.IsVisible) foreach (var refresh in widgetUpdates) refresh();
-                foreach (var refresh in desktopWidgetUpdates) refresh();
+                RefreshWidgetViews();
             }, DispatcherPriority.Background);
         }
         finally { samplingWidgets = false; }
+    }
+
+    void RefreshWidgetViews()
+    {
+        if (launcher.IsVisible) foreach (var refresh in widgetUpdates) refresh();
+        foreach (var refresh in desktopWidgetUpdates) refresh();
+        foreach (var (card, refresh) in islandWidgetUpdates)
+            if (card.IsVisible) refresh();
     }
 
     string DisplayWidgetTitle(MenuWidget widget) => !string.IsNullOrWhiteSpace(widget.Title) &&

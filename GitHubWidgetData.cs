@@ -140,7 +140,7 @@ static class GitHubWidgetData
     static async Task<JsonDocument> ReadSignedIn(string endpoint)
     {
         var cli = FindCli() ?? throw new InvalidDataException("Установите GitHub CLI и войдите в настройках виджета.");
-        var start = new ProcessStartInfo(cli) { UseShellExecute = false, CreateNoWindow = true,
+        var start = new ProcessStartInfo(cli) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
             RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var argument in new[] { "api", "--hostname", "github.com", "--method", "GET", endpoint })
             start.ArgumentList.Add(argument);

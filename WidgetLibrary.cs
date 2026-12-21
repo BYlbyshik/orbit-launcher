@@ -135,9 +135,9 @@ sealed partial class OrbitSession
         return root;
     }
 
-    void OpenWidgetLibrary(List<MenuWidget>? widgets)
+    void OpenWidgetLibrary(List<MenuWidget>? widgets, Action<MenuWidget>? place = null, Window? ownerWindow = null)
     {
-        var owner = launcher.IsVisible ? launcher : dock;
+        var owner = ownerWindow ?? (launcher.IsVisible ? launcher : dock);
         var width = Math.Clamp(owner.ActualWidth - 30, 360, 670);
         var dialog = new Window
         {
@@ -159,7 +159,8 @@ sealed partial class OrbitSession
                 Columns = custom.Columns, Rows = custom.Rows }
             : null;
         if (widget is null) return;
-        if (widgets is null) PinDesktopWidget(widget);
+        if (place is not null) place(widget);
+        else if (widgets is null) PinDesktopWidget(widget);
         else
         {
             AppendWorkspaceWidget(widgets, widget);

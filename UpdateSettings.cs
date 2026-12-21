@@ -111,7 +111,7 @@ sealed partial class OrbitSession
                 if (!await GitHubUpdates.Matches(installer, release, updateLifetime.Token))
                     throw new InvalidDataException("Проверка SHA-256 не пройдена. Установщик не запущен.");
                 if (exiting || automatic && (!settings.AutoInstallUpdates || BusyWithMenu)) return;
-                var start = new ProcessStartInfo(path) { UseShellExecute = false };
+                var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true };
                 if (applyInstalled) start.ArgumentList.Add("--update");
                 if (automatic) start.ArgumentList.Add("--quiet");
                 process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить установщик.");

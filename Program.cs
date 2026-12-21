@@ -92,6 +92,7 @@ sealed partial class OrbitSession : IDisposable
     const int MaximumDockPercent = 195;
     double dockHeight = 70;
     bool dismissing;
+    int launcherMotion;
     bool refreshAfterMenu;
     int resultGeneration;
     TextBox? search;
@@ -133,7 +134,7 @@ sealed partial class OrbitSession : IDisposable
         var motion = new TransformGroup();
         motion.Children.Add(grow);
         motion.Children.Add(fly);
-        chrome.RenderTransformOrigin = new Point(.5, .96);
+        chrome.RenderTransformOrigin = new Point(.5, 1);
         chrome.RenderTransform = motion;
         launcher.Content = chrome;
         launcher.Deactivated += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(CheckLauncherFocus, DispatcherPriority.Background);
@@ -208,6 +209,7 @@ sealed partial class OrbitSession : IDisposable
                 notice = "Сочетание занято. Выберите другое в настройках Orbit.";
             if (login && settings.OpenLauncherAtLogin) Open();
         }
+        if (login) await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if (!docs) await LoadApps();
         if (previewPath is not null)
         {
@@ -603,13 +605,13 @@ sealed partial class OrbitSession : IDisposable
         {
             if (start is not { } origin || e.LeftButton != MouseButtonState.Pressed) return;
             double distance = (origin.Y - System.Windows.Forms.Cursor.Position.Y) / VisualTreeHelper.GetDpi(dock).DpiScaleY;
-            if (SystemParameters.ClientAreaAnimation) pull.Y = -Math.Clamp(distance / 3, 0, 8);
+            if (UseMotion) pull.Y = -Math.Clamp(distance / 3, 0, 8);
             if (distance < 18) return;
             e.Handled = true;
             start = null;
             pull.Y = 0;
             handle.ReleaseMouseCapture();
-            Open();
+            Open(pullDistance: distance);
         };
         handle.PreviewMouseLeftButtonUp += (_, _) => { start = null; pull.Y = 0; };
         handle.LostMouseCapture += (_, _) => { start = null; pull.Y = 0; };
@@ -645,7 +647,7 @@ sealed partial class OrbitSession : IDisposable
 
     string? builtPage;
 
-    void Open(string tab = FavoritesPage)
+    void Open(string tab = FavoritesPage, double pullDistance = 0)
     {
         RefreshFullscreen();
         bool needsBuild = builtPage != tab || query.Length != 0 || refreshAfterMenu;
@@ -659,9 +661,9 @@ sealed partial class OrbitSession : IDisposable
             launcher.Left = area.Left + (area.Width - launcher.Width) / 2;
             launcher.Top = Math.Max(area.Top, dock.Top - launcher.Height - 10);
             launcher.Show();
-            Reveal();
+            Reveal(pullDistance);
         }
-        if (dismissing) Reveal();
+        if (dismissing) Reveal(pullDistance);
         UpdateProximity();
         launcher.Activate();
         search?.Focus();
@@ -672,9 +674,10 @@ sealed partial class OrbitSession : IDisposable
         EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
     };
 
-    void Reveal()
+    void Reveal(double pullDistance)
     {
         bool opening = !dismissing;
+        int transition = ++launcherMotion;
         dismissing = false;
         chrome.IsHitTestVisible = true;
         if (!UseMotion)
@@ -685,15 +688,23 @@ sealed partial class OrbitSession : IDisposable
 
         bool transform = launcher.Width * launcher.Height < 1_600_000;
         chrome.CacheMode = transform ? new BitmapCache(1) : null;
-        var fade = Motion(1, 160);
-        var slide = Motion(0, 235);
-        var widen = Motion(1, 235);
-        if (opening) { fade.From = 0; slide.From = transform ? 23 : 12; widen.From = transform ? .978 : 1; }
-        slide.Completed += (_, _) => { if (!dismissing) chrome.CacheMode = null; };
+        double distance = Math.Clamp(launcher.Height * .095 - pullDistance * .8, 8, 49);
+        var fade = Motion(1, 180);
+        var slide = Motion(0, 260);
+        var widen = Motion(1, 260);
+        var unfold = Motion(1, 260);
+        fade.From = opening ? 0 : launcher.Opacity;
+        slide.From = opening ? distance : fly.Y;
+        widen.From = opening && transform ? .956 : grow.ScaleX;
+        unfold.From = opening && transform ? .908 : grow.ScaleY;
+        slide.Completed += (_, _) =>
+        {
+            if (transition == launcherMotion) SetLauncherFrame(1);
+        };
         launcher.BeginAnimation(UIElement.OpacityProperty, fade);
         fly.BeginAnimation(TranslateTransform.YProperty, slide);
         grow.BeginAnimation(ScaleTransform.ScaleXProperty, widen);
-        grow.BeginAnimation(ScaleTransform.ScaleYProperty, widen);
+        grow.BeginAnimation(ScaleTransform.ScaleYProperty, unfold);
     }
 
     void CheckLauncherFocus()
@@ -728,8 +739,9 @@ sealed partial class OrbitSession : IDisposable
     {
         deactivateCheck.Stop();
         if (!launcher.IsVisible) return;
-        if (fullscreen)
+        if (!UseMotion)
         {
+            ++launcherMotion;
             dismissing = false;
             searchTimer.Stop();
             CancelSearch();
@@ -740,18 +752,29 @@ sealed partial class OrbitSession : IDisposable
         }
         if (dismissing) return;
         dismissing = true;
+        int transition = ++launcherMotion;
         chrome.IsHitTestVisible = false;
-        double duration = SystemParameters.ClientAreaAnimation ? 185 : 1;
-        var fade = Motion(0, duration);
+        bool transform = launcher.Width * launcher.Height < 1_600_000;
+        chrome.CacheMode = transform ? new BitmapCache(1) : null;
+        var fade = Motion(0, 188);
+        fade.From = launcher.Opacity;
+        var slide = Motion(Math.Clamp(launcher.Height * .095, 15, 49), 188);
+        slide.From = fly.Y;
+        var narrow = Motion(transform ? .956 : 1, 188);
+        narrow.From = grow.ScaleX;
+        var fold = Motion(transform ? .908 : 1, 188);
+        fold.From = grow.ScaleY;
         fade.Completed += (_, _) =>
         {
-            if (!dismissing) return;
+            if (transition != launcherMotion) return;
             launcher.Hide();
-            chrome.CacheMode = null;
+            SetLauncherFrame(0);
             dismissing = false;
         };
         launcher.BeginAnimation(UIElement.OpacityProperty, fade);
-        fly.BeginAnimation(TranslateTransform.YProperty, Motion(15, duration));
+        fly.BeginAnimation(TranslateTransform.YProperty, slide);
+        grow.BeginAnimation(ScaleTransform.ScaleXProperty, narrow);
+        grow.BeginAnimation(ScaleTransform.ScaleYProperty, fold);
     }
 
     void AnimateResults()

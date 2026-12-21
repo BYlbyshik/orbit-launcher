@@ -17,6 +17,7 @@ sealed partial class OrbitSession
 {
     readonly DispatcherTimer widgetTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly List<Action> widgetUpdates = new();
+    readonly Dictionary<FrameworkElement, Action> islandWidgetUpdates = new();
     MenuSection? ActiveSection => settings.Sections.FirstOrDefault(section => SectionPage(section) == page);
     static string SectionPage(MenuSection section) => "section:" + section.Id.ToString("N");
 
@@ -31,7 +32,7 @@ sealed partial class OrbitSession
     {
         var dialog = new Window
         {
-            Owner = app.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive && window.Title == "Orbit · виджет")
+            Owner = app.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive)
                 ?? (launcher.IsVisible ? launcher : dock),
             Title = title, Width = width, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
@@ -269,14 +270,23 @@ sealed partial class OrbitSession
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         DockPanel.SetDock(header, Dock.Top);
         body.Children.Add(header);
+        bool inIsland = ReferenceEquals(widgets, settings.IslandWidgets);
         var menu = new ContextMenu();
+        void TrackRefresh(Action refresh)
+        {
+            if (inIsland)
+            {
+                card.Loaded += (_, _) => islandWidgetUpdates[card] = refresh;
+                card.Unloaded += (_, _) => islandWidgetUpdates.Remove(card);
+            }
+            else (desktopEntry is null ? widgetUpdates : desktopWidgetUpdates).Add(refresh);
+        }
         void EditNote()
         {
             string? updated = EditText("Изменить заметку", "Текст заметки", widget.Content, 3000, multiline: true);
             if (updated is null) return;
             widget.Content = updated;
-            Save();
-            if (desktopEntry is null) RenderResults(); else desktop.Refresh();
+            RefreshWidget();
         }
         if (widget.Kind == MenuWidgetKind.Note) AddMenu(menu, "Изменить заметку…", EditNote);
         if (WidgetMetrics.IsMonitor(widget))
@@ -290,14 +300,15 @@ sealed partial class OrbitSession
                     if (index < 0) return;
                     widgets[index] = configured;
                 }
-                Save();
                 SampleWidgets();
-                if (desktopEntry is null) RenderResults(); else desktop.Refresh();
+                RefreshWidget();
             });
         void RefreshWidget()
         {
             Save();
-            if (desktopEntry is null) RenderResults(); else desktop.Refresh();
+            if (inIsland) island?.RebuildTabs();
+            else if (desktopEntry is null) RenderResults();
+            else desktop.Refresh();
         }
         if (widget.Kind == MenuWidgetKind.GitHub)
             AddMenu(menu, "Настроить GitHub…", () => { if (EditGitHubWidget(widget)) RefreshWidget(); });
@@ -348,7 +359,8 @@ sealed partial class OrbitSession
                 RefreshWidget();
             });
         }
-        if (desktopEntry is null)
+        if (inIsland) AddMenu(menu, "Копировать на рабочий стол", () => PinDesktopWidget(widget));
+        else if (desktopEntry is null)
         {
             var sizes = new MenuItem { Header = "Размер в ячейках" };
             foreach (var (columns, rows) in new[] { (1, 1), (2, 1), (1, 2), (2, 2), (3, 2), (3, 3) })
@@ -370,10 +382,12 @@ sealed partial class OrbitSession
                 RefreshWidget();
             });
             AddMenu(menu, "Копировать на рабочий стол", () => PinDesktopWidget(widget));
+            AddMenu(menu, "Копировать в облачко", () => AddIslandWidget(widget.Copy()));
         }
         AddMenu(menu, "Убрать виджет", () =>
         {
-            if (desktopEntry is null)
+            if (inIsland) RemoveIslandWidget(widget);
+            else if (desktopEntry is null)
             {
                 widgets.Remove(widget);
                 var section = settings.Sections.FirstOrDefault(entry => ReferenceEquals(entry.Widgets, widgets));
@@ -390,7 +404,7 @@ sealed partial class OrbitSession
         options.ToolTip = "Действия с виджетом";
         System.Windows.Automation.AutomationProperties.SetName(options, "Действия: " + WidgetTitle(widget.Kind));
         if (widget.Kind == MenuWidgetKind.Picture)
-            return BuildPictureCard(card, widget, options, widgets, desktopEntry is not null);
+            return BuildPictureCard(card, widget, options, widgets, desktopEntry is not null || inIsland);
         DockPanel.SetDock(options, Dock.Right);
         header.Children.Add(options);
         var icon = Glyph(WidgetGlyph(widget.Kind), 14, Accent);
@@ -399,7 +413,7 @@ sealed partial class OrbitSession
         var title = Label(DisplayWidgetTitle(widget), 13, Text, true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         header.Children.Add(title);
-        if (desktopEntry is null)
+        if (desktopEntry is null && !inIsland)
         {
             header.Background = Brushes.Transparent;
             header.Cursor = System.Windows.Input.Cursors.SizeAll;
@@ -448,7 +462,7 @@ sealed partial class OrbitSession
                 : Math.Clamp(desktopEntry.Height - 138, 35, 645);
             body.Children.Add(MonitoringBody(widget, state, out var refresh, plotHeight));
             refresh();
-            (desktopEntry is null ? widgetUpdates : desktopWidgetUpdates).Add(refresh);
+            TrackRefresh(refresh);
             return card;
         }
 
@@ -467,7 +481,7 @@ sealed partial class OrbitSession
             secondary.Text = now.ToString("dddd, d MMMM", CultureInfo.GetCultureInfo("ru-RU"));
         };
         update();
-        (desktopEntry is null ? widgetUpdates : desktopWidgetUpdates).Add(update);
+        TrackRefresh(update);
         return card;
     }
 

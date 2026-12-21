@@ -109,7 +109,7 @@ sealed partial class OrbitSession
                 if (!Current()) return;
                 if (restored == WindowActivation.Foreground)
                 {
-                    if (origin is not null && center is { } destination) ShowDockLaunch(item, origin, destination);
+                    if (origin is not null && center is { } destination) ShowDockLaunch(item, origin, destination, restoring: true);
                     HideLauncher();
                     return;
                 }

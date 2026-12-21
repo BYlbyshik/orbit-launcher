@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Media;
@@ -19,6 +20,29 @@ sealed partial class OrbitSession
     readonly IslandCountdown islandCountdown = new(TimeProvider.System);
     readonly DispatcherTimer islandTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
     IslandSurface? island;
+    MusicTrack? lastIslandTrack;
+
+    MusicTrack? IslandTrack()
+    {
+        var current = SelectedMusic(settings.IslandPlayer);
+        string source = settings.IslandPlayer.Source;
+        if (current is not null && (!settings.IslandKeepMedia || current.Playing || source.Length > 0 ||
+            lastIslandTrack is null || lastIslandTrack.Id == current.Id))
+            return lastIslandTrack = current;
+
+        if (!settings.IslandKeepMedia || lastIslandTrack is not { } last ||
+            source.Length > 0 && !string.Equals(last.Id, source, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        if (!last.Playing && !last.CanPlay && !last.CanPause && !last.CanPrevious && !last.CanNext && !last.CanSeek)
+            return last;
+
+        return lastIslandTrack = last with
+        {
+            Playing = false, CanPlay = false, CanPause = false, CanPrevious = false, CanNext = false,
+            CanSeek = false, Position = last.CurrentPosition
+        };
+    }
 
     string IslandName => string.IsNullOrWhiteSpace(settings.IslandName) ? DefaultIslandName : settings.IslandName;
 
@@ -78,13 +102,16 @@ sealed partial class OrbitSession
         size.Control.Margin = new Thickness(0, 5, 0, 0);
         var hover = Option("Раскрывать при наведении", settings.IslandOnHover);
         var fullscreenOption = Option("Скрывать в полноэкранном режиме", settings.IslandHideFullscreen);
+        var keepMedia = Option("Держать плеер в компактной плашке", settings.IslandKeepMedia);
         void Change()
         {
             settings.IslandAnchor = position.Value;
             settings.IslandSize = size.Value;
             settings.IslandOnHover = hover.IsChecked == true;
             settings.IslandHideFullscreen = fullscreenOption.IsChecked == true;
+            settings.IslandKeepMedia = keepMedia.IsChecked == true;
             Save();
+            island?.RefreshCountdown();
             LayoutIsland();
         }
         position.Changed += Change;
@@ -93,6 +120,8 @@ sealed partial class OrbitSession
         hover.Unchecked += (_, _) => Change();
         fullscreenOption.Checked += (_, _) => Change();
         fullscreenOption.Unchecked += (_, _) => Change();
+        keepMedia.Checked += (_, _) => Change();
+        keepMedia.Unchecked += (_, _) => Change();
         var nameActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
         var rename = Button(Label(IslandName, 12, Accent, true), () =>
         {
@@ -109,6 +138,8 @@ sealed partial class OrbitSession
         row.Children.Add(size.Control);
         row.Children.Add(hover);
         row.Children.Add(fullscreenOption);
+        row.Children.Add(keepMedia);
+        row.Children.Add(Button(Label("Собрать облачко", 12, Accent, true), EditIslandLayout, Chrome(ThemeTone.Control, "#39495880")));
         row.Children.Add(Button(Label("Настроить плеер", 12), () =>
         {
             if (!EditConnectedWidget(settings.IslandPlayer)) return;
@@ -155,8 +186,10 @@ sealed partial class OrbitSession
         readonly Border thumbnail;
         readonly TextBlock activity, status, time, largeTime, date;
         readonly TranslateTransform rise = new(0, -9);
-        readonly ScaleTransform scale = new(.965, .93);
+        readonly ScaleTransform scale = new(1, .93);
         readonly Grid activityContents = new() { Height = 162, ClipToBounds = true };
+        readonly Border activityHost = new();
+        string? selectedTab;
         readonly DispatcherTimer noteSave = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(600) };
         TextBox? noteField;
         readonly DispatcherTimer collapse = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(270) };
@@ -176,11 +209,10 @@ sealed partial class OrbitSession
             this.owner = owner;
             window.Topmost = true;
             window.ShowActivated = false;
-            window.SizeToContent = SizeToContent.WidthAndHeight;
+            window.SizeToContent = SizeToContent.Height;
             islandLayer.Children.Add(contour);
             islandLayer.Children.Add(root);
             window.Content = islandLayer;
-            window.SizeChanged += (_, _) => Position();
 
             var compact = new DockPanel();
             thumbnail = Panel(Chrome(ThemeTone.Inset, "#483D5877"), 8);
@@ -231,7 +263,7 @@ sealed partial class OrbitSession
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(131) });
             var left = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
-            left.Children.Add(BuildActivityTabs(owner.MusicBody(owner.settings.IslandPlayer)));
+            left.Children.Add(activityHost);
             content.Children.Add(left);
 
             var rail = Panel(Chrome(ThemeTone.Inset, "#433A526F"), 16, new Thickness(8, 5, 8, 8));
@@ -256,7 +288,7 @@ sealed partial class OrbitSession
                 System.Windows.Automation.AutomationProperties.SetName(button, label);
                 actions.Children.Add(button);
             }
-            AddAction("\uE8F1", "Добавить виджет на рабочий стол", () => owner.OpenWidgetLibrary(null));
+            AddAction("\uE8F1", "Собрать облачко", owner.EditIslandLayout);
             AddAction("\uE713", "Настройки острова", () => { owner.settingsGroup = SettingsGroup.Island; owner.Open("Настройки"); });
             railContent.Children.Add(actions);
             rail.Child = railContent;
@@ -291,7 +323,11 @@ sealed partial class OrbitSession
             collapse.Tick += (_, _) =>
             {
                 collapse.Stop();
-                if (MenuTheme.IsMenuOpen || Mouse.Captured is not null) { ScheduleCollapse(); return; }
+                if (owner.modal || owner.draggingWidget is not null || MenuTheme.IsMenuOpen || Mouse.Captured is not null)
+                {
+                    ScheduleCollapse();
+                    return;
+                }
                 if (!window.IsMouseOver && (!pinned || !window.IsActive))
                 {
                     pinned = false;
@@ -300,6 +336,8 @@ sealed partial class OrbitSession
             };
             clock.Tick += (_, _) => UpdateClock(DateTime.Now);
             noteSave.Tick += (_, _) => FlushNote();
+            owner.EnableWidgetDrop(cap, widget => owner.AddIslandWidget(widget.Copy()));
+            RebuildTabs();
             owner.WatchMusic(cap, UpdateMusic);
             UpdateClock(DateTime.Now);
             RefreshName();
@@ -319,7 +357,18 @@ sealed partial class OrbitSession
             UpdateMusic();
         }
 
-        FrameworkElement BuildActivityTabs(FrameworkElement music)
+        public void RebuildTabs(string? preferred = null)
+        {
+            FlushNote();
+            noteField = null;
+            refreshCountdownControls = null;
+            activityContents.Children.Clear();
+            if (activityHost.Child is Panel old) old.Children.Remove(activityContents);
+            activityHost.Child = null;
+            activityHost.Child = BuildActivityTabs(preferred ?? selectedTab);
+        }
+
+        FrameworkElement BuildActivityTabs(string? preferred)
         {
             var root = new DockPanel();
             var nav = Panel(Chrome(ThemeTone.Inset, "#69101C30"), 13, new Thickness(4));
@@ -327,13 +376,25 @@ sealed partial class OrbitSession
             nav.Margin = new Thickness(0, 0, 10, 0);
             DockPanel.SetDock(nav, Dock.Left);
             var tabs = new StackPanel();
-            nav.Child = tabs;
+            nav.Child = new ScrollViewer
+            {
+                Content = tabs, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Height = activityContents.Height
+            };
+            var scroller = (ScrollViewer)nav.Child;
+            scroller.SetBinding(FrameworkElement.HeightProperty, new System.Windows.Data.Binding(nameof(FrameworkElement.Height))
+                { Source = activityContents });
             root.Children.Add(nav);
             root.Children.Add(activityContents);
 
-            var shortcuts = new UniformGrid { Columns = 2, VerticalAlignment = VerticalAlignment.Top };
+            var pages = owner.IslandTabs().Where(tab => !owner.settings.HiddenIslandTabs.Contains(tab.Key)).ToList();
+            var buttons = new Dictionary<string, Button>();
+            var bodies = new Dictionary<string, FrameworkElement>();
+            UniformGrid? shortcuts = null;
+
             void RefreshShortcuts()
             {
+                if (selectedTab != "launch" || shortcuts is null) return;
                 shortcuts.Children.Clear();
                 foreach (var item in owner.settings.Pins.Where(item => !owner.Hidden(item)).Take(6))
                 {
@@ -360,59 +421,79 @@ sealed partial class OrbitSession
                     shortcuts.Children.Add(Label("Закрепите приложения в доке", 12, Muted));
             }
 
-            var pages = new (string Label, string Symbol, FrameworkElement Body)[]
+            FrameworkElement CreatePage(IslandTab tab) => tab.Key switch
             {
-                ("Музыка", "\uE8D6", music), ("Таймер", "\uE916", BuildCountdownControls()),
-                ("Запуск", "\uE7FC", shortcuts), ("Заметка", "\uE70B", BuildNote())
-            };
-            var buttons = new Button[pages.Length];
-            int currentPage = 0;
-            refreshVisibleShortcuts = () =>
-            {
-                if (currentPage == 2) RefreshShortcuts();
-            };
-            void Select(int selected)
-            {
-                int previous = currentPage;
-                currentPage = selected;
-                refreshVisibleShortcuts();
-                for (int i = 0; i < pages.Length; i++)
+                "music" => owner.MusicBody(owner.settings.IslandPlayer),
+                "timer" => BuildCountdownControls(),
+                "launch" => shortcuts = new UniformGrid { Columns = 2, VerticalAlignment = VerticalAlignment.Top },
+                "note" => BuildNote(),
+                _ => new ScrollViewer
                 {
-                    pages[i].Body.Visibility = i == selected ? Visibility.Visible : Visibility.Collapsed;
-                    buttons[i].Background = i == selected ? Chrome(ThemeTone.Selected, "#8C405C7A") : Brushes.Transparent;
-                    buttons[i].BorderBrush = i == selected ? Chrome(ThemeTone.Edge, "#5C7C9ABB") : Brushes.Transparent;
+                    Content = owner.BuildWidget(owner.settings.IslandWidgets, tab.Widget!),
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
                 }
-                if (selected == previous || !window.IsVisible || !owner.UseMotion) return;
-                var body = pages[selected].Body;
+            };
+
+            void Select(string key)
+            {
+                var tab = pages.FirstOrDefault(entry => entry.Key == key);
+                if (tab is null) return;
+                string? previous = selectedTab;
+                selectedTab = key;
+                if (!bodies.TryGetValue(key, out var panel))
+                {
+                    bodies.Add(key, panel = CreatePage(tab));
+                    activityContents.Children.Add(panel);
+                }
+                RefreshShortcuts();
+                foreach (var (bodyKey, body) in bodies)
+                    body.Visibility = bodyKey == key ? Visibility.Visible : Visibility.Collapsed;
+                foreach (var (buttonKey, button) in buttons)
+                {
+                    button.Background = buttonKey == key ? Chrome(ThemeTone.Selected, "#8C405C7A") : Brushes.Transparent;
+                    button.BorderBrush = buttonKey == key ? Chrome(ThemeTone.Edge, "#5C7C9ABB") : Brushes.Transparent;
+                }
+                if (previous is null || previous == key || !window.IsVisible || !owner.UseMotion) return;
                 var slide = new TranslateTransform();
-                body.RenderTransform = slide;
-                var duration = TimeSpan.FromMilliseconds(170);
+                panel.RenderTransform = slide;
+                var duration = TimeSpan.FromMilliseconds(165);
                 var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
-                body.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.55, 1, duration) { FillBehavior = FillBehavior.Stop });
-                slide.BeginAnimation(TranslateTransform.XProperty,
-                    new DoubleAnimation(9 * Math.Sign(selected - previous), 0, duration) { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
+                panel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.55, 1, duration) { FillBehavior = FillBehavior.Stop });
+                slide.BeginAnimation(TranslateTransform.YProperty,
+                    new DoubleAnimation(5, 0, duration) { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
             }
 
-            for (int i = 0; i < pages.Length; i++)
+            foreach (var entry in pages)
             {
-                int index = i;
-                var entry = pages[i];
-                var caption = new StackPanel { Orientation = Orientation.Horizontal };
+                var caption = new DockPanel();
                 var icon = Glyph(entry.Symbol, 12, owner.Accent);
                 icon.Margin = new Thickness(0, 0, 5, 0);
                 caption.Children.Add(icon);
-                caption.Children.Add(Label(entry.Label, 10.5, Text));
-                var tab = Button(caption, () => Select(index), padding: new Thickness(4, 6, 4, 6));
-                tab.HorizontalContentAlignment = HorizontalAlignment.Left;
-                System.Windows.Automation.AutomationProperties.SetName(tab, entry.Label);
-                buttons[i] = tab;
+                var title = Label(entry.Caption, 10.5, Text);
+                title.TextTrimming = TextTrimming.CharacterEllipsis;
+                caption.Children.Add(title);
+                var tab = Button(caption, () => Select(entry.Key), padding: new Thickness(4, 6, 4, 6));
+                tab.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                System.Windows.Automation.AutomationProperties.SetName(tab, entry.Caption);
+                tab.ToolTip = entry.Caption;
+                buttons.Add(entry.Key, tab);
                 tab.Margin = new Thickness(0, 0, 0, 3);
+                EnableIslandTabDrag(tab, entry.Key);
+                owner.EnableIslandTabDrop(tab, entry.Key, () => RebuildTabs());
                 tabs.Children.Add(tab);
-                activityContents.Children.Add(entry.Body);
             }
-            showTimer = () => Select(1);
-            showNote = () => Select(3);
-            Select(0);
+
+            refreshVisibleShortcuts = RefreshShortcuts;
+            showTimer = () => Select("timer");
+            showNote = () => Select("note");
+            if (pages.Count == 0)
+            {
+                selectedTab = null;
+                activityContents.Children.Add(Button(Label("Собрать облачко", 12, owner.Accent, true),
+                    owner.EditIslandLayout, Chrome(ThemeTone.Control, "#52475D80")));
+            }
+            else Select(pages.Any(tab => tab.Key == preferred) ? preferred! : pages[0].Key);
             return root;
         }
 
@@ -569,22 +650,23 @@ sealed partial class OrbitSession
 
         void UpdateMusic()
         {
-            var track = owner.SelectedMusic(owner.settings.IslandPlayer);
+            var track = owner.IslandTrack();
             var state = owner.islandCountdown.State;
             bool timerShown = state != CountdownState.Ready;
-            bool playingNow = !timerShown && track?.Playing == true;
+            bool musicShown = !timerShown && track is not null && (track.Playing || owner.settings.IslandKeepMedia);
+            bool playingNow = musicShown && track?.Playing == true;
             activity.Text = state switch
             {
                 CountdownState.Finished => "Время вышло",
                 CountdownState.Paused => "Таймер на паузе",
                 CountdownState.Running => "Таймер",
-                _ => playingNow ? track!.Title : owner.IslandName
+                _ => musicShown ? track!.Title : owner.IslandName
             };
-            status.Text = playingNow ? (string.IsNullOrWhiteSpace(track!.Artist) ? track.Source : track.Artist)
+            status.Text = musicShown ? (string.IsNullOrWhiteSpace(track!.Artist) ? track.Source : track.Artist)
                 : timerShown ? owner.IslandName : dateSummary;
             time.Text = timerShown ? IslandCountdown.FormatRemaining(owner.islandCountdown.Remaining) : largeTime.Text;
-            var art = playingNow && owner.settings.IslandPlayer.MusicArtwork ? track?.Art : null;
-            string symbol = timerShown ? "\uE916" : playingNow ? "\uE8D6" : "\uE823";
+            var art = musicShown && owner.settings.IslandPlayer.MusicArtwork ? track?.Art : null;
+            string symbol = timerShown ? "\uE916" : musicShown ? "\uE8D6" : "\uE823";
             if (art != artwork || symbol != compactSymbol)
             {
                 artwork = art;
@@ -625,13 +707,11 @@ sealed partial class OrbitSession
                 contour.BeginAnimation(UIElement.OpacityProperty, null);
                 shell.BeginAnimation(UIElement.OpacityProperty, null);
                 rise.BeginAnimation(TranslateTransform.YProperty, null);
-                scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-                scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                 scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
                 flyout.Opacity = contour.Opacity = open ? 1 : 0;
                 shell.Opacity = open ? 0 : 1;
                 rise.Y = open ? 0 : -9;
-                scale.ScaleX = open ? 1 : .965;
-                scale.ScaleY = open ? 1 : .93;
+                 scale.ScaleY = open ? 1 : .93;
                 if (!open) CollapseSurface();
                 return;
             }
@@ -650,9 +730,7 @@ sealed partial class OrbitSession
             shell.BeginAnimation(UIElement.OpacityProperty,
                 new DoubleAnimation(shell.Opacity, open ? 0 : 1, duration) { EasingFunction = ease });
             rise.BeginAnimation(TranslateTransform.YProperty, slide);
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty,
-                new DoubleAnimation(scale.ScaleX, open ? 1 : .965, duration) { EasingFunction = ease });
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty,
+             scale.BeginAnimation(ScaleTransform.ScaleYProperty,
                 new DoubleAnimation(scale.ScaleY, open ? 1 : .93, duration) { EasingFunction = ease });
         }
 
@@ -664,7 +742,7 @@ sealed partial class OrbitSession
         void Position()
         {
             if (work.IsEmpty || work.Width == 0) return;
-            double width = window.ActualWidth > 0 ? window.ActualWidth : PillWidth;
+            double width = flyout.Width;
             double center = owner.settings.IslandAnchor switch
             {
                 IslandAnchor.Left => work.Left + flyout.Width / 2 + 14,
@@ -678,7 +756,7 @@ sealed partial class OrbitSession
         void ConfigureSize()
         {
             double wanted = WidthFor(owner.settings.IslandSize);
-            flyout.Width = work.Width > 0 ? Math.Min(wanted, Math.Max(PillWidth, work.Width - 16)) : wanted;
+            window.Width = flyout.Width = work.Width > 0 ? Math.Min(wanted, Math.Max(PillWidth, work.Width - 16)) : wanted;
             activityContents.Height = owner.settings.IslandSize == IslandSize.Wide ? 198 : 162;
         }
 

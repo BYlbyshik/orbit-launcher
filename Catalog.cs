@@ -97,11 +97,15 @@ sealed class Preferences
     public bool IslandEnabled { get; set; }
     public string IslandName { get; set; } = "";
     public bool IslandOnHover { get; set; } = true;
+    public bool IslandKeepMedia { get; set; } = true;
     public bool IslandHideFullscreen { get; set; } = true;
     public IslandAnchor IslandAnchor { get; set; }
     public IslandSize IslandSize { get; set; }
     public string IslandNote { get; set; } = "";
     public MenuWidget IslandPlayer { get; set; } = new() { Kind = MenuWidgetKind.Music };
+    public List<string> IslandOrder { get; set; } = new();
+    public List<string> HiddenIslandTabs { get; set; } = new();
+    public List<MenuWidget> IslandWidgets { get; set; } = new();
     public bool CompactTaskbar { get; set; }
     public bool DockTopmost { get; set; } = true;
     public bool AutoHideDock { get; set; }

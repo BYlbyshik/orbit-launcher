@@ -89,7 +89,7 @@ sealed class Taskbar : IDisposable
             ready ??= new EventWaitHandle(false, EventResetMode.ManualReset, stateName + ".Ready");
             ready.Reset();
             watchdog = Process.Start(new ProcessStartInfo(executable, $"--watch-taskbar {Environment.ProcessId}")
-            { UseShellExecute = false, CreateNoWindow = true });
+            { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden });
             return watchdog is not null && ready.WaitOne(0);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or UnauthorizedAccessException) { return false; }
@@ -169,11 +169,10 @@ static class Native
         SetWindowLong(handle, extendedStyle, GetWindowLong(handle, extendedStyle) | noActivate | transparent);
     }
 
-    internal static void PlaceOverlay(nint handle, Point center)
+    internal static void PlaceOverlay(nint handle, Point center, Size pixels)
     {
-        if (!GetWindowRect(handle, out var current)) return;
-        int left = (int)Math.Round(center.X - (current.Right - current.Left) / 2d);
-        int top = (int)Math.Round(center.Y - (current.Bottom - current.Top) / 2d);
+        int left = (int)Math.Round(center.X - pixels.Width / 2);
+        int top = (int)Math.Round(center.Y - pixels.Height / 2);
         SetWindowPos(handle, 0, left, top, 0, 0, 0x15);
     }
 
