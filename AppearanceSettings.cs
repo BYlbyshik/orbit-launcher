@@ -13,33 +13,100 @@ sealed partial class OrbitSession
     enum SettingsGroup { Window, Dock, Island, Appearance, Apps, Desktop, Updates, System }
     SettingsGroup settingsGroup;
 
-    FrameworkElement SettingsLayout(Panel pagePanel)
+    FrameworkElement SettingsPage()
     {
+        var sections = new (SettingsGroup Group, string Title, string Icon, string Detail)[]
+        {
+            (SettingsGroup.Window, "Меню", "\uE737", "Размер окна и клавиши запуска"),
+            (SettingsGroup.Dock, "Док", "\uE73F", "Панель приложений, трей и эффекты"),
+            (SettingsGroup.Island, "Облачко", "\uE8B1", "Вкладки, виджеты и поведение острова"),
+            (SettingsGroup.Appearance, "Оформление", "\uE771", "Тема Windows, палитра и фон"),
+            (SettingsGroup.Apps, "Приложения", "\uE71D", "Каталог приложений и игровые библиотеки"),
+            (SettingsGroup.Desktop, "Рабочий стол", "\uE7F4", "Часы, обои и закреплённые виджеты"),
+            (SettingsGroup.Updates, "Обновления", "\uE895", "Версия Orbit и проверка релизов"),
+            (SettingsGroup.System, "Система", "\uE713", "Автозапуск и удаление Orbit")
+        };
         var layout = new DockPanel();
-        var navigation = new StackPanel { Width = 134, Margin = new Thickness(0, 0, 13, 0) };
+        var navigation = Panel(Chrome(ThemeTone.Inset, "#7D1B2740"), 16,
+            new Thickness(7), Chrome(ThemeTone.Edge, "#334F6483"));
+        navigation.Width = 155;
+        navigation.Margin = new Thickness(0, 0, 15, 0);
         DockPanel.SetDock(navigation, Dock.Left);
         layout.Children.Add(navigation);
-        foreach (var (group, title) in new[]
+        var tabs = new StackPanel();
+        var navigationScroll = new ScrollViewer
         {
-            (SettingsGroup.Window, "Меню"), (SettingsGroup.Dock, "Док"), (SettingsGroup.Island, "Остров"),
-            (SettingsGroup.Appearance, "Оформление"), (SettingsGroup.Apps, "Приложения"),
-            (SettingsGroup.Desktop, "Рабочий стол"), (SettingsGroup.Updates, "Обновления"),
-            (SettingsGroup.System, "Система")
-        })
+            Content = tabs, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        navigationScroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
+        navigation.Child = navigationScroll;
+
+        var scrolledBody = new StackPanel();
+        var title = Label("", 24, Text, true);
+        var detail = Label("", 12, Muted);
+        detail.TextWrapping = TextWrapping.Wrap;
+        var heading = new StackPanel { Margin = new Thickness(3, 1, 6, 14) };
+        heading.Children.Add(title);
+        detail.Margin = new Thickness(0, 4, 0, 0);
+        heading.Children.Add(detail);
+        scrolledBody.Children.Add(heading);
+        var content = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        scrolledBody.Children.Add(content);
+        var scroll = new ScrollViewer
         {
-            var active = group == settingsGroup;
-            var tab = Button(Label(title, 13, active ? Accent : Muted, true), () =>
-            {
-                settingsGroup = group;
-                BuildLauncher();
-            }, active ? Chrome(ThemeTone.Selected, "#B744567E") : Brushes.Transparent, new Thickness(10, 7, 10, 7));
-            tab.HorizontalContentAlignment = HorizontalAlignment.Left;
-            tab.Margin = new Thickness(0, 0, 0, 4);
-            navigation.Children.Add(tab);
-        }
-        var scroll = new ScrollViewer { Content = pagePanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            Content = scrolledBody, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
         scroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
         layout.Children.Add(scroll);
+        var items = new System.Collections.Generic.Dictionary<SettingsGroup, (Button Button, TextBlock Title, TextBlock Icon)>();
+
+        void Select(SettingsGroup group)
+        {
+            settingsGroup = group;
+            foreach (var section in sections)
+            {
+                bool active = section.Group == group;
+                var tab = items[section.Group];
+                tab.Button.Background = active ? Chrome(ThemeTone.Selected, "#A756678C") : Brushes.Transparent;
+                tab.Button.BorderBrush = active ? Chrome(ThemeTone.Edge, "#526D86A5") : Brushes.Transparent;
+                tab.Title.Foreground = active ? Text : Muted;
+                tab.Icon.Foreground = active ? Accent : Muted;
+                if (active)
+                {
+                    title.Text = section.Title;
+                    detail.Text = section.Detail;
+                }
+            }
+            content.Content = SettingsGroupPage();
+            scroll.ScrollToTop();
+        }
+
+        foreach (var section in sections)
+        {
+            var row = new DockPanel();
+            var icon = Glyph(section.Icon, 14, Muted);
+            icon.Margin = new Thickness(0, 0, 8, 0);
+            row.Children.Add(icon);
+            var caption = Label(section.Title, 12, Muted, true);
+            caption.TextTrimming = TextTrimming.CharacterEllipsis;
+            row.Children.Add(caption);
+            var tab = Button(row, () => { if (section.Group != settingsGroup) Select(section.Group); },
+                padding: new Thickness(9, 8, 9, 8));
+            tab.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            tab.ToolTip = section.Title;
+            System.Windows.Automation.AutomationProperties.SetName(tab, section.Title);
+            tab.Margin = new Thickness(0, 0, 0, 2);
+            tabs.Children.Add(tab);
+            items.Add(section.Group, (tab, caption, icon));
+        }
+        layout.SizeChanged += (_, e) =>
+        {
+            double width = e.NewSize.Width < 680 ? 119 : 155;
+            if (navigation.Width != width) navigation.Width = width;
+        };
+        Select(settingsGroup);
         return layout;
     }
 

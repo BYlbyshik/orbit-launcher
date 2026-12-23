@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
 using Windows.Media.Control;
@@ -24,53 +25,70 @@ sealed record MusicTrack(string Id, string Source, string Title, string Artist, 
 
 sealed class SystemMusic
 {
-    readonly Dictionary<string, MusicTrack> last = new(StringComparer.OrdinalIgnoreCase);
+    const long MissingGraceMs = 8000;
+    readonly Dictionary<string, (MusicTrack Track, long Seen)> last = new(StringComparer.OrdinalIgnoreCase);
     Manager? manager;
     internal string? CurrentId { get; private set; }
 
     internal async Task<MusicTrack[]> Read()
     {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        MusicTrack[] fresh = Array.Empty<MusicTrack>();
         try
         {
-            manager ??= await Manager.RequestAsync();
+            manager ??= await Manager.RequestAsync().AsTask(budget.Token);
             CurrentId = manager.GetCurrentSession()?.SourceAppUserModelId;
             var sessions = manager.GetSessions().Where(session => !string.IsNullOrWhiteSpace(session.SourceAppUserModelId))
                 .GroupBy(session => session.SourceAppUserModelId, StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.FirstOrDefault(session => session.GetPlaybackInfo()?.PlaybackStatus == Playback.Playing) ?? group.First())
                 .Take(16).ToArray();
-            var tracks = await Task.WhenAll(sessions.Select(ReadTrack));
-            last.Clear();
-            foreach (var track in tracks.OfType<MusicTrack>()) last[track.Id] = track;
-            return last.Values.ToArray();
+            var tracks = await Task.WhenAll(sessions.Select(session => ReadTrack(session, budget.Token)));
+            fresh = tracks.OfType<MusicTrack>().ToArray();
+            long now = Environment.TickCount64;
+            foreach (var track in fresh) last[track.Id] = (track, now);
         }
         catch (Exception ex) when (Unavailable(ex))
         {
             CurrentId = null;
             manager = null;
-            last.Clear();
-            return Array.Empty<MusicTrack>();
         }
+
+        long sampledAt = Environment.TickCount64;
+        foreach (var id in last.Where(pair => sampledAt - pair.Value.Seen > MissingGraceMs).Select(pair => pair.Key).ToArray())
+            last.Remove(id);
+        var liveIds = fresh.Select(track => track.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return fresh.Concat(last.Where(pair => !liveIds.Contains(pair.Key)).Select(pair =>
+        {
+            var track = pair.Value.Track;
+            return track.Playing ? track with { Playing = false, Position = track.CurrentPosition } : track;
+        })).ToArray();
     }
 
-    async Task<MusicTrack?> ReadTrack(Session session)
+    async Task<MusicTrack?> ReadTrack(Session session, CancellationToken cancellation)
     {
         try
         {
             string id = session.SourceAppUserModelId;
             var playback = session.GetPlaybackInfo();
-            if (playback is null || playback.PlaybackStatus is Playback.Closed or Playback.Stopped) return null;
-            var info = await session.TryGetMediaPropertiesAsync();
-            if (info is null || string.IsNullOrWhiteSpace(info.Title)) return null;
-            string title = info.Title;
-            string artist = info.Artist;
+            if (playback is null || playback.PlaybackStatus is Playback.Closed) return null;
+            last.TryGetValue(id, out var cached);
+            var previous = cached.Track;
+            GlobalSystemMediaTransportControlsSessionMediaProperties? info = null;
+            try { info = await session.TryGetMediaPropertiesAsync().AsTask(cancellation); }
+            catch (Exception ex) when (previous is not null && Unavailable(ex) &&
+                playback.PlaybackStatus is (Playback.Paused or Playback.Stopped)) { }
+            bool hasTitle = !string.IsNullOrWhiteSpace(info?.Title);
+            if (!hasTitle && (previous is null || playback.PlaybackStatus is not (Playback.Paused or Playback.Stopped))) return null;
+            string title = hasTitle ? info!.Title : previous!.Title;
+            string artist = hasTitle ? info!.Artist : previous!.Artist;
             BitmapSource? art = null;
-            if (last.TryGetValue(id, out var previous) && previous.Title == title && previous.Artist == artist)
+            if (previous is not null && previous.Title == title && previous.Artist == artist && previous.Art is not null)
                 art = previous.Art;
-            else if (info.Thumbnail is not null)
+            else if (info?.Thumbnail is not null)
             {
                 try
                 {
-                    using var reference = await info.Thumbnail.OpenReadAsync();
+                    using var reference = await info.Thumbnail.OpenReadAsync().AsTask(cancellation);
                     using var stream = reference.AsStreamForRead();
                     art = MusicArt.Decode(stream);
                 }
@@ -115,7 +133,7 @@ sealed class SystemMusic
         catch (Exception ex) when (Unavailable(ex)) { return false; }
     }
 
-    static bool Unavailable(Exception ex) => ex is COMException or IOException or UnauthorizedAccessException or
+    static bool Unavailable(Exception ex) => ex is COMException or IOException or UnauthorizedAccessException or OperationCanceledException or
         InvalidOperationException or ArgumentException or NotSupportedException;
 
     static string SourceName(string id)

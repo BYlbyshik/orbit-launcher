@@ -15,6 +15,7 @@ sealed partial class OrbitSession
     static readonly (MenuWidgetKind Kind, string Description)[] WidgetCatalog =
     {
         (MenuWidgetKind.Music, "Плеер, обложка, управление и визуализация Aura"),
+        (MenuWidgetKind.ImLauncher, "Сборки Minecraft, вход на сервер и запуск своего сервера"),
         (MenuWidgetKind.GitHub, "Профили, репозитории, релизы, задачи и Actions"),
         (MenuWidgetKind.Html, "Локальная HTML-карточка с CSS и JavaScript"),
         (MenuWidgetKind.Clock, "Местное время и дата"),

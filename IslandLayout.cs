@@ -51,6 +51,7 @@ sealed partial class OrbitSession
         settings.IslandWidgets.Remove(widget);
         settings.IslandOrder.Remove(WidgetTile(widget));
         settings.HiddenIslandTabs.Remove(WidgetTile(widget));
+        if (settings.IslandHomeTab == WidgetTile(widget)) settings.IslandHomeTab = "";
     }
 
     static void EnableIslandTabDrag(FrameworkElement handle, string key)

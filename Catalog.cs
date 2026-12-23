@@ -17,7 +17,7 @@ namespace Orbit;
 
 record Item(string Name, string Target, string? IconPath = null, long LastPlayed = 0);
 record DesktopPin(Item Item, double X, double Y);
-enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub, Html }
+enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub, Html, ImLauncher }
 enum FavoriteGameStyle { Icon, Cover, FullCover }
 enum CardShape { Regular, Square, Wide }
 enum ClockPlacement { Free, TopLeft, TopRight, BottomLeft, BottomRight }
@@ -102,6 +102,7 @@ sealed class Preferences
     public IslandAnchor IslandAnchor { get; set; }
     public IslandSize IslandSize { get; set; }
     public string IslandNote { get; set; } = "";
+    public string IslandHomeTab { get; set; } = "";
     public MenuWidget IslandPlayer { get; set; } = new() { Kind = MenuWidgetKind.Music };
     public List<string> IslandOrder { get; set; } = new();
     public List<string> HiddenIslandTabs { get; set; } = new();

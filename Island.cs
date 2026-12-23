@@ -24,7 +24,7 @@ sealed partial class OrbitSession
 
     MusicTrack? IslandTrack()
     {
-        var current = SelectedMusic(settings.IslandPlayer);
+        var current = SelectedMusic(settings.IslandPlayer, lastIslandTrack);
         string source = settings.IslandPlayer.Source;
         if (current is not null && (!settings.IslandKeepMedia || current.Playing || source.Length > 0 ||
             lastIslandTrack is null || lastIslandTrack.Id == current.Id))
@@ -201,7 +201,8 @@ sealed partial class OrbitSession
         string dateSummary = "", compactSymbol = "";
         Action? refreshCountdownControls;
         Action? refreshVisibleShortcuts;
-        Action? showTimer, showNote;
+        Action? showTimer, showNote, showHome;
+        Func<int, bool>? cycleTab;
         int transition;
 
         public IslandSurface(OrbitSession owner)
@@ -262,7 +263,7 @@ sealed partial class OrbitSession
             var content = new Grid();
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(131) });
-            var left = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+            var left = new StackPanel { Margin = new Thickness(0, 0, 9, 0) };
             left.Children.Add(activityHost);
             content.Children.Add(left);
 
@@ -288,8 +289,18 @@ sealed partial class OrbitSession
                 System.Windows.Automation.AutomationProperties.SetName(button, label);
                 actions.Children.Add(button);
             }
-            AddAction("\uE8F1", "Собрать облачко", owner.EditIslandLayout);
-            AddAction("\uE713", "Настройки острова", () => { owner.settingsGroup = SettingsGroup.Island; owner.Open("Настройки"); });
+            AddAction("\uE710", "Добавить виджет", () =>
+                owner.OpenWidgetLibrary(null, widget => { pinned = true; Expand(true); owner.AddIslandWidget(widget); }));
+            AddAction("\uE8A9", "Собрать облачко", owner.EditIslandLayout);
+            var openMenu = Button(Label("Открыть Orbit", 11.5, owner.Accent, true), () =>
+            {
+                pinned = false;
+                Expand(false, animate: false);
+                owner.Open(FavoritesPage);
+            }, Chrome(ThemeTone.Control, "#52475D80"), new Thickness(4, 6, 4, 6));
+            openMenu.Margin = new Thickness(0, 7, 0, 0);
+            openMenu.HorizontalContentAlignment = HorizontalAlignment.Center;
+            railContent.Children.Add(openMenu);
             railContent.Children.Add(actions);
             rail.Child = railContent;
             Grid.SetColumn(rail, 1);
@@ -315,6 +326,12 @@ sealed partial class OrbitSession
             window.Deactivated += (_, _) => ScheduleCollapse();
             window.PreviewKeyDown += (_, e) =>
             {
+                if (expanded && Keyboard.Modifiers == ModifierKeys.Control &&
+                    e.Key is Key.PageUp or Key.PageDown)
+                {
+                    e.Handled = cycleTab?.Invoke(e.Key == Key.PageUp ? -1 : 1) == true;
+                    return;
+                }
                 if (e.Key != Key.Escape) return;
                 pinned = false;
                 Expand(false);
@@ -363,7 +380,7 @@ sealed partial class OrbitSession
             noteField = null;
             refreshCountdownControls = null;
             activityContents.Children.Clear();
-            if (activityHost.Child is Panel old) old.Children.Remove(activityContents);
+            if (activityContents.Parent is Panel old) old.Children.Remove(activityContents);
             activityHost.Child = null;
             activityHost.Child = BuildActivityTabs(preferred ?? selectedTab);
         }
@@ -371,9 +388,10 @@ sealed partial class OrbitSession
         FrameworkElement BuildActivityTabs(string? preferred)
         {
             var root = new DockPanel();
-            var nav = Panel(Chrome(ThemeTone.Inset, "#69101C30"), 13, new Thickness(4));
-            nav.Width = 78;
-            nav.Margin = new Thickness(0, 0, 10, 0);
+            var nav = Panel(Chrome(ThemeTone.Inset, "#70101C30"), 13, new Thickness(4),
+                Chrome(ThemeTone.Edge, "#324E6889"));
+            nav.Width = owner.settings.IslandSize == IslandSize.Compact ? 76 : 96;
+            nav.Margin = new Thickness(0, 0, 8, 0);
             DockPanel.SetDock(nav, Dock.Left);
             var tabs = new StackPanel();
             nav.Child = new ScrollViewer
@@ -384,19 +402,52 @@ sealed partial class OrbitSession
             var scroller = (ScrollViewer)nav.Child;
             scroller.SetBinding(FrameworkElement.HeightProperty, new System.Windows.Data.Binding(nameof(FrameworkElement.Height))
                 { Source = activityContents });
+            scroller.Resources[typeof(ScrollBar)] = ScrollbarStyle;
             root.Children.Add(nav);
-            root.Children.Add(activityContents);
+            var pane = new DockPanel { LastChildFill = true };
+            var header = new DockPanel { Margin = new Thickness(3, 1, 0, 7) };
+            var home = Button(Glyph("\uE80F", 13, Muted), null, padding: new Thickness(6, 3, 6, 3));
+            DockPanel.SetDock(home, Dock.Right);
+            header.Children.Add(home);
+            var pageName = Label("", 15, Text, true);
+            pageName.TextTrimming = TextTrimming.CharacterEllipsis;
+            header.Children.Add(pageName);
+            DockPanel.SetDock(header, Dock.Top);
+            pane.Children.Add(header);
+            pane.Children.Add(activityContents);
+            root.Children.Add(pane);
 
             var pages = owner.IslandTabs().Where(tab => !owner.settings.HiddenIslandTabs.Contains(tab.Key)).ToList();
+            void UpdateHome()
+            {
+                bool isHome = selectedTab is not null && owner.settings.IslandHomeTab == selectedTab;
+                string tooltip = isHome ? "Убрать стартовую вкладку" : "Сделать стартовой вкладкой";
+                home.Content = Glyph("\uE80F", 13, isHome ? owner.Accent : Muted);
+                home.Background = isHome ? Chrome(ThemeTone.Selected, "#8C405C7A") : Brushes.Transparent;
+                home.ToolTip = tooltip;
+                System.Windows.Automation.AutomationProperties.SetName(home, tooltip);
+            }
+            home.Click += (_, _) =>
+            {
+                if (selectedTab is not { } tab) return;
+                owner.settings.IslandHomeTab = owner.settings.IslandHomeTab == tab ? "" : tab;
+                owner.Save();
+                UpdateHome();
+            };
             var buttons = new Dictionary<string, Button>();
             var bodies = new Dictionary<string, FrameworkElement>();
             UniformGrid? shortcuts = null;
+            Item[]? displayedShortcuts = null;
 
             void RefreshShortcuts()
             {
                 if (selectedTab != "launch" || shortcuts is null) return;
+                var items = owner.settings.Pins.Concat(owner.favorites).Where(item => !owner.Hidden(item))
+                    .DistinctBy(item => item.Target, StringComparer.OrdinalIgnoreCase).Take(6).ToArray();
+                if (displayedShortcuts is not null && displayedShortcuts.SequenceEqual(items)) return;
+                displayedShortcuts = items;
                 shortcuts.Children.Clear();
-                foreach (var item in owner.settings.Pins.Where(item => !owner.Hidden(item)).Take(6))
+                foreach (var item in items)
                 {
                     var icon = AppIcon(item, 17);
                     icon.Margin = new Thickness(0, 0, 4, 0);
@@ -418,7 +469,11 @@ sealed partial class OrbitSession
                     shortcuts.Children.Add(open);
                 }
                 if (shortcuts.Children.Count == 0)
-                    shortcuts.Children.Add(Label("Закрепите приложения в доке", 12, Muted));
+                {
+                    var empty = Label("Добавьте приложения в избранное", 11, Muted);
+                    empty.TextWrapping = TextWrapping.Wrap;
+                    shortcuts.Children.Add(empty);
+                }
             }
 
             FrameworkElement CreatePage(IslandTab tab) => tab.Key switch
@@ -441,6 +496,8 @@ sealed partial class OrbitSession
                 if (tab is null) return;
                 string? previous = selectedTab;
                 selectedTab = key;
+                pageName.Text = tab.Caption;
+                UpdateHome();
                 if (!bodies.TryGetValue(key, out var panel))
                 {
                     bodies.Add(key, panel = CreatePage(tab));
@@ -487,13 +544,26 @@ sealed partial class OrbitSession
             refreshVisibleShortcuts = RefreshShortcuts;
             showTimer = () => Select("timer");
             showNote = () => Select("note");
+            showHome = () => Select(owner.settings.IslandHomeTab);
+            cycleTab = delta =>
+            {
+                if (pages.Count == 0) return false;
+                int index = pages.FindIndex(tab => tab.Key == selectedTab);
+                string key = pages[(Math.Max(index, 0) + delta + pages.Count) % pages.Count].Key;
+                Select(key);
+                buttons[key].Focus();
+                return true;
+            };
             if (pages.Count == 0)
             {
                 selectedTab = null;
+                home.Visibility = Visibility.Collapsed;
+                pageName.Text = owner.IslandName;
                 activityContents.Children.Add(Button(Label("Собрать облачко", 12, owner.Accent, true),
                     owner.EditIslandLayout, Chrome(ThemeTone.Control, "#52475D80")));
             }
-            else Select(pages.Any(tab => tab.Key == preferred) ? preferred! : pages[0].Key);
+            else Select(pages.Any(tab => tab.Key == preferred) ? preferred! :
+                pages.Any(tab => tab.Key == owner.settings.IslandHomeTab) ? owner.settings.IslandHomeTab : pages[0].Key);
             return root;
         }
 
@@ -697,7 +767,11 @@ sealed partial class OrbitSession
             if (open)
             {
                 if (owner.islandCountdown.State != CountdownState.Ready) showTimer?.Invoke();
-                else refreshVisibleShortcuts?.Invoke();
+                else
+                {
+                    showHome?.Invoke();
+                    refreshVisibleShortcuts?.Invoke();
+                }
                 contour.Visibility = bridge.Visibility = flyout.Visibility = Visibility.Visible;
              }
 

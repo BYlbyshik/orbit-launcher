@@ -195,6 +195,7 @@ sealed partial class OrbitSession
         MenuWidgetKind.Picture => "Картинка",
         MenuWidgetKind.Music => "Музыка",
         MenuWidgetKind.Custom => "Пользовательский виджет",
+        MenuWidgetKind.ImLauncher => "ImLauncher",
         MenuWidgetKind.GitHub => "GitHub",
         MenuWidgetKind.Html => "HTML-виджет",
         _ => "Виджет"
@@ -210,6 +211,7 @@ sealed partial class OrbitSession
         MenuWidgetKind.Picture => "\uEB9F",
         MenuWidgetKind.Music => "\uE8D6",
         MenuWidgetKind.Custom => "\uE943",
+        MenuWidgetKind.ImLauncher => "\uE7FC",
         MenuWidgetKind.GitHub => "\uE943",
         MenuWidgetKind.Html => "\uE943",
         _ => "\uE7FC"
@@ -218,7 +220,7 @@ sealed partial class OrbitSession
     MenuWidget? CreateWidget(MenuWidgetKind kind)
     {
         var widget = new MenuWidget { Kind = kind };
-        if (kind == MenuWidgetKind.Music) widget.Columns = 2;
+        if (kind is MenuWidgetKind.Music or MenuWidgetKind.ImLauncher) widget.Columns = 2;
         if (WidgetMetrics.IsMonitor(widget))
         {
             widget.View = WidgetView.Chart;
@@ -310,6 +312,8 @@ sealed partial class OrbitSession
             else if (desktopEntry is null) RenderResults();
             else desktop.Refresh();
         }
+        if (widget.Kind == MenuWidgetKind.ImLauncher)
+            AddMenu(menu, "Выбрать сборку или сервер…", () => { if (EditImLauncherWidget(widget)) RefreshWidget(); });
         if (widget.Kind == MenuWidgetKind.GitHub)
             AddMenu(menu, "Настроить GitHub…", () => { if (EditGitHubWidget(widget)) RefreshWidget(); });
         if (widget.Kind == MenuWidgetKind.Html)
@@ -423,6 +427,11 @@ sealed partial class OrbitSession
 
 
 
+        if (widget.Kind == MenuWidgetKind.ImLauncher)
+        {
+            body.Children.Add(ImLauncherBody(widget, RefreshWidget));
+            return card;
+        }
         if (widget.Kind is MenuWidgetKind.Music or MenuWidgetKind.Custom or MenuWidgetKind.GitHub or MenuWidgetKind.Html)
         {
             body.Children.Add(widget.Kind switch

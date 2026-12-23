@@ -20,7 +20,7 @@ sealed partial class OrbitSession
     MusicTrack[] systemTracks = Array.Empty<MusicTrack>();
     AuraMusic? auraTrack;
     string? systemCurrent;
-    long nextSystemMusic;
+    long nextSystemMusic, lastAuraSeen;
     bool samplingMusic, sendingMusic;
 
     void WatchMusic(FrameworkElement element, Action update, bool visuals = false)
@@ -39,10 +39,17 @@ sealed partial class OrbitSession
     void RefreshMusicSampling()
     {
         if (exiting || preview || fullscreen || musicViews.Count == 0) { musicTimer.Stop(); return; }
-        musicTimer.Interval = TimeSpan.FromMilliseconds(musicViews.Values.Any(view => view.Visuals) ? 100 : 450);
+        UpdateMusicInterval();
         if (musicTimer.IsEnabled) return;
         musicTimer.Start();
         SampleMusic();
+    }
+
+    void UpdateMusicInterval()
+    {
+        bool animateAura = auraTrack is { Track.Playing: true } && musicViews.Values.Any(view => view.Visuals);
+        var interval = TimeSpan.FromMilliseconds(animateAura ? 125 : 450);
+        if (musicTimer.Interval != interval) musicTimer.Interval = interval;
     }
 
     async void SampleMusic()
@@ -52,16 +59,43 @@ sealed partial class OrbitSession
         try
         {
             bool visuals = musicViews.Values.Any(view => view.Visuals);
-            auraTrack = await Task.Run(() => auraMusic.Read(visuals));
-            if (exiting || fullscreen) return;
-            foreach (var view in musicViews.Values.ToArray()) view.Update();
-            if (Environment.TickCount64 < nextSystemMusic) return;
-            nextSystemMusic = Environment.TickCount64 + 1100;
-            systemTracks = await Task.Run(systemMusic.Read);
-            systemCurrent = systemMusic.CurrentId;
-            if (!exiting && !fullscreen) foreach (var view in musicViews.Values.ToArray()) view.Update();
+            long now = Environment.TickCount64;
+            var aura = await Task.Run(() => auraMusic.Read(visuals));
+            if (aura is not null)
+            {
+                auraTrack = aura;
+                lastAuraSeen = now;
+            }
+            else if (now - lastAuraSeen > 5000) auraTrack = null;
+            else if (auraTrack is { Track.Playing: true } previous)
+                auraTrack = previous with { Track = previous.Track with { Playing = false, Position = previous.Track.CurrentPosition }, Visual = null };
+            UpdateMusicInterval();
+            UpdateMusicViews();
+            if (now >= nextSystemMusic && !samplingSystemMusic)
+                PollSystemMusic(now);
         }
         finally { samplingMusic = false; }
+    }
+
+    bool samplingSystemMusic;
+
+    async void PollSystemMusic(long now)
+    {
+        samplingSystemMusic = true;
+        nextSystemMusic = now + 1400;
+        try
+        {
+            systemTracks = await Task.Run(systemMusic.Read);
+            systemCurrent = systemMusic.CurrentId;
+            UpdateMusicViews();
+        }
+        finally { samplingSystemMusic = false; }
+    }
+
+    void UpdateMusicViews()
+    {
+        if (exiting || fullscreen) return;
+        foreach (var view in musicViews.Values.ToArray()) view.Update();
     }
 
     IEnumerable<MusicTrack> MusicSources()
@@ -71,14 +105,15 @@ sealed partial class OrbitSession
             if (auraTrack is null || track.Source != "Aura") yield return track;
     }
 
-    MusicTrack? SelectedMusic(MenuWidget widget)
+    MusicTrack? SelectedMusic(MenuWidget widget, MusicTrack? previous = null)
     {
         var tracks = MusicSources().ToArray();
         if (!string.IsNullOrEmpty(widget.Source))
             return tracks.FirstOrDefault(track => string.Equals(track.Id, widget.Source, StringComparison.OrdinalIgnoreCase));
         var current = tracks.FirstOrDefault(track => track.Id == systemCurrent);
         return (current is { Playing: true } ? current : null)
-            ?? tracks.FirstOrDefault(track => track.Playing) ?? current ?? tracks.FirstOrDefault();
+            ?? tracks.FirstOrDefault(track => track.Playing)
+            ?? tracks.FirstOrDefault(track => track.Id == previous?.Id) ?? current ?? tracks.FirstOrDefault();
     }
 
     FrameworkElement MusicBody(MenuWidget widget)
@@ -180,6 +215,7 @@ sealed partial class OrbitSession
         };
         timeline.LostMouseCapture += (_, _) => seeking = false;
 
+        (string Id, string Title, string Artist)? shownTrack = null;
         bool? lastPlaying = null;
         ImageSource? currentArt = null;
         var sourceMenu = new ContextMenu { PlacementTarget = title, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
@@ -202,12 +238,17 @@ sealed partial class OrbitSession
 
         void Refresh()
         {
-            selected = ReferenceEquals(widget, settings.IslandPlayer) ? IslandTrack() : SelectedMusic(widget);
-            title.Text = selected?.Title ?? "Музыка не играет";
-            title.ToolTip = selected is null ? "Выбрать источник музыки" : selected.Title + " · выбрать источник";
-            artist.Text = selected is { } item
-                ? (string.IsNullOrWhiteSpace(item.Artist) ? item.Source : item.Artist + " · " + item.Source)
-                : string.IsNullOrEmpty(widget.Source) ? "Откройте плеер" : "Источник недоступен";
+            selected = ReferenceEquals(widget, settings.IslandPlayer) ? IslandTrack() : SelectedMusic(widget, selected);
+            var identity = selected is { } current ? (current.Id, current.Title, current.Artist) : ("", "", widget.Source);
+            if (identity != shownTrack)
+            {
+                shownTrack = identity;
+                title.Text = selected?.Title ?? "Музыка не играет";
+                title.ToolTip = selected is null ? "Выбрать источник музыки" : selected.Title + " · выбрать источник";
+                artist.Text = selected is { } item
+                    ? (string.IsNullOrWhiteSpace(item.Artist) ? item.Source : item.Artist + " · " + item.Source)
+                    : string.IsNullOrEmpty(widget.Source) ? "Откройте плеер" : "Источник недоступен";
+            }
             if (selected?.Art != currentArt)
             {
                 currentArt = selected?.Art;
@@ -228,7 +269,7 @@ sealed partial class OrbitSession
             next.IsEnabled = selected?.CanNext == true;
             timeline.IsEnabled = selected?.CanSeek == true;
             timeline.Visibility = widget.MusicSeek && selected is { Duration: > 0 } ? Visibility.Visible : Visibility.Collapsed;
-            if (!seeking) timeline.Value = selected is { Duration: > 0 } live ? live.CurrentPosition / live.Duration : 0;
+            if (widget.MusicSeek && !seeking) timeline.Value = selected is { Duration: > 0 } live ? live.CurrentPosition / live.Duration : 0;
             if (artworkLayout)
             {
                 static string FormatTime(double seconds) => TimeSpan.FromSeconds(seconds).ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"m\:ss");
