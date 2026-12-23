@@ -1,12 +1,14 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Windows.Media.Imaging;
 
 namespace Orbit;
 
 sealed record AuraVisual(double[] Bands, string Style, string Palette, double Intensity, bool Motion);
-sealed record AuraMusic(string Session, MusicTrack Track, AuraVisual? Visual);
+sealed record AuraMusic(string Session, MusicTrack Track, AuraVisual? Visual,
+    string TrackKey, bool? Favorite, PlayerQueue? Queue);
 
 sealed class AuraMusicBridge
 {
@@ -17,7 +19,8 @@ sealed class AuraMusicBridge
     string? artKey;
     BitmapSource? art;
     State? state;
-    DateTimeOffset nextStateRead;
+    DateTimeOffset nextStateRead, nextQueueRead;
+    QueueFile? queue;
 
     internal AuraMusicBridge(string? folder = null)
     {
@@ -26,12 +29,13 @@ sealed class AuraMusicBridge
     }
 
     sealed record State(int Version, long Stamp, string? Session, string? Track, string? Title, string? Artist,
-        bool Playing, bool Queue, double Position, double Duration, double Rate, bool Artwork);
+        bool Playing, bool Queue, double Position, double Duration, double Rate, bool Artwork, bool? Favorite);
     sealed record Cover(string? Track, string? Image);
+    sealed record QueueFile(int Version, string? Session, string? Track, QueueSong?[]? Previous, QueueSong?[]? Next);
     sealed record Visual(int Version, long Stamp, string? Session, string? Track, double[]? Bands, string? Style,
         string? Palette, double Intensity, bool Motion);
 
-    internal AuraMusic? Read(bool includeVisual)
+    internal AuraMusic? Read(bool includeVisual, bool includeQueue = false)
     {
         var now = DateTimeOffset.UtcNow;
         if (now - interestAt >= TimeSpan.FromSeconds(2))
@@ -78,16 +82,31 @@ sealed class AuraMusicBridge
             visual = new AuraVisual(levels, frame.Style ?? "bars", frame.Palette ?? "prism",
                 Math.Clamp(frame.Intensity, .2, 1.7), frame.Motion);
         }
-        return new AuraMusic(session, media, visual);
+        PlayerQueue? playlist = null;
+        if (includeQueue)
+        {
+            if (now >= nextQueueRead || queue is { } last && (last.Session != session || last.Track != id))
+            {
+                nextQueueRead = now.AddMilliseconds(450);
+                queue = ReadFile<QueueFile>("queue.json", 16 * 1024);
+            }
+            if (queue is { Version: 1 } known && known.Session == session && known.Track == id)
+                playlist = new PlayerQueue(Songs(known.Previous), Songs(known.Next));
+        }
+        return new AuraMusic(session, media, visual, id, current.Favorite, playlist);
     }
 
-    internal bool Send(string session, MusicCommand command, double position)
+    static QueueSong[] Songs(QueueSong?[]? songs) => songs?.OfType<QueueSong>()
+        .Where(song => !string.IsNullOrWhiteSpace(song.Title)).Take(3).ToArray() ?? Array.Empty<QueueSong>();
+
+    internal bool Send(string session, MusicCommand command, double position, string? track = null, bool? favorite = null)
     {
         string temporary = Path.Combine(folder, "command.tmp");
         try
         {
             var request = new { Version = 1, Stamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Session = session,
-                Id = Guid.NewGuid().ToString("N"), Command = command.ToString().ToLowerInvariant(), Position = position };
+                Id = Guid.NewGuid().ToString("N"), Command = command.ToString().ToLowerInvariant(), Position = position,
+                Track = track, Favorite = favorite };
             File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(request, Protocol));
             File.Move(temporary, Path.Combine(folder, "command.json"), overwrite: true);
             return true;

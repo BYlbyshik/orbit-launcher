@@ -17,12 +17,12 @@ namespace Orbit;
 
 record Item(string Name, string Target, string? IconPath = null, long LastPlayed = 0);
 record DesktopPin(Item Item, double X, double Y);
-enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub, Html, ImLauncher }
+enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub, Html, ImLauncher, YandexMusic, AuraMusic }
 enum FavoriteGameStyle { Icon, Cover, FullCover }
 enum CardShape { Regular, Square, Wide }
 enum ClockPlacement { Free, TopLeft, TopRight, BottomLeft, BottomRight }
 enum DesktopClockFace { Digital, Dial, Minimal }
-enum MusicLayout { Compact, Artwork }
+enum MusicLayout { Compact, Artwork, Queue }
 enum IslandAnchor { Center, Left, Right }
 enum IslandSize { Standard, Compact, Wide }
 enum DesktopWidgetFrame { Original, Glass, Minimal }

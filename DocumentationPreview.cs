@@ -40,14 +40,19 @@ sealed partial class OrbitSession
             studio.Widgets.Add(new MenuWidget { Kind = MenuWidgetKind.GitHub, Title = "GitHub", Content = "waypoint/studio",
                 GitHubView = GitHubView.Issues, Columns = mode == "docs-github" ? 3 : 1, Rows = mode == "docs-github" ? 2 : 1 });
         }
-        else if (mode == "docs-music")
+        else if (mode is "docs-music" or "docs-music-queue")
         {
-            studio.Widgets.Add(new MenuWidget { Kind = MenuWidgetKind.Music, Title = "Music", Columns = 2 });
+            bool queue = mode == "docs-music-queue";
+            studio.Widgets.Add(new MenuWidget { Kind = queue ? MenuWidgetKind.AuraMusic : MenuWidgetKind.Music,
+                Title = "Music", Columns = 2, Rows = queue ? 2 : 1,
+                MusicLayout = queue ? MusicLayout.Queue : MusicLayout.Compact });
             var song = new MusicTrack(AuraMusicBridge.SourceId, "Aura", "Quiet Horizon", "Lake Survey", null,
                 true, true, true, true, true, true, 94, 210, 1, DateTimeOffset.UtcNow);
             auraTrack = new AuraMusic("demo", song, new AuraVisual(Enumerable.Range(0, 36)
                 .Select(index => .2 + .55 * Math.Pow(Math.Sin(index * .29 + .8), 2) * (1 - index / 54d)).ToArray(),
-                "bars", "ocean", 1, true));
+                "bars", "ocean", 1, true), "demo-track", true,
+                new PlayerQueue(new[] { new QueueSong("Blue Hours", "Lake Survey"), new QueueSong("North Pier", "Slow Current") },
+                    new[] { new QueueSong("Glass Tides", "Lake Survey"), new QueueSong("Distant Lantern", "Slow Current") }));
         }
         else if (mode == "docs-workspace")
         {

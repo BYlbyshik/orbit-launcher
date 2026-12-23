@@ -13,7 +13,7 @@ using Playback = Windows.Media.Control.GlobalSystemMediaTransportControlsSession
 
 namespace Orbit;
 
-enum MusicCommand { Play, Pause, Previous, Next, Seek }
+enum MusicCommand { Play, Pause, Previous, Next, Seek, Favorite }
 
 sealed record MusicTrack(string Id, string Source, string Title, string Artist, BitmapSource? Art,
     bool Playing, bool CanPlay, bool CanPause, bool CanPrevious, bool CanNext, bool CanSeek,
@@ -138,8 +138,9 @@ sealed class SystemMusic
 
     static string SourceName(string id)
     {
+        if (YandexMusicControls.IsSource(id)) return "Яндекс Музыка";
         foreach (var (name, keyword) in new[] { ("Aura", "app.aura.music"), ("Spotify", "spotify"), ("Chrome", "chrome"),
-            ("Edge", "msedge"), ("Firefox", "firefox"), ("Яндекс Музыка", "yandex"), ("VLC", "vlc"),
+            ("Edge", "msedge"), ("Firefox", "firefox"), ("VLC", "vlc"),
             ("Медиаплеер Windows", "zunemusic"), ("Apple Music", "applemusic"), ("MusicBee", "musicbee") })
             if (id.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return name;
         string alias = Path.GetFileName(id).Split('!')[0];

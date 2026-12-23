@@ -194,6 +194,8 @@ sealed partial class OrbitSession
         MenuWidgetKind.Steam => "Steam",
         MenuWidgetKind.Picture => "Картинка",
         MenuWidgetKind.Music => "Музыка",
+        MenuWidgetKind.YandexMusic => "Яндекс Музыка",
+        MenuWidgetKind.AuraMusic => "Aura · Музыка",
         MenuWidgetKind.Custom => "Пользовательский виджет",
         MenuWidgetKind.ImLauncher => "ImLauncher",
         MenuWidgetKind.GitHub => "GitHub",
@@ -209,7 +211,7 @@ sealed partial class OrbitSession
         MenuWidgetKind.Storage => "\uEDA2",
         MenuWidgetKind.Network => "\uE774",
         MenuWidgetKind.Picture => "\uEB9F",
-        MenuWidgetKind.Music => "\uE8D6",
+        MenuWidgetKind.Music or MenuWidgetKind.YandexMusic or MenuWidgetKind.AuraMusic => "\uE8D6",
         MenuWidgetKind.Custom => "\uE943",
         MenuWidgetKind.ImLauncher => "\uE7FC",
         MenuWidgetKind.GitHub => "\uE943",
@@ -220,7 +222,12 @@ sealed partial class OrbitSession
     MenuWidget? CreateWidget(MenuWidgetKind kind)
     {
         var widget = new MenuWidget { Kind = kind };
-        if (kind is MenuWidgetKind.Music or MenuWidgetKind.ImLauncher) widget.Columns = 2;
+        if (IsMusicWidget(kind) || kind == MenuWidgetKind.ImLauncher) widget.Columns = 2;
+        if (kind is MenuWidgetKind.YandexMusic or MenuWidgetKind.AuraMusic)
+        {
+            widget.Rows = 2;
+            widget.MusicLayout = MusicLayout.Queue;
+        }
         if (WidgetMetrics.IsMonitor(widget))
         {
             widget.View = WidgetView.Chart;
@@ -337,7 +344,7 @@ sealed partial class OrbitSession
             AddMenu(menu, "Библиотека Steam в Orbit", () => Open("Steam"));
             AddMenu(menu, "Обновить список игр", async () => await LoadSteam());
         }
-        if (widget.Kind is MenuWidgetKind.Music or MenuWidgetKind.Steam)
+        if (IsMusicWidget(widget.Kind) || widget.Kind == MenuWidgetKind.Steam)
             AddMenu(menu, "Настроить виджет…", () =>
             {
                 if (EditConnectedWidget(widget)) RefreshWidget();
@@ -432,11 +439,11 @@ sealed partial class OrbitSession
             body.Children.Add(ImLauncherBody(widget, RefreshWidget));
             return card;
         }
-        if (widget.Kind is MenuWidgetKind.Music or MenuWidgetKind.Custom or MenuWidgetKind.GitHub or MenuWidgetKind.Html)
+        if (IsMusicWidget(widget.Kind) || widget.Kind is MenuWidgetKind.Custom or MenuWidgetKind.GitHub or MenuWidgetKind.Html)
         {
             body.Children.Add(widget.Kind switch
             {
-                MenuWidgetKind.Music => MusicBody(widget),
+                MenuWidgetKind.Music or MenuWidgetKind.YandexMusic or MenuWidgetKind.AuraMusic => MusicBody(widget),
                 MenuWidgetKind.Custom => CustomWidgetBody(widget),
                 MenuWidgetKind.Html => new HtmlWidgetView(widget.Content),
                 _ => GitHubWidgetBody(widget)

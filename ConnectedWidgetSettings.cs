@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using static Orbit.Visuals;
@@ -16,26 +17,35 @@ sealed partial class OrbitSession
 
     bool EditConnectedWidget(MenuWidget widget)
     {
-        bool music = widget.Kind == MenuWidgetKind.Music;
+        bool music = IsMusicWidget(widget.Kind);
+        bool showSource = widget.Kind == MenuWidgetKind.Music;
         var (dialog, body) = CreateEditor(music ? "Виджет музыки" : "Виджет Steam");
-        MusicTrack[] sources = System.Linq.Enumerable.ToArray(MusicSources());
-        var available = new System.Collections.Generic.List<(string, string)> { ("", "Автоматический источник") };
-        foreach (var source in sources) available.Add((source.Id, source.Source));
+        var available = new System.Collections.Generic.List<(string, string)>
+        {
+            ("", "Автоматический источник"),
+            (YandexMusicControls.SourceId, "Яндекс Музыка"),
+            (AuraMusicBridge.SourceId, "Aura")
+        };
+        foreach (var source in MusicSources().Where(source => source.Source != "Aura" && !YandexMusicControls.IsSource(source.Id)))
+            available.Add((source.Id, source.Source));
+        if (MusicSources().FirstOrDefault(source => source.Id == widget.Source) is { } saved &&
+            available.All(entry => entry.Item1 != saved.Id))
+            available.Add((saved.Id, saved.Source));
         var player = new MonitorPicker<string>(available, widget.Source, retainMissing: true);
         var steamMode = new MonitorPicker<bool>(new[] { (true, "Недавние игры"), (false, "Установленные игры") }, widget.SteamRecentOnly);
         var gameCount = new MonitorPicker<int>(new[] { (3, "До 3 игр"), (5, "До 5 игр"), (8, "До 8 игр") }, widget.SteamWidgetLimit);
         var layout = new MonitorPicker<MusicLayout>(new[] { (MusicLayout.Compact, "Компактный плеер"),
-            (MusicLayout.Artwork, "Плеер с крупной обложкой") }, widget.MusicLayout);
+            (MusicLayout.Artwork, "Плеер с крупной обложкой"), (MusicLayout.Queue, "Плеер с очередью") }, widget.MusicLayout);
         var art = Option("Обложка трека", widget.MusicArtwork);
         var spectrum = Option("Визуализация Aura", widget.MusicSpectrum);
         var seek = Option("Полоса воспроизведения", widget.MusicSeek);
         if (music)
         {
-            body.Children.Add(player.Control);
+            if (showSource) body.Children.Add(player.Control);
             layout.Control.Margin = new Thickness(0, 7, 0, 0);
             body.Children.Add(layout.Control);
             body.Children.Add(art);
-            body.Children.Add(spectrum);
+            if (widget.Kind != MenuWidgetKind.YandexMusic) body.Children.Add(spectrum);
             body.Children.Add(seek);
         }
         else
@@ -49,10 +59,10 @@ sealed partial class OrbitSession
         accept.HorizontalAlignment = HorizontalAlignment.Right;
         accept.Margin = new Thickness(0, 11, 0, 0);
         body.Children.Add(accept);
-        if (!ShowEditor(dialog, music ? player.Control : steamMode.Control)) return false;
+        if (!ShowEditor(dialog, music ? showSource ? player.Control : layout.Control : steamMode.Control)) return false;
         if (music)
         {
-            widget.Source = player.Value;
+            if (showSource) widget.Source = player.Value;
             widget.MusicLayout = layout.Value;
             widget.MusicArtwork = art.IsChecked == true;
             widget.MusicSpectrum = spectrum.IsChecked == true;
