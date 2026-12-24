@@ -16,7 +16,7 @@ Resize the chat window to switch between two panes and one pane. Use the back ar
 
 ## Nearby contacts
 
-In **Chats**, open **⋯** and choose **Nearby contacts** and turn on search on both PCs. Orbit advertises the chosen profile name and a rotating nearby code on the local IPv4 segment. The permanent contact code is exchanged directly over an authenticated connection after both people confirm the same pairing code. Compare the pairing code in person or over a channel where you already know the other person.
+In **Chats**, open **⋯** and choose **Nearby contacts** and turn on search on both PCs. Orbit advertises the chosen profile name and a rotating nearby code on the local IPv4 segment. The permanent contact code is exchanged directly over an authenticated connection after both people confirm the same pairing code. Compare the pairing code in person or over a channel where you already know the other person. When both people send a request at the same time, compatible clients keep one request and both people confirm its code.
 
 Switch search off or close the discovery window to stop advertising and cancel pending pairing requests. Contacts who already know one another can use nearby search to recover an address that changed. The app still verifies the known certificate before using the advertised route.
 

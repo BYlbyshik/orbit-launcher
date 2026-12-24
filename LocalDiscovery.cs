@@ -37,6 +37,7 @@ sealed class LocalDiscovery : IDisposable
     sealed record Observation(Beacon Beacon, IPEndPoint EndPoint, long Seen);
     sealed record Lease(Guid Id, long Issued, Guid Previous);
     sealed record PairFrame(string Kind, Guid Attempt, Guid Target = default, string? Value = null);
+    sealed record PairClaim(bool Outgoing, CancellationTokenSource Budget);
 
     readonly LocalMessenger messenger;
     readonly X509Certificate2 certificate;
@@ -45,7 +46,7 @@ sealed class LocalDiscovery : IDisposable
     readonly CancellationTokenSource lifetime = new();
     readonly CancellationToken stopping;
     readonly ConcurrentDictionary<Guid, Observation> nearby = new();
-    readonly ConcurrentDictionary<string, byte> pending = new(StringComparer.Ordinal);
+    readonly ConcurrentDictionary<string, PairClaim> pending = new(StringComparer.Ordinal);
     readonly SemaphoreSlim inbound = new(3);
     readonly SemaphoreSlim outbound = new(1);
     Lease lease = new(Guid.NewGuid(), Environment.TickCount64, Guid.Empty);
@@ -211,12 +212,29 @@ sealed class LocalDiscovery : IDisposable
         catch (Exception ex) when (NetworkError(ex)) { }
     }
 
+    bool ClaimPair(string peer, PairClaim claim)
+    {
+        while (!pending.TryAdd(peer, claim))
+        {
+            // When requests cross, both sides keep the same direction.
+            if (claim.Outgoing || string.CompareOrdinal(messenger.Id, peer) < 0) return false;
+            if (!pending.TryGetValue(peer, out var previous)) continue;
+            if (!previous.Outgoing) return false;
+            if (!pending.TryUpdate(peer, claim, previous)) continue;
+            try { previous.Budget.Cancel(); }
+            catch (ObjectDisposedException) { }
+            return true;
+        }
+        return true;
+    }
+
     async Task ReceivePairing(TcpClient client)
     {
         using (client)
         using (var budget = CancellationTokenSource.CreateLinkedTokenSource(stopping))
         {
             string? claimed = null;
+            var claim = new PairClaim(Outgoing: false, budget);
             budget.CancelAfter(6000);
             try
             {
@@ -233,7 +251,7 @@ sealed class LocalDiscovery : IDisposable
                 string peer = ChatIdentity.Fingerprint(remote);
                 var hello = await Read(stream, budget.Token).ConfigureAwait(false);
                 if (hello.Kind != "request" || hello.Attempt == Guid.Empty || hello.Target == Guid.Empty ||
-                    !OwnLease(hello.Target) || !ValidName(hello.Value) || !pending.TryAdd(peer, 0)) return;
+                    !OwnLease(hello.Target) || !ValidName(hello.Value) || !ClaimPair(peer, claim)) return;
                 claimed = peer;
                 budget.CancelAfter(50000);
                 string comparison = Comparison(hello.Target, hello.Attempt, peer, messenger.Id);
@@ -264,7 +282,7 @@ sealed class LocalDiscovery : IDisposable
             catch (Exception ex) when (NetworkError(ex)) { }
             finally
             {
-                if (claimed is not null) pending.TryRemove(claimed, out _);
+                if (claimed is not null) pending.TryRemove(new KeyValuePair<string, PairClaim>(claimed, claim));
                 budget.Cancel();
                 inbound.Release();
             }
@@ -278,6 +296,7 @@ sealed class LocalDiscovery : IDisposable
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(stopping, token);
         budget.CancelAfter(6000);
         string? claimed = null;
+        var claim = new PairClaim(Outgoing: true, budget);
         try
         {
             using var client = new TcpClient(AddressFamily.InterNetwork);
@@ -293,7 +312,7 @@ sealed class LocalDiscovery : IDisposable
             }, budget.Token).ConfigureAwait(false);
             if (!stream.IsMutuallyAuthenticated || stream.RemoteCertificate is not { } remote) return null;
             string peer = ChatIdentity.Fingerprint(remote);
-            if (peer == messenger.Id || !pending.TryAdd(peer, 0)) return null;
+            if (peer == messenger.Id || !ClaimPair(peer, claim)) return null;
             claimed = peer;
             Guid attempt = Guid.NewGuid();
             await Write(stream, new PairFrame("request", attempt, id, messenger.Profile.Name), budget.Token).ConfigureAwait(false);
@@ -326,7 +345,7 @@ sealed class LocalDiscovery : IDisposable
         finally
         {
             budget.Cancel();
-            if (claimed is not null) pending.TryRemove(claimed, out _);
+            if (claimed is not null) pending.TryRemove(new KeyValuePair<string, PairClaim>(claimed, claim));
             outbound.Release();
         }
     }

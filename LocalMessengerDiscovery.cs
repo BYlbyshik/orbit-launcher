@@ -21,10 +21,11 @@ sealed partial class LocalMessenger
 
     internal NearbyContact[] NearbyContacts() => Volatile.Read(ref discovery)?.Contacts() ?? Array.Empty<NearbyContact>();
 
-    internal void EnableDiscovery(bool value)
+    internal void EnableDiscovery(bool value, CancellationToken token = default)
     {
         lock (networkLock)
         {
+            token.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
             if (value && discovery is null && !StartDiscovery(DiscoveryInterfaces()))
                 throw new InvalidOperationException("Для поиска нужен доступный IPv4-интерфейс локальной сети.");

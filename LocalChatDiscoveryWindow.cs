@@ -144,8 +144,9 @@ sealed partial class OrbitSession
             {
                 var added = await service.PairNearby(contact.Id, token);
                 if (closed || !service.Discovering) return;
-                notice.Text = added is null ? "Контакт не добавлен. Уточните, что поиск включён у собеседника."
-                    : added.Name + " добавлен в контакты.";
+                if (added is not null) notice.Text = added.Name + " добавлен в контакты.";
+                else if (active.All(approval => !approval.Incoming))
+                    notice.Text = "Исходящий запрос завершён. Если контакт не появился, попробуйте ещё раз.";
             }
             finally { pairing = false; Render(); }
         }
@@ -220,12 +221,7 @@ sealed partial class OrbitSession
             Render();
             try
             {
-                await Task.Run(() =>
-                {
-                    token.ThrowIfCancellationRequested();
-                    service.EnableDiscovery(enable);
-                    if (token.IsCancellationRequested) service.EnableDiscovery(false);
-                });
+                await Task.Run(() => service.EnableDiscovery(enable, token), token);
                 if (!closed) notice.Text = "";
             }
             catch (Exception ex) when (ChatError(ex) || ex is System.Net.NetworkInformation.NetworkInformationException)
