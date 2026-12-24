@@ -194,7 +194,8 @@ sealed partial class LocalCall
     internal string IncomingCaption => room is null ? "Входящий звонок" : "Приглашает " + caller!.Name;
     internal string DockStatus => ringing ? "Входящий звонок" :
         links.Any(link => link.Value.Phase == Phase.Connected) ? "В звонке" :
-        links.Any(link => link.Value.Phase == Phase.Reconnecting) ? "Восстанавливаем связь" : "Подключаем звонок";
+        rejoiningDirect.HasValue || lastDirectRejoin.HasValue || links.Any(link => link.Value.Phase == Phase.Reconnecting)
+            ? "Восстанавливаем связь" : "Подключаем звонок";
 
     internal void ToggleMic() => browser?.Post(new { type = "toggle-mute" });
 

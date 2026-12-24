@@ -17,7 +17,7 @@ sealed partial class OrbitSession
     const int RecentDirectEndsLimit = 128;
     readonly HashSet<(string Peer, Guid Session)> endedDirectCalls = new();
     readonly Queue<(string Peer, Guid Session)> recentDirectEnds = new();
-    bool findingGroupCall;
+    bool findingDirectCall, findingGroupCall;
 
     async void CallContact(string? conversation)
     {
@@ -39,7 +39,21 @@ sealed partial class OrbitSession
             var proposed = Guid.NewGuid();
             if (room is null)
             {
-                await StartOutgoingCall(service, target, null, proposed, joiningGroup: false);
+                if (findingDirectCall) return;
+                findingDirectCall = true;
+                Guid? previous;
+                try { previous = await service.FindDirectCall(target!.Id, CancellationToken.None); }
+                finally { findingDirectCall = false; }
+
+                if (exiting || !service.Listening || service.IsBlocked(target!.Id) ||
+                    service.Profile.Contacts.All(contact => contact.Id != target.Id)) return;
+                if (localCall is { } recent)
+                {
+                    if (recent.Ringing && recent.Conversation == target.Id) await recent.Answer();
+                    else OpenTrackedCall(recent);
+                    return;
+                }
+                await StartOutgoingCall(service, target, null, proposed, joiningGroup: false, rejoiningDirect: previous);
                 return;
             }
             if (findingGroupCall) return;
@@ -76,14 +90,15 @@ sealed partial class OrbitSession
         catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }
     }
 
-    async Task StartOutgoingCall(LocalMessenger service, ChatContact? target, ChatGroup? room, Guid session, bool joiningGroup)
+    async Task StartOutgoingCall(LocalMessenger service, ChatContact? target, ChatGroup? room, Guid session,
+        bool joiningGroup, Guid? rejoiningDirect = null)
     {
-        var call = new LocalCall(service, target, room, session, incoming: false, CallClosed, joiningGroup);
+        var call = new LocalCall(service, target, room, session, incoming: false, CallClosed, joiningGroup, rejoiningDirect);
         TrackCall(call);
         call.Show();
         if (!await call.Start() && ReferenceEquals(localCall, call) && call.SessionId == session &&
             (room is not null || !call.HasMedia))
-            call.Fail("Не удалось связаться с участниками.");
+            call.Fail(rejoiningDirect.HasValue ? "Не удалось восстановить звонок." : "Не удалось связаться с участниками.");
     }
 
     void OnCallSignal(ChatCallSignal signal)
@@ -97,6 +112,12 @@ sealed partial class OrbitSession
             {
                 recentDirectEnds.Enqueue(direct);
                 if (recentDirectEnds.Count > RecentDirectEndsLimit) endedDirectCalls.Remove(recentDirectEnds.Dequeue());
+            }
+            if (signal.Action == ChatCallAction.DirectRejoin)
+            {
+                if (signal.Member is Guid replacement && !endedDirectCalls.Contains((signal.Peer, replacement)))
+                    localCall?.HandleDirectRejoin(signal, replacement);
+                return;
             }
             if (localCall is { } call && call.Matches(signal))
             {
@@ -164,6 +185,8 @@ sealed partial class LocalCall
     readonly Guid memberInstance = Guid.NewGuid();
     readonly bool incoming;
     readonly bool joiningGroup;
+    readonly Guid? rejoiningDirect;
+    (Guid Previous, Guid Replacement)? lastDirectRejoin;
     LocalCallBrowser? browser;
     LocalCallOverlay? overlay;
     DateTime idleDeadline;
@@ -175,7 +198,7 @@ sealed partial class LocalCall
     string Title => room?.Name ?? caller!.Name;
 
     internal LocalCall(LocalMessenger messenger, ChatContact? caller, ChatGroup? room, Guid session, bool incoming,
-        Action<LocalCall> closed, bool joiningGroup = false)
+        Action<LocalCall> closed, bool joiningGroup = false, Guid? rejoiningDirect = null)
     {
         this.messenger = messenger;
         this.caller = caller;
@@ -183,6 +206,7 @@ sealed partial class LocalCall
         this.session = session;
         this.incoming = incoming;
         this.joiningGroup = joiningGroup;
+        this.rejoiningDirect = rejoiningDirect;
         this.closed = closed;
         token = lifetime.Token;
         ringing = incoming;
@@ -221,7 +245,8 @@ sealed partial class LocalCall
         var title = Label(Title, 22, Text, true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         identity.Children.Add(title);
-        string caption = joiningGroup ? "Присоединяемся к звонку…" : !incoming ? "Приглашаем участников…" :
+        string caption = rejoiningDirect.HasValue ? "Восстанавливаем звонок…" :
+            joiningGroup ? "Присоединяемся к звонку…" : !incoming ? "Приглашаем участников…" :
             room is null ? "Входящий звонок" : "Приглашает " + caller!.Name;
         var status = Label(caption, 12, Muted);
         status.Margin = new Thickness(0, 3, 0, 0);
@@ -268,6 +293,7 @@ sealed partial class LocalCall
 
     internal Task<bool> Start()
     {
+        if (rejoiningDirect is Guid previous) return StartDirectRejoin(previous);
         if (room is not null) messenger.AdvertiseGroupCall(room.Id, session);
         if (!joiningGroup) return Broadcast(ChatCallAction.Invite);
         StartMedia();
@@ -512,7 +538,8 @@ sealed partial class LocalCall
     void LinkFailed(Link link)
     {
         if (ended || !links.TryGetValue(link.Peer.Id, out var current) || current != link) return;
-        if (room is null) Fail(link.Established ? "Не удалось восстановить связь." : "Не удалось установить прямую связь.");
+        if (room is null) Fail(wasConnected || rejoiningDirect.HasValue
+            ? "Не удалось восстановить связь." : "Не удалось установить прямую связь.");
         else Drop(link.Peer.Id);
     }
 
@@ -599,6 +626,7 @@ sealed partial class LocalCall
         if (ended) return;
         ended = true;
         if (room is not null) messenger.RetireGroupCall(session);
+        else messenger.RetireDirectCall(session);
         timer.Stop();
         overlay?.Close();
         browser?.Dispose();

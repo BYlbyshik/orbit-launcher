@@ -9,7 +9,7 @@ namespace Orbit;
 enum ChatCallAction
 {
     Invite, Accept, Offer, Answer, End, Join, Ready,
-    RepairRequest = 10, RepairOffer, RepairAnswer
+    RepairRequest = 10, RepairOffer, RepairAnswer, DirectRejoin
 }
 
 sealed record ChatCallSignal(string Peer, Guid Session, ChatCallAction Action, string? Description,
@@ -25,8 +25,10 @@ sealed partial class LocalMessenger
     internal event Action<ChatCallSignal>? CallSignalReceived;
     readonly object groupProposalLock = new();
     ActiveGroupCall? groupCall;
+    DirectCallState? directCall;
     GroupCallProposal? groupProposal;
     sealed record ActiveGroupCall(Guid Room, Guid Session);
+    sealed record DirectCallState(string Peer, Guid Session, DateTime Until);
 
     sealed class GroupCallProposal(Guid room, Guid session)
     {
@@ -124,6 +126,33 @@ sealed partial class LocalMessenger
         return null;
     }
 
+    internal void AdvertiseDirectCall(string peer, Guid session, DateTime until) =>
+        Volatile.Write(ref directCall, new DirectCallState(peer, session, until));
+
+    internal void RetireDirectCall(Guid session)
+    {
+        var active = Volatile.Read(ref directCall);
+        if (active?.Session == session) Interlocked.CompareExchange(ref directCall, null, active);
+    }
+
+    internal async Task<Guid?> FindDirectCall(string peer, CancellationToken token)
+    {
+        if (Contact(peer) is not { } contact) return null;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(900);
+        var request = new Frame(1, "direct-call-state", Guid.NewGuid());
+        var reply = await ExchangeReply(contact, request, budget.Token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return reply?.CallId;
+    }
+
+    Frame DirectCallReply(string peer, Frame request)
+    {
+        var active = Volatile.Read(ref directCall);
+        return new Frame(1, request.Kind, request.Id,
+            CallId: active?.Peer == peer && active.Until > DateTime.UtcNow ? active.Session : null);
+    }
+
     internal async Task<string[]> CallAddresses(string peer, CancellationToken token)
     {
         var contact = Contact(peer);
@@ -171,7 +200,7 @@ sealed partial class LocalMessenger
     internal async Task<bool> SendCall(string peer, Guid session, ChatCallAction action, string? description,
         CancellationToken token, Guid? group = null, int revision = 0, Guid? member = null, Guid? target = null)
     {
-        if (session == Guid.Empty || !ValidCall(action, description, group, revision) || !ValidCallMembers(group, member, target) ||
+        if (session == Guid.Empty || !ValidCall(action, description, group, revision) || !ValidCallMembers(action, session, group, member, target) ||
             !CanCall(peer, group, allowLeft: action == ChatCallAction.End) ||
             Contact(peer, includeBlocked: action == ChatCallAction.End) is not { } contact)
             return false;
@@ -188,14 +217,14 @@ sealed partial class LocalMessenger
     {
         if (frame.CallId is not Guid session || session == Guid.Empty || frame.CallAction is not ChatCallAction action ||
             !ValidCall(action, frame.Text, frame.GroupId, frame.CallRevision) ||
-            !ValidCallMembers(frame.GroupId, frame.CallMember, frame.CallTarget) || !CanCall(peer, frame.GroupId) ||
+            !ValidCallMembers(action, session, frame.GroupId, frame.CallMember, frame.CallTarget) || !CanCall(peer, frame.GroupId) ||
             CallSignalReceived is not { } received) return false;
         lock (receivedCalls)
         {
             if (IsBlocked(peer)) return false;
             var key = (peer, frame.Id);
             if (receivedCalls.Contains(key)) return true;
-            if (action == ChatCallAction.Invite && !LimitsFor(peer).CallPrompts.TryTake())
+            if (action is ChatCallAction.Invite or ChatCallAction.DirectRejoin && !LimitsFor(peer).CallPrompts.TryTake())
                 return false;
             receivedCalls.Add(key);
             recentCallOrder.Enqueue(key);
@@ -210,8 +239,10 @@ sealed partial class LocalMessenger
         Group(group.Value) is { } room && room.Members.Contains(peer) &&
         (room.State == ChatGroupState.Joined || allowLeft && room.State == ChatGroupState.Left);
 
-    static bool ValidCallMembers(Guid? group, Guid? member, Guid? target) =>
-        member is null ? target is null : group.HasValue && member != Guid.Empty && target != Guid.Empty;
+    static bool ValidCallMembers(ChatCallAction action, Guid session, Guid? group, Guid? member, Guid? target) =>
+        action == ChatCallAction.DirectRejoin
+            ? group is null && target is null && member.HasValue && member != Guid.Empty && member != session
+            : member is null ? target is null : group.HasValue && member != Guid.Empty && target != Guid.Empty;
 
     static bool ValidCall(ChatCallAction action, string? description, Guid? group, int revision)
     {
@@ -223,7 +254,7 @@ sealed partial class LocalMessenger
         {
             ChatCallAction.Offer or ChatCallAction.Answer => ValidDescription(description),
             ChatCallAction.Invite or ChatCallAction.End => description is null,
-            ChatCallAction.Accept => group is null && description is null,
+            ChatCallAction.Accept or ChatCallAction.DirectRejoin => group is null && description is null,
             ChatCallAction.Join or ChatCallAction.Ready => group is not null && description is null,
             _ => false
         };

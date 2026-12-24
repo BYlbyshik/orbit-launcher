@@ -314,6 +314,7 @@ sealed partial class LocalMessenger : IDisposable
                 Frame? reply = frame.Kind switch
                 {
                     "group-call-state" => GroupCallReply(peer, frame),
+                    "direct-call-state" => DirectCallReply(peer, frame),
                     "file-offer" or "file-cancel" => ReceiveFileControl(peer, frame),
                     _ => ReceiveFrame(peer, frame) is { } result ? new Frame(1, result, frame.Id) : null
                 };
@@ -352,7 +353,7 @@ sealed partial class LocalMessenger : IDisposable
         if (budget is null) return null;
         try
         {
-            var result = request.Kind is "text" or "group-text" or "ping" or "group-call-state" or "file-offer" or "file-cancel" or RepeatableCall
+            var result = request.Kind is "text" or "group-text" or "ping" or "group-call-state" or "direct-call-state" or "file-offer" or "file-cancel" or RepeatableCall
                 ? await FirstReceipt(contact, request, budget.Token).ConfigureAwait(false)
                 : await ExchangeOnRoute(Fastest(contact, budget.Token), request, budget.Token).ConfigureAwait(false);
             if (result is null || budget.IsCancellationRequested) return null;
@@ -417,7 +418,8 @@ sealed partial class LocalMessenger : IDisposable
 
     static bool RepliesTo(Frame request, Frame reply) => request.Kind switch
     {
-        "group-call-state" => reply.Kind == request.Kind && reply.GroupId == request.GroupId && reply.CallId != Guid.Empty,
+        "group-call-state" or "direct-call-state" =>
+            reply.Kind == request.Kind && reply.GroupId == request.GroupId && reply.CallId != Guid.Empty,
         "file-offer" or "file-cancel" => FileReplyMatches(request, reply),
         "text" => reply.Kind is "ack" or RateLimited,
         "group-text" => reply.Kind is "ack" or "group-declined" or RateLimited,

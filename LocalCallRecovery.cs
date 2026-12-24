@@ -1,10 +1,56 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace Orbit;
 
 sealed partial class LocalCall
 {
+    async Task<bool> StartDirectRejoin(Guid previous)
+    {
+        try
+        {
+            for (int attempt = 0; attempt < 3 && !joined && !ended; attempt++)
+            {
+                await messenger.SendCall(caller!.Id, previous, ChatCallAction.DirectRejoin, null, token, member: session);
+                if (!joined && !ended) await Task.Delay(2300, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        return joined;
+    }
+
+    internal void HandleDirectRejoin(ChatCallSignal signal, Guid replacement)
+    {
+        if (ended || room is not null || !wasConnected || signal.Peer != caller!.Id ||
+            !links.TryGetValue(signal.Peer, out var link)) return;
+
+        if (session == replacement && lastDirectRejoin == (signal.Session, replacement))
+        {
+            if (link.Phase == Phase.WaitingOffer) _ = Send(signal.Peer, ChatCallAction.Accept);
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if (session != signal.Session || link.Deadline <= now) return;
+
+        var deadline = now.AddSeconds(35);
+        if (link.Deadline < deadline) deadline = link.Deadline;
+        // Give the restored link a new session so delayed signals for the old link cannot close it.
+        lastDirectRejoin = (session, replacement);
+        session = replacement;
+        Drop(signal.Peer);
+        links.Add(signal.Peer, new Link(caller, Phase.WaitingOffer)
+        {
+            Generation = linkGenerations.GetValueOrDefault(signal.Peer),
+            Deadline = deadline
+        });
+        messenger.AdvertiseDirectCall(signal.Peer, session, deadline);
+        DockChanged?.Invoke();
+        _ = Send(signal.Peer, ChatCallAction.Accept);
+    }
+
     bool OffersRepair(Link link) => string.CompareOrdinal(messenger.Id, link.Peer.Id) < 0;
 
     void BeginRecovery(Link link)
@@ -14,6 +60,7 @@ sealed partial class LocalCall
         link.Phase = Phase.Reconnecting;
         DockChanged?.Invoke();
         link.Deadline = now.AddSeconds(50);
+        if (room is null) messenger.AdvertiseDirectCall(link.Peer.Id, session, link.Deadline);
         link.RetryAt = now.AddSeconds(2);
         if (links.Values.All(other => other.Phase != Phase.Connected)) overlay?.Hide();
         browser?.Post(new { type = "reconnecting", peer = link.Peer.Id, generation = link.Generation });
@@ -69,6 +116,7 @@ sealed partial class LocalCall
         link.WaitingForRepairAnswer = false;
         link.Deadline = DateTime.MaxValue;
         wasConnected = true;
+        if (room is null) messenger.AdvertiseDirectCall(link.Peer.Id, session, DateTime.MaxValue);
         DockChanged?.Invoke();
     }
 }
