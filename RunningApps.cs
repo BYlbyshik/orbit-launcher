@@ -21,7 +21,7 @@ record RunningWindow(nint Handle, string Title)
 }
 record RunningApp(string Key, Item Item, string Executable, string ModelId, IReadOnlyList<RunningWindow> Windows);
 
-enum WindowActivation { Unavailable, Foreground, AttentionRequired }
+enum WindowActivation { Unavailable, Foreground, AttentionRequired, Background, Busy }
 
 static class RunningApps
 {
@@ -31,9 +31,73 @@ static class RunningApps
 
     public static IReadOnlyList<RunningApp> Snapshot() => Snapshot(null);
 
-    internal static RunningApp? FindForLaunch(Item item) => IsAppTarget(item.Target)
-        ? Snapshot(item).FirstOrDefault(group => Matches(item, group))
-        : null;
+    internal static (RunningWindow? Window, bool HasInstance) ResolveActivation(Item item,
+        IReadOnlyList<RunningApp> groups, RunningApp? group, RunningWindow? selected)
+    {
+        if (selected is not null && OwnsWindow(selected)) return (selected, true);
+        group ??= groups.FirstOrDefault(candidate => Matches(item, candidate));
+        var window = PickWindow(group);
+        if (window is not null && IsWindowVisible(window.Handle)) return (window, true);
+
+        if (IsAppTarget(item.Target))
+        {
+            var fresh = Snapshot(item).FirstOrDefault(candidate => Matches(item, candidate));
+            window = PickWindow(fresh) ?? window;
+        }
+        return (window, window is not null || group?.Windows.Any(ProcessStillRunning) == true ||
+            selected is not null && ProcessStillRunning(selected) || HasRunningProcess(item));
+    }
+
+    static RunningWindow? PickWindow(RunningApp? group)
+    {
+        if (group is null) return null;
+        var foreground = GetForegroundWindow();
+        RunningWindow? firstVisible = null, firstHidden = null;
+        foreach (var window in group.Windows)
+        {
+            if (!OwnsWindow(window)) continue;
+            if (IsWindowVisible(window.Handle))
+            {
+                if (window.Handle == foreground) return window;
+                firstVisible ??= window;
+            }
+            else firstHidden ??= window;
+        }
+        return firstVisible ?? firstHidden;
+    }
+
+    static bool OwnsWindow(RunningWindow window) =>
+        window.Handle != 0 && GetWindowThreadProcessId(window.Handle, out uint owner) != 0 &&
+        owner == window.OwnerProcessId && (window.ProcessStarted == 0 || ProcessStillRunning(window));
+
+    static bool HasRunningProcess(Item item)
+    {
+        string target = item.Target;
+        if (target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) target = ResolveShortcut(target);
+        if (!target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+
+        string name = Path.GetFileName(target);
+        if (SystemHosts.Contains(name)) return false;
+        using var owner = Process.GetCurrentProcess();
+        int session = owner.SessionId;
+        bool found = false;
+        foreach (var process in System.Diagnostics.Process.GetProcessesByName(Path.GetFileNameWithoutExtension(name)))
+        {
+            using (process)
+            {
+                if (found) continue;
+                try
+                {
+                    if (process.Id == Environment.ProcessId || process.SessionId != session || process.HasExited) continue;
+                    var (path, modelId, _) = ProcessIdentity((uint)process.Id);
+                    found = path.Length > 0 && Matches(item,
+                        new RunningApp("", new Item("", ""), path, modelId, Array.Empty<RunningWindow>()));
+                }
+                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
+            }
+        }
+        return found;
+    }
 
     static bool IsAppTarget(string target) => target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
         target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ||
@@ -52,14 +116,13 @@ static class RunningApps
             bool task = (extended & 0x40000) != 0;
             if ((style & 0x40000000) != 0 || (extended & (0x80 | 0x08000000)) != 0 ||
                 !task && (GetWindow(window, 4) != 0 || !visible && (style & 0x00CD0000) == 0)) return true;
-            if (DwmGetWindowAttribute(window, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
 
             var title = new StringBuilder(512);
             if (GetWindowText(window, title, title.Capacity) == 0) return true;
             var kind = new StringBuilder(128);
             GetClassName(window, kind, kind.Capacity);
             string windowClass = kind.ToString();
-            if (windowClass is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow")
+            if (windowClass is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow" or "Ghost")
                 return true;
 
             GetWindowThreadProcessId(window, out uint pid);
@@ -81,9 +144,11 @@ static class RunningApps
                 identity = processes[pid] = ProcessIdentity(pid);
             var (path, modelId, started) = identity;
             string target = modelId.Length > 0 ? AppsFolder + modelId : path;
-            if (!visible && (started <= 0 || SystemHosts.Contains(Path.GetFileName(path)) ||
-                !Matches(includeHiddenFor!, new RunningApp(target, new Item("", target), path, modelId, Array.Empty<RunningWindow>()))))
+            if (!visible && (started <= 0 || SystemHosts.Contains(Path.GetFileName(path)))) return true;
+            if (includeHiddenFor is not null &&
+                !Matches(includeHiddenFor, new RunningApp(target, new Item("", target), path, modelId, Array.Empty<RunningWindow>())))
                 return true;
+            if (DwmGetWindowAttribute(window, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
             string key = target.Length == 0 ? $"window:{window}" : target;
             if (!entries.TryGetValue(key, out var group))
             {
@@ -191,33 +256,65 @@ static class RunningApps
     {
         const int restore = 9;
         var handle = window.Handle;
-        bool Owned() => handle != 0 && GetWindowThreadProcessId(handle, out uint owner) != 0 &&
-            owner == window.OwnerProcessId;
-        if (!current() || !Owned() || window.InBackground && !ProcessStillRunning(window))
-            return WindowActivation.Unavailable;
+        if (!current() || !OwnsWindow(window)) return WindowActivation.Unavailable;
+        // A tray app owns the lifetime of its hidden surface.
+        if (!IsWindowVisible(handle)) return WindowActivation.Background;
 
-        if (IsIconic(handle) || !IsWindowVisible(handle))
+        nint target = ActivePopup(handle, window.OwnerProcessId);
+        if (!WindowResponds(target))
+            return OwnsWindow(window) ? WindowActivation.Busy : WindowActivation.Unavailable;
+        if (!current() || !OwnsWindow(window)) return WindowActivation.Unavailable;
+        if (!IsWindowVisible(handle)) return WindowActivation.Background;
+        if (IsIconic(handle))
         {
-            if (!ShowWindowAsync(handle, restore)) return WindowActivation.Unavailable;
-            for (int attempt = 0; attempt < 12 && (IsIconic(handle) || !IsWindowVisible(handle)); attempt++)
+            if (ShowWindowAsync(handle, restore))
             {
-                await Task.Delay(30);
-                if (!current() || !Owned()) return WindowActivation.Unavailable;
+                long deadline = Environment.TickCount64 + 240;
+                while (IsIconic(handle) && Environment.TickCount64 < deadline)
+                {
+                    await Task.Delay(20).ConfigureAwait(false);
+                    if (!current() || !OwnsWindow(window)) return WindowActivation.Unavailable;
+                }
             }
+            if (IsIconic(handle))
+                return RequestAttention(handle);
         }
 
-        if (!current() || !Owned() || IsIconic(handle) || !IsWindowVisible(handle))
-            return WindowActivation.Unavailable;
-        if (GetForegroundWindow() == handle || SetForegroundWindow(handle)) return WindowActivation.Foreground;
-        FlashWindow(handle, true);
+        if (!current() || !OwnsWindow(window)) return WindowActivation.Unavailable;
+        if (!IsWindowVisible(handle)) return WindowActivation.Background;
+        target = ActivePopup(handle, window.OwnerProcessId);
+        if (GetForegroundWindow() == target || SetForegroundWindow(target))
+            return WindowActivation.Foreground;
+        return RequestAttention(target);
+    }
+
+    static nint ActivePopup(nint handle, uint owner)
+    {
+        nint popup = GetLastActivePopup(handle);
+        return popup != 0 && IsWindowVisible(popup) && GetWindowThreadProcessId(popup, out uint pid) != 0 &&
+            pid == owner ? popup : handle;
+    }
+
+    static bool WindowResponds(nint handle)
+    {
+        const uint msgNull = 0;
+        const uint blockAbortIfHungErrorOnExit = 0x23;
+        return SendMessageTimeout(handle, msgNull, 0, 0, blockAbortIfHungErrorOnExit, 90, out _) != 0;
+    }
+
+    static WindowActivation RequestAttention(nint handle)
+    {
+        var info = new FlashInfo { Size = Marshal.SizeOf<FlashInfo>(), Window = handle, Flags = 2, Count = 2 };
+        FlashWindowEx(ref info);
         return WindowActivation.AttentionRequired;
     }
 
-    internal static bool IsTaskManager(Item item)
+    [StructLayout(LayoutKind.Sequential)]
+    struct FlashInfo
     {
-        var path = item.Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ? ResolveShortcut(item.Target) : item.Target;
-        return string.Equals(path, "taskmgr.exe", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(path, Path.Combine(Environment.SystemDirectory, "Taskmgr.exe"), StringComparison.OrdinalIgnoreCase);
+        internal int Size;
+        internal nint Window;
+        internal uint Flags, Count, Timeout;
     }
 
     static (string Path, string ModelId, long Started) ProcessIdentity(uint id)
@@ -337,7 +434,11 @@ static class RunningApps
     [DllImport("user32.dll")] static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint window);
-    [DllImport("user32.dll")] static extern bool FlashWindow(nint window, bool invert);
+    [DllImport("user32.dll")] static extern nint GetLastActivePopup(nint window);
+    [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashInfo info);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true)]
+    static extern nint SendMessageTimeout(nint window, uint message, nuint wParam, nint lParam,
+        uint flags, uint timeout, out nuint result);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] static extern nint GetWindow(nint window, uint command);
     [DllImport("user32.dll")] static extern int GetWindowLong(nint window, int index);

@@ -18,37 +18,32 @@ sealed partial class OrbitSession
         foreach (var flight in new List<Window>(dockFlights)) flight.Close();
     }
 
-    void ShowDockLaunch(Item item, FrameworkElement origin, Point? destination = null, bool restoring = false)
+    void ShowDockLaunch(Item item, FrameworkElement origin)
     {
         if (exiting || !settings.DockEffects || !UseMotion ||
             !origin.IsLoaded || PresentationSource.FromVisual(origin) is null) return;
 
         var start = origin.PointToScreen(new Point(origin.ActualWidth / 2, origin.ActualHeight / 2));
-        if (destination is null)
-        {
-            var screen = System.Windows.Forms.Screen.FromPoint(
-                new System.Drawing.Point((int)start.X, (int)start.Y)).WorkingArea;
-            destination = new Point(screen.Left + screen.Width / 2d, screen.Top + screen.Height / 2d);
-        }
-
-        PlayDockFlight(item, start, destination.Value, restoring: restoring);
+        var screen = System.Windows.Forms.Screen.FromPoint(
+            new System.Drawing.Point((int)start.X, (int)start.Y)).WorkingArea;
+        var destination = new Point(screen.Left + screen.Width / 2d, screen.Top + screen.Height / 2d);
+        PlayDockFlight(item, start, destination);
     }
 
-    void PlayDockFlight(Item item, Point start, Point end, DockMinimizeEffect minimize = DockMinimizeEffect.Off, bool restoring = false)
+    void PlayDockFlight(Item item, Point start, Point end, DockMinimizeEffect minimize = DockMinimizeEffect.Off)
     {
         if (dockFlights.Count >= 2) CloseDockFlights();
         bool shrinking = minimize != DockMinimizeEffect.Off;
-        bool windowFlight = restoring || shrinking;
         var motion = new Window
         {
             Title = "Orbit", WindowStyle = WindowStyle.None, AllowsTransparency = true,
             Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
             ShowActivated = false, Topmost = true, Focusable = false, IsHitTestVisible = false,
-            Width = windowFlight ? 156 : 94, Height = windowFlight ? 106 : 94, Opacity = 0
+            Width = shrinking ? 156 : 94, Height = shrinking ? 106 : 94, Opacity = 0
         };
         var body = new Grid { IsHitTestVisible = false };
         Border? windowFace = null;
-        if (windowFlight)
+        if (shrinking)
         {
             windowFace = Panel(Chrome(ThemeTone.Popup, "#F0293651"), 17,
                 new Thickness(10, 7, 10, 7), Chrome(ThemeTone.Edge, "#86A7C9F0"));
@@ -98,7 +93,7 @@ sealed partial class OrbitSession
             double t = Math.Clamp(clock.Elapsed.TotalMilliseconds / duration, 0, 1);
             if (t >= 1 || exiting || fullscreen) { motion.Close(); return; }
             double travel = t * t * (3 - 2 * t);
-            double bend = Math.Min(windowFlight ? 62 : 82, (end - start).Length * .14) * Math.Sin(Math.PI * travel);
+            double bend = Math.Min(shrinking ? 62 : 82, (end - start).Length * .14) * Math.Sin(Math.PI * travel);
             var position = new Point(start.X + (end.X - start.X) * travel,
                 start.Y + (end.Y - start.Y) * travel - bend);
             Native.PlaceOverlay(handle, position, pixelSize);
@@ -107,13 +102,6 @@ sealed partial class OrbitSession
                 scale.ScaleX = 1 - .85 * Math.Pow(travel, .78);
                 scale.ScaleY = 1 - .89 * Math.Pow(travel, minimize == DockMinimizeEffect.Fold ? .45 : .9);
                 windowFace!.Opacity = 1 - .7 * travel;
-                motion.Opacity = Math.Min(1, .32 + 8 * t) * (1 - Math.Pow(travel, 4));
-            }
-            else if (restoring)
-            {
-                scale.ScaleX = .22 + .78 * travel;
-                scale.ScaleY = .16 + .84 * Math.Pow(travel, .8);
-                windowFace!.Opacity = .28 + .72 * travel;
                 motion.Opacity = Math.Min(1, .32 + 8 * t) * (1 - Math.Pow(travel, 4));
             }
             else

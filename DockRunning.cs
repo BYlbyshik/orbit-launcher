@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -39,6 +40,8 @@ sealed partial class OrbitSession
 
     volatile bool scanningWindows;
     int appActivation;
+    readonly Dictionary<string, long> recentLaunches = new(StringComparer.OrdinalIgnoreCase);
+    long nextActivationNotice;
 
     bool DockPointerHeld => Mouse.Captured is DependencyObject captured && ReferenceEquals(Window.GetWindow(captured), dock);
 
@@ -82,62 +85,82 @@ sealed partial class OrbitSession
         }
     }
 
-    void ActivateDockEntry(DockEntry entry, FrameworkElement origin) =>
-        _ = ActivateApp(entry.Item, origin, WindowGroupFor(entry));
-
-    static RunningWindow? PickWindow(RunningApp? group) =>
-        group?.Windows.FirstOrDefault(window => window.Handle != 0 && !window.InBackground)
-        ?? group?.Windows.FirstOrDefault(window => window.Handle != 0);
+    void ActivateDockEntry(DockEntry entry, FrameworkElement origin)
+    {
+        var group = entry.WindowGroup is { } key
+            ? runningApps.FirstOrDefault(app => string.Equals(key, app.Key, StringComparison.OrdinalIgnoreCase))
+            : null;
+        _ = ActivateApp(entry.Item, origin, group);
+    }
 
     async Task ActivateApp(Item item, FrameworkElement? origin = null, RunningApp? group = null, RunningWindow? selected = null)
     {
-        int request = ++appActivation;
-        bool Current() => !exiting && request == appActivation;
+        int request = Interlocked.Increment(ref appActivation);
+        bool Current() => !Volatile.Read(ref exiting) && request == Volatile.Read(ref appActivation);
+        bool starting = false;
         try
         {
-            // Let the menu close before asking Windows to transfer foreground focus.
             if (MenuTheme.IsMenuOpen) await Dispatcher.Yield(DispatcherPriority.Input);
             if (!Current()) return;
 
-            group ??= runningApps.FirstOrDefault(app => RunningApps.Matches(item, app));
-            var target = selected ?? PickWindow(group);
-            if (target is null)
-                target = PickWindow(await Task.Run(() => RunningApps.FindForLaunch(item)));
-            if (exiting || target is not null && !Current()) return;
+            var snapshot = runningApps;
+            var (target, hasInstance) = await Task.Run(() => Current()
+                ? RunningApps.ResolveActivation(item, snapshot, group, selected) : default);
+            if (!Current()) return;
 
             if (target is not null)
             {
-                var center = origin is not null && settings.DockEffects && RunningApps.GetForegroundWindow() != target.Handle
-                    ? RunningApps.WindowCenter(target) : null;
-                var restored = await RunningApps.Restore(target, Current);
+                var restored = await Task.Run(() => RunningApps.Restore(target, Current));
                 if (!Current()) return;
-                if (restored == WindowActivation.Foreground)
-                {
-                    if (origin is not null && center is { } destination) ShowDockLaunch(item, origin, destination, restoring: true);
-                    HideLauncher();
-                    return;
-                }
-                if (restored == WindowActivation.AttentionRequired && !target.InBackground && !RunningApps.IsTaskManager(item))
-                {
-                    HideLauncher();
-                    return;
-                }
+                HideLauncherImmediately();
+                if (restored != WindowActivation.Foreground)
+                    ReportActivation(item, restored);
+                RefreshRunningDock();
+                return;
             }
 
-            if (Current())
+            if (hasInstance)
             {
-                HideLauncher();
-                if (origin is not null && target is null) ShowDockLaunch(item, origin);
+                HideLauncherImmediately();
+                ReportActivation(item, WindowActivation.Background);
+                return;
             }
+
             if (item.Target.Length == 0) { RefreshRunningDock(); return; }
+            long now = Environment.TickCount64;
+            foreach (string expired in recentLaunches.Where(pair => now - pair.Value >= 1800).Select(pair => pair.Key).ToArray())
+                recentLaunches.Remove(expired);
+            if (recentLaunches.ContainsKey(item.Target)) return;
+
+            recentLaunches[item.Target] = now;
+            starting = true;
+            HideLauncher();
+            if (origin is not null) ShowDockLaunch(item, origin);
             await Task.Run(() => Catalog.Launch(item));
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
         {
+            if (starting) recentLaunches.Remove(item.Target);
             if (!Current()) return;
             Open();
             Report("Не удалось открыть «" + item.Name + "». " + ex.Message);
         }
+    }
+
+    void ReportActivation(Item item, WindowActivation result)
+    {
+        string message = result switch
+        {
+            WindowActivation.Background => $"«{item.Name}» работает в фоне. Если значок в трее, откройте приложение через него.",
+            WindowActivation.Busy => $"«{item.Name}» пока не отвечает. Повторите, когда окно станет доступно.",
+            WindowActivation.Unavailable => $"Окно «{item.Name}» изменилось. Нажмите на значок ещё раз.",
+            _ => $"Окно «{item.Name}» можно выбрать на панели задач."
+        };
+        Report(message);
+        long now = Environment.TickCount64;
+        if (result == WindowActivation.AttentionRequired || preview || !tray.Visible || now < nextActivationNotice) return;
+        nextActivationNotice = now + 2500;
+        tray.ShowBalloonTip(2200, "Orbit", message, System.Windows.Forms.ToolTipIcon.Info);
     }
 
     ContextMenu DockContextMenu(DockEntry entry, FrameworkElement origin)
@@ -152,7 +175,7 @@ sealed partial class OrbitSession
                 foreach (var window in windows)
                 {
                     string caption = window.Title.Length <= 70 ? window.Title : window.Title[..67] + "…";
-                    AddMenu(menu, window.InBackground ? "Восстановить: " + caption : caption,
+                    AddMenu(menu, window.InBackground ? "В фоне: " + caption : caption,
                         () => _ = ActivateApp(entry.Item, origin, group, window));
                 }
                 if (group.Windows.Any(window => window.InBackground))
