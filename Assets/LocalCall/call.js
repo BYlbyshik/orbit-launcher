@@ -398,9 +398,10 @@ function readyMedia() {
 }
 
 class CallPeer {
-  constructor(id, name) {
+  constructor(id, name, generation) {
     this.id = id;
     this.name = name;
+    this.generation = generation;
     this.remote = { muted: true, camera: false, screen: false };
     this.revision = 0;
     this.recovering = false;
@@ -465,6 +466,7 @@ class CallPeer {
   }
 
   connectionChanged() {
+    if (peers.get(this.id) !== this) return;
     const wasSending = this.connected && !this.recovering;
     const transport = this.connection.connectionState;
     const ice = this.connection.iceConnectionState;
@@ -474,14 +476,14 @@ class CallPeer {
       this.recovering = false;
       if (!this.reportedOnline) {
         this.reportedOnline = true;
-        send('connected', { peer: this.id, revision: this.revision });
+        send('connected', { peer: this.id, revision: this.revision, generation: this.generation });
         selectCallOutput(this);
         this.publish();
       }
     } else {
       this.reportedOnline = false;
-      if (transport === 'failed' || ice === 'failed') send('failed', { peer: this.id, revision: this.revision });
-      else if (transport === 'disconnected' || ice === 'disconnected') send('disconnected', { peer: this.id, revision: this.revision });
+      if (transport === 'failed' || ice === 'failed') send('failed', { peer: this.id, revision: this.revision, generation: this.generation });
+      else if (transport === 'disconnected' || ice === 'disconnected') send('disconnected', { peer: this.id, revision: this.revision, generation: this.generation });
     }
     if (wasSending !== (this.connected && !this.recovering)) scheduleScreenTuning();
     refreshStage();
@@ -662,14 +664,17 @@ function directHostCandidates(sdp, addresses = []) {
 }
 
 async function negotiate(command) {
+  const generation = command.generation ?? 0;
   if (command.type === 'connect') {
-    await peers.get(command.peer)?.connection.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.addresses) });
+    const peer = peers.get(command.peer);
+    if (peer?.generation === generation)
+      await peer.connection.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.addresses) });
     return;
   }
   if (peers.has(command.peer) || peers.size >= 7) return;
   await readyMedia();
   if (disposed || peers.size >= 7) return;
-  const peer = new CallPeer(command.peer, command.name);
+  const peer = new CallPeer(command.peer, command.name, generation);
   peers.set(command.peer, peer);
   refreshStage();
   const pc = peer.connection;
@@ -697,13 +702,13 @@ async function negotiate(command) {
   const local = command.type === 'offer' ? await pc.createOffer() : await pc.createAnswer();
   await pc.setLocalDescription(local);
   await waitForCandidates(pc);
-  if (!disposed && peers.get(command.peer) === peer) send(local.type, { peer: command.peer, sdp: pc.localDescription.sdp });
+  if (!disposed && peers.get(command.peer) === peer) send(local.type, { peer: command.peer, sdp: pc.localDescription.sdp, generation });
 }
 
 async function repair(command) {
   const peer = peers.get(command.peer);
   const revision = command.revision;
-  if (!peer || !Number.isSafeInteger(revision) || revision <= 0) return;
+  if (!peer || peer.generation !== (command.generation ?? 0) || !Number.isSafeInteger(revision) || revision <= 0) return;
   const pc = peer.connection;
   if (command.type === 'repair-connect') {
     if (revision !== peer.revision || pc.signalingState !== 'have-local-offer') return;
@@ -728,7 +733,7 @@ async function repair(command) {
   await pc.setLocalDescription(local);
   await waitForCandidates(pc);
   if (!disposed && peers.get(command.peer) === peer) {
-    send('repair-' + local.type, { peer: command.peer, revision, sdp: pc.localDescription.sdp });
+    send('repair-' + local.type, { peer: command.peer, revision, sdp: pc.localDescription.sdp, generation: peer.generation });
     if (local.type === 'answer') {
       peer.repairDescriptionReady = true;
       peer.connectionChanged();
@@ -1097,13 +1102,17 @@ host.addEventListener('message', event => {
     updateMic();
   } else if (typeof command?.peer === 'string') {
     const id = command.peer;
+    const generation = command.generation ?? 0;
     const previous = operations.get(id) || Promise.resolve();
     const next = previous.then(() => {
-      if (command.type === 'drop') dropPeer(id);
-      else if (command.type === 'reconnecting') peers.get(id)?.markRecovering();
-      else if (['offer', 'answer', 'connect'].includes(command.type)) return negotiate(command);
+      const current = peers.get(id);
+      if (command.type === 'drop') {
+        if (current?.generation === generation) dropPeer(id);
+      } else if (command.type === 'reconnecting') {
+        if (current?.generation === generation) current.markRecovering();
+      } else if (['offer', 'answer', 'connect'].includes(command.type)) return negotiate(command);
       else if (['repair-offer', 'repair-answer', 'repair-connect'].includes(command.type)) return repair(command);
-    }).catch(() => send('failed', { peer: id, revision: command.revision || 0 }));
+    }).catch(() => send('failed', { peer: id, revision: command.revision || 0, generation }));
     operations.set(id, next);
     void next.then(() => { if (operations.get(id) === next) operations.delete(id); });
   }

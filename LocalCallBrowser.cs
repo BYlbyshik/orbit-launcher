@@ -20,7 +20,7 @@ sealed record CallPeerStatus(string Id, bool Muted, bool Speaking);
 sealed record CallOverlayRow(string Name, bool Muted, bool Speaking);
 
 sealed record CallBrowserEvent(string Type, string? Peer, string? Sdp, bool Show, bool LocalSpeaking,
-    bool LocalMuted, IReadOnlyList<CallPeerStatus> Peers, int Revision, CallOverlayOptions? Overlay = null);
+    bool LocalMuted, IReadOnlyList<CallPeerStatus> Peers, int Revision, CallOverlayOptions? Overlay = null, int Generation = 0);
 
 sealed record CallOverlayOptions(bool Right, bool Bottom, bool FollowCall, bool SpeakersOnly, int Scale, int Opacity)
 {
@@ -247,9 +247,11 @@ sealed class LocalCallBrowser : IDisposable
                     ? field.GetString() : null;
                 int revision = data.TryGetProperty("revision", out var value) && value.ValueKind == JsonValueKind.Number &&
                     value.TryGetInt32(out int parsed) ? parsed : 0;
+                int generation = data.TryGetProperty("generation", out var link) && link.ValueKind == JsonValueKind.Number &&
+                    link.TryGetInt32(out int parsedGeneration) ? parsedGeneration : 0;
                 receive(new CallBrowserEvent(type, StringField(data, "peer"), sdp, Flag(data, "show"),
                     Flag(data, "localSpeaking"), Flag(data, "localMuted"), ReadPeers(data), revision,
-                    type == "overlay" ? ReadOverlayOptions(data) : null));
+                    type == "overlay" ? ReadOverlayOptions(data) : null, generation));
             }
         }
         catch (JsonException) { }

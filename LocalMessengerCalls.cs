@@ -13,7 +13,7 @@ enum ChatCallAction
 }
 
 sealed record ChatCallSignal(string Peer, Guid Session, ChatCallAction Action, string? Description,
-    Guid? Group = null, int Revision = 0);
+    Guid? Group = null, int Revision = 0, Guid? Member = null, Guid? Target = null);
 
 sealed partial class LocalMessenger
 {
@@ -169,13 +169,13 @@ sealed partial class LocalMessenger
     }
 
     internal async Task<bool> SendCall(string peer, Guid session, ChatCallAction action, string? description,
-        CancellationToken token, Guid? group = null, int revision = 0)
+        CancellationToken token, Guid? group = null, int revision = 0, Guid? member = null, Guid? target = null)
     {
-        if (session == Guid.Empty || !ValidCall(action, description, group, revision) ||
+        if (session == Guid.Empty || !ValidCall(action, description, group, revision) || !ValidCallMembers(group, member, target) ||
             !CanCall(peer, group, allowLeft: action == ChatCallAction.End) || Contact(peer) is not { } contact)
             return false;
         var frame = new Frame(1, RepeatableCall, Guid.NewGuid(), Text: description, GroupId: group, CallId: session,
-            CallAction: action, CallRevision: revision);
+            CallAction: action, CallRevision: revision, CallMember: member, CallTarget: target);
         if (await Exchange(contact, frame, token).ConfigureAwait(false)) return true;
 
         // Older receivers ignore call-v2. Their fallback goes over one route and keeps the original frame ID.
@@ -186,7 +186,8 @@ sealed partial class LocalMessenger
     bool ReceiveCall(string peer, Frame frame)
     {
         if (frame.CallId is not Guid session || session == Guid.Empty || frame.CallAction is not ChatCallAction action ||
-            !ValidCall(action, frame.Text, frame.GroupId, frame.CallRevision) || !CanCall(peer, frame.GroupId) ||
+            !ValidCall(action, frame.Text, frame.GroupId, frame.CallRevision) ||
+            !ValidCallMembers(frame.GroupId, frame.CallMember, frame.CallTarget) || !CanCall(peer, frame.GroupId) ||
             CallSignalReceived is not { } received) return false;
         lock (receivedCalls)
         {
@@ -194,7 +195,8 @@ sealed partial class LocalMessenger
             if (!receivedCalls.Add(key)) return true;
             recentCallOrder.Enqueue(key);
             if (recentCallOrder.Count > RecentCallLimit) receivedCalls.Remove(recentCallOrder.Dequeue());
-            received(new ChatCallSignal(peer, session, action, frame.Text, frame.GroupId, frame.CallRevision));
+            received(new ChatCallSignal(peer, session, action, frame.Text, frame.GroupId, frame.CallRevision,
+                frame.CallMember, frame.CallTarget));
             return true;
         }
     }
@@ -202,6 +204,9 @@ sealed partial class LocalMessenger
     bool CanCall(string peer, Guid? group, bool allowLeft = false) => group is null ||
         Group(group.Value) is { } room && room.Members.Contains(peer) &&
         (room.State == ChatGroupState.Joined || allowLeft && room.State == ChatGroupState.Left);
+
+    static bool ValidCallMembers(Guid? group, Guid? member, Guid? target) =>
+        member is null ? target is null : group.HasValue && member != Guid.Empty && target != Guid.Empty;
 
     static bool ValidCall(ChatCallAction action, string? description, Guid? group, int revision)
     {

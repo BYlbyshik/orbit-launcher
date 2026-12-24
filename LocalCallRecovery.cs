@@ -16,7 +16,7 @@ sealed partial class LocalCall
         link.Deadline = now.AddSeconds(50);
         link.RetryAt = now.AddSeconds(2);
         if (links.Values.All(other => other.Phase != Phase.Connected)) overlay?.Hide();
-        browser?.Post(new { type = "reconnecting", peer = link.Peer.Id });
+        browser?.Post(new { type = "reconnecting", peer = link.Peer.Id, generation = link.Generation });
         if (room is null && (assistance != Assistance.Idle || nativeAssistance is not null))
             RevokeAssistance("Связь прервалась. Запрос помощи отозван.");
     }
@@ -38,7 +38,7 @@ sealed partial class LocalCall
         }
         link.Revision++;
         link.WaitingForRepairAnswer = true;
-        browser?.Post(new { type = "repair-offer", peer = link.Peer.Id, revision = link.Revision });
+        browser?.Post(new { type = "repair-offer", peer = link.Peer.Id, revision = link.Revision, generation = link.Generation });
     }
 
     void ReceiveRepair(Link link, ChatCallSignal signal)

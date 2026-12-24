@@ -129,6 +129,8 @@ sealed partial class LocalCall
         internal DateTime RetryAt { get; set; }
         internal bool Established { get; set; }
         internal int Revision { get; set; }
+        internal Guid? Member { get; init; }
+        internal int Generation { get; init; }
         internal bool WaitingForRepairAnswer { get; set; }
     }
 
@@ -143,6 +145,9 @@ sealed partial class LocalCall
     readonly CancellationTokenSource lifetime = new();
     readonly CancellationToken token;
     readonly Dictionary<string, Link> links = new(StringComparer.Ordinal);
+    readonly Dictionary<string, int> linkGenerations = new(StringComparer.Ordinal);
+    readonly HashSet<(string Peer, Guid Member)> retiredMembers = new();
+    readonly Guid memberInstance = Guid.NewGuid();
     readonly bool incoming;
     readonly bool joiningGroup;
     LocalCallBrowser? browser;
@@ -272,7 +277,7 @@ sealed partial class LocalCall
 
     internal void Receive(ChatCallSignal signal)
     {
-        if (ended) return;
+        if (ended || signal.Target is Guid associated && associated != memberInstance) return;
         if (signal.Action == ChatCallAction.End)
         {
             if (room is null || ringing && signal.Peer == caller?.Id)
@@ -280,7 +285,12 @@ sealed partial class LocalCall
                 sendEnd = false;
                 Fail(wasConnected ? "Звонок завершён." : "Контакт завершил вызов.");
             }
-            else Drop(signal.Peer);
+            else
+            {
+                if (signal.Member is Guid departed) retiredMembers.Add((signal.Peer, departed));
+                if (links.TryGetValue(signal.Peer, out var link) && link.Member == signal.Member)
+                    Drop(signal.Peer);
+            }
             return;
         }
 
@@ -301,7 +311,7 @@ sealed partial class LocalCall
         }
         else if (room is not null && joined && (signal.Action is ChatCallAction.Join or ChatCallAction.Ready))
             RegisterGroupLink(signal);
-        else if (links.TryGetValue(signal.Peer, out var link))
+        else if (links.TryGetValue(signal.Peer, out var link) && link.Member == signal.Member)
         {
             if (signal.Action is ChatCallAction.RepairRequest or ChatCallAction.RepairOffer or ChatCallAction.RepairAnswer)
                 ReceiveRepair(link, signal);
@@ -322,17 +332,35 @@ sealed partial class LocalCall
     {
         var addresses = await messenger.CallAddresses(link.Peer.Id, token);
         if (!ended && links.TryGetValue(link.Peer.Id, out var current) && current == link && link.Revision == revision)
-            browser!.Post(new { type = command, peer = link.Peer.Id, name = link.Peer.Name, sdp, addresses, revision });
+            browser!.Post(new { type = command, peer = link.Peer.Id, name = link.Peer.Name, sdp, addresses, revision,
+                generation = link.Generation });
+    }
+
+    void RetireLink(Link link)
+    {
+        if (link.Member is Guid member) retiredMembers.Add((link.Peer.Id, member));
+        Drop(link.Peer.Id);
     }
 
     async void RegisterGroupLink(ChatCallSignal signal)
     {
-        if (messenger.Profile.Contacts.FirstOrDefault(contact => contact.Id == signal.Peer) is not { } contact) return;
+        if (messenger.Profile.Contacts.FirstOrDefault(contact => contact.Id == signal.Peer) is not { } contact ||
+            signal.Member is Guid member && retiredMembers.Contains((contact.Id, member))) return;
+        if (links.TryGetValue(contact.Id, out var link) && link.Member != signal.Member)
+        {
+            // A new call instance for this contact replaces its old link. ICE repair keeps the same instance.
+            if (signal.Action != ChatCallAction.Join || signal.Member is null) return;
+            RetireLink(link);
+            link = null;
+        }
         StartMedia();
         bool offerer = string.CompareOrdinal(messenger.Id, contact.Id) < 0;
-        if (!links.TryGetValue(contact.Id, out var link))
+        if (link is null)
         {
-            link = new Link(contact, offerer ? Phase.Offering : Phase.WaitingOffer);
+            link = new Link(contact, offerer ? Phase.Offering : Phase.WaitingOffer)
+            {
+                Member = signal.Member, Generation = linkGenerations.GetValueOrDefault(contact.Id)
+            };
             links.Add(contact.Id, link);
         }
         if (signal.Action == ChatCallAction.Join && !await Send(contact.Id, ChatCallAction.Ready))
@@ -348,7 +376,7 @@ sealed partial class LocalCall
     void Offer(Link link)
     {
         link.Phase = Phase.WaitingAnswer;
-        browser!.Post(new { type = "offer", peer = link.Peer.Id, name = link.Peer.Name });
+        browser!.Post(new { type = "offer", peer = link.Peer.Id, name = link.Peer.Name, generation = link.Generation });
     }
 
     void StartMedia()
@@ -398,7 +426,7 @@ sealed partial class LocalCall
             return;
         }
         if (message.Peer is not { } peerId || !links.TryGetValue(peerId, out var current) ||
-            message.Revision != current.Revision) return;
+            message.Revision != current.Revision || message.Generation != current.Generation) return;
         switch (message.Type)
         {
             case "offer" when current.Phase == Phase.WaitingAnswer:
@@ -437,15 +465,17 @@ sealed partial class LocalCall
 
     void Drop(string peer)
     {
-        if (!links.Remove(peer)) return;
-        browser?.Post(new { type = "drop", peer });
+        if (!links.Remove(peer, out var link)) return;
+        linkGenerations[peer] = link.Generation + 1;
+        browser?.Post(new { type = "drop", peer, generation = link.Generation });
         if (links.Values.All(link => link.Phase != Phase.Connected)) overlay?.Hide();
         if (links.Count == 0) idleDeadline = DateTime.UtcNow.AddSeconds(40);
         DockChanged?.Invoke();
     }
 
     Task<bool> Send(string peer, ChatCallAction action, string? sdp = null, int revision = 0) =>
-        messenger.SendCall(peer, session, action, sdp, token, room?.Id, revision);
+        messenger.SendCall(peer, session, action, sdp, token, room?.Id, revision,
+            member: room is null ? null : memberInstance, target: links.GetValueOrDefault(peer)?.Member);
 
     IEnumerable<string> Targets() => room?.Members.Where(id => id != messenger.Id) ?? new[] { caller!.Id };
 
@@ -524,7 +554,8 @@ sealed partial class LocalCall
         {
             var recipients = ringing && caller is not null ? new[] { caller.Id } : Targets();
             foreach (string peer in recipients)
-                _ = messenger.SendCall(peer, session, ChatCallAction.End, null, CancellationToken.None, room?.Id);
+                _ = messenger.SendCall(peer, session, ChatCallAction.End, null, CancellationToken.None, room?.Id,
+                    member: room is null ? null : memberInstance, target: links.GetValueOrDefault(peer)?.Member);
         }
         closed(this);
     }
