@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Input;
@@ -94,6 +95,7 @@ sealed class WidgetMonitor : IDisposable
     Dictionary<string, long> bytes = new();
     PerformanceQuery? query;
     long nextTime;
+    long lastSample;
     long previousNetwork;
     internal WidgetMetric Metric { get; }
     internal int Capacity { get; }
@@ -127,15 +129,29 @@ sealed class WidgetMonitor : IDisposable
         widget.ScaleMaximum is double limit && double.IsFinite(limit) && limit > 0 ? limit :
         Math.Max(1, history.Select(sample => sample.GetValueOrDefault()).DefaultIfEmpty().Max() * 1.15);
 
+    internal bool IsDue(long now) => now >= Volatile.Read(ref nextTime);
+
     internal void Sample(long now)
     {
         lock (sampleLock)
         {
-            if (disposed || now < nextTime) return;
-            nextTime = now + Math.Clamp(widget.IntervalSeconds, 1, 30) * 1000L;
+            if (disposed || !IsDue(now)) return;
+            long interval = Math.Clamp(widget.IntervalSeconds, 1, 30) * 1000L;
+            Volatile.Write(ref nextTime, now + interval);
+            if (lastSample != 0 && now - lastSample >= interval * 2)
+            {
+                int missed = (int)Math.Min(Capacity - 1, (now - lastSample) / interval - 1);
+                for (int i = 0; i < missed; i++) history.Add(null);
+                bytes.Clear();
+                previousNetwork = 0;
+                query?.Dispose();
+                query = null;
+            }
+            lastSample = now;
+
             double? value = Read(now);
             history.Add(value is double finite && double.IsFinite(finite) ? Math.Max(0, finite) : null);
-            if (history.Count > Capacity) history.RemoveAt(0);
+            if (history.Count > Capacity) history.RemoveRange(0, history.Count - Capacity);
             frame = new SampleFrame(history.ToArray(), sourceLabel, SampleScale(), frame.Revision + 1);
         }
     }
@@ -147,7 +163,7 @@ sealed class WidgetMonitor : IDisposable
             history.Clear();
             history.AddRange(values.TakeLast(Capacity).Select(value => (double?)value));
             frame = new SampleFrame(history.ToArray(), "Demo data", SampleScale(), frame.Revision + 1);
-            nextTime = long.MaxValue;
+            Volatile.Write(ref nextTime, long.MaxValue);
         }
     }
 
@@ -188,7 +204,10 @@ sealed class WidgetMonitor : IDisposable
         long transferred = 0;
         int continuing = 0;
         sourceLabel = widget.Source.Length == 0 ? "Все активные адаптеры" : "Адаптер недоступен";
-        foreach (var adapter in WidgetMetrics.Adapters())
+        NetworkInterface[] adapters;
+        try { adapters = WidgetMetrics.Adapters(); }
+        catch (NetworkInformationException) { return null; }
+        foreach (var adapter in adapters)
         {
             if (widget.Source.Length > 0 && adapter.Id != widget.Source) continue;
             if (widget.Source.Length > 0) sourceLabel = adapter.Name;

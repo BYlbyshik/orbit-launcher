@@ -14,6 +14,7 @@ namespace Orbit;
 sealed partial class OrbitSession
 {
     readonly Dictionary<MenuWidget, WidgetMonitor> monitors = new();
+    readonly Dictionary<FrameworkElement, MenuWidget> monitorViews = new();
 
     WidgetMonitor MonitorFor(MenuWidget widget)
     {
@@ -21,7 +22,7 @@ sealed partial class OrbitSession
         return state;
     }
 
-    volatile bool samplingWidgets;
+    bool samplingWidgets;
 
     async void SampleWidgets()
     {
@@ -29,13 +30,23 @@ sealed partial class OrbitSession
         samplingWidgets = true;
         try
         {
-            var current = settings.FavoriteWidgets.Concat(settings.Sections.SelectMany(section => section.Widgets))
+            if (monitors.Count == 0)
+            {
+                RefreshWidgetViews();
+                return;
+            }
+
+            var configured = settings.FavoriteWidgets.Concat(settings.Sections.SelectMany(section => section.Widgets))
                 .Concat(settings.DesktopMenuWidgets.Select(entry => entry.Widget)).Concat(settings.IslandWidgets)
                 .Where(WidgetMetrics.IsMonitor).ToHashSet();
-            var removed = monitors.Keys.Where(widget => !current.Contains(widget)).ToArray();
+            var removed = monitors.Keys.Where(widget => !configured.Contains(widget)).ToArray();
             var retired = removed.Select(widget => monitors[widget]).ToArray();
             foreach (var widget in removed) monitors.Remove(widget);
-            var active = current.Select(MonitorFor).ToArray();
+
+            long now = Environment.TickCount64;
+            var active = monitorViews.Where(view => view.Key.IsVisible).Select(view => view.Value).Distinct()
+                .Select(widget => monitors.GetValueOrDefault(widget)).OfType<WidgetMonitor>()
+                .Where(state => state.IsDue(now)).ToArray();
             if (active.Length == 0 && retired.Length == 0)
             {
                 RefreshWidgetViews();
@@ -44,8 +55,8 @@ sealed partial class OrbitSession
             await System.Threading.Tasks.Task.Run(() =>
             {
                 foreach (var state in retired) state.Dispose();
-                long now = Environment.TickCount64;
-                foreach (var state in active) state.Sample(now);
+                long sampleTime = Environment.TickCount64;
+                foreach (var state in active) state.Sample(sampleTime);
             });
             if (launcher.Dispatcher.HasShutdownStarted) return;
             await launcher.Dispatcher.InvokeAsync(() =>
@@ -54,6 +65,7 @@ sealed partial class OrbitSession
                 RefreshWidgetViews();
             }, DispatcherPriority.Background);
         }
+        catch (OperationCanceledException) when (exiting || launcher.Dispatcher.HasShutdownStarted) { }
         finally { samplingWidgets = false; }
     }
 

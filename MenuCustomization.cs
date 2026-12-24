@@ -487,6 +487,8 @@ sealed partial class OrbitSession
         if (WidgetMetrics.IsMonitor(widget))
         {
             var state = MonitorFor(widget);
+            card.Loaded += (_, _) => monitorViews[card] = widget;
+            card.Unloaded += (_, _) => monitorViews.Remove(card);
             double plotHeight = desktopEntry is null ? 50 + (Math.Clamp(widget.Rows, 1, 3) - 1) * 145
                 : Math.Clamp(desktopEntry.Height - 138, 35, 645);
             body.Children.Add(MonitoringBody(widget, state, out var refresh, plotHeight));
