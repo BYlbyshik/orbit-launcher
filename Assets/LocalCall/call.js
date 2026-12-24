@@ -14,6 +14,7 @@ let context, audioSetup, microphone, micSource, micFilter, micOut, micMeter, loc
 let muted = false, talking = false, disposed = false, capturingMic = false;
 const deviceProblems = new Map();
 const videoRequests = new Map();
+const videoCommits = new Map();
 let captureTask, micRequest = 0, retryOnDeviceChange = false;
 let deviceListRevision = 0, deviceChangeRevision = 0, deviceChangeTimer, checkedOutput;
 let checkingOutput = false;
@@ -596,6 +597,8 @@ function refreshStage() {
   byId('screen').title = screenLabel;
   byId('screen').setAttribute('aria-label', screenLabel);
   byId('screenLabel').textContent = screenLabel;
+  byId('switchScreen').hidden = !localDisplay;
+  byId('switchScreen').disabled = !members.length || videoRequests.has('screen');
   byId('voiceOnly').hidden = !!localCam || !!localDisplay || remoteVisible;
   const connected = members.filter(peer => peer.connected && !peer.recovering).length;
   const recovering = members.filter(peer => peer.recovering).length;
@@ -686,8 +689,11 @@ async function negotiate(command) {
   if (!captureTask && !liveTrack(microphone, 'audio')) queueMicrophone();
   if (captureTask) await Promise.race([captureTask, new Promise(resolve => setTimeout(resolve, 850))]);
   if (disposed) return;
-  await Promise.allSettled([peer.attachAudio(localTrack()), peer.attachVideo('camera', localCam?.getVideoTracks()[0] ?? null),
-    peer.attachVideo('screen', localDisplay?.getVideoTracks()[0] ?? null)]);
+  await Promise.allSettled([
+    peer.attachAudio(localTrack()),
+    queueVideoCommit('camera', () => peer.attachVideo('camera', liveTrack(localCam, 'video') ?? null)),
+    queueVideoCommit('screen', () => peer.attachVideo('screen', liveTrack(localDisplay, 'video') ?? null))
+  ]);
   const local = command.type === 'offer' ? await pc.createOffer() : await pc.createAnswer();
   await pc.setLocalDescription(local);
   await waitForCandidates(pc);
@@ -803,12 +809,64 @@ async function setVideo(kind) {
   else if (!videoRequests.has(kind)) await openVideo(kind);
 }
 
-async function openVideo(kind, previous) {
+function queueVideoCommit(kind, commit) {
+  const pending = (videoCommits.get(kind) || Promise.resolve()).then(commit);
+  videoCommits.set(kind, pending.catch(() => {}));
+  return pending;
+}
+
+function applyVideoToPeers(kind, track) {
+  return Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, track)));
+}
+
+async function commitVideoSource(kind, stream, track, request) {
+  const current = () => !disposed && peers.size > 0 && videoRequests.get(kind) === request;
+  if (!current()) { stop(stream); return; }
+  if (track.readyState !== 'live') throw new Error('Capture ended before switching');
+
   const isScreen = kind === 'screen';
-  const button = byId(kind);
-  const request = Symbol(kind);
+  const previous = videoStream(kind);
+  const transfers = await applyVideoToPeers(kind, track);
+  const failed = transfers.some(transfer => transfer.status === 'rejected');
+  if (!current() || track.readyState !== 'live' || failed && liveTrack(previous, 'video')) {
+    stop(stream);
+    await applyVideoToPeers(kind, liveTrack(videoStream(kind), 'video') ?? null);
+    if (current()) {
+      const retained = !!liveTrack(videoStream(kind), 'video');
+      showProblem(kind, isScreen
+        ? retained ? 'Источник не удалось сменить. Предыдущий показ продолжается.' : 'Новый источник показа недоступен.'
+        : retained ? 'Камеру не удалось сменить. Используется предыдущее устройство.' : 'Новая камера недоступна.');
+    }
+    return;
+  }
+
+  track.addEventListener('ended', () => {
+    if (videoStream(kind) !== stream || disposed) return;
+    showProblem(kind, isScreen ? 'Демонстрация экрана завершилась.' : 'Камера отключилась. Выберите устройство и включите её снова.');
+    void clearVideo(kind, stream);
+    void refreshDevices();
+  }, { once: true });
+  if (isScreen) localDisplay = stream;
+  else localCam = stream;
+  track.enabled = true;
+  stop(previous);
+  byId(isScreen ? 'localScreen' : 'localCamera').srcObject = stream;
+  byId(kind).setAttribute('aria-pressed', 'true');
+  if (failed)
+    showProblem(kind, isScreen ? 'Экран не удалось передать всем участникам.' : 'Камеру не удалось передать всем участникам.');
+  if (isScreen) scheduleScreenTuning();
+  refreshStage();
+  publishState();
+  void refreshDevices();
+}
+
+async function openVideo(kind) {
+  const isScreen = kind === 'screen';
+  const staged = videoRequests.get(kind)?.stream;
+  if (staged && staged !== videoStream(kind)) stop(staged);
+  const request = { stream: null };
   videoRequests.set(kind, request);
-  button.disabled = !previous;
+  refreshStage();
   let stream;
   try {
     showProblem(kind);
@@ -825,48 +883,33 @@ async function openVideo(kind, previous) {
       });
     }
 
+    if (disposed || !peers.size || videoRequests.get(kind) !== request) { stop(stream); return; }
+    request.stream = stream;
     const track = liveTrack(stream, 'video');
     if (!track) throw new Error('No live video track');
+    track.enabled = false;
     if (isScreen) await applyScreenCapture(track, screenProfile(prefs.quality, prefs.screenPriority));
-    if (disposed || !peers.size || videoRequests.get(kind) !== request) { stop(stream); return; }
-    if (track.readyState !== 'live') throw new Error('Capture ended');
-    track.addEventListener('ended', () => {
-      if (videoStream(kind) !== stream || disposed) return;
-      showProblem(kind, isScreen ? 'Демонстрация экрана завершилась.' : 'Камера отключилась. Выберите устройство и включите её снова.');
-      void clearVideo(kind, stream);
-      void refreshDevices();
-    }, { once: true });
-    if (isScreen) localDisplay = stream;
-    else localCam = stream;
-
-    const transfers = await Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, track)));
-    stop(previous);
-    if (disposed || videoStream(kind) !== stream) return;
-    if (transfers.some(transfer => transfer.status === 'rejected'))
-      showProblem(kind, isScreen ? 'Экран не удалось передать всем участникам.' : 'Камеру не удалось передать всем участникам.');
-    if (isScreen) scheduleScreenTuning();
-    byId(isScreen ? 'localScreen' : 'localCamera').srcObject = stream;
-    button.setAttribute('aria-pressed', 'true');
-    refreshStage();
-    publishState();
-    void refreshDevices();
+    await queueVideoCommit(kind, () => commitVideoSource(kind, stream, track, request));
   } catch (error) {
     stop(stream);
     if (disposed || videoRequests.get(kind) !== request || error?.name === 'AbortError' ||
         isScreen && error?.name === 'NotAllowedError') return;
-    showProblem(kind, isScreen ? 'Показ экрана недоступен.'
+    showProblem(kind, isScreen
+      ? liveTrack(localDisplay, 'video') ? 'Новый источник недоступен. Предыдущий показ продолжается.' : 'Показ экрана недоступен.'
       : liveTrack(localCam, 'video') ? 'Выбранная камера недоступна. Используется предыдущее устройство.'
       : 'Камера недоступна. Проверьте устройство или выберите другое в настройках.');
   } finally {
     if (videoRequests.get(kind) === request) {
       videoRequests.delete(kind);
-      button.disabled = !peers.size;
+      refreshStage();
     }
   }
 }
 
 async function clearVideo(kind, stream) {
   if (videoStream(kind) !== stream) return;
+  const staged = videoRequests.get(kind)?.stream;
+  if (staged && staged !== stream) stop(staged);
   videoRequests.delete(kind);
   const isScreen = kind === 'screen';
   if (isScreen) localDisplay = null; else localCam = null;
@@ -877,7 +920,7 @@ async function clearVideo(kind, stream) {
   button.setAttribute('aria-pressed', 'false');
   refreshStage();
   publishState();
-  await Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, null)));
+  await queueVideoCommit(kind, () => applyVideoToPeers(kind, null));
 }
 
 function measure(analyser, buffer) {
@@ -952,7 +995,7 @@ for (const id of controls) {
     if (peers.size && captureChanged) void queueMicrophone();
     if (id === 'output') voiceTest?.selectOutput();
     if (['echo', 'noise', 'input'].includes(id)) voiceTest?.changeCapture();
-    if (id === 'videoInput' && localCam) void openVideo('camera', localCam);
+    if (id === 'videoInput' && localCam) void openVideo('camera');
     send('settings', { value: prefs });
   });
 }
@@ -999,6 +1042,9 @@ byId('retryMic').addEventListener('click', () => void queueMicrophone());
 navigator.mediaDevices?.addEventListener('devicechange', devicesChanged);
 byId('camera').addEventListener('click', () => void setVideo('camera'));
 byId('screen').addEventListener('click', () => void setVideo('screen'));
+byId('switchScreen').addEventListener('click', () => {
+  if (localDisplay && peers.size && !disposed && !videoRequests.has('screen')) void openVideo('screen');
+});
 byId('hangup').addEventListener('click', () => send('end'));
 byId('askHelp').addEventListener('click', () => send('ask-help'));
 byId('acceptHelp').addEventListener('click', () => send('accept-help'));
@@ -1023,6 +1069,8 @@ window.addEventListener('pagehide', () => {
   clearTimeout(deviceChangeTimer);
   voiceTransmission?.update(undefined, undefined, false);
   voiceTest?.stop();
+  for (const request of videoRequests.values()) stop(request.stream);
+  videoRequests.clear();
   stop(localCam);
   stop(localDisplay);
   stop(microphone);
