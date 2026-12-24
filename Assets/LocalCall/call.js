@@ -9,7 +9,9 @@ const defaults = {
 };
 let prefs = { ...defaults };
 let context, audioSetup, microphone, micSource, micFilter, micOut, micMeter, localCam, localDisplay;
-let muted = false, talking = false, disposed = false, localMicFailed = false;
+let muted = false, talking = false, disposed = false, capturingMic = false;
+const deviceProblems = new Map();
+const videoRequests = new Map();
 let captureTask;
 let screenUpdate = Promise.resolve();
 const screenModes = { '720': { width: 1280, height: 720, fps: 30, bitrate: 3000000 },
@@ -22,11 +24,29 @@ const peers = new Map();
 const operations = new Map();
 const controls = ['input', 'output', 'videoInput', 'noise', 'gain', 'pitch', 'wet', 'quality', 'echo', 'overlay'];
 
-function description(text) { byId('status').textContent = text; }
+function description(text) {
+  const status = byId('status');
+  if (status.textContent !== text) status.textContent = text;
+}
 
-function showProblem(text) {
-  byId('problem').hidden = !text;
-  byId('problem').textContent = text;
+function showProblem(kind, text = '') {
+  if ((deviceProblems.get(kind) || '') === text) return;
+  if (text) deviceProblems.set(kind, text);
+  else deviceProblems.delete(kind);
+  const notices = byId('problem');
+  notices.hidden = !deviceProblems.size;
+  notices.replaceChildren(...Array.from(deviceProblems.values(), message => {
+    const row = document.createElement('li');
+    row.textContent = message;
+    return row;
+  }));
+  updateMicRetry();
+}
+
+function updateMicRetry() {
+  const retry = byId('retryMic');
+  retry.hidden = settingsOnly || !deviceProblems.has('input');
+  retry.disabled = capturingMic;
 }
 
 function readPrefs(stored) {
@@ -130,10 +150,12 @@ function updateKeys() {
 
 function updateMic() {
   const track = localTrack();
-  const on = !muted && (!prefs.talkKey || talking) && !!track && !localMicFailed;
+  const available = !!liveTrack(microphone, 'audio');
+  const on = available && !muted && (!prefs.talkKey || talking);
   if (track) track.enabled = on;
   byId('mute').setAttribute('aria-pressed', String(muted));
-  byId('mute').textContent = muted ? 'Микрофон выкл.' : prefs.talkKey ? 'По кнопке ' + shortcutText(prefs.talkKey) : 'Микрофон';
+  byId('mute').textContent = muted ? 'Микрофон выкл.' : !available && deviceProblems.has('input') ? 'Микрофон недоступен'
+    : prefs.talkKey ? 'По кнопке ' + shortcutText(prefs.talkKey) : 'Микрофон';
   if (!settingsOnly && muted !== reportedMute) {
     reportedMute = muted;
     send('mute-state', { localMuted: muted });
@@ -159,15 +181,17 @@ async function setupAudio() {
 
   try {
     await context.audioWorklet.addModule('/voice-filter.js');
-    micOut = context.createMediaStreamDestination();
     micFilter = new AudioWorkletNode(context, 'orbit-voice-filter', {
       channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 1, outputChannelCount: [1]
     });
+    const destination = context.createMediaStreamDestination();
+    destination.stream.getAudioTracks()[0].enabled = false;
     micFilter.connect(micMeter);
-    micMeter.connect(micOut);
+    micMeter.connect(destination);
+    micOut = destination;
     applyFilter();
   } catch {
-    showProblem('Фильтр голоса недоступен. Можно использовать микрофон без эффекта.');
+    showProblem('filter', 'Фильтр голоса недоступен. Можно использовать микрофон без эффекта.');
   }
 }
 
@@ -187,24 +211,42 @@ async function refreshDevices() {
     select.replaceChildren(new Option('По умолчанию', ''));
     const matches = devices.filter(device => device.kind === kind && device.deviceId && device.deviceId !== 'default');
     for (const [i, device] of matches.entries()) select.add(new Option(device.label || title + ' ' + (i + 1), device.deviceId));
-    select.value = matches.some(device => device.deviceId === prefs[id]) ? prefs[id] : '';
+    if (prefs[id] && !matches.some(device => device.deviceId === prefs[id])) {
+      const unavailable = new Option('Выбранное устройство недоступно', prefs[id]);
+      unavailable.disabled = true;
+      select.add(unavailable);
+    }
+    select.value = prefs[id];
     select.disabled = id === 'output' && typeof HTMLMediaElement.prototype.setSinkId !== 'function';
   }
 }
 
 async function useOutput(audio) {
   if (typeof audio.setSinkId !== 'function') return;
-  try { await audio.setSinkId(prefs.output); }
-  catch {
+  const device = prefs.output;
+  try {
+    await audio.setSinkId(device);
+    if (device === prefs.output) showProblem('output');
+  } catch {
+    if (device !== prefs.output) return;
     await audio.setSinkId('').catch(() => {});
-    if (prefs.output) showProblem('Выбранные динамики недоступны. Используется устройство Windows по умолчанию.');
+    if (device === prefs.output && device)
+      showProblem('output', 'Выбранные динамики недоступны. Используется устройство Windows по умолчанию.');
   }
 }
 
+function queueMicrophone() {
+  const current = (captureTask || Promise.resolve()).then(openMicrophone)
+    .finally(() => { if (captureTask === current) captureTask = null; });
+  captureTask = current;
+  return current;
+}
+
 async function openMicrophone() {
-  if (!navigator.mediaDevices?.getUserMedia || disposed || !context) return;
+  if (!navigator.mediaDevices?.getUserMedia || disposed || !context || !peers.size) return;
   let next;
-  const previous = microphone;
+  capturingMic = true;
+  updateMicRetry();
   try {
     const constraints = {
       echoCancellation: prefs.echo, noiseSuppression: prefs.noise !== '0', autoGainControl: false, channelCount: 1
@@ -212,30 +254,50 @@ async function openMicrophone() {
     next = await navigator.mediaDevices.getUserMedia({
       audio: prefs.input ? { ...constraints, deviceId: { exact: prefs.input } } : constraints
     });
-    if (disposed) { stop(next); return; }
-    microphone = next;
+    if (disposed || !peers.size) { stop(next); return; }
+    const input = liveTrack(next, 'audio');
+    if (!input) throw new Error('No live microphone track');
+    const source = context.createMediaStreamSource(next);
+    if (micOut) source.connect(micFilter);
+    else if (micMeter) source.connect(micMeter);
+    const previous = microphone;
     micSource?.disconnect();
-    micSource = context.createMediaStreamSource(next);
-    if (micFilter) micSource.connect(micFilter);
-    else if (micMeter) micSource.connect(micMeter);
-    localMicFailed = false;
+    micSource = source;
+    microphone = next;
+    input.addEventListener('ended', () => {
+      if (microphone !== next || disposed) return;
+      micSource?.disconnect();
+      micSource = null;
+      microphone = null;
+      stop(next);
+      showProblem('input', 'Микрофон отключился. Подключите устройство и повторите или выберите другое в настройках.');
+      updateMic();
+      void refreshDevices();
+    }, { once: true });
+    stop(previous);
+    showProblem('input');
     updateMic();
     const track = localTrack();
     await Promise.allSettled(Array.from(peers.values(), peer => peer.attachAudio(track)));
-    stop(previous);
     void refreshDevices();
   } catch {
     stop(next);
-    microphone = previous;
-    localMicFailed = !previous;
+    showProblem('input', liveTrack(microphone, 'audio')
+      ? 'Выбранный микрофон недоступен. Используется предыдущее устройство.'
+      : 'Микрофон недоступен. Проверьте устройство или выберите другое в настройках.');
     updateMic();
-    showProblem(previous ? 'Выбранный микрофон недоступен. Используется предыдущее устройство.'
-      : 'Микрофон недоступен. Вы можете слушать собеседника и выбрать другое устройство в настройках.');
+  } finally {
+    capturingMic = false;
+    updateMicRetry();
   }
 }
 
+function liveTrack(stream, kind) {
+  return stream?.getTracks().find(track => track.kind === kind && track.readyState === 'live');
+}
+
 function localTrack() {
-  return micOut?.stream.getAudioTracks()[0] || microphone?.getAudioTracks()[0];
+  return micOut?.stream.getAudioTracks()[0] || liveTrack(microphone, 'audio');
 }
 
 function readyMedia() {
@@ -267,11 +329,11 @@ class CallPeer {
     this.tile = document.createElement('figure');
     this.tile.className = 'remote';
     this.tile.dataset.peer = id;
-    this.camera = this.video('camera', 'Камера');
-    this.screen = this.video('screen', 'Экран');
+    this.screenSlot = this.videoSlot('screen', 'Экран');
+    this.cameraSlot = this.videoSlot('camera', 'Камера');
     this.caption = document.createElement('figcaption');
     this.caption.textContent = name;
-    this.tile.append(this.screen, this.camera, this.caption);
+    this.tile.append(this.screenSlot.frame, this.cameraSlot.frame, this.caption);
     byId('remoteVideos').append(this.tile);
     this.badge = document.createElement('span');
     byId('participants').append(this.badge);
@@ -280,12 +342,27 @@ class CallPeer {
     this.refresh();
   }
 
-  video(kind, label) {
+  videoSlot(kind, label) {
+    const frame = document.createElement('div');
+    frame.className = 'video-slot';
     const video = document.createElement('video');
     video.dataset.kind = kind;
     video.autoplay = video.playsInline = video.muted = true;
     video.setAttribute('aria-label', label + ' · ' + this.name);
-    return video;
+    const notice = document.createElement('span');
+    frame.append(video, notice);
+    this[kind] = video;
+    return { kind, label, frame, video, notice };
+  }
+
+  updateVideoSlot(slot) {
+    slot.frame.hidden = !this.remote[slot.kind];
+    const track = liveTrack(slot.video.srcObject, 'video');
+    const interrupted = this.recovering || !this.connected;
+    slot.video.hidden = slot.frame.hidden || interrupted || !track || track.muted;
+    slot.notice.hidden = !slot.video.hidden;
+    const caption = slot.label + (interrupted ? ' · восстанавливаем связь' : ' · ждём видео');
+    if (slot.notice.textContent !== caption) slot.notice.textContent = caption;
   }
 
   connectionChanged() {
@@ -329,8 +406,14 @@ class CallPeer {
       this.meterSource = context.createMediaStreamSource(stream);
       this.meterSource.connect(this.meter);
       this.playAudio();
-    } else if (index === 1) this.camera.srcObject = stream;
-    else if (index === 2) this.screen.srcObject = stream;
+    } else if (index === 1 || index === 2) {
+      const video = index === 1 ? this.camera : this.screen;
+      video.srcObject = stream;
+      for (const type of ['mute', 'unmute', 'ended'])
+        event.track.addEventListener(type, () => {
+          if (!disposed && peers.get(this.id) === this && video.srcObject === stream) refreshStage();
+        });
+    }
     refreshStage();
   }
 
@@ -355,9 +438,15 @@ class CallPeer {
     };
   }
 
-  publish(off = !localTrack()?.enabled || localMicFailed) {
-    if (this.control?.readyState === 'open')
-      this.control.send(JSON.stringify({ muted: off, camera: !!localCam, screen: !!localDisplay }));
+  publish(off = !liveTrack(microphone, 'audio') || !localTrack()?.enabled) {
+    if (this.control?.readyState !== 'open') return;
+    const camera = liveTrack(localCam, 'video');
+    const screen = liveTrack(localDisplay, 'video');
+    this.control.send(JSON.stringify({
+      muted: off,
+      camera: !!camera && this.cameraSender?.track === camera,
+      screen: !!screen && this.screenSender?.track === screen
+    }));
   }
 
   async attachAudio(track) {
@@ -384,10 +473,12 @@ class CallPeer {
   }
 
   refresh() {
-    this.camera.hidden = !this.remote.camera || !this.camera.srcObject;
-    this.screen.hidden = !this.remote.screen || !this.screen.srcObject;
-    this.tile.hidden = this.camera.hidden && this.screen.hidden;
-    this.badge.textContent = this.name + (this.recovering ? ' · переподключение' : this.remote.muted ? ' · микрофон выкл.' : '');
+    this.updateVideoSlot(this.cameraSlot);
+    this.updateVideoSlot(this.screenSlot);
+    this.tile.hidden = this.cameraSlot.frame.hidden && this.screenSlot.frame.hidden;
+    const status = this.recovering ? ' · переподключение' : !this.connected ? ' · подключение'
+      : this.remote.muted ? ' · микрофон выкл.' : '';
+    if (this.badge.textContent !== this.name + status) this.badge.textContent = this.name + status;
   }
 
   close() {
@@ -410,14 +501,16 @@ function refreshStage() {
   const members = Array.from(peers.values());
   for (const peer of members) peer.refresh();
   const remoteVisible = members.some(peer => !peer.tile.hidden);
+  for (const kind of ['camera', 'screen'])
+    byId(kind).disabled = !members.length || videoRequests.has(kind) && !videoStream(kind);
   byId('participants').hidden = members.length === 0;
   byId('remoteVideos').hidden = !remoteVisible;
   byId('localCamera').hidden = !localCam;
   byId('localScreen').hidden = !localDisplay;
   byId('voiceOnly').hidden = !!localCam || !!localDisplay || remoteVisible;
   const connected = members.filter(peer => peer.connected && !peer.recovering).length;
-  const recovering = members.some(peer => peer.recovering);
-  description(connected ? 'На связи · ' + (connected + 1)
+  const recovering = members.filter(peer => peer.recovering).length;
+  description(connected ? 'На связи · ' + (connected + 1) + (recovering ? ' · переподключаем: ' + recovering : '')
     : recovering ? 'Восстанавливаем связь…' : 'Ожидаем подключения…');
   byId('askHelp').hidden = !personal || !connected || helpState !== 'idle';
 }
@@ -464,6 +557,7 @@ async function negotiate(command) {
   if (disposed || peers.size >= 7) return;
   const peer = new CallPeer(command.peer, command.name);
   peers.set(command.peer, peer);
+  refreshStage();
   const pc = peer.connection;
   if (command.type === 'offer') {
     for (const kind of ['audio', 'video', 'video']) pc.addTransceiver(kind, { direction: 'sendrecv' });
@@ -478,8 +572,8 @@ async function negotiate(command) {
   }
   [peer.audioSender, peer.cameraSender, peer.screenSender] = pc.getTransceivers().map(track => track.sender);
   updateKeys();
-  captureTask ??= openMicrophone();
-  await Promise.race([captureTask, new Promise(resolve => setTimeout(resolve, 850))]);
+  if (!captureTask && !liveTrack(microphone, 'audio')) queueMicrophone();
+  if (captureTask) await Promise.race([captureTask, new Promise(resolve => setTimeout(resolve, 850))]);
   if (disposed) return;
   await Promise.allSettled([peer.attachAudio(localTrack()), peer.attachVideo('camera', localCam?.getVideoTracks()[0] ?? null),
     peer.attachVideo('screen', localDisplay?.getVideoTracks()[0] ?? null)]);
@@ -575,16 +669,26 @@ function scheduleScreenTuning() {
   if (localDisplay) screenUpdate = screenUpdate.then(() => configureScreenSenders(screenModes[prefs.quality]));
 }
 
+function videoStream(kind) {
+  return kind === 'screen' ? localDisplay : localCam;
+}
+
 async function setVideo(kind) {
-  const isScreen = kind === 'screen';
   if (!peers.size || disposed) return;
+  const previous = videoStream(kind);
+  if (previous) await clearVideo(kind, previous);
+  else if (!videoRequests.has(kind)) await openVideo(kind);
+}
+
+async function openVideo(kind, previous) {
+  const isScreen = kind === 'screen';
   const button = byId(kind);
-  const old = isScreen ? localDisplay : localCam;
-  if (old) { await clearVideo(kind, old); return; }
-  button.disabled = true;
+  const request = Symbol(kind);
+  videoRequests.set(kind, request);
+  button.disabled = !previous;
   let stream;
   try {
-    showProblem('');
+    showProblem(kind);
     if (isScreen) {
       const mode = screenModes[prefs.quality];
       stream = await navigator.mediaDevices.getDisplayMedia({
@@ -597,17 +701,30 @@ async function setVideo(kind) {
         video: prefs.videoInput ? { ...constraints, deviceId: { exact: prefs.videoInput } } : constraints
       });
     }
-    if (disposed) { stop(stream); return; }
-    const track = stream.getVideoTracks()[0];
-    if (isScreen) track.contentHint = 'detail';
+
+    const track = liveTrack(stream, 'video');
+    if (!track) throw new Error('No live video track');
     if (isScreen) {
+      track.contentHint = 'detail';
       await applyScreenMode(track, screenModes[prefs.quality]);
-      if (disposed || track.readyState !== 'live') { stop(stream); return; }
-      localDisplay = stream;
-    } else localCam = stream;
-    await Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, track)));
+    }
+    if (disposed || !peers.size || videoRequests.get(kind) !== request) { stop(stream); return; }
+    if (track.readyState !== 'live') throw new Error('Capture ended');
+    track.addEventListener('ended', () => {
+      if (videoStream(kind) !== stream || disposed) return;
+      showProblem(kind, isScreen ? 'Демонстрация экрана завершилась.' : 'Камера отключилась. Выберите устройство и включите её снова.');
+      void clearVideo(kind, stream);
+      void refreshDevices();
+    }, { once: true });
+    if (isScreen) localDisplay = stream;
+    else localCam = stream;
+
+    const transfers = await Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, track)));
+    stop(previous);
+    if (disposed || videoStream(kind) !== stream) return;
+    if (transfers.some(transfer => transfer.status === 'rejected'))
+      showProblem(kind, isScreen ? 'Экран не удалось передать всем участникам.' : 'Камеру не удалось передать всем участникам.');
     if (isScreen) scheduleScreenTuning();
-    track.addEventListener('ended', () => void clearVideo(kind, stream), { once: true });
     byId(isScreen ? 'localScreen' : 'localCamera').srcObject = stream;
     button.setAttribute('aria-pressed', 'true');
     refreshStage();
@@ -615,18 +732,29 @@ async function setVideo(kind) {
     void refreshDevices();
   } catch (error) {
     stop(stream);
-    if (error?.name !== 'AbortError' && !(isScreen && error?.name === 'NotAllowedError'))
-      showProblem(isScreen ? 'Показ экрана недоступен.' : 'Камера недоступна.');
-  } finally { button.disabled = false; }
+    if (disposed || videoRequests.get(kind) !== request || error?.name === 'AbortError' ||
+        isScreen && error?.name === 'NotAllowedError') return;
+    showProblem(kind, isScreen ? 'Показ экрана недоступен.'
+      : liveTrack(localCam, 'video') ? 'Выбранная камера недоступна. Используется предыдущее устройство.'
+      : 'Камера недоступна. Проверьте устройство или выберите другое в настройках.');
+  } finally {
+    if (videoRequests.get(kind) === request) {
+      videoRequests.delete(kind);
+      button.disabled = !peers.size;
+    }
+  }
 }
 
 async function clearVideo(kind, stream) {
+  if (videoStream(kind) !== stream) return;
+  videoRequests.delete(kind);
   const isScreen = kind === 'screen';
-  if ((isScreen ? localDisplay : localCam) !== stream) return;
   if (isScreen) localDisplay = null; else localCam = null;
   stop(stream);
   byId(isScreen ? 'localScreen' : 'localCamera').srcObject = null;
-  byId(kind).setAttribute('aria-pressed', 'false');
+  const button = byId(kind);
+  button.disabled = false;
+  button.setAttribute('aria-pressed', 'false');
   refreshStage();
   publishState();
   await Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, null)));
@@ -643,14 +771,15 @@ const samples = new Float32Array(512);
 let lastOverlay = '', overlaySent = 0;
 setInterval(() => {
   if (!peers.size || disposed) return;
-  const localMuted = !localTrack()?.enabled || localMicFailed;
+  const localMuted = !liveTrack(microphone, 'audio') || !localTrack()?.enabled;
   const local = localMuted ? 0 : measure(micMeter, samples);
   const localSpeaking = local > .025;
   const statuses = [];
   for (const peer of peers.values()) {
-    const speaking = !peer.remote.muted && measure(peer.meter, samples) > .025;
+    const online = peer.connected && !peer.recovering;
+    const speaking = online && !peer.remote.muted && measure(peer.meter, samples) > .025;
     peer.badge.classList.toggle('speaking', speaking);
-    if (peer.connected) statuses.push({ id: peer.id, muted: peer.remote.muted, speaking });
+    if (online) statuses.push({ id: peer.id, muted: peer.remote.muted, speaking });
   }
   byId('voiceMeter').value = Math.min(1, local * 4);
   byId('voiceOnly').classList.toggle('speaking', localSpeaking || statuses.some(peer => peer.speaking));
@@ -672,7 +801,8 @@ for (const id of controls) {
     applyFilter();
     if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
     if (id === 'quality') screenUpdate = screenUpdate.then(changeScreenMode);
-    if (peers.size && ['echo', 'noise', 'input'].includes(id)) captureTask = (captureTask || Promise.resolve()).then(openMicrophone);
+    if (peers.size && ['echo', 'noise', 'input'].includes(id)) void queueMicrophone();
+    if (id === 'videoInput' && localCam) void openVideo('camera', localCam);
     send('settings', { value: prefs });
   });
 }
@@ -702,6 +832,8 @@ byId('options').addEventListener('click', () => showOptions(byId('settings').hid
 bindCallQuality(byId('qualityToggle'), byId('callQuality'), byId('qualityMembers'), byId('qualityCapture'),
   byId('qualityEmpty'), () => peers.values(), () => localDisplay?.getVideoTracks()[0]);
 byId('mute').addEventListener('click', toggleMute);
+byId('retryMic').addEventListener('click', () => void queueMicrophone());
+navigator.mediaDevices?.addEventListener('devicechange', () => { if (!disposed) void refreshDevices(); });
 byId('camera').addEventListener('click', () => void setVideo('camera'));
 byId('screen').addEventListener('click', () => void setVideo('screen'));
 byId('hangup').addEventListener('click', () => send('end'));

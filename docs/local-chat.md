@@ -22,7 +22,7 @@ Nearby search uses IPv4 multicast on UDP 32719 and direct pairing on TCP 32719. 
 
 Use **Add group** to select between two and seven contacts. Invitees can accept or decline. Each pair of participants needs to add one another as contacts to exchange text and media directly. Queued group messages show the number of people still waiting. Retries reuse the same message ID and only send to people who have not acknowledged it. If someone has declined the group or left, their device can close its part of the delivery and Orbit shows how many recipients did not receive the message.
 
-Select the call button in a personal conversation or group. Incoming participants must accept. In a group call, people can join as the others speak or leave independently. Participants can switch microphones and speakers, adjust input gain and noise reduction, record a chosen key or combination for push-to-talk or mute, change voice pitch, enable a speaking overlay, and turn their camera on or off.
+Select the call button in a personal conversation or group. Incoming participants must accept. In a group call, people can join as the others speak or leave independently. Participants can switch microphones and speakers, adjust input gain and noise reduction, record a chosen key or combination for push-to-talk or mute, change voice pitch, enable a speaking overlay, and turn their camera on or off. Selecting a different camera while broadcasting switches it in the current call. If the replacement fails, Orbit keeps the working camera. When the microphone is unplugged, Orbit marks the voice stream muted and offers to reconnect it from the call.
 
 Open **Voice settings** in Chats or in the dock button’s context menu to set voice preferences before a call. While a call is active the dock button opens it, and its context menu offers microphone and hang-up controls. Voice shortcuts work while the call is open, including when its window is minimized.
 
@@ -30,7 +30,7 @@ Use **Share screen** and select a screen or window in the capture picker. The 72
 
 Open **Connection quality** in a call to check transport, round-trip delay, packet loss and the actual frame size, frame rate and bitrate for each participant’s camera and screen. The panel samples stats while it is visible. Values come from WebRTC, stay on the local PC and update over the recent sample interval. Check the receiving participant’s panel while the shared screen is moving to compare 720p30 and 1080p60. In group calls, Orbit shares the outgoing screen bitrate budget among active links and adjusts the limits when people join or leave.
 
-When a call link drops, compatible Orbit clients try to reconnect for up to 50 seconds. Camera and screen sharing remain selected within the call. In a group, reconnecting one participant leaves other links open.
+When a call link drops, compatible Orbit clients try to reconnect for up to 50 seconds. Camera and screen sharing remain selected within the call. Receiving participants see a reconnecting state in place of interrupted video until the stream resumes. In a group, reconnecting one participant leaves other links open.
 
 ## Remote assistance
 

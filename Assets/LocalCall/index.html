@@ -28,12 +28,13 @@
       </div>
     </section>
     <div id="participants" class="participants" aria-label="Участники звонка" hidden></div>
-    <p id="problem" role="status" hidden></p>
+    <ul id="problem" aria-label="Состояние устройств" aria-live="polite" hidden></ul>
     <div id="callControls" class="controls" aria-label="Управление звонком">
       <button id="enableAudio" type="button" hidden>Включить звук</button>
       <button id="mute" type="button" aria-pressed="false">Микрофон</button>
-      <button id="camera" type="button" aria-pressed="false">Камера</button>
-      <button id="screen" type="button" aria-pressed="false">Показ экрана</button>
+      <button id="retryMic" class="quiet" type="button" hidden>Подключить микрофон</button>
+      <button id="camera" type="button" aria-pressed="false" disabled>Камера</button>
+      <button id="screen" type="button" aria-pressed="false" disabled>Показ экрана</button>
       <button id="qualityToggle" class="quiet" type="button" aria-expanded="false" aria-controls="callQuality">Качество связи</button>
       <button id="askHelp" type="button" hidden>Попросить помощь</button>
       <button id="hangup" type="button" class="danger">Завершить</button>
