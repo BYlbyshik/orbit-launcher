@@ -40,6 +40,8 @@ sealed partial class OrbitSession
                 localChat = service;
                 service.CallSignalReceived += OnCallSignal;
                 service.Changed += QueueChatPresenceRender;
+                service.Changed += QueueUnreadDockRefresh;
+                QueueUnreadDockRefresh();
                 QueueChatPresenceProbe();
             }
             return service;
@@ -118,7 +120,8 @@ sealed partial class OrbitSession
             {
                 new ChatMessage(Guid.NewGuid(), friend.Id, "Заглянешь сегодня в наш мир?", now, false, true),
                 new ChatMessage(Guid.NewGuid(), friend.Id, "Да, освобожусь через десять минут.", now.AddMinutes(2), true, true),
-                new ChatMessage(Guid.NewGuid(), friend.Id, "Тогда встречаемся у маяка.", now.AddMinutes(3), false, true)
+                new ChatMessage(Guid.NewGuid(), friend.Id, "Тогда встречаемся у маяка.", now.AddMinutes(3), false, true),
+                new ChatMessage(Guid.NewGuid(), other.Id, "Отправлю эскиз чуть позже.", now.AddMinutes(4), false, true) { Unread = true }
             });
             ChatIdentity.ReplaceFile(file, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(profile));
             using var service = new LocalMessenger(folder, ChatIdentity.Create());
@@ -144,7 +147,8 @@ sealed partial class OrbitSession
         var status = Label("", 11, Muted);
         var lifetime = new CancellationTokenSource();
         var token = lifetime.Token;
-        string? active = initialPeer ?? service.Profile.Contacts.FirstOrDefault()?.Id
+        string? active = initialPeer ?? service.Profile.Messages.LastOrDefault(message => message.Unread)?.Conversation
+            ?? service.Profile.Contacts.FirstOrDefault()?.Id
             ?? service.Profile.Groups.FirstOrDefault(group => group.State != ChatGroupState.Left)?.Conversation;
         bool sending = false, changingNetwork = false;
         int refreshQueued = 0;
@@ -260,6 +264,8 @@ sealed partial class OrbitSession
         var transcript = ChatScroll(messages);
         body.Children.Add(transcript);
         ChatMessage[]? drawn = null;
+        ChatMessage[] drawnUnread = Array.Empty<ChatMessage>();
+        bool readQueued = false, markingRead = false;
         string? drawnPeer = null;
 
         ChatGroup? SelectedGroup() => service.Profile.Groups.FirstOrDefault(group => group.Conversation == active);
@@ -294,9 +300,54 @@ sealed partial class OrbitSession
             finally { sending = false; UpdateSend(); }
         }
 
+        bool AtLatest() => transcript.ScrollableHeight - transcript.VerticalOffset <= 2;
+
+        void QueueMarkRead()
+        {
+            if (readQueued || markingRead || drawnUnread.Length == 0 || preview || token.IsCancellationRequested) return;
+            readQueued = true;
+            _ = window.Dispatcher.InvokeAsync(MarkRead, DispatcherPriority.Background);
+        }
+
+        async void MarkRead()
+        {
+            readQueued = false;
+            if (token.IsCancellationRequested || !window.IsActive || !window.IsVisible ||
+                window.WindowState == WindowState.Minimized || !AtLatest() ||
+                active is not { } conversation || drawnPeer != conversation || drawnUnread.Length == 0) return;
+
+            var displayed = drawnUnread.Select(message => (message.Id, message.Peer)).ToHashSet();
+            markingRead = true;
+            bool saved = false;
+            try
+            {
+                await Task.Run(() => service.MarkRead(conversation, displayed), token);
+                saved = true;
+            }
+            catch (Exception ex) when (ChatError(ex))
+            {
+                if (!token.IsCancellationRequested) status.Text = "Не удалось сохранить статус прочтения.";
+            }
+            finally { markingRead = false; }
+            if (saved && !token.IsCancellationRequested) Render();
+        }
+
+        void ReadBadge(DockPanel row, int count)
+        {
+            if (count == 0) return;
+            var badge = Panel(Accent, 8, new Thickness(5, 1, 5, 1));
+            badge.Child = Label(count > 99 ? "99+" : count.ToString(), 10, Dark, true);
+            badge.Margin = new Thickness(5, 0, 0, 0);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(badge, Dock.Right);
+            row.Children.Add(badge);
+        }
+
         void Render()
         {
             var profile = service.Profile;
+            var counts = profile.Messages.Where(message => message.Unread).GroupBy(message => message.Conversation)
+                .ToDictionary(rows => rows.Key, rows => rows.Count(), StringComparer.Ordinal);
             var contact = profile.Contacts.FirstOrDefault(item => item.Id == active);
             var group = profile.Groups.FirstOrDefault(item => item.Conversation == active && item.State != ChatGroupState.Left);
             active = contact?.Id ?? group?.Conversation;
@@ -336,14 +387,19 @@ sealed partial class OrbitSession
                 online.Width = online.Height = 6;
                 online.Margin = new Thickness(0, 0, 8, 0);
                 line.Children.Add(online);
-                var caption = Label(friend.Name, 12, Text, friend.Id == active);
+                counts.TryGetValue(friend.Id, out int unread);
+                ReadBadge(line, unread);
+                var caption = Label(friend.Name, 12, Text, friend.Id == active || unread > 0);
                 caption.TextTrimming = TextTrimming.CharacterEllipsis;
                 line.Children.Add(caption);
                 var contactButton = Button(line, () => Select(friend.Id),
                     friend.Id == active ? Chrome(ThemeTone.Selected, "#8059758C") : Brushes.Transparent,
                     new Thickness(8, 7, 8, 7));
                 contactButton.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                contactButton.ToolTip = service.Online(friend.Id) ? "На связи" : "Связь не подтверждена";
+                string presence = service.Online(friend.Id) ? "На связи" : "Связь не подтверждена";
+                contactButton.ToolTip = presence;
+                System.Windows.Automation.AutomationProperties.SetName(contactButton,
+                    unread == 0 ? friend.Name : friend.Name + " · непрочитанных: " + unread);
                 var options = new ContextMenu();
                 AddMenu(options, "Убрать контакт", async () =>
                 {
@@ -356,22 +412,38 @@ sealed partial class OrbitSession
 
             foreach (var room in profile.Groups.Where(room => room.State != ChatGroupState.Left).OrderBy(room => room.Name))
             {
+                counts.TryGetValue(room.Conversation, out int unread);
+                var line = new DockPanel();
+                ReadBadge(line, unread);
                 var groupCaption = Label(room.State == ChatGroupState.Invited ? "Приглашение · " + room.Name : "Группа · " + room.Name,
-                    12, room.State == ChatGroupState.Invited ? Accent : Text, room.Conversation == active);
+                    12, room.State == ChatGroupState.Invited ? Accent : Text, room.Conversation == active || unread > 0);
                 groupCaption.TextTrimming = TextTrimming.CharacterEllipsis;
-                var groupRow = Button(groupCaption, () => Select(room.Conversation),
+                line.Children.Add(groupCaption);
+                var groupRow = Button(line, () => Select(room.Conversation),
                     room.Conversation == active ? Chrome(ThemeTone.Selected, "#8059758C") : Brushes.Transparent,
                     new Thickness(8, 7, 8, 7));
                 groupRow.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 groupRow.ToolTip = $"{room.Members.Length} участников";
+                System.Windows.Automation.AutomationProperties.SetName(groupRow,
+                    unread == 0 ? groupCaption.Text : groupCaption.Text + " · непрочитанных: " + unread);
                 contactRows.Children.Add(groupRow);
             }
 
-            var conversationRows = profile.Messages.Where(message => message.Conversation == active).TakeLast(100).ToArray();
-            if (drawn is null || drawnPeer != active || !drawn.SequenceEqual(conversationRows))
+            var conversation = profile.Messages.Where(message => message.Conversation == active).ToArray();
+            drawnUnread = conversation.Where(message => message.Unread).ToArray();
+            var conversationRows = conversation.TakeLast(100).ToArray();
+            var earlier = drawn;
+            bool peerChanged = drawnPeer != active;
+            drawn = conversationRows;
+            drawnPeer = active;
+            if (peerChanged || earlier is null || earlier.Length != conversationRows.Length ||
+                !earlier.Zip(conversationRows).All(pair => pair.First == pair.Second ||
+                    pair.First.Unread != pair.Second.Unread && pair.First == (pair.Second with { Unread = pair.First.Unread })))
             {
-                drawn = conversationRows;
-                drawnPeer = active;
+                bool newOutgoing = conversationRows.LastOrDefault()?.Outgoing == true &&
+                    earlier?.LastOrDefault()?.Id != conversationRows.LastOrDefault()?.Id;
+                bool followLatest = peerChanged || earlier is null || AtLatest() || newOutgoing;
+                double offset = transcript.VerticalOffset;
                 messages.Children.Clear();
                 if (contact is null && group is null)
                 {
@@ -427,8 +499,10 @@ sealed partial class OrbitSession
                     bubble.Child = lines;
                     messages.Children.Add(bubble);
                 }
-                transcript.ScrollToBottom();
+                if (followLatest) transcript.ScrollToBottom();
+                else transcript.ScrollToVerticalOffset(offset);
             }
+            QueueMarkRead();
             input.IsEnabled = CanCompose();
             UpdateSend();
         }
@@ -475,8 +549,14 @@ sealed partial class OrbitSession
         service.Changed += Event;
         var presence = new ChatPresenceView(current => ChatPresenceTargets(current, active), Event);
         void WatchPresence() => WatchChatPresence(presence, window.IsVisible && window.WindowState != WindowState.Minimized);
+        window.Activated += (_, _) => QueueMarkRead();
+        transcript.ScrollChanged += (_, _) => QueueMarkRead();
         window.IsVisibleChanged += (_, _) => WatchPresence();
-        window.StateChanged += (_, _) => WatchPresence();
+        window.StateChanged += (_, _) =>
+        {
+            WatchPresence();
+            QueueMarkRead();
+        };
         window.Closed += (_, _) =>
         {
             WatchChatPresence(presence, false);

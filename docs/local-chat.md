@@ -8,7 +8,9 @@ The text transport supports direct IPv4 connections on a local network or on exi
 
 Each code contains a device's public certificate fingerprint and current addresses. The fingerprint is the persistent ID for that Windows profile. Both ends verify the other device's certificate before exchanging messages. Only devices added as contacts can send messages. The private key is kept in the current user's Windows certificate store. Chat history and messages waiting to send stay in the Orbit profile on each PC.
 
-You can write to existing contacts and groups while the network is off. Orbit saves the message before clearing the composer and retries after the network is available. The chat shows whether the message is queued or acknowledged. Right-click a queued message to try again or cancel further attempts.
+You can write to existing contacts and groups while the network is off. Orbit saves the message before clearing the composer and retries after the network is available. The chat shows whether the message is queued or acknowledged. Right-click a queued message to try again or cancel further attempts. Incoming messages add an unread count beside the conversation and on Chats in the dock. Orbit clears the count after you reach the latest messages in the active conversation window. Read status stays on this PC.
+
+![Orbit chat showing an unread count beside a fictional contact](screenshots/chat-unread.png)
 
 ## Nearby contacts
 

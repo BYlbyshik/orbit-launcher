@@ -51,7 +51,8 @@ sealed partial class LocalMessenger
             {
                 Groups = value.Groups.Select(item => item.Id == groupId ? next : item).ToArray(),
                 Messages = join ? value.Messages :
-                    TrimHistory(value.Messages.Select(row => row.GroupId == groupId && row.Waiting ? Cancel(row) : row))
+                    TrimHistory(value.Messages.Select(row => row.GroupId != groupId ? row :
+                        row.Waiting ? Cancel(row) : row.Unread ? row with { Unread = false } : row))
             };
         });
     }
@@ -96,7 +97,7 @@ sealed partial class LocalMessenger
                 }
             }
             receiptKind = "ack";
-            var message = new ChatMessage(frame.Id, peer, text, DateTimeOffset.UtcNow, false, true) { GroupId = frame.GroupId };
+            var message = new ChatMessage(frame.Id, peer, text, DateTimeOffset.UtcNow, false, true) { GroupId = frame.GroupId, Unread = true };
             return Append(value, message) with { Receipts = value.Receipts.Append(receipt).TakeLast(4096).ToArray() };
         });
         return receiptKind;

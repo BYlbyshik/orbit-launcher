@@ -62,6 +62,8 @@ sealed record ChatMessage(Guid Id, string Peer, string Text, DateTimeOffset Stam
     public Guid? GroupId { get; init; }
     public string[] PendingRecipients { get; init; } = Array.Empty<string>();
     public bool Cancelled { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unread { get; init; }
     public int SkippedRecipients { get; init; }
     internal bool Waiting => Outgoing && !Delivered && !Cancelled &&
         (GroupId is null || PendingRecipients.Length > 0);

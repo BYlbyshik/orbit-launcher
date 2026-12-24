@@ -1,8 +1,10 @@
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using static Orbit.Visuals;
 
 namespace Orbit;
@@ -11,6 +13,9 @@ sealed partial class OrbitSession
 {
     Button? chatDockButton;
     Window? voiceSettingsWindow;
+    ChatProfile? unreadDockProfile;
+    int unreadDockRefreshQueued;
+    int dockUnread;
 
     void ConfigureChatDock(Button button)
     {
@@ -50,6 +55,25 @@ sealed partial class OrbitSession
         QueueChatPresenceRender();
     }
 
+    void QueueUnreadDockRefresh()
+    {
+        if (exiting || app.Dispatcher.HasShutdownStarted ||
+            ReferenceEquals(Volatile.Read(ref unreadDockProfile), localChat?.Profile) ||
+            Interlocked.Exchange(ref unreadDockRefreshQueued, 1) != 0) return;
+
+        _ = app.Dispatcher.InvokeAsync(() =>
+        {
+            Interlocked.Exchange(ref unreadDockRefreshQueued, 0);
+            if (exiting) return;
+            var profile = localChat?.Profile;
+            Volatile.Write(ref unreadDockProfile, profile);
+            int unread = profile?.Messages.Count(message => message.Unread) ?? 0;
+            if (unread == dockUnread) return;
+            dockUnread = unread;
+            RefreshChatDock();
+        }, DispatcherPriority.Background);
+    }
+
     void RefreshChatDock()
     {
         if (chatDockButton is not { } button) return;
@@ -67,9 +91,24 @@ sealed partial class OrbitSession
             });
             button.Content = incoming;
         }
+        else if (dockUnread > 0)
+        {
+            var activity = new Grid { Width = 27, Height = 23 };
+            icon.HorizontalAlignment = HorizontalAlignment.Left;
+            icon.VerticalAlignment = VerticalAlignment.Bottom;
+            activity.Children.Add(icon);
+            var badge = Panel(Accent, 6, new Thickness(3, 0, 3, 0), Chrome(ThemeTone.Window, "#182137"));
+            badge.HorizontalAlignment = HorizontalAlignment.Right;
+            badge.VerticalAlignment = VerticalAlignment.Top;
+            badge.IsHitTestVisible = false;
+            badge.Child = Label(dockUnread > 99 ? "99+" : dockUnread.ToString(), 8.5, Dark, true);
+            activity.Children.Add(badge);
+            button.Content = activity;
+        }
         else button.Content = icon;
         string info = call is null ? (chatHotkey ? "Чаты · " + ChatHotkeyLabel() : "Чаты") :
             call.DockStatus + " · " + call.DockTitle + (call.MicMuted ? " · микрофон выключен" : "");
+        if (dockUnread > 0) info += " · непрочитанных: " + dockUnread;
         button.ToolTip = info;
         AutomationProperties.SetName(button, info);
     }

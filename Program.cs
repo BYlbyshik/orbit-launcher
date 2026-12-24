@@ -1886,6 +1886,7 @@ sealed partial class OrbitSession : IDisposable
         {
             chat.CallSignalReceived -= OnCallSignal;
             chat.Changed -= QueueChatPresenceRender;
+            chat.Changed -= QueueUnreadDockRefresh;
             chat.Dispose();
         }
         windowsKey?.Dispose();

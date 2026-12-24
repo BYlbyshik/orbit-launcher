@@ -122,8 +122,9 @@ sealed partial class LocalMessenger : IDisposable
         Change(value => value with
         {
             Contacts = value.Contacts.Where(contact => contact.Id != peer).ToArray(),
-            Messages = TrimHistory(value.Messages.Select(row => !WaitsFor(row, peer) ? row :
-                row.GroupId.HasValue ? SettleRecipient(row, peer, declined: true) : Cancel(row)))
+            Messages = TrimHistory(value.Messages.Select(row => row.Unread && row.GroupId is null && row.Peer == peer
+                ? row with { Unread = false }
+                : !WaitsFor(row, peer) ? row : row.GroupId.HasValue ? SettleRecipient(row, peer, declined: true) : Cancel(row)))
         });
         WakeOutbox();
         seen.TryRemove(peer, out _);
@@ -133,6 +134,18 @@ sealed partial class LocalMessenger : IDisposable
 
     internal bool Online(string id) =>
         Listening && seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000;
+
+    internal void MarkRead(string conversation, IReadOnlySet<(Guid Id, string Peer)> displayed)
+    {
+        Change(value =>
+        {
+            bool Matches(ChatMessage message) =>
+                message.Unread && message.Conversation == conversation && displayed.Contains((message.Id, message.Peer));
+            if (!value.Messages.Any(Matches)) return value;
+            return value with { Messages = value.Messages.Select(message =>
+                Matches(message) ? message with { Unread = false } : message).ToArray() };
+        });
+    }
 
     internal bool PresenceNeedsRefresh(string id) =>
         !seen.TryGetValue(id, out long stamp) || Environment.TickCount64 - stamp >= 12000;
