@@ -42,7 +42,8 @@ sealed class LocalCallBrowser : IDisposable
         [Origin + "/call-screen.js"] = ("call-screen.js", "text/javascript"),
         [Origin + "/call-actions.js"] = ("call-actions.js", "text/javascript"),
         [Origin + "/voice-filter.js"] = ("voice-filter.js", "text/javascript"),
-        [Origin + "/voice-test.js"] = ("voice-test.js", "text/javascript")
+        [Origin + "/voice-test.js"] = ("voice-test.js", "text/javascript"),
+        [Origin + "/voice-transmission.js"] = ("voice-transmission.js", "text/javascript")
     };
 
     static Task<CoreWebView2Environment>? environment;

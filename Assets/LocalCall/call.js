@@ -4,7 +4,7 @@ const host = chrome.webview;
 const byId = id => document.getElementById(id);
 const send = (type, detail = {}) => host.postMessage({ type, ...detail });
 const defaults = {
-  input: '', output: '', videoInput: '', noise: '1', gain: 100, pitch: 0, wet: 65,
+  input: '', output: '', videoInput: '', noise: '1', noiseThreshold: -38, gain: 100, pitch: 0, wet: 65,
   talkKey: 0, muteKey: 0, quality: '720', screenPriority: 'auto', echo: true,
   overlay: true, overlayMonitor: 'active', overlayCorner: 'top-right', overlayMode: 'all', overlayScale: 100, overlayOpacity: 95,
   ...callLayoutDefaults
@@ -18,7 +18,7 @@ let captureTask;
 let screenUpdate = Promise.resolve();
 let screenRevision = 0;
 let personal = false, settingsOnly = false, reportedMute = false;
-let voiceTest;
+let voiceTest, voiceTransmission;
 let helpState = 'idle', helpNativeOpen = false, helpStarting = false;
 let editingShortcut = null;
 const shortcutFields = ['talkKey', 'muteKey'];
@@ -27,7 +27,7 @@ const peers = new Map();
 const operations = new Map();
 const layoutControls = Object.keys(callLayoutDefaults);
 const overlayControls = ['overlay', 'overlayMonitor', 'overlayCorner', 'overlayMode', 'overlayScale', 'overlayOpacity'];
-const voiceRanges = ['gain', 'pitch', 'wet'];
+const voiceRanges = ['gain', 'pitch', 'wet', 'noiseThreshold'];
 const controls = ['input', 'output', 'videoInput', 'noise', ...voiceRanges, 'quality', 'screenPriority', 'echo',
   ...overlayControls, ...layoutControls];
 const callActions = new CallActions(byId, document, tab => {
@@ -73,7 +73,8 @@ function readPrefs(stored) {
   const flag = key => typeof stored?.[key] === 'boolean' ? stored[key] : defaults[key];
   return {
     input: device('input'), output: device('output'), videoInput: device('videoInput'),
-    noise: match('noise', ['0', '1', '2']), quality: match('quality', ['720', '1080']),
+    noise: match('noise', ['0', '1', '2']), noiseThreshold: bounded('noiseThreshold', -60, -24),
+    quality: match('quality', ['720', '1080']),
     screenPriority: match('screenPriority', ['auto', 'motion', 'detail']),
     gain: bounded('gain', 0, 200), pitch: bounded('pitch', -8, 8), wet: bounded('wet', 0, 100),
     talkKey: shortcutValue(stored?.talkKey),
@@ -118,10 +119,12 @@ function configurePreferences(message) {
     if (control.type === 'range') updateRange(control);
   }
   byId('overlayOptions').disabled = !prefs.overlay;
+  byId('noiseThresholdSetting').hidden = prefs.noise !== '2';
 }
 
 function updateRange(field) {
-  byId(field.id + 'Value').textContent = field.value + (field.id === 'pitch' ? '' : '%');
+  const unit = field.id === 'noiseThreshold' ? ' дБ' : field.id === 'pitch' ? '' : '%';
+  byId(field.id + 'Value').textContent = field.value + unit;
 }
 
 function shortcutValue(value) {
@@ -184,10 +187,10 @@ function updateKeys() {
 }
 
 function updateMic() {
-  const track = localTrack();
-  const available = !!liveTrack(microphone, 'audio');
-  const on = available && !muted && (!prefs.talkKey || talking);
-  if (track) track.enabled = on;
+  const input = liveTrack(microphone, 'audio');
+  const available = !!input;
+  const wanted = peers.size > 0 && !muted && (!prefs.talkKey || talking);
+  const on = voiceTransmission?.update(input, localTrack(), wanted) ?? false;
   const button = byId('mute');
   button.setAttribute('aria-pressed', String(muted));
   const label = muted ? 'Микрофон выкл.' : 'Микрофон';
@@ -220,7 +223,7 @@ async function setupAudio() {
   micMeter.fftSize = 512;
 
   try {
-    micFilter = await createVoiceFilter(context);
+    micFilter = await createVoiceFilter(context, false);
     const destination = context.createMediaStreamDestination();
     destination.stream.getAudioTracks()[0].enabled = false;
     micFilter.connect(micMeter);
@@ -230,19 +233,22 @@ async function setupAudio() {
   } catch {
     showProblem('filter', 'Фильтр голоса недоступен. Можно использовать микрофон без эффекта.');
   }
+  voiceTransmission = new VoiceTransmission(micOut ? micFilter.port : null, () => publishState(false));
 }
 
-async function createVoiceFilter(audioContext) {
+async function createVoiceFilter(audioContext, transmitting = true) {
   await audioContext.audioWorklet.addModule('/voice-filter.js');
   return new AudioWorkletNode(audioContext, 'orbit-voice-filter', {
-    channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 1, outputChannelCount: [1]
+    channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 1, outputChannelCount: [1],
+    processorOptions: { transmitting }
   });
 }
 
 function applyVoiceFilter(filter, values) {
   if (!filter) return;
   for (const [name, value] of Object.entries({
-    pitch: values.pitch, wet: values.wet / 100, gain: values.gain / 100, gate: values.noise === '2' ? 1 : 0
+    pitch: values.pitch, wet: values.wet / 100, gain: values.gain / 100, gate: values.noise === '2' ? 1 : 0,
+    threshold: Math.pow(10, values.noiseThreshold / 20)
   })) filter.parameters.get(name).value = value;
 }
 
@@ -308,6 +314,7 @@ async function openMicrophone() {
     if (disposed || !peers.size) { stop(next); return; }
     const input = liveTrack(next, 'audio');
     if (!input) throw new Error('No live microphone track');
+    input.enabled = false;
     const source = context.createMediaStreamSource(next);
     if (micOut) source.connect(micFilter);
     else if (micMeter) source.connect(micMeter);
@@ -691,6 +698,7 @@ function dropPeer(id) {
   if (!peer) return;
   peers.delete(id);
   peer.close();
+  if (!peers.size) updateMic();
   scheduleScreenTuning();
   refreshStage();
 }
@@ -892,6 +900,7 @@ for (const id of controls) {
     if (voiceRanges.includes(id)) applyFilter();
   });
   field.addEventListener('change', () => {
+    const hadNoiseReduction = prefs.noise !== '0';
     prefs[id] = field.type === 'checkbox' ? field.checked
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
 
@@ -900,7 +909,9 @@ for (const id of controls) {
     if (layoutControls.includes(id)) callActions.apply(prefs, settingsOnly);
     if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
     if (id === 'quality' || id === 'screenPriority') scheduleScreenTuning();
-    if (peers.size && ['echo', 'noise', 'input'].includes(id)) void queueMicrophone();
+    if (id === 'noise') byId('noiseThresholdSetting').hidden = prefs.noise !== '2';
+    const captureChanged = id === 'echo' || id === 'input' || id === 'noise' && hadNoiseReduction !== (prefs.noise !== '0');
+    if (peers.size && captureChanged) void queueMicrophone();
     if (id === 'output') voiceTest?.selectOutput();
     if (['echo', 'noise', 'input'].includes(id)) voiceTest?.changeCapture();
     if (id === 'videoInput' && localCam) void openVideo('camera', localCam);
@@ -971,6 +982,7 @@ document.addEventListener('click', () => {
 });
 window.addEventListener('pagehide', () => {
   disposed = true;
+  voiceTransmission?.update(undefined, undefined, false);
   voiceTest?.stop();
   stop(localCam);
   stop(localDisplay);

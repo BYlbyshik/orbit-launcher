@@ -4,18 +4,40 @@ class OrbitVoiceFilter extends AudioWorkletProcessor {
       { name: 'pitch', defaultValue: 0, minValue: -8, maxValue: 8, automationRate: 'k-rate' },
       { name: 'wet', defaultValue: 0.65, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
       { name: 'gain', defaultValue: 1, minValue: 0, maxValue: 2, automationRate: 'k-rate' },
-      { name: 'gate', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
+      { name: 'gate', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'threshold', defaultValue: .0126, minValue: .001, maxValue: .064, automationRate: 'k-rate' }
     ];
   }
 
-  constructor() {
+  constructor(options) {
     super();
     this.span = Math.ceil(sampleRate * .046);
     this.delay = new Float32Array(this.span * 2 + 8);
+    this.holdSamples = Math.round(sampleRate * .12);
+    this.attack = 1 - Math.exp(-1 / (sampleRate * .001));
+    this.release = 1 - Math.exp(-1 / (sampleRate * .024));
+    this.transmitting = options?.processorOptions?.transmitting !== false;
+    this.reset();
+    this.port.onmessage = ({ data }) => {
+      if (data?.type === 'prepare-voice') {
+        this.transmitting = false;
+        this.request = data.request;
+        this.acknowledge = true;
+        this.reset();
+      } else if (data?.type === 'start-voice' && data.request === this.request && !this.acknowledge) {
+        this.reset();
+        this.transmitting = true;
+      }
+    };
+  }
+
+  reset() {
+    this.delay.fill(0);
     this.index = 0;
     this.phase = 0;
     this.envelope = 0;
-    this.level = 1;
+    this.level = 0;
+    this.hold = 0;
   }
 
   read(delay) {
@@ -26,20 +48,33 @@ class OrbitVoiceFilter extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs, parameters) {
-    const input = inputs[0][0];
-    const output = outputs[0][0];
-    if (!input || !output) return true;
+    const input = inputs[0]?.[0];
+    const output = outputs[0]?.[0];
+    if (!output) return true;
+    if (!this.transmitting || !input) {
+      output.fill(0);
+      if (this.acknowledge) {
+        this.acknowledge = false;
+        this.port.postMessage({ type: 'voice-ready', request: this.request });
+      }
+      return true;
+    }
     const pitch = parameters.pitch[0];
     const wet = pitch ? parameters.wet[0] : 0;
     const speed = 1 - Math.pow(2, pitch / 12);
     const gate = parameters.gate[0];
     const gain = parameters.gain[0];
+    const threshold = parameters.threshold[0];
     for (let i = 0; i < output.length; i++) {
       const current = input[i] || 0;
       this.delay[this.index] = current;
-      this.envelope += (Math.abs(current) - this.envelope) * (Math.abs(current) > this.envelope ? .04 : .001);
-      const target = gate && this.envelope < .013 ? .08 : 1;
-      this.level += (target - this.level) * (target > this.level ? .025 : .0009);
+      const amplitude = Math.abs(current);
+      this.envelope += (amplitude - this.envelope) * (amplitude > this.envelope ? this.attack : this.release);
+      if (this.envelope >= threshold || this.hold > 0 && this.envelope >= threshold * .7)
+        this.hold = this.holdSamples;
+      else if (this.hold > 0) this.hold--;
+      const target = gate && !this.hold ? .08 : 1;
+      this.level += (target - this.level) * (target > this.level ? this.attack : this.release);
       let sample = current;
       if (wet) {
         this.phase = (this.phase + speed / this.span + 1) % 1;

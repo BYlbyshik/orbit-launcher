@@ -9,6 +9,7 @@
   <script defer src="/call-screen.js"></script>
   <script defer src="/call-actions.js"></script>
   <script defer src="/voice-test.js"></script>
+  <script defer src="/voice-transmission.js"></script>
   <script defer src="/call.js"></script>
 </head>
 <body>
@@ -154,6 +155,9 @@
           <div class="settings-grid">
             <label>Шумоподавление
               <select id="noise"><option value="0">Выкл.</option><option value="1">Обычное</option><option value="2">Усиленное</option></select>
+            </label>
+            <label id="noiseThresholdSetting" hidden><span class="setting-label">Порог подавления <span id="noiseThresholdValue" aria-hidden="true">-38 дБ</span></span>
+              <input id="noiseThreshold" type="range" min="-60" max="-24" value="-38">
             </label>
             <label><span class="setting-label">Громкость микрофона <span id="gainValue" aria-hidden="true">100%</span></span>
               <input id="gain" type="range" min="0" max="200" value="100" step="5">
