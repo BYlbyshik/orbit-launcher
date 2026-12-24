@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
-    <Version>1.6.5-preview.4</Version>
+    <Version>1.6.5-preview.5</Version>
     <StartupObject>Orbit.Program</StartupObject>
     <ApplicationManifest>Orbit.manifest</ApplicationManifest>
     <NuGetAudit>false</NuGetAudit>

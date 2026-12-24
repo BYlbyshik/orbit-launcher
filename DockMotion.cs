@@ -8,7 +8,7 @@ using System.Windows.Shapes;
 
 namespace Orbit;
 
-sealed class DockMotion
+sealed class DockMotion(Func<bool> allowMotion)
 {
     readonly List<Slot> slots = new();
     FrameworkElement? dock;
@@ -23,7 +23,7 @@ sealed class DockMotion
         dock = surface;
         surface.MouseMove += (_, e) =>
         {
-            if (!SystemParameters.ClientAreaAnimation) { Stop(clear: true); return; }
+            if (!allowMotion()) { Stop(clear: true); return; }
             double x = e.GetPosition(surface).X;
             sweptMin = Math.Min(sweptMin, Math.Min(pointer ?? x, x));
             sweptMax = Math.Max(sweptMax, Math.Max(pointer ?? x, x));
@@ -59,7 +59,7 @@ sealed class DockMotion
 
     void Frame(object? sender, EventArgs e)
     {
-        if (dock?.IsVisible != true || !SystemParameters.ClientAreaAnimation) { Stop(clear: true); return; }
+        if (dock?.IsVisible != true || !allowMotion()) { Stop(clear: true); return; }
         var mark = ((RenderingEventArgs)e).RenderingTime;
         if (mark == lastFrame) return;
         double dt = Math.Clamp(lastFrame is { } previous ? (mark - previous).TotalSeconds : .016, .001, .05);

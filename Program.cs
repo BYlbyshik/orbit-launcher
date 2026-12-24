@@ -106,7 +106,7 @@ sealed partial class OrbitSession : IDisposable
     string query = "";
     string notice = "";
     bool appsLoading;
-    bool steamLoading;
+    bool steamLoading, pendingSteam, catalogDirty;
     bool compact;
     bool hotkeyRegistered;
     WindowsKey? windowsKey;
@@ -138,7 +138,8 @@ sealed partial class OrbitSession : IDisposable
         chrome.RenderTransformOrigin = new Point(.5, 1);
         chrome.RenderTransform = motion;
         launcher.Content = chrome;
-        launcher.Deactivated += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(CheckLauncherFocus, DispatcherPriority.Background);
+        launcher.Deactivated += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(CheckLauncherFocus,
+            fullscreenPeek ? DispatcherPriority.Send : DispatcherPriority.Input);
         deactivateCheck.Tick += (_, _) => CheckLauncherFocus();
         launcher.PreviewKeyDown += (_, e) =>
         {
@@ -205,7 +206,12 @@ sealed partial class OrbitSession : IDisposable
             updateTimer.Start();
             steamTimer.Start();
             MaintainWindows();
+            if (fullscreen) desktop.SetSuspended(true);
             desktop.Refresh();
+            _ = app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                if (!exiting && !fullscreen && builtPage is null) BuildLauncher();
+            });
             if (windowsKey?.Active != true && !hotkeyRegistered && notice.Length == 0)
                 notice = "Сочетание занято. Выберите другое в настройках Orbit.";
             if (login && settings.OpenLauncherAtLogin) Open();
@@ -310,7 +316,6 @@ sealed partial class OrbitSession : IDisposable
     {
         if (appsLoading) return;
         appsLoading = true;
-        RenderResults();
         try
         {
             var work = new TaskCompletionSource<IReadOnlyList<Item>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -318,28 +323,36 @@ sealed partial class OrbitSession : IDisposable
             {
                 try { work.SetResult(Catalog.Apps()); }
                 catch (Exception ex) { work.SetException(ex); }
-            }) { IsBackground = true };
+            }) { IsBackground = true, Priority = ThreadPriority.BelowNormal };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
             apps = await work.Task;
         }
         catch (Exception ex) { Report("Ошибка каталога. " + ex.Message); }
-        finally { appsLoading = false; RenderResults(); }
+        finally { appsLoading = false; CatalogResultsChanged(); }
     }
 
     async Task LoadSteam()
     {
         if (steamLoading) return;
-        if (!settings.Steam) { games = Array.Empty<Item>(); RefreshSteamWidgets(); RenderResults(); return; }
+        if (fullscreen && !preview) { pendingSteam = true; return; }
+        pendingSteam = false;
+        if (!settings.Steam) { games = Array.Empty<Item>(); RefreshSteamWidgets(); CatalogResultsChanged(steam: true); return; }
         steamLoading = true;
-        RenderResults();
         try
         {
             var found = await Task.Run(Catalog.SteamGames);
             if (settings.Steam) games = found;
         }
         catch (Exception ex) { Report("Ошибка чтения Steam. " + ex.Message); }
-        finally { steamLoading = false; RefreshSteamWidgets(); RenderResults(); }
+        finally { steamLoading = false; if (!fullscreen) RefreshSteamWidgets(); CatalogResultsChanged(steam: true); }
+    }
+
+    void CatalogResultsChanged(bool steam = false)
+    {
+        if (exiting || query.Length == 0 && (!steam || page != "Steam")) return;
+        if (preview || launcher.IsVisible && !fullscreen) RenderResults();
+        else catalogDirty = true;
     }
 
     void SetupTray()
@@ -376,8 +389,15 @@ sealed partial class OrbitSession : IDisposable
             var dispatcher = launcher.Dispatcher;
             windowsKey = new WindowsKey(() =>
             {
-                if (!dispatcher.HasShutdownStarted)
-                    dispatcher.BeginInvoke(() => { if (!modal && !exiting) Toggle(); }, DispatcherPriority.Input);
+                if (dispatcher.HasShutdownStarted) return;
+                nint invokedFrom = Native.GetForegroundWindow();
+                dispatcher.BeginInvoke(() =>
+                {
+                    if (modal || exiting) return;
+                    nint current = Native.GetForegroundWindow();
+                    if (current != 0 && current != invokedFrom && !Native.IsOwnWindow(current)) return;
+                    Toggle();
+                }, DispatcherPriority.Input);
             });
             if (windowsKey.Active) { Report(""); return; }
             windowsKey.Dispose();
@@ -447,28 +467,35 @@ sealed partial class OrbitSession : IDisposable
             else { taskbar.Disable(); compact = false; }
         }
 
-        var area = SystemParameters.WorkArea;
+        nextShellLayout = Environment.TickCount64 + (settings.CompactTaskbar && !compact ? 1000 : 3500);
+        PlaceWindows();
+        LayoutIsland();
+        UpdateProximityTimer();
+        UpdateProximity();
+    }
+
+    void PlaceWindows()
+    {
+        var area = lastWorkArea = SystemParameters.WorkArea;
         var dpi = VisualTreeHelper.GetDpi(dock);
         UpdateDockScale(area.Width);
         var surface = (FrameworkElement)dock.Content;
         if (!surface.IsMeasureValid) surface.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = surface.DesiredSize.Width;
         dockHeight = surface.DesiredSize.Height;
-        double bottom = compact ? SystemParameters.PrimaryScreenHeight : area.Bottom;
+        bool compactDesktop = compact && !fullscreen;
+        double bottom = compactDesktop ? SystemParameters.PrimaryScreenHeight : area.Bottom;
         dock.Left = Math.Round((area.Left + (area.Width - width) / 2) * dpi.DpiScaleX) / dpi.DpiScaleX;
-        dock.Top = bottom - dockHeight - (compact ? 3 : 8);
+        dock.Top = bottom - dockHeight - (compactDesktop ? 3 : 8);
         UpdateMenuSize(area, dock.Top - area.Top);
         launcher.Left = area.Left + (area.Width - launcher.Width) / 2;
-        launcher.Top = dock.Top - launcher.Height - 8;
-        LayoutIsland();
-        UpdateProximityTimer();
-        UpdateProximity();
+        launcher.Top = Math.Max(area.Top, dock.Top - launcher.Height - 8);
     }
 
     void UpdateProximity()
     {
         if (dock.Content is not FrameworkElement surface) return;
-        if (fullscreen) { SetDockVisible(false, immediate: true); return; }
+        if (fullscreen) { SetDockVisible(fullscreenPeek, immediate: true); return; }
         bool autoTray = compact && settings.AutoHideTray;
         if (!settings.AutoHideDock && !autoTray) { SetDockVisible(true); return; }
 
@@ -501,15 +528,16 @@ sealed partial class OrbitSession : IDisposable
     void SetDockVisible(bool show, bool immediate = false)
     {
         if (dock.Content is UIElement surface) surface.IsHitTestVisible = show;
-        if (immediate && !show)
+        if (immediate)
         {
-            if (!dockWanted && !dock.IsVisible) return;
-            dockWanted = false;
+            if (!show && !dockWanted && !dock.IsVisible) return;
+            dockWanted = show;
             dock.BeginAnimation(UIElement.OpacityProperty, null);
             dockSlide.BeginAnimation(TranslateTransform.YProperty, null);
-            dock.Opacity = 0;
-            dockSlide.Y = dockHeight;
-            dock.Hide();
+            dock.Opacity = show ? 1 : 0;
+            dockSlide.Y = show ? 0 : dockHeight;
+            if (show && !dock.IsVisible) dock.Show();
+            else if (!show && dock.IsVisible) dock.Hide();
             return;
         }
         if (show == dockWanted)
@@ -538,7 +566,7 @@ sealed partial class OrbitSession : IDisposable
     {
         SetButtonTheme(settings.ThemeButtons, settings.ButtonOpacity);
         var row = new Grid();
-        var motion = new DockMotion();
+        var motion = new DockMotion(() => UseMotion);
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -651,22 +679,28 @@ sealed partial class OrbitSession : IDisposable
     void Open(string tab = FavoritesPage, double pullDistance = 0)
     {
         RefreshFullscreen();
-        bool needsBuild = builtPage != tab || query.Length != 0 || refreshAfterMenu;
+        bool needsBuild = builtPage != tab || query.Length != 0;
         page = tab;
         query = "";
-        LayoutWindows();
+        PlaceWindows();
         if (needsBuild) BuildLauncher();
+        else if (!fullscreen && (catalogDirty || refreshAfterMenu)) RenderResults();
+
+        if (fullscreen)
+        {
+            fullscreenPeek = true;
+            dock.Topmost = true;
+            SetDockVisible(true, immediate: true);
+        }
         if (!launcher.IsVisible)
         {
-            var area = SystemParameters.WorkArea;
-            launcher.Left = area.Left + (area.Width - launcher.Width) / 2;
-            launcher.Top = Math.Max(area.Top, dock.Top - launcher.Height - 10);
             launcher.Show();
             Reveal(pullDistance);
         }
         if (dismissing) Reveal(pullDistance);
-        UpdateProximity();
+        if (!fullscreen) UpdateProximity();
         launcher.Activate();
+        if (!preview) foregroundWatch.Start();
         search?.Focus();
     }
 
@@ -710,6 +744,8 @@ sealed partial class OrbitSession : IDisposable
 
     void CheckLauncherFocus()
     {
+        if (!preview && launcher.IsVisible && (fullscreenPeek || !launcher.IsActive))
+            RefreshFullscreen();
         if (preview || !launcher.IsVisible || launcher.IsActive || modal || dragging is not null || draggingWidget is not null)
         {
             deactivateCheck.Stop();
@@ -742,13 +778,7 @@ sealed partial class OrbitSession : IDisposable
         if (!launcher.IsVisible) return;
         if (!UseMotion)
         {
-            ++launcherMotion;
-            dismissing = false;
-            searchTimer.Stop();
-            CancelSearch();
-            chrome.IsHitTestVisible = false;
-            SetLauncherFrame(0);
-            launcher.Hide();
+            HideLauncherImmediately();
             return;
         }
         if (dismissing) return;
@@ -769,13 +799,38 @@ sealed partial class OrbitSession : IDisposable
         {
             if (transition != launcherMotion) return;
             launcher.Hide();
+            foregroundWatch.Stop();
             SetLauncherFrame(0);
             dismissing = false;
+            UpdateProximity();
         };
         launcher.BeginAnimation(UIElement.OpacityProperty, fade);
         fly.BeginAnimation(TranslateTransform.YProperty, slide);
         grow.BeginAnimation(ScaleTransform.ScaleXProperty, narrow);
         grow.BeginAnimation(ScaleTransform.ScaleYProperty, fold);
+    }
+
+    void HideLauncherImmediately()
+    {
+        deactivateCheck.Stop();
+        foregroundWatch.Stop();
+        bool pairedDock = fullscreenPeek;
+        fullscreenPeek = false;
+        if (launcher.IsVisible)
+        {
+            ++launcherMotion;
+            dismissing = false;
+            launcher.Hide();
+            searchTimer.Stop();
+            CancelSearch();
+            chrome.IsHitTestVisible = false;
+            SetLauncherFrame(0);
+        }
+        if (pairedDock)
+        {
+            SetDockVisible(false, immediate: true);
+            dock.Topmost = settings.DockTopmost;
+        }
     }
 
     void AnimateResults()
@@ -991,6 +1046,7 @@ sealed partial class OrbitSession : IDisposable
     {
         if (MenuTheme.IsMenuOpen && !preview) { refreshAfterMenu = true; return; }
         refreshAfterMenu = false;
+        catalogDirty = false;
         if (results is not { } target) return;
         CancelSearch();
         int generation = ++resultGeneration;

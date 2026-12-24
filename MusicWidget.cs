@@ -16,7 +16,7 @@ sealed partial class OrbitSession
     readonly SystemMusic systemMusic = new();
     readonly AuraMusicBridge auraMusic = new();
     readonly DispatcherTimer musicTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(100) };
-    readonly Dictionary<FrameworkElement, (Action Update, bool Visuals, bool Queue, bool Details)> musicViews = new();
+    readonly Dictionary<FrameworkElement, (Action Update, bool Visuals, bool Queue, bool Details, Func<bool>? WantsAura)> musicViews = new();
     MusicTrack[] systemTracks = Array.Empty<MusicTrack>();
     AuraMusic? auraTrack;
     string? systemCurrent;
@@ -24,16 +24,51 @@ sealed partial class OrbitSession
     bool samplingMusic, sendingMusic, readingYandex;
     long nextYandexRead;
     YandexMusicDetails? yandexDetails;
+    bool auraAutoAttempted, auraStarting;
+    AuraLaunchResult? auraLaunchResult;
+    long auraStartedAt;
+
+    static bool WantsAura(MenuWidget widget) =>
+        widget.Kind == MenuWidgetKind.AuraMusic ||
+        string.Equals(widget.Source, AuraMusicBridge.SourceId, StringComparison.OrdinalIgnoreCase) ||
+        widget.Source?.Contains("app.aura.music", StringComparison.OrdinalIgnoreCase) == true;
+
+    async void OpenAura(bool explicitRequest)
+    {
+        if (preview || exiting || auraStarting || !explicitRequest && (fullscreen || auraAutoAttempted)) return;
+        auraAutoAttempted = true;
+        auraStarting = true;
+        UpdateMusicViews();
+        try
+        {
+            auraLaunchResult = await Task.Run(() => AuraAppLauncher.Start(explicitRequest));
+            if (auraLaunchResult == AuraLaunchResult.Started) auraStartedAt = Environment.TickCount64;
+            if (explicitRequest && auraLaunchResult is AuraLaunchResult.Missing or AuraLaunchResult.Failed)
+                Report(auraLaunchResult == AuraLaunchResult.Missing ? "AURA не найдена в Windows." : "Не удалось открыть AURA.");
+        }
+        finally
+        {
+            auraStarting = false;
+            UpdateMusicViews();
+            SampleMusic();
+        }
+    }
 
     static bool IsMusicWidget(MenuWidgetKind kind) =>
         kind is MenuWidgetKind.Music or MenuWidgetKind.YandexMusic or MenuWidgetKind.AuraMusic;
 
-    void WatchMusic(FrameworkElement element, Action update, bool visuals = false, bool queue = false, bool details = false)
+    void WatchMusic(FrameworkElement element, Action update, bool visuals = false, bool queue = false, bool details = false,
+        Func<bool>? wantsAura = null)
     {
         void VisibilityChanged()
         {
-            if (element.IsLoaded && element.IsVisible) musicViews[element] = (update, visuals, queue, details);
-            else musicViews.Remove(element);
+            if (element.IsLoaded && element.IsVisible) musicViews[element] = (update, visuals, queue, details, wantsAura);
+            else
+            {
+                musicViews.Remove(element);
+                if (wantsAura?.Invoke() == true && !musicViews.Values.Any(view => view.WantsAura?.Invoke() == true))
+                    auraAutoAttempted = false;
+            }
             RefreshMusicSampling();
         }
         element.Loaded += (_, _) => VisibilityChanged();
@@ -67,6 +102,13 @@ sealed partial class OrbitSession
             long now = Environment.TickCount64;
             bool queue = musicViews.Values.Any(view => view.Queue);
             var aura = await Task.Run(() => auraMusic.Read(visuals, queue));
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            if (exiting || fullscreen || musicViews.Count == 0) return;
+            if (!auraAutoAttempted && musicViews.Values.Any(view => view.WantsAura?.Invoke() == true))
+            {
+                if (aura is null) OpenAura(explicitRequest: false);
+                else auraAutoAttempted = true;
+            }
             if (aura is not null)
             {
                 auraTrack = aura;
@@ -91,7 +133,10 @@ sealed partial class OrbitSession
         nextSystemMusic = now + 1400;
         try
         {
-            systemTracks = await Task.Run(systemMusic.Read);
+            var tracks = await Task.Run(systemMusic.Read);
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            if (exiting || fullscreen) return;
+            systemTracks = tracks;
             systemCurrent = systemMusic.CurrentId;
             RememberMusic(systemTracks);
             if (!exiting && !fullscreen && !readingYandex && now >= nextYandexRead &&
@@ -142,7 +187,7 @@ sealed partial class OrbitSession
             var yandex = tracks.Where(track => YandexMusicControls.IsSource(track.Id)).ToArray();
             return yandex.FirstOrDefault(track => track.Playing) ?? yandex.FirstOrDefault();
         }
-        if (widget.Kind == MenuWidgetKind.AuraMusic || widget.Source == AuraMusicBridge.SourceId)
+        if (WantsAura(widget))
             return auraTrack?.Track ?? tracks.FirstOrDefault(track => track.Source == "Aura");
         if (!string.IsNullOrEmpty(widget.Source))
             return tracks.FirstOrDefault(track => string.Equals(track.Id, widget.Source, StringComparison.OrdinalIgnoreCase));
@@ -206,6 +251,10 @@ sealed partial class OrbitSession
         trackRow.Children.Add(cover);
         cover.Visibility = widget.MusicArtwork ? Visibility.Visible : Visibility.Collapsed;
 
+        var openAura = Button(Label("Открыть AURA ↗", 11, Accent), () => OpenAura(explicitRequest: true),
+            padding: new Thickness(5, 3, 5, 3));
+        openAura.HorizontalAlignment = HorizontalAlignment.Left;
+        openAura.Visibility = Visibility.Collapsed;
         var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         trackRow.Children.Add(lines);
         var title = Label("", artworkLayout ? 16 : 14, Text, true);
@@ -215,6 +264,7 @@ sealed partial class OrbitSession
         artist.TextTrimming = TextTrimming.CharacterEllipsis;
         artist.Margin = new Thickness(0, 3, 0, 0);
         lines.Children.Add(artist);
+        lines.Children.Add(openAura);
 
         var controls = new DockPanel { Margin = new Thickness(0, 5, 0, 0), LastChildFill = false };
         DockPanel.SetDock(controls, Dock.Bottom);
@@ -340,6 +390,9 @@ sealed partial class OrbitSession
         {
             selected = ReferenceEquals(widget, settings.IslandPlayer) ? IslandTrack() : SelectedMusic(widget, selected);
             var identity = selected is { } current ? (current.Id, current.Title, current.Artist) : ("", "", widget.Source);
+            bool wantsAura = WantsAura(widget);
+            openAura.Visibility = wantsAura && selected is null ? Visibility.Visible : Visibility.Collapsed;
+            openAura.IsEnabled = !auraStarting;
             if (identity != shownTrack)
             {
                 shownTrack = identity;
@@ -350,8 +403,16 @@ sealed partial class OrbitSession
                 artist.Text = selected is { } item
                     ? (string.IsNullOrWhiteSpace(item.Artist) ? item.Source : item.Artist + " · " + item.Source)
                     : widget.Kind == MenuWidgetKind.YandexMusic ? "Включите трек в Яндекс Музыке"
-                    : widget.Kind == MenuWidgetKind.AuraMusic ? "Включите трек в Aura"
+                    : wantsAura ? "Откройте трек в AURA"
                     : string.IsNullOrEmpty(widget.Source) ? "Откройте плеер" : "Источник недоступен";
+            }
+            if (wantsAura && selected is null)
+            {
+                string message = auraStarting || (auraStartedAt != 0 && Environment.TickCount64 - auraStartedAt < 6500)
+                    ? "Запускаем AURA…"
+                    : auraLaunchResult == AuraLaunchResult.Missing ? "Установите AURA"
+                    : "Выберите трек в AURA";
+                if (artist.Text != message) artist.Text = message;
             }
             if (selected?.Art != currentArt)
             {
@@ -421,7 +482,8 @@ sealed partial class OrbitSession
         }
 
         Refresh();
-        WatchMusic(root, Refresh, widget.MusicSpectrum && widget.Kind != MenuWidgetKind.YandexMusic, queueLayout, details: true);
+        WatchMusic(root, Refresh, widget.MusicSpectrum && widget.Kind != MenuWidgetKind.YandexMusic, queueLayout,
+            details: true, wantsAura: () => WantsAura(widget));
         return root;
     }
 }

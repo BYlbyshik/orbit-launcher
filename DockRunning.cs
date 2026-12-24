@@ -58,7 +58,11 @@ sealed partial class OrbitSession
                 var visible = VisibleDockEntries().Where(entry => entry.WindowGroup is not null)
                     .Select(entry => entry.WindowGroup!).ToArray();
                 if (!MenuTheme.IsMenuOpen && !dock.IsMouseOver && !DockPointerHeld &&
-                    !shownRunningKeys.SequenceEqual(visible, StringComparer.OrdinalIgnoreCase)) BuildDock();
+                    !launcher.IsVisible && !shownRunningKeys.SequenceEqual(visible, StringComparer.OrdinalIgnoreCase))
+                {
+                    BuildDock();
+                    PlaceWindows();
+                }
                 else UpdateDockIndicators();
             }, System.Windows.Threading.DispatcherPriority.Background);
         }
