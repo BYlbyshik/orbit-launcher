@@ -127,7 +127,14 @@ function screenCaptureCaption(track, observed) {
   return caption && fps === null && limit !== null ? caption + ' · до ' + Math.round(limit) + ' кадр/с' : caption;
 }
 
-function bindCallQuality(button, panel, list, capture, empty, members, source, requestRoute) {
+function qualityReportText(capture, rows) {
+  const measured = rows.filter(row => row.measurements);
+  const blocks = measured.map((row, index) =>
+    ['Участник ' + (index + 1), row.measurements, row.routeLabel].filter(Boolean).join('\n'));
+  return [capture, ...blocks].filter(Boolean).join('\n\n');
+}
+
+function bindCallQuality(button, panel, list, capture, empty, copy, copyStatus, members, source, requestRoute, requestCopy) {
   const previous = new Map();
   const elements = new Map();
   let generation = 0;
@@ -142,6 +149,8 @@ function bindCallQuality(button, panel, list, capture, empty, members, source, r
     list.replaceChildren();
     capture.hidden = true;
     empty.hidden = false;
+    copy.disabled = true;
+    copyStatus.textContent = '';
     if (!panel.hidden && !document.hidden) void refresh(generation);
   }
 
@@ -184,7 +193,7 @@ function bindCallQuality(button, panel, list, capture, empty, members, source, r
         adapter.hidden = true;
         row.append(name, values, adapter);
         list.append(row);
-        entry = { row, values, adapter, routeKey: '', routeRequest: 0, refreshRoute: 0 };
+        entry = { row, values, adapter, measurements: '', routeLabel: '', routeKey: '', routeRequest: 0, refreshRoute: 0 };
         elements.set(peer, entry);
       }
       const route = data?.route;
@@ -194,6 +203,7 @@ function bindCallQuality(button, panel, list, capture, empty, members, source, r
         entry.routeKey = key;
         entry.routeRequest = 0;
         entry.refreshRoute = 0;
+        entry.routeLabel = '';
         entry.adapter.hidden = true;
       }
       const now = performance.now();
@@ -217,10 +227,12 @@ function bindCallQuality(button, panel, list, capture, empty, members, source, r
         screenQualityCaption('Экран собеседника', data?.incomingScreen),
         screenQualityCaption('Моя камера', data?.outgoingCamera),
         screenQualityCaption('Камера собеседника', data?.incomingCamera)];
-      const lines = values.filter(Boolean).join('\n') ||
+      entry.measurements = values.filter(Boolean).join('\n');
+      const lines = entry.measurements ||
         (peer.recovering ? 'Восстанавливаем связь…' : peer.connected ? 'Собираем показатели…' : 'Ожидаем подключения…');
       if (entry.values.textContent !== lines) entry.values.textContent = lines;
     });
+    copy.disabled = !caption && ![...elements.values()].some(entry => entry.measurements);
     timer = setTimeout(() => refresh(current), 1500);
   }
 
@@ -229,14 +241,23 @@ function bindCallQuality(button, panel, list, capture, empty, members, source, r
     button.setAttribute('aria-expanded', String(!panel.hidden));
     reset();
   });
+  copy.addEventListener('click', () => {
+    const report = qualityReportText(capture.hidden ? '' : capture.textContent, [...elements.values()]);
+    if (report) requestCopy({ report });
+  });
   document.addEventListener('visibilitychange', reset);
   window.addEventListener('pagehide', () => { generation++; clearTimeout(timer); });
 
   return message => {
+    if (message.type === 'quality-report-copied') {
+      if (!panel.hidden) copyStatus.textContent = message.ok ? 'Скопировано' : 'Не удалось скопировать. Попробуйте ещё раз.';
+      return;
+    }
     const entry = [...elements.values()].find(row => row.routeRequest === message.request);
     if (!entry || !entry.routeKey || panel.hidden || document.hidden) return;
     entry.adapter.hidden = !message.adapter;
-    entry.adapter.textContent = !message.adapter ? '' : (message.windowsRoute
+    entry.routeLabel = !message.adapter ? '' : (message.windowsRoute
       ? 'Маршрут Windows · ' : 'Интерфейс медиа · ') + message.adapter;
+    entry.adapter.textContent = entry.routeLabel;
   };
 }

@@ -1120,9 +1120,10 @@ for (const id of shortcutFields) {
   button.addEventListener('blur', () => { if (editingShortcut === id) editShortcut(null); });
 }
 byId('options').addEventListener('click', () => showOptions(byId('settings').hidden, true));
-const receiveMediaRoute = bindCallQuality(byId('qualityToggle'), byId('callQuality'), byId('qualityMembers'),
-  byId('qualityCapture'), byId('qualityEmpty'), () => peers.values(), () => localDisplay?.getVideoTracks()[0],
-  request => send('media-route', request));
+const receiveCallQuality = bindCallQuality(byId('qualityToggle'), byId('callQuality'), byId('qualityMembers'),
+  byId('qualityCapture'), byId('qualityEmpty'), byId('qualityCopy'), byId('qualityCopyStatus'),
+  () => peers.values(), () => localDisplay?.getVideoTracks()[0],
+  request => send('media-route', request), request => send('copy-quality-report', request));
 byId('qualityToggle').addEventListener('click', () => revealPanel(byId('callQuality')));
 byId('mute').addEventListener('click', toggleMute);
 byId('retryMic').addEventListener('click', () => void queueMicrophone());
@@ -1174,7 +1175,7 @@ host.addEventListener('message', event => {
     callActions.selectSettings('callTabVoice');
     showOptions(true, true);
   }
-  else if (command?.type === 'media-route') receiveMediaRoute(command);
+  else if (command?.type === 'media-route' || command?.type === 'quality-report-copied') receiveCallQuality(command);
   else if (command?.type === 'voice-test-permission') voiceTest?.receivePermission(command);
   else if (command?.type === 'stop-voice-test') voiceTest?.stop();
   else if (command?.type === 'toggle-mute' && !settingsOnly) toggleMute();

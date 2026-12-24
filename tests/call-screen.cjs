@@ -9,7 +9,23 @@ for (const file of ['call-screen.js', 'call-quality.js']) {
   vm.runInContext(readFileSync(path.join(__dirname, '../Assets/LocalCall', file), 'utf8'), scope);
 }
 const { screenProfile, applyScreenCapture, configureScreenSender, screenCaptureCaption, screenStats,
-  selectedMediaRoute, peerCallQuality } = scope;
+  selectedMediaRoute, peerCallQuality, qualityReportText } = scope;
+
+test('quality reports keep measured values and leave out participant and route identity', () => {
+  const report = qualityReportText('Захват экрана 1920 × 1080 · 59 кадр/с', [
+    { name: 'Private display name', local: '192.0.2.10', remote: '198.51.100.2',
+      measurements: 'Прямое соединение · UDP · Задержка 12 мс\nМой экран 1920 × 1080 · 58 кадр/с',
+      routeLabel: 'Интерфейс медиа · Tailscale' },
+    { name: 'Waiting participant', measurements: '', routeLabel: '' },
+    { measurements: 'Потери 0,2 %', routeLabel: '' }
+  ]);
+  assert.match(report, /Захват экрана 1920 × 1080 · 59 кадр\/с/);
+  assert.match(report, /Участник 1\nПрямое соединение · UDP · Задержка 12 мс/);
+  assert.match(report, /Интерфейс медиа · Tailscale/);
+  assert.match(report, /Участник 2\nПотери 0,2 %/);
+  assert.doesNotMatch(report, /Private display name|Waiting participant|192\.0\.2\.10|198\.51\.100\.2/);
+  assert.equal(qualityReportText('', []), '');
+});
 
 test('motion and detail priorities change without restarting capture', async () => {
   assert.equal(screenProfile('720', 'auto').hint, 'detail');

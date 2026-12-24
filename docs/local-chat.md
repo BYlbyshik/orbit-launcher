@@ -58,11 +58,11 @@ The Windows consent prompts grant screen viewing and control separately. Use the
 
 ## Windows verification
 
-Use the standalone **Orbit-2.1-Network-Test-x64.exe** on each Windows PC. It opens only the chat window, keeps its own profile in **%LOCALAPPDATA%\OrbitNetworkPreview**, and can run alongside Orbit 2.0. Enable the network in the test window and exchange the codes from that window. Closing the test chat window ends its active calls. The standalone build includes .NET and uses the installed Microsoft Edge WebView2 Runtime for calls.
+Use the standalone **Orbit-2.1-Network-Test-x64.exe** on each Windows PC. It opens the chat window at startup, keeps its own profile in **%LOCALAPPDATA%\OrbitNetworkPreview**, and can run alongside Orbit 2.0. Enable the network in the test window and exchange the codes from that window. Closing the test chat window ends its active calls. The standalone build includes .NET and uses the installed Microsoft Edge WebView2 Runtime for calls.
 
 For development, **Orbit.exe --network-preview** opens the same isolated mode. The repository’s **Build-Network-Preview.ps1** builds the standalone test executable without requiring any command-line arguments on the other PC.
 
-Use two Windows PCs with paired test contacts and add a third client for the group checks. Record the Orbit build, Windows and WebView2 versions, and the connection shown in **Connection quality**. Use test windows and accounts for captured media. In the test build, open **⋯ → Screen sharing test → Test screen A** and select that window in the Windows capture picker. Screen A and B have different colors and motion, so you can also check source switching. Enlarge the test window if it is smaller than the resolution you want to measure.
+Use two Windows PCs with paired test contacts and add a third client for the group checks. During the call, record the Orbit build, Windows and WebView2 versions, and current network and video measurements shown in **Connection quality** on each PC. Builds with **Copy measurements** collect those details in one report that leaves out contact names and addresses. Use test windows and accounts for captured media. In the test build, open **⋯ → Screen sharing test → Test screen A** and select that window in the Windows capture picker. Screen A and B have different colors and motion, so you can also check source switching. Enlarge the test window if it is smaller than the resolution you want to measure.
 
 | Check | Expected result |
 | --- | --- |

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -224,6 +225,10 @@ sealed class LocalCallBrowser : IDisposable
             {
                 _ = ReportMediaRoute(routeId, StringField(data, "local"), StringField(data, "remote"));
             }
+            else if (ready && !settingsOnly && type == "copy-quality-report")
+            {
+                CopyQualityReport(StringField(data, "report"));
+            }
             else if (ready && !settingsOnly && type == "keys")
             {
                 if (shortcutInput.Configure(Shortcut(data, "talk"), Shortcut(data, "mute"), Flag(data, "editing"), IsDown))
@@ -261,6 +266,23 @@ sealed class LocalCallBrowser : IDisposable
     {
         var route = await Task.Run(() => CallMediaRoute.Resolve(local, remote));
         Post(new { type = "media-route", request, adapter = route?.Adapter, windowsRoute = route?.WindowsRoute == true });
+    }
+
+    void CopyQualityReport(string? report)
+    {
+        if (report is not { Length: > 0 and <= 8192 }) return;
+        bool copied;
+        try
+        {
+            var assembly = typeof(LocalCallBrowser).Assembly;
+            var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                ?? assembly.GetName().Version?.ToString();
+            string webView = View.CoreWebView2.Environment.BrowserVersionString;
+            Clipboard.SetText($"Orbit {version}\nWindows {Environment.OSVersion.Version}\nWebView2 {webView}\n\n{report}");
+            copied = true;
+        }
+        catch (ExternalException) { copied = false; }
+        Post(new { type = "quality-report-copied", ok = copied });
     }
 
     static string? StringField(JsonElement data, string field) =>
