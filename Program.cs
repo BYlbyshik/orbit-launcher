@@ -131,8 +131,7 @@ sealed partial class OrbitSession : IDisposable
             if (!preview)
             {
                 ConfigureLauncherKey();
-                if (dockSource is not null)
-                    chatHotkey = Native.RegisterHotKey(dockSource.Handle, 2, 0x4003, (uint)KeyInterop.VirtualKeyFromKey(Key.M));
+                ConfigureChatHotkey();
             }
         };
         launcher.Topmost = true;
@@ -392,7 +391,7 @@ sealed partial class OrbitSession : IDisposable
     nint WindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
         if (message == 0x312 && wParam == 1) { Toggle(); handled = true; }
-        else if (message == 0x312 && wParam == 2) { ChatFromMenu(); handled = true; }
+        else if (message == 0x312 && wParam == ChatHotkeyRegistration) { ChatFromMenu(); handled = true; }
         return 0;
     }
 
@@ -429,18 +428,21 @@ sealed partial class OrbitSession : IDisposable
             : hotkeyRegistered ? "" : "Это сочетание недоступно.");
     }
 
-    bool Register(uint modifiers, string key) =>
-        dockSource is not null && Enum.TryParse<Key>(key, out var value) &&
-        Native.RegisterHotKey(dockSource.Handle, 1, modifiers | 0x4000, (uint)KeyInterop.VirtualKeyFromKey(value));
+    bool Register(uint modifiers, string key, int id = 1) =>
+        dockSource is not null && Enum.TryParse<Key>(key, out var value) && value != Key.None &&
+        Native.RegisterHotKey(dockSource.Handle, id, modifiers | 0x4000, (uint)KeyInterop.VirtualKeyFromKey(value));
 
-    string HotkeyLabel() => windowsKey?.Active == true || preview && settings.UseWindowsKey ? "Win" : string.Join(" + ", new[]
+    string HotkeyLabel() => windowsKey?.Active == true || preview && settings.UseWindowsKey
+        ? "Win" : ShortcutLabel(settings.Modifiers, settings.Hotkey);
+
+    static string ShortcutLabel(uint modifiers, string key) => string.Join(" + ", new[]
     {
-        (settings.Modifiers & 2) != 0 ? "Ctrl" : "",
-        (settings.Modifiers & 1) != 0 ? "Alt" : "",
-        (settings.Modifiers & 4) != 0 ? "Shift" : "",
-        (settings.Modifiers & 8) != 0 ? "Win" : "",
-        settings.Hotkey == "Space" ? "Пробел" : settings.Hotkey
-    }.Where(part => part.Length > 0));
+        (modifiers & 2) != 0 ? "Ctrl" : "",
+        (modifiers & 1) != 0 ? "Alt" : "",
+        (modifiers & 4) != 0 ? "Shift" : "",
+        (modifiers & 8) != 0 ? "Win" : "",
+        key == "Space" ? "Пробел" : key
+    }.Where(part => !string.IsNullOrEmpty(part)));
 
     double PreferredDockScale(double width)
     {
@@ -665,13 +667,12 @@ sealed partial class OrbitSession : IDisposable
         handle.LostMouseCapture += (_, _) => { start = null; pull.Y = 0; };
         var dockCenter = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         dockCenter.Children.Add(handle);
-        var chatButton = Button(Glyph("\uE8BD", 15, Accent), ChatFromMenu,
+        var chatButton = Button(null, ChatOrCallFromDock,
             Chrome(ThemeTone.Control, "#303953"), new Thickness(8));
         chatButton.Width = 38;
         chatButton.Height = 36;
         chatButton.Margin = new Thickness(0, 0, 4, 0);
-        chatButton.ToolTip = chatHotkey ? "Чаты · Ctrl+Alt+M" : "Чаты";
-        System.Windows.Automation.AutomationProperties.SetName(chatButton, "Чаты");
+        ConfigureChatDock(chatButton);
         dockCenter.Children.Add(chatButton);
         Grid.SetColumn(dockCenter, 1);
         row.Children.Add(dockCenter);
@@ -1497,6 +1498,8 @@ sealed partial class OrbitSession : IDisposable
             {
                 Section("Запуск вместе с Windows", "Orbit открывается при входе в вашу учётную запись.",
                         StartupControl());
+                Section("Горячая клавиша чатов", "Нажмите кнопку и введите сочетание. Delete отключает, Esc отменяет.",
+                    ChatHotkeyEditor());
 
                 var remover = Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe");
                 var uninstall = Button(Label("Удалить", 12, Chrome(ThemeTone.Danger, "#FFC1C7"), true), () =>
@@ -1864,7 +1867,7 @@ sealed partial class OrbitSession : IDisposable
         MenuTheme.MenuClosed -= OnContextMenuClosed;
         CloseDockFlights();
         updateLifetime.Cancel();
-        if (chatHotkey && dockSource is { } source) Native.UnregisterHotKey(source.Handle, 2);
+        if (chatHotkey && dockSource is { } source) Native.UnregisterHotKey(source.Handle, ChatHotkeyRegistration);
         localCall?.Shutdown();
         if (localChat is { } chat)
         {

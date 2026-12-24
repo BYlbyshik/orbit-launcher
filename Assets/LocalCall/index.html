@@ -28,7 +28,7 @@
     </section>
     <div id="participants" class="participants" aria-label="Участники звонка" hidden></div>
     <p id="problem" role="status" hidden></p>
-    <div class="controls" aria-label="Управление звонком">
+    <div id="callControls" class="controls" aria-label="Управление звонком">
       <button id="enableAudio" type="button" hidden>Включить звук</button>
       <button id="mute" type="button" aria-pressed="false">Микрофон</button>
       <button id="camera" type="button" aria-pressed="false">Камера</button>
@@ -55,8 +55,14 @@
         <label>Громкость микрофона<input id="gain" type="range" min="0" max="200" value="100" step="5"></label>
         <label>Тон голоса, полутонов<input id="pitch" type="range" min="-8" max="8" value="0"></label>
         <label>Сила эффекта<input id="wet" type="range" min="0" max="100" value="65" step="5"></label>
-        <label>Говорить по кнопке<select id="talkKey"></select></label>
-        <label>Кнопка отключения микрофона<select id="muteKey"></select></label>
+        <div class="key-field">
+          <span id="talkKeyLabel">Говорить по кнопке</span>
+          <button id="talkKey" type="button" aria-labelledby="talkKeyLabel talkKey" aria-describedby="keyHelp">Выкл.</button>
+        </div>
+        <div class="key-field">
+          <span id="muteKeyLabel">Отключать микрофон</span>
+          <button id="muteKey" type="button" aria-labelledby="muteKeyLabel muteKey" aria-describedby="keyHelp">Выкл.</button>
+        </div>
         <label>Показ экрана
           <select id="quality">
             <option value="720">720p · 30 кадр/с</option>
@@ -65,6 +71,7 @@
         </label>
         <label>Камера<select id="videoInput"></select></label>
       </div>
+      <p id="keyHelp">Для назначения нажмите кнопку и введите сочетание. Delete сбрасывает, Esc отменяет.</p>
       <div class="checks">
         <label><input id="echo" type="checkbox" checked> Эхоподавление</label>
         <label><input id="overlay" type="checkbox"> Голосовой оверлей</label>

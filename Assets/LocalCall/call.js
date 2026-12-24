@@ -14,11 +14,13 @@ let captureTask;
 let screenUpdate = Promise.resolve();
 const screenModes = { '720': { width: 1280, height: 720, fps: 30, bitrate: 3000000 },
   '1080': { width: 1920, height: 1080, fps: 60, bitrate: 7000000 } };
-let personal = false, helpState = 'idle';
+let personal = false, settingsOnly = false, helpState = 'idle', reportedMute = false;
+let editingShortcut = null;
+const shortcutFields = ['talkKey', 'muteKey'];
+const shortcutModifiers = { Control: 0x100, Alt: 0x200, Shift: 0x400 };
 const peers = new Map();
 const operations = new Map();
-const controls = ['input', 'output', 'videoInput', 'noise', 'gain', 'pitch', 'wet',
-  'talkKey', 'muteKey', 'quality', 'echo', 'overlay'];
+const controls = ['input', 'output', 'videoInput', 'noise', 'gain', 'pitch', 'wet', 'quality', 'echo', 'overlay'];
 
 function description(text) { byId('status').textContent = text; }
 
@@ -37,8 +39,8 @@ function readPrefs(stored) {
     input: device('input'), output: device('output'), videoInput: device('videoInput'),
     noise: match('noise', ['0', '1', '2']), quality: match('quality', ['720', '1080']),
     gain: bounded('gain', 0, 200), pitch: bounded('pitch', -8, 8), wet: bounded('wet', 0, 100),
-    talkKey: match('talkKey', [0, 117, 118, 119, 120, 121, 122, 123]),
-    muteKey: match('muteKey', [0, 117, 118, 119, 120, 121, 122, 123]),
+    talkKey: shortcutValue(stored?.talkKey),
+    muteKey: shortcutValue(stored?.muteKey),
     echo: flag('echo'), overlay: flag('overlay')
   };
 }
@@ -46,13 +48,19 @@ function readPrefs(stored) {
 function configurePreferences(message) {
   prefs = readPrefs(message.settings);
   personal = message.personal === true;
+  settingsOnly = message.settingsOnly === true;
+  if (prefs.talkKey && prefs.talkKey === prefs.muteKey) prefs.muteKey = 0;
   for (const [key, color] of Object.entries(message.palette)) document.documentElement.style.setProperty('--' + key, color);
   byId('peer').textContent = message.remoteName;
   byId('avatar').textContent = Array.from(message.remoteName)[0]?.toLocaleUpperCase() || '●';
-  for (const id of ['talkKey', 'muteKey']) {
-    const select = byId(id);
-    select.replaceChildren(new Option('Выкл.', '0'));
-    for (let key = 117; key <= 123; key++) select.add(new Option('F' + (key - 111), String(key)));
+  updateShortcutFields();
+  if (settingsOnly) {
+    document.querySelector('.stage').hidden = true;
+    byId('avatar').hidden = true;
+    byId('options').hidden = true;
+    byId('callControls').hidden = true;
+    description('Эти настройки применяются при следующем звонке.');
+    showOptions(true);
   }
   for (const id of controls) {
     const control = byId(id);
@@ -61,9 +69,63 @@ function configurePreferences(message) {
   }
 }
 
+function shortcutValue(value) {
+  if (!Number.isInteger(value) || value <= 0 || value > 0x7FF) return 0;
+  const key = value & 0xFF;
+  const allowed = key === 0x20 || key >= 0x30 && key <= 0x39 || key >= 0x41 && key <= 0x5A ||
+    key >= 0x60 && key <= 0x69 || key >= 0x70 && key <= 0x87;
+  return allowed && !(key === 0x73 && (value & shortcutModifiers.Alt)) ? value : 0;
+}
+
+function shortcutText(value) {
+  if (!value) return 'Выкл.';
+  const key = value & 0xFF;
+  const label = key === 0x20 ? 'Пробел' : key >= 0x70 ? 'F' + (key - 0x6F)
+    : key >= 0x60 ? 'Num ' + (key - 0x60) : String.fromCharCode(key);
+  return [value & shortcutModifiers.Control ? 'Ctrl' : '', value & shortcutModifiers.Alt ? 'Alt' : '',
+    value & shortcutModifiers.Shift ? 'Shift' : '', label].filter(Boolean).join(' + ');
+}
+
+function shortcutFromEvent(event) {
+  let key = 0;
+  if (/^Numpad[0-9]$/.test(event.code)) key = 0x60 + Number(event.code.at(-1));
+  else if (/^Key[A-Z]$/.test(event.code)) key = /^[a-z]$/i.test(event.key)
+    ? event.key.toUpperCase().charCodeAt(0) : event.code.charCodeAt(3);
+  else if (/^Digit[0-9]$/.test(event.code)) key = event.code.charCodeAt(5);
+  else if (/^F(?:[1-9]|1\d|2[0-4])$/.test(event.code)) key = 0x6F + Number(event.code.slice(1));
+  else if (event.code === 'Space') key = 0x20;
+  if (!key || event.metaKey) return 0;
+  return shortcutValue(key | (event.ctrlKey ? shortcutModifiers.Control : 0) |
+    (event.altKey ? shortcutModifiers.Alt : 0) | (event.shiftKey ? shortcutModifiers.Shift : 0));
+}
+
+function updateShortcutFields() {
+  for (const id of shortcutFields) {
+    const button = byId(id);
+    const editing = editingShortcut === id;
+    button.toggleAttribute('data-editing', editing);
+    button.textContent = editing ? 'Нажмите сочетание' : shortcutText(prefs[id]);
+  }
+}
+
+function editShortcut(id) {
+  editingShortcut = id;
+  talking = false;
+  updateShortcutFields();
+  updateKeys();
+  updateMic();
+}
+
+function saveShortcut(id, value) {
+  prefs[id] = value;
+  const other = id === 'talkKey' ? 'muteKey' : 'talkKey';
+  if (value && prefs[other] === value) prefs[other] = 0;
+  editShortcut(null);
+  send('settings', { value: prefs });
+}
+
 function updateKeys() {
-  const mute = prefs.muteKey !== prefs.talkKey ? prefs.muteKey : 0;
-  send('keys', { talk: prefs.talkKey, mute });
+  if (!settingsOnly) send('keys', { talk: prefs.talkKey, mute: prefs.muteKey, editing: editingShortcut !== null });
 }
 
 function updateMic() {
@@ -71,8 +133,17 @@ function updateMic() {
   const on = !muted && (!prefs.talkKey || talking) && !!track && !localMicFailed;
   if (track) track.enabled = on;
   byId('mute').setAttribute('aria-pressed', String(muted));
-  byId('mute').textContent = muted ? 'Микрофон выкл.' : prefs.talkKey ? 'По кнопке F' + (prefs.talkKey - 111) : 'Микрофон';
+  byId('mute').textContent = muted ? 'Микрофон выкл.' : prefs.talkKey ? 'По кнопке ' + shortcutText(prefs.talkKey) : 'Микрофон';
+  if (!settingsOnly && muted !== reportedMute) {
+    reportedMute = muted;
+    send('mute-state', { localMuted: muted });
+  }
   publishState(!on);
+}
+
+function toggleMute() {
+  muted = !muted;
+  updateMic();
 }
 
 async function setupAudio() {
@@ -580,16 +651,7 @@ for (const id of controls) {
   field.addEventListener('change', () => {
     prefs[id] = field.type === 'checkbox' ? field.checked
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
-    if (id === 'talkKey' || id === 'muteKey') {
-      if (prefs.talkKey && prefs.talkKey === prefs.muteKey) {
-        const other = id === 'talkKey' ? 'muteKey' : 'talkKey';
-        prefs[other] = 0;
-        byId(other).value = '0';
-      }
-      talking = false;
-      updateKeys();
-      updateMic();
-    }
+
     applyFilter();
     if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
     if (id === 'quality') screenUpdate = screenUpdate.then(changeScreenMode);
@@ -597,13 +659,30 @@ for (const id of controls) {
     send('settings', { value: prefs });
   });
 }
-byId('options').addEventListener('click', () => {
-  const settings = byId('settings');
-  settings.hidden = !settings.hidden;
-  byId('options').setAttribute('aria-expanded', String(!settings.hidden));
-  if (!settings.hidden) void refreshDevices();
-});
-byId('mute').addEventListener('click', () => { muted = !muted; updateMic(); });
+function showOptions(show) {
+  byId('settings').hidden = !show;
+  byId('options').setAttribute('aria-expanded', String(show));
+  if (show) void refreshDevices();
+  else if (editingShortcut) editShortcut(null);
+}
+
+for (const id of shortcutFields) {
+  const button = byId(id);
+  button.addEventListener('click', () => editShortcut(editingShortcut === id ? null : id));
+  button.addEventListener('keydown', event => {
+    if (editingShortcut !== id || event.code === 'Tab') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (event.code === 'Escape') { editShortcut(null); return; }
+    if (event.code === 'Backspace' || event.code === 'Delete') { saveShortcut(id, 0); return; }
+    const value = shortcutFromEvent(event);
+    if (value) saveShortcut(id, value);
+  });
+  button.addEventListener('blur', () => { if (editingShortcut === id) editShortcut(null); });
+}
+byId('options').addEventListener('click', () => showOptions(byId('settings').hidden));
+byId('mute').addEventListener('click', toggleMute);
 byId('camera').addEventListener('click', () => void setVideo('camera'));
 byId('screen').addEventListener('click', () => void setVideo('screen'));
 byId('hangup').addEventListener('click', () => send('end'));
@@ -635,6 +714,8 @@ window.addEventListener('pagehide', () => {
 host.addEventListener('message', event => {
   const command = event.data;
   if (command?.type === 'init') configurePreferences(command);
+  else if (command?.type === 'open-settings') showOptions(true);
+  else if (command?.type === 'toggle-mute' && !settingsOnly) toggleMute();
   else if (command?.type === 'assistance' && personal) assistanceStatus(command);
   else if (command?.type === 'key-state') {
     talking = command.talk;

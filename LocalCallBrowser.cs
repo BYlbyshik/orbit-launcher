@@ -38,6 +38,7 @@ sealed class LocalCallBrowser : IDisposable
 
     static Task<CoreWebView2Environment>? environment;
     static Task settingsSave = Task.CompletedTask;
+    static JsonElement? settingsSnapshot;
     static string SettingsFile => Path.Combine(Catalog.Data, "LocalChat", "call-settings.json");
     readonly Action<CallBrowserEvent> receive;
     readonly Action<string> fail;
@@ -45,18 +46,21 @@ sealed class LocalCallBrowser : IDisposable
     readonly string localName;
     readonly string remoteName;
     readonly bool personal;
+    readonly bool settingsOnly;
     readonly DispatcherTimer keys;
-    bool ready, disposed, previousTalk, previousMute;
-    int talkKey, muteKey;
+    readonly CallShortcutInput shortcutInput = new();
+    bool ready, disposed;
 
     internal WebView2CompositionControl View { get; } = new() { DefaultBackgroundColor = System.Drawing.Color.Transparent };
     internal event Action? Ready;
 
-    internal LocalCallBrowser(string localName, string remoteName, bool personal, Action<CallBrowserEvent> receive, Action<string> fail)
+    internal LocalCallBrowser(string localName, string remoteName, bool personal, Action<CallBrowserEvent> receive,
+        Action<string> fail, bool settingsOnly = false)
     {
         this.localName = localName;
         this.remoteName = remoteName;
         this.personal = personal;
+        this.settingsOnly = settingsOnly;
         this.receive = receive;
         this.fail = fail;
         keys = new DispatcherTimer(DispatcherPriority.Background, View.Dispatcher) { Interval = TimeSpan.FromMilliseconds(35) };
@@ -91,11 +95,11 @@ sealed class LocalCallBrowser : IDisposable
             browser.PermissionRequested += (_, args) =>
             {
                 args.SavesInProfile = false;
-                args.State = ready && (args.Uri is Page or Origin) &&
+                args.State = ready && !settingsOnly && (args.Uri is Page or Origin) &&
                     (args.PermissionKind is CoreWebView2PermissionKind.Microphone or CoreWebView2PermissionKind.Camera)
                     ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             };
-            browser.ScreenCaptureStarting += (_, args) => args.Cancel = !ready || args.OriginalSourceFrameInfo.Source != Page;
+            browser.ScreenCaptureStarting += (_, args) => args.Cancel = !ready || settingsOnly || args.OriginalSourceFrameInfo.Source != Page;
             browser.WebMessageReceived += (_, args) =>
             {
                 if (!disposed && args.Source == Page) OnMessage(args.WebMessageAsJson);
@@ -164,25 +168,27 @@ sealed class LocalCallBrowser : IDisposable
                     ["text"] = ToCss(Text), ["muted"] = ToCss(Muted), ["accent"] = ToCss(OrbitPalette.Accent),
                     ["edge"] = ToCss(Line), ["ink"] = ToCss(Dark)
                 };
-                Post(new { type = "init", localName, remoteName, personal, palette, settings = LoadSettings() });
+                Post(new { type = "init", localName, remoteName, personal, settingsOnly, palette, settings = settingsSnapshot ?? LoadSettings() });
                 Ready?.Invoke();
                 while (pending.TryDequeue(out var command)) View.CoreWebView2.PostWebMessageAsJson(command);
             }
-            else if (ready && type == "keys")
+            else if (ready && !settingsOnly && type == "keys")
             {
-                talkKey = FunctionKey(data, "talk");
-                muteKey = FunctionKey(data, "mute");
-                previousTalk = previousMute = false;
-                if (talkKey != 0 || muteKey != 0) keys.Start(); else keys.Stop();
+                if (shortcutInput.Configure(Shortcut(data, "talk"), Shortcut(data, "mute"), Flag(data, "editing"), IsDown))
+                    Post(new { type = "key-state", talk = false, toggle = false });
+                if (shortcutInput.Active) keys.Start(); else keys.Stop();
             }
             else if (ready && type == "settings")
             {
                 if (data.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Object &&
                     value.GetRawText() is { Length: <= 4096 } serialized)
+                {
+                    settingsSnapshot = value.Clone();
                     settingsSave = settingsSave.ContinueWith(_ => SaveSettings(serialized), TaskScheduler.Default);
+                }
             }
             else if (ready && type is "offer" or "answer" or "repair-offer" or "repair-answer" or "connected" or "disconnected" or
-                "failed" or "end" or "overlay" or
+                "failed" or "end" or "overlay" or "mute-state" or
                 "ask-help" or "accept-help" or "launch-help" or "close-help")
             {
                 string? sdp = data.TryGetProperty("sdp", out var field) && field.ValueKind == JsonValueKind.String
@@ -213,9 +219,9 @@ sealed class LocalCallBrowser : IDisposable
     static bool Flag(JsonElement json, string name) =>
         json.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
-    static int FunctionKey(JsonElement json, string name) =>
+    static CallShortcut Shortcut(JsonElement json, string name) =>
         json.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
-        value.TryGetInt32(out int key) && key is >= 117 and <= 123 ? key : 0;
+        value.TryGetInt32(out int key) ? CallShortcut.Parse(key) : default;
 
     static string ToCss(Brush source)
     {
@@ -236,18 +242,22 @@ sealed class LocalCallBrowser : IDisposable
 
     static void SaveSettings(string settings)
     {
-        try { ChatIdentity.ReplaceFile(SettingsFile, System.Text.Encoding.UTF8.GetBytes(settings)); }
+        try
+        {
+            string path = SettingsFile;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            ChatIdentity.ReplaceFile(path, System.Text.Encoding.UTF8.GetBytes(settings));
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     void ReadKeys()
     {
-        bool talk = talkKey != 0 && GetAsyncKeyState(talkKey) < 0;
-        bool mute = muteKey != 0 && GetAsyncKeyState(muteKey) < 0;
-        if (talk != previousTalk || mute && !previousMute) Post(new { type = "key-state", talk, toggle = mute && !previousMute });
-        previousTalk = talk;
-        previousMute = mute;
+        var state = shortcutInput.Read(IsDown);
+        if (state.Changed) Post(new { type = "key-state", talk = state.Talking, toggle = state.ToggleMute });
     }
+
+    static bool IsDown(int key) => GetAsyncKeyState(key) < 0;
 
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int virtualKey);
 

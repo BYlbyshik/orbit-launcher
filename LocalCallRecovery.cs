@@ -12,6 +12,7 @@ sealed partial class LocalCall
         if (link.Phase == Phase.Reconnecting) return;
         var now = DateTime.UtcNow;
         link.Phase = Phase.Reconnecting;
+        DockChanged?.Invoke();
         link.Deadline = now.AddSeconds(50);
         link.RetryAt = now.AddSeconds(2);
         if (links.Values.All(other => other.Phase != Phase.Connected)) overlay?.Hide();
@@ -81,5 +82,6 @@ sealed partial class LocalCall
         link.WaitingForRepairAnswer = false;
         link.Deadline = DateTime.MaxValue;
         wasConnected = true;
+        DockChanged?.Invoke();
     }
 }

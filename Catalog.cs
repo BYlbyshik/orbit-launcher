@@ -132,6 +132,8 @@ sealed class Preferences
     public bool AutoInstallUpdates { get; set; }
     public string Hotkey { get; set; } = "Space";
     public uint Modifiers { get; set; } = 3;
+    public string ChatHotkey { get; set; } = "M";
+    public uint ChatHotkeyModifiers { get; set; } = 3;
     public double Opacity { get; set; } = 0.92;
     public string ThemeBackground { get; set; } = "";
     public string ThemeButtons { get; set; } = "";

@@ -182,6 +182,9 @@ sealed partial class OrbitSession
         var findNearby = Button(Label("Контакты рядом", 12, Text), () => OpenNearby(service, window));
         findNearby.HorizontalAlignment = HorizontalAlignment.Left;
         actions.Children.Add(findNearby);
+        var voice = Button(Label("Настройки голоса", 12, Muted), OpenVoiceSettings);
+        voice.HorizontalAlignment = HorizontalAlignment.Left;
+        actions.Children.Add(voice);
         var name = Button(Label("Имя профиля", 12, Muted), async () =>
         {
             if (EditText("Имя профиля чата", "Имя", service.Profile.Name, 48) is not { } value) return;

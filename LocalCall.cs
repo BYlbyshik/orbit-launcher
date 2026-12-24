@@ -31,7 +31,7 @@ sealed partial class OrbitSession
                 return;
             }
             var call = new LocalCall(service, target, room, Guid.NewGuid(), incoming: false, CallClosed);
-            localCall = call;
+            TrackCall(call);
             call.Show();
             if (!await call.Start() && ReferenceEquals(localCall, call)) call.Fail("Не удалось связаться с участниками.");
         }
@@ -61,14 +61,17 @@ sealed partial class OrbitSession
                 return;
             }
             var invitation = new LocalCall(service, contact, room, signal.Session, incoming: true, CallClosed);
-            localCall = invitation;
+            TrackCall(invitation);
             invitation.Show();
         }, DispatcherPriority.Background);
     }
 
     void CallClosed(LocalCall call)
     {
-        if (ReferenceEquals(localCall, call)) localCall = null;
+        if (!ReferenceEquals(localCall, call)) return;
+        call.DockChanged -= CallDockChanged;
+        localCall = null;
+        RefreshChatDock();
     }
 }
 
@@ -158,6 +161,7 @@ sealed partial class LocalCall
     internal void Show() { window.Show(); timer.Start(); }
     internal void Focus()
     {
+        if (ended) return;
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
     }
@@ -272,6 +276,7 @@ sealed partial class LocalCall
         loading.HorizontalAlignment = HorizontalAlignment.Center;
         loading.VerticalAlignment = VerticalAlignment.Center;
         browser = new LocalCallBrowser(messenger.Profile.Name, Title, room is null, BrowserEvent, Fail);
+        DockChanged?.Invoke();
         content.Children.Add(browser.View);
         content.Children.Add(loading);
         browser.Ready += () => content.Children.Remove(loading);
@@ -285,6 +290,15 @@ sealed partial class LocalCall
     {
         if (ended) return;
         if (message.Type == "end") { window.Close(); return; }
+        if (message.Type == "mute-state")
+        {
+            if (MicMuted != message.LocalMuted)
+            {
+                MicMuted = message.LocalMuted;
+                DockChanged?.Invoke();
+            }
+            return;
+        }
         if (message.Type is "ask-help" or "accept-help" or "close-help" or "launch-help")
         {
             await AssistanceCommand(message.Type);
@@ -343,6 +357,7 @@ sealed partial class LocalCall
         browser?.Post(new { type = "drop", peer });
         if (links.Values.All(link => link.Phase != Phase.Connected)) overlay?.Hide();
         if (links.Count == 0) idleDeadline = DateTime.UtcNow.AddSeconds(40);
+        DockChanged?.Invoke();
     }
 
     Task<bool> Send(string peer, ChatCallAction action, string? sdp = null, int revision = 0) =>
@@ -400,7 +415,10 @@ sealed partial class LocalCall
         dismissTimer.Start();
     }
 
-    internal void Shutdown() => window.Close();
+    internal void Shutdown()
+    {
+        if (!ended) window.Close();
+    }
 
     void Stop()
     {

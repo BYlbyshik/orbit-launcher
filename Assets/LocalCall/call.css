@@ -46,7 +46,10 @@ button.danger { margin-left: auto; color: #fff; background: #943d51; border-colo
 #settings, #assistance { border-radius: 12px; padding: 10px; background: var(--inset); }
 #assistance .controls { margin-top: 7px; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
-.settings-grid label { display: grid; align-content: start; gap: 3px; color: var(--muted); }
+.settings-grid label, .key-field { display: grid; align-content: start; gap: 3px; color: var(--muted); }
+.key-field button { padding: 4px 7px; text-align: left; }
+.key-field button[data-editing] { border-color: var(--accent); color: var(--accent); }
+#keyHelp { margin-top: 8px; font-size: 11px; }
 select { min-width: 0; padding: 4px; background: color-mix(in srgb, var(--control) 70%, #242534); }
 input[type=range], input[type=checkbox] { accent-color: var(--accent); }
 .checks { margin-top: 10px; gap: 12px; }
