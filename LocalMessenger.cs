@@ -134,6 +134,9 @@ sealed partial class LocalMessenger : IDisposable
     internal bool Online(string id) =>
         Listening && seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000;
 
+    internal bool PresenceNeedsRefresh(string id) =>
+        !seen.TryGetValue(id, out long stamp) || Environment.TickCount64 - stamp >= 12000;
+
     internal void Resume() => RefreshNetwork();
 
     internal void Enable(bool value)

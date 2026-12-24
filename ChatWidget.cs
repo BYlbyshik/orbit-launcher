@@ -2,76 +2,142 @@ using System;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Threading;
+using System.Windows.Automation;
 using static Orbit.Visuals;
 
 namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    FrameworkElement ChatWidget(MenuWidget widget)
+    sealed record ChatTarget(string Name, string[] Peers, bool Group);
+
+    static ChatTarget? FindChatTarget(LocalMessenger? service, string? id)
     {
-        var row = new StackPanel();
-        var status = Label("Открыть список контактов", 11.5, Muted);
-        status.TextTrimming = TextTrimming.CharacterEllipsis;
-        row.Children.Add(status);
-        bool quickCall = widget.ChatQuickCall && widget.Source.Length > 0;
-        var link = Button(Label(quickCall ? "Позвонить" : "Открыть чат", 12, Accent, true), () =>
+        if (service is null || string.IsNullOrEmpty(id)) return null;
+        var profile = service.Profile;
+        if (profile.Contacts.FirstOrDefault(contact => contact.Id == id) is { } person)
+            return new ChatTarget(person.Name, new[] { person.Id }, false);
+        if (profile.Groups.FirstOrDefault(group => group.Conversation == id && group.State == ChatGroupState.Joined) is { } room)
+            return new ChatTarget(room.Name, room.Members.Where(peer => peer != service.Id).ToArray(), true);
+        return null;
+    }
+
+    static string[] ChatPresenceTargets(LocalMessenger service, string? id) =>
+        FindChatTarget(service, id)?.Peers ?? Array.Empty<string>();
+
+    LocalCall? ChatWidgetCall(string source) => localCall is { } call && call.Conversation == source ? call : null;
+
+    bool CanCallFromWidget(string source) =>
+        ChatWidgetCall(source) is not null || localCall is null && localChat?.Listening == true;
+
+    void CallFromWidget(string source)
+    {
+        if (ChatWidgetCall(source) is { } call) OpenTrackedCall(call);
+        else if (CanCallFromWidget(source)) CallContact(source);
+    }
+
+    void AddChatWidgetActions(ContextMenu menu, MenuWidget widget)
+    {
+        if (widget.Source.Length == 0) return;
+        var other = new MenuItem();
+        other.Click += (_, _) =>
         {
-            if (quickCall) CallContact(widget.Source);
+            if (widget.ChatQuickCall) OpenLocalChat(widget.Source);
+            else CallFromWidget(widget.Source);
+        };
+        menu.Items.Add(other);
+        menu.Opened += (_, _) =>
+        {
+            other.Visibility = FindChatTarget(localChat, widget.Source) is null ? Visibility.Collapsed : Visibility.Visible;
+            other.Header = widget.ChatQuickCall ? "Открыть чат"
+                : ChatWidgetCall(widget.Source) is null ? "Позвонить" : "Открыть звонок";
+            other.IsEnabled = widget.ChatQuickCall || CanCallFromWidget(widget.Source);
+        };
+    }
+
+    FrameworkElement ChatWidget(MenuWidget widget, Action refreshed)
+    {
+        var row = new DockPanel { MinHeight = 32 };
+        bool configured = widget.Source.Length > 0;
+        var caption = Label("", 12, Text, true);
+        caption.TextTrimming = TextTrimming.CharacterEllipsis;
+        var glyph = Glyph("\uE8BD", 14, Accent);
+        var actionContent = new DockPanel();
+        actionContent.Children.Add(glyph);
+        actionContent.Children.Add(caption);
+        var action = Button(actionContent, () =>
+        {
+            if (configured && FindChatTarget(localChat, widget.Source) is null)
+                ChooseChatContact(widget, refreshed);
+            else if (configured && widget.ChatQuickCall) CallFromWidget(widget.Source);
             else OpenLocalChat(widget.Source);
-        }, Chrome(ThemeTone.Control, "#50476285"));
-        link.Margin = new Thickness(0, 5, 0, 0);
-        link.HorizontalAlignment = HorizontalAlignment.Left;
-        row.Children.Add(link);
-        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
-        bool checking = false;
-
-        async void Refresh()
+        }, Chrome(ThemeTone.Control, "#50476285"), new Thickness(8, 7, 8, 7));
+        action.MinWidth = 32;
+        action.VerticalAlignment = VerticalAlignment.Center;
+        if (configured)
         {
-            if (exiting || preview || fullscreen || !row.IsVisible || checking) return;
-            if (localChat is not { } service) return;
-            if (service.Profile.Groups.FirstOrDefault(group => group.Conversation == widget.Source &&
-                group.State == ChatGroupState.Joined) is { } group)
-            {
-                var peers = group.Members.Where(member => member != service.Id).ToArray();
-                string Caption() => group.Name + " · " + peers.Count(service.Online) + " на связи";
-                status.Text = Caption();
-                if (service.Listening)
-                {
-                    checking = true;
-                    try
-                    {
-                        await System.Threading.Tasks.Task.WhenAll(peers.Where(member => !service.Online(member))
-                            .Select(member => service.Ping(member, System.Threading.CancellationToken.None)));
-                        status.Text = Caption();
-                    }
-                    finally { checking = false; }
-                }
-                return;
-            }
-            if (service.Profile.Contacts.FirstOrDefault(contact => contact.Id == widget.Source) is not { } contact)
-                return;
-            status.Text = contact.Name + (service.Online(contact.Id) ? " · на связи" : " · связь не подтверждена");
-            if (!service.Listening) return;
-            checking = true;
-            try
-            {
-                bool reachable = await service.Ping(contact.Id, System.Threading.CancellationToken.None);
-                status.Text = contact.Name + (reachable ? " · на связи" : " · связь не подтверждена");
-            }
-            finally { checking = false; }
+            action.Margin = new Thickness(8, 0, 0, 0);
+            DockPanel.SetDock(action, Dock.Right);
+        }
+        else action.HorizontalAlignment = HorizontalAlignment.Left;
+        row.Children.Add(action);
+
+        var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var name = Label("", 12, Text, true);
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        identity.Children.Add(name);
+        var presence = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
+        var dot = Panel(Muted, 3);
+        dot.Width = dot.Height = 6;
+        dot.VerticalAlignment = VerticalAlignment.Center;
+        dot.Margin = new Thickness(0, 0, 5, 0);
+        presence.Children.Add(dot);
+        var status = Label("", 11, Muted);
+        status.TextTrimming = TextTrimming.CharacterEllipsis;
+        presence.Children.Add(status);
+        identity.Children.Add(presence);
+        if (configured) row.Children.Add(identity);
+
+        void Adapt()
+        {
+            bool label = !configured || row.ActualWidth >= 220;
+            caption.Visibility = label ? Visibility.Visible : Visibility.Collapsed;
+            glyph.Margin = label ? new Thickness(0, 0, 6, 0) : default;
         }
 
-        void VisibilityChanged()
+        void Render()
         {
-            if (row.IsVisible && row.IsLoaded && !preview && widget.Source.Length > 0) { timer.Start(); Refresh(); }
-            else timer.Stop();
+            var service = localChat;
+            var target = FindChatTarget(service, widget.Source);
+            var active = ChatWidgetCall(widget.Source);
+            bool missing = configured && target is null;
+            bool quickCall = configured && widget.ChatQuickCall && !missing;
+            caption.Text = missing ? "Выбрать чат" : quickCall ? (active is null ? "Позвонить" : "К звонку")
+                : configured ? "Открыть чат" : "Открыть чаты";
+            glyph.Text = missing ? "\uE713" : quickCall ? "\uE717" : "\uE8BD";
+            action.IsEnabled = !quickCall || CanCallFromWidget(widget.Source);
+            action.ToolTip = caption.Text;
+            AutomationProperties.SetName(action, target is null ? caption.Text : caption.Text + " · " + target.Name);
+
+            name.Text = target?.Name ?? (missing && service is not null ? "Чат недоступен" : "Локальный чат");
+            int online = service is null || target is null ? 0 : target.Peers.Count(service.Online);
+            status.Text = active?.DockStatus ?? (missing ? "Выберите контакт или группу"
+                : service is null ? "Загрузка контактов"
+                : !service.Listening ? (service.Profile.Enabled ? "Ожидаем LAN / VPN" : "Сеть выключена")
+                : target?.Group == true ? online + " из " + target.Peers.Length + " на связи"
+                : online > 0 ? "На связи" : "Связь не подтверждена");
+            dot.Background = online > 0 || active is not null ? Accent : Muted;
+            identity.ToolTip = name.Text + " · " + status.Text;
         }
+
+        var watch = new ChatPresenceView(service => ChatPresenceTargets(service, widget.Source), Render);
+        void VisibilityChanged() => WatchChatPresence(watch, configured && row.IsLoaded && row.IsVisible);
         row.Loaded += (_, _) => VisibilityChanged();
-        row.Unloaded += (_, _) => timer.Stop();
+        row.Unloaded += (_, _) => WatchChatPresence(watch, false);
         row.IsVisibleChanged += (_, _) => VisibilityChanged();
-        timer.Tick += (_, _) => Refresh();
+        row.SizeChanged += (_, _) => Adapt();
+        Render();
+        Adapt();
         return row;
     }
 

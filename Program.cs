@@ -1880,10 +1880,12 @@ sealed partial class OrbitSession : IDisposable
         CloseDockFlights();
         updateLifetime.Cancel();
         if (chatHotkey && dockSource is { } source) Native.UnregisterHotKey(source.Handle, ChatHotkeyRegistration);
+        StopChatPresence();
         localCall?.Shutdown();
         if (localChat is { } chat)
         {
             chat.CallSignalReceived -= OnCallSignal;
+            chat.Changed -= QueueChatPresenceRender;
             chat.Dispose();
         }
         windowsKey?.Dispose();

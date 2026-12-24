@@ -325,7 +325,10 @@ sealed partial class OrbitSession
         if (widget.Kind == MenuWidgetKind.ImLauncher)
             AddMenu(menu, "Выбрать сборку или сервер…", () => { if (EditImLauncherWidget(widget)) RefreshWidget(); });
         if (widget.Kind == MenuWidgetKind.LocalChat)
+        {
+            AddChatWidgetActions(menu, widget);
             AddMenu(menu, "Настроить чат…", () => ChooseChatContact(widget, RefreshWidget));
+        }
         if (widget.Kind == MenuWidgetKind.GitHub)
             AddMenu(menu, "Настроить GitHub…", () => { if (EditGitHubWidget(widget)) RefreshWidget(); });
         if (widget.Kind == MenuWidgetKind.Html)
@@ -441,7 +444,7 @@ sealed partial class OrbitSession
 
         if (widget.Kind == MenuWidgetKind.LocalChat)
         {
-            body.Children.Add(ChatWidget(widget));
+            body.Children.Add(ChatWidget(widget, RefreshWidget));
             return card;
         }
         if (widget.Kind == MenuWidgetKind.ImLauncher)

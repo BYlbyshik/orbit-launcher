@@ -47,6 +47,7 @@ sealed partial class OrbitSession
         if (localCall?.HasMedia == true) voiceSettingsWindow?.Close();
         RefreshChatDock();
         RefreshIncomingCallNotice();
+        QueueChatPresenceRender();
     }
 
     void RefreshChatDock()
@@ -149,6 +150,7 @@ sealed partial class LocalCall
     internal bool MicMuted { get; private set; }
     internal bool Ringing => ringing;
     internal string DockTitle => Title;
+    internal string Conversation => room?.Conversation ?? caller!.Id;
     internal string IncomingCaption => room is null ? "Входящий звонок" : "Приглашает " + caller!.Name;
     internal string DockStatus => ringing ? "Входящий звонок" :
         links.Any(link => link.Value.Phase == Phase.Connected) ? "В звонке" :

@@ -35,8 +35,14 @@ sealed partial class OrbitSession
                 service.Dispose();
                 throw new OperationCanceledException();
             }
-            if (localChat is null) service.CallSignalReceived += OnCallSignal;
-            return localChat = service;
+            if (localChat is null)
+            {
+                localChat = service;
+                service.CallSignalReceived += OnCallSignal;
+                service.Changed += QueueChatPresenceRender;
+                QueueChatPresenceProbe();
+            }
+            return service;
         }
         catch
         {
@@ -52,6 +58,7 @@ sealed partial class OrbitSession
         {
             var service = await GetLocalChat();
             await Task.Run(service.Resume);
+            QueueChatPresenceProbe();
         }
         catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }
     }
@@ -139,7 +146,7 @@ sealed partial class OrbitSession
         var token = lifetime.Token;
         string? active = initialPeer ?? service.Profile.Contacts.FirstOrDefault()?.Id
             ?? service.Profile.Groups.FirstOrDefault(group => group.State != ChatGroupState.Left)?.Conversation;
-        bool sending = false, probing = false, changingNetwork = false;
+        bool sending = false, changingNetwork = false;
         int refreshQueued = 0;
         var grid = new Grid { Margin = new Thickness(14) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(202) });
@@ -445,18 +452,7 @@ sealed partial class OrbitSession
             catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
         }
 
-        async void Probe()
-        {
-            if (probing || !service.Listening || active is not { } id) return;
-            probing = true;
-            try
-            {
-                if (SelectedGroup() is { State: ChatGroupState.Joined } group)
-                    await Task.WhenAll(group.Members.Where(member => member != service.Id).Select(member => service.Ping(member, token)));
-                else await service.Ping(id, token);
-            }
-            finally { probing = false; if (!token.IsCancellationRequested) Render(); }
-        }
+        void Probe() => QueueChatPresenceProbe();
 
         void Select(string? id)
         {
@@ -477,12 +473,13 @@ sealed partial class OrbitSession
             });
         }
         service.Changed += Event;
-        var pulse = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
-        pulse.Tick += (_, _) => Probe();
-        if (!preview) pulse.Start();
+        var presence = new ChatPresenceView(current => ChatPresenceTargets(current, active), Event);
+        void WatchPresence() => WatchChatPresence(presence, window.IsVisible && window.WindowState != WindowState.Minimized);
+        window.IsVisibleChanged += (_, _) => WatchPresence();
+        window.StateChanged += (_, _) => WatchPresence();
         window.Closed += (_, _) =>
         {
-            pulse.Stop();
+            WatchChatPresence(presence, false);
             service.Changed -= Event;
             lifetime.Cancel();
             lifetime.Dispose();
