@@ -60,11 +60,17 @@ sealed record ChatMessage(Guid Id, string Peer, string Text, DateTimeOffset Stam
 {
     public Guid? GroupId { get; init; }
     public string[] PendingRecipients { get; init; } = Array.Empty<string>();
+    public bool Cancelled { get; init; }
+    public int SkippedRecipients { get; init; }
+    internal bool Waiting => Outgoing && !Delivered && !Cancelled &&
+        (GroupId is null || PendingRecipients.Length > 0);
     internal string Conversation => GroupId is Guid group ? "group:" + group.ToString("N") : Peer;
 }
+sealed record ChatReceipt(Guid Id, string Peer, Guid? GroupId);
 sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, ChatMessage[] Messages)
 {
     public ChatGroup[] Groups { get; init; } = Array.Empty<ChatGroup>();
+    public ChatReceipt[] Receipts { get; init; } = Array.Empty<ChatReceipt>();
     internal static ChatProfile Empty => new("Orbit", false, Array.Empty<ChatContact>(), Array.Empty<ChatMessage>());
 }
 

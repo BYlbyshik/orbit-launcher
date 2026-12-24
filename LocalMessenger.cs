@@ -54,10 +54,11 @@ sealed partial class LocalMessenger : IDisposable
             if (new FileInfo(profilePath).Length > 8 * 1024 * 1024)
                 throw new InvalidDataException("Профиль чатов превышает допустимый размер.");
             profile = JsonSerializer.Deserialize<ChatProfile>(File.ReadAllBytes(profilePath))
-                is { Name: not null, Contacts: not null, Messages: not null, Groups: not null } loaded
+                is { Name: not null, Contacts: not null, Messages: not null, Groups: not null, Receipts: not null } loaded
                 ? loaded : throw new InvalidDataException("Профиль чатов повреждён.");
         }
         Id = ChatIdentity.Fingerprint(certificate);
+        outboxTimer = new Timer(state => { _ = DrainOutbox(); });
     }
 
     internal string Id { get; }
@@ -113,12 +114,19 @@ sealed partial class LocalMessenger : IDisposable
             if (others.Length >= ContactLimit) throw new InvalidOperationException("Достигнут лимит контактов.");
             return value with { Contacts = others.Append(contact).ToArray() };
         });
+        WakeOutbox();
         return contact;
     }
 
     internal void RemoveContact(string peer)
     {
-        Change(value => value with { Contacts = value.Contacts.Where(contact => contact.Id != peer).ToArray() });
+        Change(value => value with
+        {
+            Contacts = value.Contacts.Where(contact => contact.Id != peer).ToArray(),
+            Messages = TrimHistory(value.Messages.Select(row => !WaitsFor(row, peer) ? row :
+                row.GroupId.HasValue ? SettleRecipient(row, peer, declined: true) : Cancel(row)))
+        });
+        WakeOutbox();
         seen.TryRemove(peer, out _);
         reachableRoutes.TryRemove(peer, out _);
     }
@@ -169,6 +177,7 @@ sealed partial class LocalMessenger : IDisposable
             }
             else Change(state => state.Enabled ? state with { Enabled = false } : state);
         }
+        WakeOutbox();
         Changed?.Invoke();
     }
 
@@ -202,6 +211,8 @@ sealed partial class LocalMessenger : IDisposable
 
     void StopListeners()
     {
+        outboxTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        deliveryDelays.Clear();
         StopDiscovery();
         listening?.Cancel();
         listening?.Dispose();
@@ -252,9 +263,10 @@ sealed partial class LocalMessenger : IDisposable
                 if (frame.Version != 1 || frame.Id == Guid.Empty || token.IsCancellationRequested) return;
                 if (frame.ListenPort is >= 1024 and <= 65535 && client.Client.RemoteEndPoint is IPEndPoint source)
                     RememberRoute(peer, new ChatRoute(source.Address.ToString(), frame.ListenPort));
-                if (!ReceiveFrame(peer, frame) || Contact(peer) is null || token.IsCancellationRequested) return;
+                var result = ReceiveFrame(peer, frame);
+                if (result is null || Contact(peer) is null || token.IsCancellationRequested) return;
                 seen[peer] = Environment.TickCount64;
-                await Write(stream, new Frame(1, "ack", frame.Id), budget.Token).ConfigureAwait(false);
+                await Write(stream, new Frame(1, result, frame.Id), budget.Token).ConfigureAwait(false);
                 Changed?.Invoke();
             }
             catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { }
@@ -262,45 +274,20 @@ sealed partial class LocalMessenger : IDisposable
         }
     }
 
-    internal async Task<bool> Send(string peer, string text, CancellationToken token)
-    {
-        text = text.Trim();
-        if (text.Length is < 1 or > MessageLimit) throw new FormatException("Введите сообщение до 2000 знаков.");
-        var contact = Contact(peer) ?? throw new InvalidOperationException("Контакт не найден.");
-        var message = new ChatMessage(Guid.NewGuid(), peer, text, DateTimeOffset.UtcNow, true, false);
-        Change(value => Append(value, message));
-        if (!await Exchange(contact, new Frame(1, "text", message.Id, text), token).ConfigureAwait(false)) return false;
-        MarkDelivered(message.Id);
-        return true;
-    }
-
-    internal async Task<bool> Retry(Guid id, CancellationToken token)
-    {
-        var message = Profile.Messages.FirstOrDefault(row => row.Id == id && row.Outgoing && !row.Delivered);
-        if (message is null) return false;
-        if (message.GroupId.HasValue) return await DeliverGroup(message, token).ConfigureAwait(false);
-        if (Contact(message.Peer) is not { } contact) return false;
-        if (!await Exchange(contact, new Frame(1, "text", id, message.Text), token).ConfigureAwait(false)) return false;
-        MarkDelivered(id);
-        return true;
-    }
-
-    void MarkDelivered(Guid id) => Change(value => value with
-    {
-        Messages = value.Messages.Select(row => row.Id == id && row.Outgoing ? row with { Delivered = true } : row).ToArray()
-    });
-
     internal Task<bool> Ping(string peer, CancellationToken token) => Contact(peer) is { } contact
         ? Exchange(contact, new Frame(1, "ping", Guid.NewGuid()), token) : Task.FromResult(false);
 
     ChatContact? Contact(string id) => Profile.Contacts.FirstOrDefault(contact => contact.Id == id);
 
-    async Task<bool> Exchange(ChatContact contact, Frame request, CancellationToken token)
+    async Task<bool> Exchange(ChatContact contact, Frame request, CancellationToken token) =>
+        await ExchangeReceipt(contact, request, token).ConfigureAwait(false) == "ack";
+
+    async Task<string?> ExchangeReceipt(ChatContact contact, Frame request, CancellationToken token)
     {
         CancellationTokenSource networkBudget;
         lock (networkLock)
         {
-            if (listening is null) return false;
+            if (listening is null) return null;
             networkBudget = CancellationTokenSource.CreateLinkedTokenSource(token, listening.Token);
         }
         using var budget = networkBudget;
@@ -308,16 +295,17 @@ sealed partial class LocalMessenger : IDisposable
         try
         {
             using var connection = await Fastest(contact, budget.Token).ConfigureAwait(false);
-            if (connection is null) return false;
+            if (connection is null) return null;
             await Write(connection.Stream, request with { ListenPort = connection.LocalListenPort }, budget.Token).ConfigureAwait(false);
             var ack = await Read(connection.Stream, budget.Token).ConfigureAwait(false);
-            if (ack.Version != 1 || ack.Kind != "ack" || ack.Id != request.Id) return false;
+            if (ack.Version != 1 || ack.Id != request.Id ||
+                !(ack.Kind == "ack" || request.Kind == "group-text" && ack.Kind == "group-declined")) return null;
             seen[contact.Id] = Environment.TickCount64;
             RememberRoute(contact.Id, connection.Route);
             Changed?.Invoke();
-            return true;
+            return ack.Kind;
         }
-        catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return false; }
+        catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return null; }
     }
 
     void RememberRoute(string peer, ChatRoute route)
@@ -420,7 +408,7 @@ sealed partial class LocalMessenger : IDisposable
     }
 
     static ChatProfile Append(ChatProfile value, ChatMessage message) =>
-        value with { Messages = value.Messages.Append(message).TakeLast(HistoryLimit).ToArray() };
+        value with { Messages = TrimHistory(value.Messages.Append(message)) };
 
     static async Task<Frame> Read(Stream stream, CancellationToken token)
     {
@@ -468,6 +456,7 @@ sealed partial class LocalMessenger : IDisposable
             }
             discoverNearby = false;
             StopListeners();
+            outboxTimer.Dispose();
             certificate.Dispose();
         }
     }

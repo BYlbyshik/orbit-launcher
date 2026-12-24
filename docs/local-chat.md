@@ -6,7 +6,9 @@ Orbit tries the known addresses concurrently and selects the first route that au
 
 The text transport supports direct IPv4 connections on a local network or on existing VPN adapters, including Tailscale and Radmin VPN where the peers can reach one another. It listens on TCP 32718 on eligible interfaces while enabled. Windows Firewall and the VPN's network rules must allow traffic from the intended peers. Orbit does not modify those rules.
 
-Each code contains a device's public certificate fingerprint and current addresses. The fingerprint is the persistent ID for that Windows profile. Both ends verify the other device's certificate before exchanging messages. Only devices added as contacts can send messages. The private key is kept in the current user's Windows certificate store. Chat history stays in the Orbit profile on each PC.
+Each code contains a device's public certificate fingerprint and current addresses. The fingerprint is the persistent ID for that Windows profile. Both ends verify the other device's certificate before exchanging messages. Only devices added as contacts can send messages. The private key is kept in the current user's Windows certificate store. Chat history and messages waiting to send stay in the Orbit profile on each PC.
+
+You can write to existing contacts and groups while the network is off. Orbit saves the message before clearing the composer and retries after the network is available. The chat shows whether the message is queued or acknowledged. Right-click a queued message to try again or cancel further attempts.
 
 ## Nearby contacts
 
@@ -18,7 +20,7 @@ Nearby search uses IPv4 multicast on UDP 32719 and direct pairing on TCP 32719. 
 
 ## Groups and calls
 
-Use **Add group** to select between two and seven contacts. Invitees can accept or decline. Each pair of participants needs to add one another as contacts to exchange text and media directly. A failed text delivery shows the number of participants still pending. Retrying sends to the remaining recipients and preserves the message ID.
+Use **Add group** to select between two and seven contacts. Invitees can accept or decline. Each pair of participants needs to add one another as contacts to exchange text and media directly. Queued group messages show the number of people still waiting. Retries reuse the same message ID and only send to people who have not acknowledged it. If someone has declined the group or left, their device can close its part of the delivery and Orbit shows how many recipients did not receive the message.
 
 Select the call button in a personal conversation or group. Incoming participants must accept. In a group call, people can join as the others speak or leave independently. Participants can switch microphones and speakers, adjust input gain and noise reduction, record a chosen key or combination for push-to-talk or mute, change voice pitch, enable a speaking overlay, and turn their camera on or off.
 

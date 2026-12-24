@@ -47,46 +47,13 @@ sealed partial class LocalMessenger
             if (group is null || join && group.State != ChatGroupState.Invited || group.State == ChatGroupState.Left)
                 return value;
             var next = group with { State = join ? ChatGroupState.Joined : ChatGroupState.Left };
-            return value with { Groups = value.Groups.Select(item => item.Id == groupId ? next : item).ToArray() };
-        });
-    }
-
-    internal async Task<bool> SendGroup(Guid groupId, string text, CancellationToken token)
-    {
-        text = text.Trim();
-        if (text.Length is < 1 or > MessageLimit) throw new FormatException("Введите сообщение до 2000 знаков.");
-        var group = Group(groupId);
-        if (group is not { State: ChatGroupState.Joined }) return false;
-        var message = new ChatMessage(Guid.NewGuid(), Id, text, DateTimeOffset.UtcNow, true, false)
-        {
-            GroupId = groupId, PendingRecipients = group.Members.Where(member => member != Id).ToArray()
-        };
-        Change(value => Append(value, message));
-        return await DeliverGroup(message, token).ConfigureAwait(false);
-    }
-
-    async Task<bool> DeliverGroup(ChatMessage message, CancellationToken token)
-    {
-        if (message.GroupId is not Guid id || Group(id) is not { State: ChatGroupState.Joined } group) return false;
-        var frame = new Frame(1, "group-text", message.Id, message.Text, id);
-        var results = await Task.WhenAll(message.PendingRecipients.Where(member => group.Members.Contains(member))
-            .Select(member => DeliverTo(member, frame, token))).ConfigureAwait(false);
-        var delivered = results.OfType<string>().ToHashSet(StringComparer.Ordinal);
-        bool complete = false;
-        Change(value =>
-        {
-            var stored = value.Messages.FirstOrDefault(row => row.Outgoing && row.Id == message.Id && row.GroupId == id);
-            if (stored is null) return value;
-            var pending = stored.PendingRecipients.Where(member => !delivered.Contains(member)).ToArray();
-            complete = pending.Length == 0;
-            if (pending.Length == stored.PendingRecipients.Length) return value;
             return value with
             {
-                Messages = value.Messages.Select(row => row == stored
-                    ? stored with { PendingRecipients = pending, Delivered = complete } : row).ToArray()
+                Groups = value.Groups.Select(item => item.Id == groupId ? next : item).ToArray(),
+                Messages = join ? value.Messages :
+                    TrimHistory(value.Messages.Select(row => row.GroupId == groupId && row.Waiting ? Cancel(row) : row))
             };
         });
-        return complete;
     }
 
     async Task<string?> DeliverTo(string member, Frame frame, CancellationToken token) =>
@@ -94,33 +61,45 @@ sealed partial class LocalMessenger
 
     ChatGroup? Group(Guid id) => Profile.Groups.FirstOrDefault(group => group.Id == id);
 
-    bool ReceiveFrame(string peer, Frame frame) => frame.Kind switch
+    string? ReceiveFrame(string peer, Frame frame) => frame.Kind switch
     {
-        "ping" => true,
+        "ping" => "ack",
         "text" when frame.GroupId is null => ReceiveText(peer, frame),
         "group-text" when frame.GroupId.HasValue => ReceiveText(peer, frame),
-        "group-invite" => ReceiveInvite(peer, frame),
-        "call" => ReceiveCall(peer, frame),
-        _ => false
+        "group-invite" when ReceiveInvite(peer, frame) => "ack",
+        "call" when ReceiveCall(peer, frame) => "ack",
+        _ => null
     };
 
-    bool ReceiveText(string peer, Frame frame)
+    string? ReceiveText(string peer, Frame frame)
     {
         if (frame.Text is not { Length: > 0 and <= MessageLimit } text || string.IsNullOrWhiteSpace(text))
-            return false;
-        bool accepted = false;
+            return null;
+        string? receiptKind = null;
         Change(value =>
         {
             if (value.Contacts.All(contact => contact.Id != peer)) return value;
-            if (frame.GroupId is Guid id && !value.Groups.Any(group => group.Id == id &&
-                group.State == ChatGroupState.Joined && group.Members.Contains(peer))) return value;
-            accepted = true;
-            if (value.Messages.Any(message => message.Peer == peer && message.Id == frame.Id && message.GroupId == frame.GroupId))
+            var receipt = new ChatReceipt(frame.Id, peer, frame.GroupId);
+            if (value.Receipts.Contains(receipt) || value.Messages.Any(row =>
+                !row.Outgoing && row.Peer == peer && row.Id == frame.Id && row.GroupId == frame.GroupId))
+            {
+                receiptKind = "ack";
                 return value;
+            }
+            if (frame.GroupId is Guid id)
+            {
+                var group = value.Groups.FirstOrDefault(row => row.Id == id && row.Members.Contains(peer));
+                if (group is not { State: ChatGroupState.Joined })
+                {
+                    if (group?.State == ChatGroupState.Left) receiptKind = "group-declined";
+                    return value;
+                }
+            }
+            receiptKind = "ack";
             var message = new ChatMessage(frame.Id, peer, text, DateTimeOffset.UtcNow, false, true) { GroupId = frame.GroupId };
-            return Append(value, message);
+            return Append(value, message) with { Receipts = value.Receipts.Append(receipt).TakeLast(4096).ToArray() };
         });
-        return accepted;
+        return receiptKind;
     }
 
     bool ReceiveInvite(string peer, Frame frame)

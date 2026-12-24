@@ -257,7 +257,8 @@ sealed partial class OrbitSession
         string? drawnPeer = null;
 
         ChatGroup? SelectedGroup() => service.Profile.Groups.FirstOrDefault(group => group.Conversation == active);
-        bool CanCompose() => service.Listening && active is not null && SelectedGroup()?.State != ChatGroupState.Invited;
+        bool CanCompose() => active is not null && (SelectedGroup() is { State: ChatGroupState.Joined } ||
+            service.Profile.Contacts.Any(contact => contact.Id == active));
 
         void UpdateSend() => send.IsEnabled = CanCompose() &&
             !sending && !string.IsNullOrWhiteSpace(input.Text);
@@ -265,18 +266,23 @@ sealed partial class OrbitSession
         async Task Deliver(Guid? retry = null)
         {
             if (active is not { } id || sending || !CanCompose()) return;
-            string message = input.Text.Trim();
-            if (retry is null && message.Length == 0) return;
+            string draft = input.Text;
+            if (retry is null && string.IsNullOrWhiteSpace(draft)) return;
             sending = true;
-            if (retry is null) input.Clear();
             UpdateSend();
             try
             {
-                var group = SelectedGroup();
-                var delivered = await Task.Run(() => retry is Guid prior
-                    ? service.Retry(prior, token)
-                    : group is not null ? service.SendGroup(group.Id, message, token) : service.Send(id, message, token));
-                status.Text = delivered ? "" : "Подтверждение доставки пока не получено.";
+                if (retry is Guid prior)
+                {
+                    bool delivered = await Task.Run(() => service.Retry(prior, token));
+                    status.Text = delivered ? "" : "Доставка обновится автоматически, когда будет связь.";
+                }
+                else
+                {
+                    await Task.Run(() => service.QueueMessage(id, draft));
+                    if (active == id && input.Text == draft) input.Clear();
+                    status.Text = service.Listening ? "" : "Сообщение сохранено. Отправим, когда включится сеть.";
+                }
             }
             catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
             finally { sending = false; UpdateSend(); }
@@ -378,14 +384,35 @@ sealed partial class OrbitSession
                     var time = Label(message.Stamp.ToLocalTime().ToString("HH:mm"), 10, Muted);
                     time.HorizontalAlignment = HorizontalAlignment.Right;
                     lines.Children.Add(time);
-                    if (message.Outgoing && !message.Delivered)
+                    if (message.Outgoing)
                     {
-                        string retryLabel = message.GroupId.HasValue
-                            ? $"Повторить · ждут {message.PendingRecipients.Length}" : "Повторить отправку";
-                        var again = Button(Label(retryLabel, 10.5, Accent), async () => await Deliver(message.Id),
-                            padding: new Thickness(0, 2, 0, 0));
-                        again.HorizontalAlignment = HorizontalAlignment.Right;
-                        lines.Children.Add(again);
+                        string delivery = message switch
+                        {
+                            { Cancelled: true } => "Отправка отменена",
+                            { Waiting: true, GroupId: not null } => $"В очереди · {message.PendingRecipients.Length}",
+                            { Waiting: true } => "В очереди",
+                            { Delivered: true } => "Доставлено",
+                            _ => $"Не доставлено · {message.SkippedRecipients}"
+                        };
+                        var state = Label(delivery, 10.5, message.Waiting ? Accent : Muted);
+                        state.HorizontalAlignment = HorizontalAlignment.Right;
+                        lines.Children.Add(state);
+                        if (message.Waiting)
+                        {
+                            var actions = new ContextMenu();
+                            var retryItem = new MenuItem { Header = "Повторить отправку", IsEnabled = service.Listening };
+                            actions.Opened += (_, _) => retryItem.IsEnabled = service.Listening;
+                            retryItem.Click += async (_, _) => await Deliver(message.Id);
+                            var cancelItem = new MenuItem { Header = "Отменить отправку" };
+                            cancelItem.Click += async (_, _) =>
+                            {
+                                try { await Task.Run(() => service.CancelSend(message.Id)); }
+                                catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
+                            };
+                            actions.Items.Add(retryItem);
+                            actions.Items.Add(cancelItem);
+                            bubble.ContextMenu = actions;
+                        }
                     }
                     bubble.Child = lines;
                     messages.Children.Add(bubble);
