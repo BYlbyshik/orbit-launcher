@@ -327,7 +327,7 @@ sealed partial class LocalMessenger : IDisposable
         if (budget is null) return null;
         try
         {
-            var result = request.Kind is "text" or "group-text" or "ping" or "group-call-state"
+            var result = request.Kind is "text" or "group-text" or "ping" or "group-call-state" or RepeatableCall
                 ? await FirstReceipt(contact, request, budget.Token).ConfigureAwait(false)
                 : await ExchangeOnRoute(Fastest(contact, budget.Token), request, budget.Token).ConfigureAwait(false);
             if (result is null || budget.IsCancellationRequested) return null;

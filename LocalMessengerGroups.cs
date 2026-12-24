@@ -68,7 +68,7 @@ sealed partial class LocalMessenger
         "text" when frame.GroupId is null => ReceiveText(peer, frame),
         "group-text" when frame.GroupId.HasValue => ReceiveText(peer, frame),
         "group-invite" when ReceiveInvite(peer, frame) => "ack",
-        "call" when ReceiveCall(peer, frame) => "ack",
+        "call" or RepeatableCall when ReceiveCall(peer, frame) => "ack",
         _ => null
     };
 
