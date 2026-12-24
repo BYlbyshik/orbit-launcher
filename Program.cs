@@ -23,25 +23,37 @@ static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        if (args is ["--watch-taskbar", var owner] && int.TryParse(owner, out int pid))
+#if ORBIT_NETWORK_PREVIEW
+        bool networkPreview = true;
+#else
+        bool networkPreview = args is ["--network-preview"];
+#endif
+        if (!networkPreview && args is ["--watch-taskbar", var owner] && int.TryParse(owner, out int pid))
         {
             Taskbar.Watch(pid);
             return;
         }
 
-        bool preview = args.Length >= 2 && args[0] == "--preview";
-        using var instance = new Mutex(true, @"Local\OrbitLauncher", out var first);
+        bool preview = !networkPreview && args.Length >= 2 && args[0] == "--preview";
+        string mutex = networkPreview ? @"Local\OrbitLauncher.NetworkPreview" : @"Local\OrbitLauncher";
+        using var instance = new Mutex(true, mutex, out var first);
         if (!first && !preview) return;
         try
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             MenuTheme.Install(app);
-            using var orbit = new OrbitSession(app, preview);
-            using var shutdown = preview ? null : new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OrbitLauncher.Shutdown");
+            if (networkPreview) Catalog.UseNetworkPreviewProfile();
+            using var orbit = new OrbitSession(app, preview, networkPreview);
+            using var shutdown = preview || networkPreview ? null :
+                new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OrbitLauncher.Shutdown");
             var wait = shutdown is null ? null : ThreadPool.RegisterWaitForSingleObject(shutdown,
                 (_, _) => app.Dispatcher.BeginInvoke(orbit.RequestExit), null, Timeout.Infinite, true);
             bool login = args is [LoginStartup.LoginArgument];
-            app.Startup += (_, _) => orbit.Start(preview ? args[1] : null, preview && args.Length > 2 ? args[2] : null, login);
+            app.Startup += (_, _) =>
+            {
+                if (networkPreview) orbit.StartNetworkPreview();
+                else orbit.Start(preview ? args[1] : null, preview && args.Length > 2 ? args[2] : null, login);
+            };
             try { app.Run(); }
             finally { wait?.Unregister(null); }
         }
@@ -56,6 +68,7 @@ sealed partial class OrbitSession : IDisposable
 {
     readonly Application app;
     readonly bool preview;
+    readonly bool networkPreview;
     readonly Window dock = Floating("Orbit · панель");
     readonly Window launcher = Floating("Orbit");
     readonly DockPanel chrome = new();
@@ -112,10 +125,11 @@ sealed partial class OrbitSession : IDisposable
     WindowsKey? windowsKey;
     bool exiting;
 
-    public OrbitSession(Application app, bool preview)
+    public OrbitSession(Application app, bool preview, bool networkPreview = false)
     {
         this.app = app;
         this.preview = preview;
+        this.networkPreview = networkPreview;
         settings = preview ? new() : Catalog.Load();
         favorites = settings.Favorites ??= new List<Item>(settings.Pins);
         ApplyAccent();
@@ -128,7 +142,7 @@ sealed partial class OrbitSession : IDisposable
         {
             dockSource = HwndSource.FromHwnd(new WindowInteropHelper(dock).Handle);
             dockSource?.AddHook(WindowMessage);
-            if (!preview)
+            if (!preview && !networkPreview)
             {
                 ConfigureLauncherKey();
                 ConfigureChatHotkey();

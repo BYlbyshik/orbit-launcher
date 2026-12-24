@@ -44,7 +44,7 @@ sealed partial class OrbitSession
 
     bool RefreshFullscreen()
     {
-        if (preview || exiting) return false;
+        if (preview || networkPreview || exiting) return false;
         nint active = Native.GetForegroundWindow();
         if (active == 0 || Native.IsOwnWindow(active)) return false;
         return HandleExternalForeground(Native.IsFullscreenWindow(active));

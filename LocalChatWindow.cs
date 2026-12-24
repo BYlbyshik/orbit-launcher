@@ -67,6 +67,12 @@ sealed partial class OrbitSession
 
     void ChatFromMenu() => OpenLocalChat();
 
+    internal void StartNetworkPreview()
+    {
+        ResumeLocalChat();
+        OpenLocalChat();
+    }
+
     async void OpenLocalChat(string? peer = null)
     {
         if (preview || exiting || chatOpening) return;
@@ -86,7 +92,7 @@ sealed partial class OrbitSession
             var workArea = SystemParameters.WorkArea;
             var window = new Window
             {
-                Title = "Чаты Orbit",
+                Title = networkPreview ? "Чаты Orbit · тест 2.1" : "Чаты Orbit",
                 Width = Math.Clamp(settings.ChatWindowWidth, 380, Math.Max(380, workArea.Width)),
                 Height = Math.Clamp(settings.ChatWindowHeight, 390, Math.Max(390, workArea.Height)),
                 MinWidth = 380, MinHeight = 390,
@@ -104,15 +110,29 @@ sealed partial class OrbitSession
                 settings.ChatWindowHeight = bounds.Height;
                 Save();
             };
-            window.Closed += (_, _) => { chatWindow = null; selectChat = null; };
+            window.Closed += (_, _) =>
+            {
+                chatWindow = null;
+                selectChat = null;
+                if (networkPreview) RequestExit();
+            };
             window.Show();
         }
         catch (Exception ex) when (ChatError(ex))
         {
             if (!exiting)
             {
-                Open();
-                Report("Не удалось открыть чаты. " + ex.Message);
+                string message = "Не удалось открыть чаты. " + ex.Message;
+                if (networkPreview)
+                {
+                    MessageBox.Show(message, "Чаты Orbit · тест 2.1", MessageBoxButton.OK, MessageBoxImage.Error);
+                    RequestExit();
+                }
+                else
+                {
+                    Open();
+                    Report(message);
+                }
             }
         }
         finally { chatOpening = false; }

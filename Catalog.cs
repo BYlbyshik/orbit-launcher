@@ -167,9 +167,12 @@ sealed class Preferences
 
 static class Catalog
 {
-    internal static readonly string Data = Path.Combine(
+    internal static string Data { get; private set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitLauncher");
-    static readonly string Settings = Path.Combine(Data, "settings.json");
+    static string Settings => Path.Combine(Data, "settings.json");
+
+    internal static void UseNetworkPreviewProfile() => Data = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitNetworkPreview");
 
     public static Preferences Load() => LoadFrom(Settings);
 

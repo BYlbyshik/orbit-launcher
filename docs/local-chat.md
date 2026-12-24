@@ -58,6 +58,10 @@ The Windows consent prompts grant screen viewing and control separately. Use the
 
 ## Windows verification
 
+Use the standalone **Orbit-2.1-Network-Test-x64.exe** on each Windows PC. It opens only the chat window, keeps its own profile in **%LOCALAPPDATA%\OrbitNetworkPreview**, and can run alongside Orbit 2.0. Enable the network in the test window and exchange the codes from that window. Closing the test chat window ends its active calls. The standalone build includes .NET and uses the installed Microsoft Edge WebView2 Runtime for calls.
+
+For development, **Orbit.exe --network-preview** opens the same isolated mode. The repository’s **Build-Network-Preview.ps1** builds the standalone test executable without requiring any command-line arguments on the other PC.
+
 Use two Windows PCs with paired test contacts and add a third client for the group checks. Record the Orbit build, Windows and WebView2 versions, and the connection shown in **Connection quality**. Use test windows and accounts for captured media.
 
 | Check | Expected result |
