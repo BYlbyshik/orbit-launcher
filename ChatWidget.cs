@@ -15,7 +15,7 @@ sealed partial class OrbitSession
         var status = Label("Открыть список контактов", 11.5, Muted);
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         row.Children.Add(status);
-        bool quickCall = widget.ChatQuickCall && widget.Source.Length == 64;
+        bool quickCall = widget.ChatQuickCall && widget.Source.Length > 0;
         var link = Button(Label(quickCall ? "Позвонить" : "Открыть чат", 12, Accent, true), () =>
         {
             if (quickCall) CallContact(widget.Source);
@@ -92,7 +92,7 @@ sealed partial class OrbitSession
             body.Children.Add(picker.Control);
             var quickCall = new CheckBox
             {
-                Content = "Звонок по нажатию для личного контакта", IsChecked = widget.ChatQuickCall,
+                Content = "Звонок по нажатию", IsChecked = widget.ChatQuickCall,
                 Foreground = Text, Margin = new Thickness(0, 10, 0, 0)
             };
             body.Children.Add(quickCall);

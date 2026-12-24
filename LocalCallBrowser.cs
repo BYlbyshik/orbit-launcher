@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -15,8 +16,11 @@ using static Orbit.Visuals;
 
 namespace Orbit;
 
-sealed record CallBrowserEvent(string Type, string? Sdp, bool Show, bool LocalSpeaking, bool RemoteSpeaking,
-    bool LocalMuted, bool RemoteMuted);
+sealed record CallPeerStatus(string Id, bool Muted, bool Speaking);
+sealed record CallOverlayRow(string Name, bool Muted, bool Speaking);
+
+sealed record CallBrowserEvent(string Type, string? Peer, string? Sdp, bool Show, bool LocalSpeaking,
+    bool LocalMuted, IReadOnlyList<CallPeerStatus> Peers);
 
 sealed class LocalCallBrowser : IDisposable
 {
@@ -40,6 +44,7 @@ sealed class LocalCallBrowser : IDisposable
     readonly Queue<string> pending = new();
     readonly string localName;
     readonly string remoteName;
+    readonly bool personal;
     readonly DispatcherTimer keys;
     bool ready, disposed, previousTalk, previousMute;
     int talkKey, muteKey;
@@ -47,10 +52,11 @@ sealed class LocalCallBrowser : IDisposable
     internal WebView2CompositionControl View { get; } = new() { DefaultBackgroundColor = System.Drawing.Color.Transparent };
     internal event Action? Ready;
 
-    internal LocalCallBrowser(string localName, string remoteName, Action<CallBrowserEvent> receive, Action<string> fail)
+    internal LocalCallBrowser(string localName, string remoteName, bool personal, Action<CallBrowserEvent> receive, Action<string> fail)
     {
         this.localName = localName;
         this.remoteName = remoteName;
+        this.personal = personal;
         this.receive = receive;
         this.fail = fail;
         keys = new DispatcherTimer(DispatcherPriority.Background, View.Dispatcher) { Interval = TimeSpan.FromMilliseconds(35) };
@@ -158,7 +164,7 @@ sealed class LocalCallBrowser : IDisposable
                     ["text"] = ToCss(Text), ["muted"] = ToCss(Muted), ["accent"] = ToCss(OrbitPalette.Accent),
                     ["edge"] = ToCss(Line), ["ink"] = ToCss(Dark)
                 };
-                Post(new { type = "init", localName, remoteName, palette, settings = LoadSettings() });
+                Post(new { type = "init", localName, remoteName, personal, palette, settings = LoadSettings() });
                 Ready?.Invoke();
                 while (pending.TryDequeue(out var command)) View.CoreWebView2.PostWebMessageAsJson(command);
             }
@@ -172,18 +178,33 @@ sealed class LocalCallBrowser : IDisposable
             else if (ready && type == "settings")
             {
                 if (data.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Object &&
-                                        value.GetRawText() is { Length: <= 4096 } serialized)
+                    value.GetRawText() is { Length: <= 4096 } serialized)
                     settingsSave = settingsSave.ContinueWith(_ => SaveSettings(serialized), TaskScheduler.Default);
             }
-            else if (ready && type is "offer" or "answer" or "connected" or "disconnected" or "failed" or "end" or "overlay")
+            else if (ready && type is "offer" or "answer" or "connected" or "disconnected" or "failed" or "end" or "overlay" or
+                "ask-help" or "accept-help" or "launch-help" or "close-help")
             {
                 string? sdp = data.TryGetProperty("sdp", out var field) && field.ValueKind == JsonValueKind.String
                     ? field.GetString() : null;
-                receive(new CallBrowserEvent(type, sdp, Flag(data, "show"), Flag(data, "localSpeaking"),
-                    Flag(data, "remoteSpeaking"), Flag(data, "localMuted"), Flag(data, "remoteMuted")));
+                receive(new CallBrowserEvent(type, StringField(data, "peer"), sdp, Flag(data, "show"),
+                    Flag(data, "localSpeaking"), Flag(data, "localMuted"), ReadPeers(data)));
             }
         }
         catch (JsonException) { }
+    }
+
+    static string? StringField(JsonElement data, string field) =>
+        data.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    static IReadOnlyList<CallPeerStatus> ReadPeers(JsonElement data)
+    {
+        if (!data.TryGetProperty("peers", out var peers) || peers.ValueKind != JsonValueKind.Array ||
+            peers.GetArrayLength() > LocalMessenger.GroupMemberLimit - 1) return Array.Empty<CallPeerStatus>();
+        var status = new List<CallPeerStatus>();
+        foreach (var item in peers.EnumerateArray())
+            if (item.ValueKind == JsonValueKind.Object && StringField(item, "id") is { Length: 64 } id)
+                status.Add(new CallPeerStatus(id, Flag(item, "muted"), Flag(item, "speaking")));
+        return status;
     }
 
     static bool Flag(JsonElement json, string name) =>
@@ -240,15 +261,13 @@ sealed class LocalCallBrowser : IDisposable
 sealed class LocalCallOverlay
 {
     readonly Window window;
-    readonly TextBlock local;
-    readonly TextBlock remote;
+    readonly StackPanel rows = new();
     readonly string localName;
-    readonly string remoteName;
+    CallOverlayRow[] previous = Array.Empty<CallOverlayRow>();
 
-    internal LocalCallOverlay(string localName, string remoteName)
+    internal LocalCallOverlay(string localName)
     {
         this.localName = localName;
-        this.remoteName = remoteName;
         window = new Window
         {
             WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, AllowsTransparency = true,
@@ -261,8 +280,7 @@ sealed class LocalCallOverlay
             Chrome(ThemeTone.Edge, "#635F84A9"));
         var stack = new StackPanel();
         stack.Children.Add(Label("Голосовой чат", 11, Muted, true));
-        local = Participant(stack);
-        remote = Participant(stack);
+        stack.Children.Add(rows);
         plate.Child = stack;
         window.Content = plate;
     }
@@ -276,10 +294,15 @@ sealed class LocalCallOverlay
         return name;
     }
 
-    internal void Update(CallBrowserEvent message)
+    internal void Update(bool localMuted, bool localSpeaking, IEnumerable<CallOverlayRow> remote)
     {
-        Set(local, localName, message.LocalSpeaking, message.LocalMuted);
-        Set(remote, remoteName, message.RemoteSpeaking, message.RemoteMuted);
+        var current = remote.Prepend(new CallOverlayRow(localName, localMuted, localSpeaking)).ToArray();
+        if (!current.SequenceEqual(previous))
+        {
+            rows.Children.Clear();
+            foreach (var status in current) Set(Participant(rows), status.Name, status.Speaking, status.Muted);
+            previous = current;
+        }
         if (window.IsVisible) return;
         window.Left = SystemParameters.WorkArea.Right - window.Width - 16;
         window.Top = SystemParameters.WorkArea.Top + 85;

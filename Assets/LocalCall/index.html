@@ -18,8 +18,7 @@
       <button id="options" class="quiet" type="button" aria-expanded="false" aria-controls="settings">Настройки</button>
     </header>
     <section class="stage" aria-label="Видео">
-      <video id="remoteScreen" playsinline autoplay muted hidden aria-label="Экран собеседника"></video>
-      <video id="remoteCamera" playsinline autoplay muted hidden aria-label="Камера собеседника"></video>
+      <div id="remoteVideos" class="remote-videos" hidden></div>
       <video id="localCamera" playsinline autoplay muted hidden aria-label="Моя камера"></video>
       <video id="localScreen" playsinline autoplay muted hidden aria-label="Мой экран"></video>
       <div id="voiceOnly" class="voice">
@@ -27,15 +26,25 @@
         <meter id="voiceMeter" min="0" max="1" value="0" aria-label="Уровень микрофона"></meter>
       </div>
     </section>
-    <audio id="audio" autoplay></audio>
+    <div id="participants" class="participants" aria-label="Участники звонка" hidden></div>
     <p id="problem" role="status" hidden></p>
     <div class="controls" aria-label="Управление звонком">
       <button id="enableAudio" type="button" hidden>Включить звук</button>
       <button id="mute" type="button" aria-pressed="false">Микрофон</button>
       <button id="camera" type="button" aria-pressed="false">Камера</button>
       <button id="screen" type="button" aria-pressed="false">Показ экрана</button>
+      <button id="askHelp" type="button" hidden>Попросить помощь</button>
       <button id="hangup" type="button" class="danger">Завершить</button>
     </div>
+    <section id="assistance" aria-label="Удалённая помощь Windows" hidden>
+      <p id="assistanceStatus" role="status"></p>
+      <p id="assistanceNotice" hidden>Доступ к экрану и управление подтверждаются отдельно в окне Windows. Там же можно закончить сеанс.</p>
+      <div class="controls">
+        <button id="acceptHelp" type="button" hidden>Согласиться помочь</button>
+        <button id="launchHelp" type="button" hidden>Открыть помощь Windows</button>
+        <button id="closeHelp" class="quiet" type="button">Закрыть запрос</button>
+      </div>
+    </section>
     <section id="settings" aria-label="Настройки звонка" hidden>
       <div class="settings-grid">
         <label>Микрофон<select id="input"></select></label>

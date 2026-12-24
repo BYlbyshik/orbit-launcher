@@ -18,7 +18,13 @@ p { margin: 3px 0 0; color: var(--muted); }
 .stage { flex: 1; min-height: 114px; padding: 10px; display: flex; align-items: stretch; justify-content: center;
   gap: 6px; border-radius: 14px; border: 1px solid var(--edge); background: var(--inset); overflow: hidden; }
 .stage video { width: 100%; min-width: 0; flex: 1; max-height: 45vh; object-fit: contain; border-radius: 9px; }
-.stage video:nth-child(n+3) { flex: 0 1 32%; }
+.stage > video { flex: 0 1 32%; }
+.remote-videos { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 6px; align-items: center; }
+.remote { min-width: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 4px; }
+.remote figcaption { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
+.participants { display: flex; flex-wrap: wrap; gap: 5px; }
+.participants span { padding: 3px 7px; color: var(--muted); border-radius: 8px; background: var(--inset); }
+.participants span.speaking { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--inset)); }
 .voice { display: grid; align-content: center; gap: 13px; justify-items: center; width: 100%; }
 .orb { width: 57px; height: 57px; display: grid; place-items: center; border-radius: 50%;
   background: color-mix(in srgb, var(--accent) 15%, transparent); }
@@ -37,7 +43,8 @@ button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
 button[disabled] { opacity: .55; cursor: default; }
 button.quiet { color: var(--muted); background: transparent; }
 button.danger { margin-left: auto; color: #fff; background: #943d51; border-color: #9c495b; }
-#settings { border-radius: 12px; padding: 10px; background: var(--inset); }
+#settings, #assistance { border-radius: 12px; padding: 10px; background: var(--inset); }
+#assistance .controls { margin-top: 7px; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .settings-grid label { display: grid; align-content: start; gap: 3px; color: var(--muted); }
 select { min-width: 0; padding: 4px; background: color-mix(in srgb, var(--control) 70%, #242534); }

@@ -85,6 +85,16 @@ sealed partial class LocalMessenger : IDisposable
         return new ChatContact(Id, Profile.Name, current).Code();
     }
 
+    internal async Task<string> ContactCodeWithVpn(CancellationToken token)
+    {
+        var current = Volatile.Read(ref routes);
+        if (current.Length == 0) return ContactCode();
+        string? vpn = current.Any(route => route.Ip is { } ip && ChatTailnet.IsAddress(ip))
+            ? await ChatTailnet.LocalName(token).ConfigureAwait(false) : null;
+        token.ThrowIfCancellationRequested();
+        return new ChatContact(Id, Profile.Name, current) { TailnetName = vpn }.Code();
+    }
+
     internal void Rename(string text)
     {
         string name = text.Trim();
@@ -234,11 +244,11 @@ sealed partial class LocalMessenger : IDisposable
                 if (Contact(peer) is null) return;
 
                 var frame = await Read(stream, budget.Token).ConfigureAwait(false);
-                if (frame.Version != 1 || frame.Id == Guid.Empty || !ReceiveFrame(peer, frame)) return;
-                if (Contact(peer) is null || token.IsCancellationRequested) return;
-                seen[peer] = Environment.TickCount64;
+                if (frame.Version != 1 || frame.Id == Guid.Empty || token.IsCancellationRequested) return;
                 if (frame.ListenPort is >= 1024 and <= 65535 && client.Client.RemoteEndPoint is IPEndPoint source)
                     RememberRoute(peer, new ChatRoute(source.Address.ToString(), frame.ListenPort));
+                if (!ReceiveFrame(peer, frame) || Contact(peer) is null || token.IsCancellationRequested) return;
+                seen[peer] = Environment.TickCount64;
                 await Write(stream, new Frame(1, "ack", frame.Id), budget.Token).ConfigureAwait(false);
                 Changed?.Invoke();
             }
@@ -311,6 +321,9 @@ sealed partial class LocalMessenger : IDisposable
             reachableRoutes[peer] = (route, Environment.TickCount64);
     }
 
+    internal string? VerifiedAddress(string peer) => reachableRoutes.TryGetValue(peer, out var route) &&
+        Environment.TickCount64 - route.Observed < 30000 ? route.Route.Address : null;
+
     async Task<RouteConnection?> Fastest(ChatContact contact, CancellationToken token)
     {
         using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -319,6 +332,8 @@ sealed partial class LocalMessenger : IDisposable
             ? contact.Routes.Prepend(hint.Route).Distinct()
             : contact.Routes;
         var pending = candidates.Select(route => Connect(route, contact.Id, race.Token)).ToList();
+        if (ChatTailnet.Normalize(contact.TailnetName) is { } host)
+            pending.Add(ConnectTailnet(host, contact, race.Token));
         while (pending.Count > 0)
         {
             var completed = await Task.WhenAny(pending).ConfigureAwait(false);
@@ -328,6 +343,21 @@ sealed partial class LocalMessenger : IDisposable
             foreach (var other in pending) _ = Discard(other);
             return stream;
         }
+        return null;
+    }
+
+    async Task<RouteConnection?> ConnectTailnet(string host, ChatContact contact, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(250, token).ConfigureAwait(false);
+            var addresses = await ChatTailnet.Resolve(host, token).ConfigureAwait(false);
+            int port = contact.Routes.FirstOrDefault(route => route.Ip is { } ip && ChatTailnet.IsAddress(ip))?.Port ?? contact.Routes[0].Port;
+            foreach (var address in addresses)
+                if (await Connect(new ChatRoute(address.ToString(), port), contact.Id, token).ConfigureAwait(false) is { } connected)
+                    return connected;
+        }
+        catch (Exception ex) when (NetworkError(ex)) { }
         return null;
     }
 

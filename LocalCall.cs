@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,23 +14,26 @@ sealed partial class OrbitSession
 {
     LocalCall? localCall;
 
-    async void CallContact(string? peer)
+    async void CallContact(string? conversation)
     {
-        if (exiting || preview || peer is null) return;
+        if (exiting || preview || conversation is null) return;
         try
         {
             var service = await GetLocalChat();
-            if (!service.Listening || service.Profile.Contacts.FirstOrDefault(contact => contact.Id == peer) is not { } target)
-                return;
+            if (!service.Listening) return;
+            var target = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == conversation);
+            var room = service.Profile.Groups.FirstOrDefault(group => group.Conversation == conversation &&
+                group.State == ChatGroupState.Joined);
+            if (target is null && room is null) return;
             if (localCall is { } current)
             {
                 current.Focus();
                 return;
             }
-            var call = new LocalCall(service, target, Guid.NewGuid(), incoming: false, CallClosed);
+            var call = new LocalCall(service, target, room, Guid.NewGuid(), incoming: false, CallClosed);
             localCall = call;
             call.Show();
-            if (!await call.Start() && ReferenceEquals(localCall, call)) call.Fail("Не удалось связаться с контактом.");
+            if (!await call.Start() && ReferenceEquals(localCall, call)) call.Fail("Не удалось связаться с участниками.");
         }
         catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }
     }
@@ -47,12 +51,16 @@ sealed partial class OrbitSession
             }
             if (signal.Action != ChatCallAction.Invite ||
                 service.Profile.Contacts.FirstOrDefault(contact => contact.Id == signal.Peer) is not { } contact) return;
+            var room = signal.Group is Guid id
+                ? service.Profile.Groups.FirstOrDefault(group => group.Id == id && group.State == ChatGroupState.Joined)
+                : null;
+            if (signal.Group.HasValue && room is null) return;
             if (localCall is not null)
             {
-                _ = service.SendCall(contact.Id, signal.Session, ChatCallAction.End, null, CancellationToken.None);
+                _ = service.SendCall(contact.Id, signal.Session, ChatCallAction.End, null, CancellationToken.None, signal.Group);
                 return;
             }
-            var invitation = new LocalCall(service, contact, signal.Session, incoming: true, CallClosed);
+            var invitation = new LocalCall(service, contact, room, signal.Session, incoming: true, CallClosed);
             localCall = invitation;
             invitation.Show();
         }, DispatcherPriority.Background);
@@ -64,54 +72,69 @@ sealed partial class OrbitSession
     }
 }
 
-sealed class LocalCall
+sealed partial class LocalCall
 {
-    enum Phase { Calling, Ringing, Offering, WaitingForOffer, WaitingForAnswer, Answering, Connecting, Connected, Ended }
+    enum Phase { WaitingOffer, Offering, WaitingAnswer, Answering, Connecting, Connected }
+
+    sealed class Link(ChatContact contact, Phase phase)
+    {
+        internal ChatContact Peer { get; } = contact;
+        internal Phase Phase { get; set; } = phase;
+        internal DateTime Deadline { get; set; } = DateTime.UtcNow.AddSeconds(35);
+    }
 
     readonly LocalMessenger messenger;
-    readonly ChatContact peer;
+    readonly ChatContact? caller;
+    readonly ChatGroup? room;
     readonly Guid session;
     readonly Action<LocalCall> closed;
     readonly Window window;
-    readonly TextBlock status;
-    readonly StackPanel prompt;
     readonly Grid content;
     readonly DispatcherTimer timer;
     readonly CancellationTokenSource lifetime = new();
     readonly CancellationToken token;
+    readonly Dictionary<string, Link> links = new(StringComparer.Ordinal);
+    readonly bool incoming;
     LocalCallBrowser? browser;
     LocalCallOverlay? overlay;
-    Phase phase;
-    DateTime deadline;
+    DateTime idleDeadline;
     bool sendEnd = true;
-    bool wasConnected;
+    bool ringing, joined, ended, wasConnected;
 
-    internal LocalCall(LocalMessenger messenger, ChatContact peer, Guid session, bool incoming, Action<LocalCall> closed)
+    string Title => room?.Name ?? caller!.Name;
+
+    internal LocalCall(LocalMessenger messenger, ChatContact? caller, ChatGroup? room, Guid session, bool incoming,
+        Action<LocalCall> closed)
     {
         this.messenger = messenger;
-        this.peer = peer;
+        this.caller = caller;
+        this.room = room;
         this.session = session;
+        this.incoming = incoming;
         this.closed = closed;
         token = lifetime.Token;
-        phase = incoming ? Phase.Ringing : Phase.Calling;
-        deadline = DateTime.UtcNow.AddSeconds(42);
+        ringing = incoming;
+        joined = !incoming && room is not null;
+        idleDeadline = DateTime.UtcNow.AddSeconds(43);
         window = new Window
         {
-            Title = "Звонок Orbit · " + peer.Name, Width = 480, Height = 248, MinWidth = 390, MinHeight = 210,
+            Title = "Звонок Orbit · " + Title, Width = 480, Height = 248, MinWidth = 390, MinHeight = 210,
             WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowActivated = !incoming,
             Background = Chrome(ThemeTone.Window, "#182137"), Foreground = Text, FontFamily = new("Segoe UI")
         };
         window.SourceInitialized += (_, _) => Native.SetDarkTitle(window, !OrbitPalette.IsLight);
-        window.Closed += (_, _) => Close();
+        window.Closed += (_, _) => Stop();
         content = new Grid { Margin = new Thickness(12) };
         window.Content = content;
         var card = Panel(Chrome(ThemeTone.Surface, "#A72C3B55"), 16, new Thickness(16),
             Chrome(ThemeTone.Edge, "#334F6483"));
         content.Children.Add(card);
-        prompt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var prompt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         card.Child = prompt;
-        prompt.Children.Add(Label(peer.Name, 23, Text, true));
-        status = Label(incoming ? "Входящий звонок" : "Вызываем контакт…", 13, Muted);
+        prompt.Children.Add(Label(Title, 23, Text, true));
+        string caption = !incoming ? "Приглашаем участников…" :
+            room is null ? "Входящий звонок" : "Приглашает " + caller!.Name;
+        var status = Label(caption, 13, Muted);
         status.Margin = new Thickness(0, 5, 0, 14);
         prompt.Children.Add(status);
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
@@ -135,118 +158,217 @@ sealed class LocalCall
         window.Activate();
     }
 
-    internal bool Matches(ChatCallSignal signal) => signal.Session == session && signal.Peer == peer.Id;
-    internal Task<bool> Start() => Send(ChatCallAction.Invite);
+    internal bool Matches(ChatCallSignal signal) => signal.Session == session && signal.Group == room?.Id &&
+        (room?.Members.Contains(signal.Peer) ?? signal.Peer == caller!.Id);
+
+    internal Task<bool> Start() => Broadcast(ChatCallAction.Invite);
 
     async Task Answer()
     {
-        if (phase != Phase.Ringing) return;
-        phase = Phase.WaitingForOffer;
-        deadline = DateTime.UtcNow.AddSeconds(38);
+        if (ended || !ringing) return;
+        ringing = false;
+        joined = true;
+        idleDeadline = DateTime.UtcNow.AddSeconds(43);
         StartMedia();
-        if (!await Send(ChatCallAction.Accept)) Fail("Не удалось ответить на звонок.");
+        if (room is not null)
+        {
+            if (!await Broadcast(ChatCallAction.Join)) Fail("Не удалось присоединиться к звонку.");
+            return;
+        }
+        links.Add(caller!.Id, new Link(caller, Phase.WaitingOffer));
+        if (!await Send(caller.Id, ChatCallAction.Accept)) Fail("Не удалось ответить на звонок.");
     }
 
     internal void Receive(ChatCallSignal signal)
     {
-        if (phase == Phase.Ended) return;
-        switch (signal.Action)
+        if (ended) return;
+        if (signal.Action == ChatCallAction.End)
         {
-            case ChatCallAction.Accept when phase == Phase.Calling:
-                phase = Phase.Offering;
-                deadline = DateTime.UtcNow.AddSeconds(38);
-                StartMedia();
-                browser!.Post(new { type = "offer" });
-                break;
-            case ChatCallAction.Offer when phase == Phase.WaitingForOffer:
-                phase = Phase.Answering;
-                browser!.Post(new { type = "answer", sdp = signal.Description });
-                break;
-            case ChatCallAction.Answer when phase == Phase.WaitingForAnswer:
-                phase = Phase.Connecting;
-                browser!.Post(new { type = "connect", sdp = signal.Description });
-                break;
-            case ChatCallAction.End:
+            if (room is null || ringing && signal.Peer == caller?.Id)
+            {
                 sendEnd = false;
                 Fail(wasConnected ? "Звонок завершён." : "Контакт завершил вызов.");
-                break;
+            }
+            else Drop(signal.Peer);
+            return;
         }
+
+        if (ringing) return;
+        if (signal.Action is ChatCallAction.AssistRequest or ChatCallAction.AssistAccept or ChatCallAction.AssistCancel)
+        {
+            ReceiveAssistance(signal);
+            return;
+        }
+        if (signal.Action == ChatCallAction.Accept && room is null && !incoming && !joined)
+        {
+            joined = true;
+            StartMedia();
+            var link = new Link(caller!, Phase.Offering);
+            links.Add(link.Peer.Id, link);
+            Offer(link);
+        }
+        else if (room is not null && joined && (signal.Action is ChatCallAction.Join or ChatCallAction.Ready))
+            RegisterGroupLink(signal);
+        else if (links.TryGetValue(signal.Peer, out var link))
+        {
+            if (signal.Action == ChatCallAction.Offer && link.Phase == Phase.WaitingOffer)
+            {
+                link.Phase = Phase.Answering;
+                browser!.Post(new
+                {
+                    type = "answer", peer = link.Peer.Id, name = link.Peer.Name,
+                    sdp = signal.Description, address = messenger.VerifiedAddress(signal.Peer)
+                });
+            }
+            else if (signal.Action == ChatCallAction.Answer && link.Phase == Phase.WaitingAnswer)
+            {
+                link.Phase = Phase.Connecting;
+                browser!.Post(new
+                {
+                    type = "connect", peer = link.Peer.Id, sdp = signal.Description,
+                    address = messenger.VerifiedAddress(signal.Peer)
+                });
+            }
+        }
+    }
+
+    async void RegisterGroupLink(ChatCallSignal signal)
+    {
+        if (messenger.Profile.Contacts.FirstOrDefault(contact => contact.Id == signal.Peer) is not { } contact) return;
+        StartMedia();
+        bool offerer = string.CompareOrdinal(messenger.Id, contact.Id) < 0;
+        if (!links.TryGetValue(contact.Id, out var link))
+        {
+            link = new Link(contact, offerer ? Phase.Offering : Phase.WaitingOffer);
+            links.Add(contact.Id, link);
+        }
+        if (signal.Action == ChatCallAction.Join && !await Send(contact.Id, ChatCallAction.Ready))
+        {
+            if (links.TryGetValue(contact.Id, out var current) && current == link && link.Phase != Phase.Connected)
+                Drop(contact.Id);
+            return;
+        }
+        if (!ended && offerer && links.TryGetValue(contact.Id, out var live) && live == link && link.Phase == Phase.Offering)
+            Offer(link);
+    }
+
+    void Offer(Link link)
+    {
+        link.Phase = Phase.WaitingAnswer;
+        browser!.Post(new { type = "offer", peer = link.Peer.Id, name = link.Peer.Name });
     }
 
     void StartMedia()
     {
+        if (browser is not null) return;
         content.Children.Clear();
         var loading = Label("Подключаем звонок…", 13, Muted);
         loading.HorizontalAlignment = HorizontalAlignment.Center;
         loading.VerticalAlignment = VerticalAlignment.Center;
-        browser = new LocalCallBrowser(messenger.Profile.Name, peer.Name, BrowserEvent, Fail);
+        browser = new LocalCallBrowser(messenger.Profile.Name, Title, room is null, BrowserEvent, Fail);
         content.Children.Add(browser.View);
         content.Children.Add(loading);
         browser.Ready += () => content.Children.Remove(loading);
         window.Height = 470;
         window.MinHeight = 270;
-        window.Width = 560;
+        window.Width = room is null ? 560 : 640;
         _ = browser.Initialize();
     }
 
     async void BrowserEvent(CallBrowserEvent message)
     {
-        if (phase == Phase.Ended) return;
+        if (ended) return;
+        if (message.Type == "end") { window.Close(); return; }
+        if (message.Type is "ask-help" or "accept-help" or "close-help" or "launch-help")
+        {
+            await AssistanceCommand(message.Type);
+            return;
+        }
+        if (message.Type == "overlay")
+        {
+            if (!message.Show || !links.Values.Any(link => link.Phase == Phase.Connected)) { overlay?.Hide(); return; }
+            overlay ??= new LocalCallOverlay(messenger.Profile.Name);
+            var active = message.Peers.Where(peer => links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)
+                .Select(peer => new CallOverlayRow(links[peer.Id].Peer.Name, peer.Muted, peer.Speaking));
+            overlay.Update(message.LocalMuted, message.LocalSpeaking, active);
+            return;
+        }
+        if (message.Peer is not { } peerId || !links.TryGetValue(peerId, out var current)) return;
         switch (message.Type)
         {
-            case "offer" when phase == Phase.Offering:
-                phase = Phase.WaitingForAnswer;
-                if (!await Send(ChatCallAction.Offer, message.Sdp)) Fail("Не удалось установить прямую связь.");
+            case "offer" when current.Phase == Phase.WaitingAnswer:
+                if (!await Send(peerId, ChatCallAction.Offer, message.Sdp)) LinkFailed(current);
                 break;
-            case "answer" when phase == Phase.Answering:
-                phase = Phase.Connecting;
-                if (!await Send(ChatCallAction.Answer, message.Sdp) && phase != Phase.Connected)
-                    Fail("Контакт не получил ответ.");
+            case "answer" when current.Phase == Phase.Answering:
+                current.Phase = Phase.Connecting;
+                if (!await Send(peerId, ChatCallAction.Answer, message.Sdp) && current.Phase != Phase.Connected)
+                    LinkFailed(current);
                 break;
-            case "connected" when phase is Phase.Connecting or Phase.Connected:
-                phase = Phase.Connected;
+            case "connected" when current.Phase is Phase.Connecting or Phase.Connected:
+                current.Phase = Phase.Connected;
                 wasConnected = true;
-                deadline = DateTime.MaxValue;
+                current.Deadline = DateTime.MaxValue;
                 break;
-            case "disconnected" when phase == Phase.Connected:
-                deadline = DateTime.UtcNow.AddSeconds(20);
+            case "disconnected" when current.Phase == Phase.Connected:
+                current.Deadline = DateTime.UtcNow.AddSeconds(20);
                 break;
             case "failed":
-                Fail("Не удалось передать голос или видео по прямому маршруту.");
-                break;
-            case "end":
-                window.Close();
-                break;
-            case "overlay" when phase == Phase.Connected:
-                if (!message.Show) { overlay?.Hide(); break; }
-                overlay ??= new LocalCallOverlay(messenger.Profile.Name, peer.Name);
-                overlay.Update(message);
+                LinkFailed(current);
                 break;
         }
     }
 
-    Task<bool> Send(ChatCallAction action, string? sdp = null) =>
-        messenger.SendCall(peer.Id, session, action, sdp, token);
+    void LinkFailed(Link link)
+    {
+        if (ended || !links.TryGetValue(link.Peer.Id, out var current) || current != link) return;
+        if (room is null) Fail("Не удалось установить прямую связь.");
+        else Drop(link.Peer.Id);
+    }
+
+    void Drop(string peer)
+    {
+        if (!links.Remove(peer)) return;
+        browser?.Post(new { type = "drop", peer });
+        if (links.Values.All(link => link.Phase != Phase.Connected)) overlay?.Hide();
+        if (links.Count == 0) idleDeadline = DateTime.UtcNow.AddSeconds(40);
+    }
+
+    Task<bool> Send(string peer, ChatCallAction action, string? sdp = null) =>
+        messenger.SendCall(peer, session, action, sdp, token, room?.Id);
+
+    IEnumerable<string> Targets() => room?.Members.Where(id => id != messenger.Id) ?? new[] { caller!.Id };
+
+    async Task<bool> Broadcast(ChatCallAction action)
+    {
+        var results = await Task.WhenAll(Targets().Select(peer => Send(peer, action)));
+        return results.Any(value => value);
+    }
 
     void Tick()
     {
-        if (phase == Phase.Ended) return;
-        if (!messenger.Listening || messenger.Profile.Contacts.All(contact => contact.Id != peer.Id))
+        if (ended) return;
+        var profile = messenger.Profile;
+        if (!messenger.Listening || (room is null && profile.Contacts.All(contact => contact.Id != caller!.Id)) ||
+            (room is not null && !profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)))
         {
             Fail("Звонок отключён.");
             return;
         }
-        if (DateTime.UtcNow >= deadline)
-            Fail(wasConnected ? "Связь прервалась." : "Контакт не ответил или прямой маршрут недоступен.");
+        TickAssistance();
+        var now = DateTime.UtcNow;
+        foreach (var link in links.Values.Where(link => link.Deadline <= now ||
+            profile.Contacts.All(contact => contact.Id != link.Peer.Id)).ToArray()) LinkFailed(link);
+        if (!ended && links.Count == 0 && now >= idleDeadline)
+            Fail(wasConnected ? "В звонке больше нет участников." : "Никто не ответил или прямой маршрут недоступен.");
     }
 
     internal void Fail(string message)
     {
-        if (phase == Phase.Ended) return;
+        if (ended) return;
         Stop();
         content.Children.Clear();
         var box = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(13) };
-        box.Children.Add(Label(peer.Name, 20, Text, true));
+        box.Children.Add(Label(Title, 20, Text, true));
         var information = Label(message, 13, Muted);
         information.TextWrapping = TextWrapping.Wrap;
         information.Margin = new Thickness(0, 8, 0, 13);
@@ -264,18 +386,21 @@ sealed class LocalCall
 
     internal void Shutdown() => window.Close();
 
-    void Close() => Stop();
-
     void Stop()
     {
-        if (phase == Phase.Ended) return;
-        phase = Phase.Ended;
+        if (ended) return;
+        ended = true;
         timer.Stop();
         overlay?.Close();
         browser?.Dispose();
         lifetime.Cancel();
         lifetime.Dispose();
-        if (sendEnd) _ = messenger.SendCall(peer.Id, session, ChatCallAction.End, null, CancellationToken.None);
+        if (sendEnd)
+        {
+            var recipients = ringing && caller is not null ? new[] { caller.Id } : Targets();
+            foreach (string peer in recipients)
+                _ = messenger.SendCall(peer, session, ChatCallAction.End, null, CancellationToken.None, room?.Id);
+        }
         closed(this);
     }
 }

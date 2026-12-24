@@ -167,9 +167,13 @@ sealed partial class OrbitSession
         var toggle = Button(null, null, Chrome(ThemeTone.Control, "#50476285"));
         toggle.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         actions.Children.Add(toggle);
-        var copy = Button(Label("Копировать мой код", 12, Text), () =>
+        var copy = Button(Label("Копировать мой код", 12, Text), async () =>
         {
-            try { Clipboard.SetText(service.ContactCode()); status.Text = "Код скопирован."; }
+            try
+            {
+                string code = await service.ContactCodeWithVpn(token);
+                if (!token.IsCancellationRequested) { Clipboard.SetText(code); status.Text = "Код скопирован."; }
+            }
             catch (Exception ex) when (ChatError(ex) || ex is System.Runtime.InteropServices.ExternalException)
             { status.Text = ex.Message; }
         });
@@ -221,7 +225,7 @@ sealed partial class OrbitSession
         var call = Button(Glyph("\uE717", 14, Accent), () => CallContact(active),
             Chrome(ThemeTone.Control, "#50476285"));
         call.Margin = new Thickness(0, 0, 4, 0);
-        call.ToolTip = "Позвонить";
+        call.ToolTip = "Начать голосовой звонок";
         System.Windows.Automation.AutomationProperties.SetName(call, "Позвонить контакту");
         DockPanel.SetDock(call, Dock.Right);
         top.Children.Add(call);
@@ -282,7 +286,8 @@ sealed partial class OrbitSession
             toggle.Content = Label(service.Listening ? "Отключить сеть" : "Включить сеть", 12, Accent, true);
             toggle.IsEnabled = !changingNetwork;
             copy.IsEnabled = service.Listening;
-            call.Visibility = contact is null ? Visibility.Collapsed : Visibility.Visible;
+            call.Visibility = contact is not null || group is { State: ChatGroupState.Joined }
+                ? Visibility.Visible : Visibility.Collapsed;
             call.IsEnabled = service.Listening;
             title.Text = contact?.Name ?? group?.Name ?? "Локальная переписка";
             groupOptions.Visibility = group is { State: ChatGroupState.Joined } ? Visibility.Visible : Visibility.Collapsed;

@@ -25,6 +25,8 @@ sealed record ChatRoute(string Address, int Port)
 sealed record ChatContact(string Id, string Name, ChatRoute[] Routes)
 {
     const string Prefix = "orbit-chat1:";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? TailnetName { get; init; }
     internal string Code() => Prefix + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(this));
 
     internal static ChatContact FromCode(string value)
@@ -39,7 +41,11 @@ sealed record ChatContact(string Id, string Name, ChatRoute[] Routes)
             !contact.Id.All(Uri.IsHexDigit) || contact.Routes.Any(route => route?.IsValid != true) ||
             contact.Name.Any(char.IsControl))
             throw new FormatException("В коде контакта неверный ID, имя или адрес.");
-        return contact with { Id = contact.Id.ToUpperInvariant(), Routes = contact.Routes.Distinct().ToArray() };
+        return contact with
+        {
+            Id = contact.Id.ToUpperInvariant(), Routes = contact.Routes.Distinct().ToArray(),
+            TailnetName = ChatTailnet.Normalize(contact.TailnetName)
+        };
     }
 }
 

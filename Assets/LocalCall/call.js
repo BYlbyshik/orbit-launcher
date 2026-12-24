@@ -8,15 +8,12 @@ const defaults = {
   talkKey: 0, muteKey: 0, quality: '720', echo: true, overlay: true
 };
 let prefs = { ...defaults };
-let pc, control, context, microphone, micSource, micFilter, micOut, micMeter, peerMeter, peerSource;
-let localCam, localDisplay, audioSender, cameraSender, screenSender;
-let muted = false, talking = false, disposed = false, connected = false, localMicFailed = false;
-let remoteState = { muted: true, camera: false, screen: false };
-let active = Promise.resolve();
-let captureTask = Promise.resolve();
-const audio = byId('audio');
-const remoteCamera = byId('remoteCamera');
-const remoteScreen = byId('remoteScreen');
+let context, audioSetup, microphone, micSource, micFilter, micOut, micMeter, localCam, localDisplay;
+let muted = false, talking = false, disposed = false, localMicFailed = false;
+let captureTask;
+let personal = false, helpState = 'idle';
+const peers = new Map();
+const operations = new Map();
 const controls = ['input', 'output', 'videoInput', 'noise', 'gain', 'pitch', 'wet',
   'talkKey', 'muteKey', 'quality', 'echo', 'overlay'];
 
@@ -45,6 +42,7 @@ function readPrefs(stored) {
 
 function configurePreferences(message) {
   prefs = readPrefs(message.settings);
+  personal = message.personal === true;
   for (const [key, color] of Object.entries(message.palette)) document.documentElement.style.setProperty('--' + key, color);
   byId('peer').textContent = message.remoteName;
   byId('avatar').textContent = Array.from(message.remoteName)[0]?.toLocaleUpperCase() || '●';
@@ -66,7 +64,7 @@ function updateKeys() {
 }
 
 function updateMic() {
-  const track = micOut?.stream.getAudioTracks()[0] || microphone?.getAudioTracks()[0];
+  const track = localTrack();
   const on = !muted && (!prefs.talkKey || talking) && !!track && !localMicFailed;
   if (track) track.enabled = on;
   byId('mute').setAttribute('aria-pressed', String(muted));
@@ -84,8 +82,7 @@ async function setupAudio() {
   void context.resume().then(audioReady).catch(() => {});
   micMeter = context.createAnalyser();
   micMeter.fftSize = 512;
-  peerMeter = context.createAnalyser();
-  peerMeter.fftSize = 512;
+
   try {
     await context.audioWorklet.addModule('/voice-filter.js');
     micOut = context.createMediaStreamDestination();
@@ -117,11 +114,11 @@ async function refreshDevices() {
     const matches = devices.filter(device => device.kind === kind && device.deviceId && device.deviceId !== 'default');
     for (const [i, device] of matches.entries()) select.add(new Option(device.label || title + ' ' + (i + 1), device.deviceId));
     select.value = matches.some(device => device.deviceId === prefs[id]) ? prefs[id] : '';
-    select.disabled = id === 'output' && typeof audio.setSinkId !== 'function';
+    select.disabled = id === 'output' && typeof HTMLMediaElement.prototype.setSinkId !== 'function';
   }
 }
 
-async function useOutput() {
+async function useOutput(audio) {
   if (typeof audio.setSinkId !== 'function') return;
   try { await audio.setSinkId(prefs.output); }
   catch {
@@ -149,8 +146,8 @@ async function openMicrophone() {
     else if (micMeter) micSource.connect(micMeter);
     localMicFailed = false;
     updateMic();
-    const track = micOut?.stream.getAudioTracks()[0] || microphone.getAudioTracks()[0];
-    if (audioSender.track !== track) await audioSender.replaceTrack(track);
+    const track = localTrack();
+    await Promise.allSettled(Array.from(peers.values(), peer => peer.attachAudio(track)));
     stop(previous);
     void refreshDevices();
   } catch {
@@ -163,77 +160,163 @@ async function openMicrophone() {
   }
 }
 
-function makeConnection() {
-  pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
-  pc.onconnectionstatechange = () => {
-    connected = pc.connectionState === 'connected';
-    if (connected) {
-      description('На связи');
-      send('connected');
-      void useOutput();
-      playRemoteAudio();
-      publishState();
-    } else if (pc.connectionState === 'disconnected') {
-      description('Восстанавливаем связь…');
-      send('disconnected');
-    } else if (pc.connectionState === 'failed') send('failed');
-  };
-  pc.ontrack = event => {
-    const index = pc.getTransceivers().indexOf(event.transceiver);
+function localTrack() {
+  return micOut?.stream.getAudioTracks()[0] || microphone?.getAudioTracks()[0];
+}
+
+function readyMedia() {
+  audioSetup ??= setupAudio();
+  return audioSetup;
+}
+
+class CallPeer {
+  constructor(id, name) {
+    this.id = id;
+    this.name = name;
+    this.remote = { muted: true, camera: false, screen: false };
+    this.connection = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
+    this.connection.onconnectionstatechange = () => this.connectionChanged();
+    this.connection.ontrack = event => this.receiveTrack(event);
+    this.connection.ondatachannel = event => {
+      if (event.channel.label === 'orbit-media-state') this.setControl(event.channel);
+      else event.channel.close();
+    };
+    this.audio = document.createElement('audio');
+    this.audio.autoplay = true;
+    document.body.append(this.audio);
+    this.tile = document.createElement('figure');
+    this.tile.className = 'remote';
+    this.tile.dataset.peer = id;
+    this.camera = this.video('camera', 'Камера');
+    this.screen = this.video('screen', 'Экран');
+    this.caption = document.createElement('figcaption');
+    this.caption.textContent = name;
+    this.tile.append(this.screen, this.camera, this.caption);
+    byId('remoteVideos').append(this.tile);
+    this.badge = document.createElement('span');
+    byId('participants').append(this.badge);
+    this.meter = context.createAnalyser();
+    this.meter.fftSize = 512;
+    this.refresh();
+  }
+
+  video(kind, label) {
+    const video = document.createElement('video');
+    video.dataset.kind = kind;
+    video.autoplay = video.playsInline = video.muted = true;
+    video.setAttribute('aria-label', label + ' · ' + this.name);
+    return video;
+  }
+
+  connectionChanged() {
+    this.connected = this.connection.connectionState === 'connected';
+    if (this.connected) {
+      send('connected', { peer: this.id });
+      void useOutput(this.audio);
+      this.playAudio();
+      this.publish();
+    } else if (this.connection.connectionState === 'disconnected') send('disconnected', { peer: this.id });
+    else if (this.connection.connectionState === 'failed') send('failed', { peer: this.id });
+    refreshStage();
+  }
+
+  receiveTrack(event) {
+    const index = this.connection.getTransceivers().indexOf(event.transceiver);
     const stream = new MediaStream([event.track]);
     if (event.track.kind === 'audio') {
-      audio.srcObject = stream;
-      if (context && peerMeter) {
-        peerSource?.disconnect();
-        peerSource = context.createMediaStreamSource(stream);
-        peerSource.connect(peerMeter);
-      }
-      playRemoteAudio();
-    } else if (index === 1) remoteCamera.srcObject = stream;
-    else if (index === 2) remoteScreen.srcObject = stream;
-    updateStage();
-  };
-  pc.ondatachannel = event => {
-    if (event.channel.label === 'orbit-media-state') setControl(event.channel);
-    else event.channel.close();
-  };
+      this.audio.srcObject = stream;
+      this.meterSource?.disconnect();
+      this.meterSource = context.createMediaStreamSource(stream);
+      this.meterSource.connect(this.meter);
+      this.playAudio();
+    } else if (index === 1) this.camera.srcObject = stream;
+    else if (index === 2) this.screen.srcObject = stream;
+    refreshStage();
+  }
+
+  playAudio() {
+    if (!this.audio.srcObject) return;
+    void this.audio.play().then(() => {
+      if (context.state === 'running') byId('enableAudio').hidden = true;
+    }).catch(() => { if (!disposed) byId('enableAudio').hidden = false; });
+  }
+
+  setControl(channel) {
+    this.control = channel;
+    channel.onopen = () => this.publish();
+    channel.onmessage = event => {
+      if (typeof event.data !== 'string' || event.data.length > 150) return;
+      try {
+        const state = JSON.parse(event.data);
+        if (typeof state?.muted !== 'boolean' || typeof state.camera !== 'boolean' || typeof state.screen !== 'boolean') return;
+        this.remote = state;
+        refreshStage();
+      } catch { }
+    };
+  }
+
+  publish(off = !localTrack()?.enabled || localMicFailed) {
+    if (this.control?.readyState === 'open')
+      this.control.send(JSON.stringify({ muted: off, camera: !!localCam, screen: !!localDisplay }));
+  }
+
+  async attachAudio(track) {
+    if (this.audioSender && track && this.audioSender.track !== track) await this.audioSender.replaceTrack(track);
+  }
+
+  async attachVideo(kind, track) {
+    const sender = kind === 'screen' ? this.screenSender : this.cameraSender;
+    if (!sender || sender.track === track) return;
+    await sender.replaceTrack(track);
+    if (kind !== 'screen' || !track) return;
+    const full = prefs.quality === '1080';
+    const parameters = sender.getParameters();
+    if (!parameters.encodings?.length) return;
+    const resolution = track.getSettings();
+    parameters.encodings[0].maxBitrate = peers.size > 2 ? 2000000 : full ? 7000000 : 3000000;
+    parameters.encodings[0].maxFramerate = full ? 60 : 30;
+    parameters.encodings[0].scaleResolutionDownBy = Math.max(1,
+      (resolution.width || 0) / (full ? 1920 : 1280), (resolution.height || 0) / (full ? 1080 : 720));
+    await sender.setParameters(parameters).catch(() => {});
+  }
+
+  refresh() {
+    this.camera.hidden = !this.remote.camera || !this.camera.srcObject;
+    this.screen.hidden = !this.remote.screen || !this.screen.srcObject;
+    this.tile.hidden = this.camera.hidden && this.screen.hidden;
+    this.badge.textContent = this.name + (this.remote.muted ? ' · микрофон выкл.' : '');
+  }
+
+  close() {
+    this.connection.onconnectionstatechange = null;
+    this.connection.close();
+    this.meterSource?.disconnect();
+    this.audio.srcObject = null;
+    this.audio.remove();
+    this.tile.remove();
+    this.badge.remove();
+  }
 }
 
-function playRemoteAudio() {
-  if (!audio.srcObject) return;
-  void audio.play().then(() => { if (context?.state === 'running') byId('enableAudio').hidden = true; }).catch(() => {
-    if (!disposed) byId('enableAudio').hidden = false;
-  });
+function publishState(off) {
+  for (const peer of peers.values()) peer.publish(off);
 }
 
-function setControl(channel) {
-  control = channel;
-  channel.onopen = () => publishState();
-  channel.onmessage = event => {
-    if (typeof event.data !== 'string' || event.data.length > 150) return;
-    try {
-      const state = JSON.parse(event.data);
-      if (typeof state?.muted !== 'boolean' || typeof state.camera !== 'boolean' || typeof state.screen !== 'boolean') return;
-      remoteState = state;
-      updateStage();
-    } catch { }
-  };
-}
-
-function publishState(off = muted || !!prefs.talkKey && !talking || localMicFailed) {
-  if (control?.readyState === 'open')
-    control.send(JSON.stringify({ muted: off, camera: !!localCam, screen: !!localDisplay }));
-}
-
-function updateStage() {
-  remoteCamera.hidden = !remoteState.camera || !remoteCamera.srcObject;
-  remoteScreen.hidden = !remoteState.screen || !remoteScreen.srcObject;
+function refreshStage() {
+  const members = Array.from(peers.values());
+  for (const peer of members) peer.refresh();
+  const remoteVisible = members.some(peer => !peer.tile.hidden);
+  byId('participants').hidden = members.length === 0;
+  byId('remoteVideos').hidden = !remoteVisible;
   byId('localCamera').hidden = !localCam;
   byId('localScreen').hidden = !localDisplay;
-  byId('voiceOnly').hidden = !!localCam || !!localDisplay || !remoteCamera.hidden || !remoteScreen.hidden;
+  byId('voiceOnly').hidden = !!localCam || !!localDisplay || remoteVisible;
+  const connected = members.filter(peer => peer.connected).length;
+  description(connected ? 'На связи · ' + (connected + 1) : 'Ожидаем подключения…');
+  byId('askHelp').hidden = !personal || !connected || helpState !== 'idle';
 }
 
-function waitForCandidates() {
+function waitForCandidates(pc) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise(resolve => {
     const finish = () => {
@@ -247,35 +330,77 @@ function waitForCandidates() {
   });
 }
 
+function directHostCandidates(sdp, address) {
+  // A VPN may carry the authenticated IPv4 route without carrying local-name multicast.
+  // Keep the advertised candidates and also give ICE the known address of the same peer.
+  if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(address || '') || address.split('.').some(part => Number(part) > 255))
+    return sdp;
+  let added = 0;
+  return sdp.split('\r\n').flatMap(line => {
+    if (!line.startsWith('a=candidate:') || added >= 8) return [line];
+    const fields = line.split(' ');
+    if (fields[1] !== '1' || fields[2]?.toLowerCase() !== 'udp' ||
+        !fields[4]?.endsWith('.local') || fields[6] !== 'typ' || fields[7] !== 'host') return [line];
+    fields[0] = 'a=candidate:orbit' + (++added);
+    fields[3] = String(Math.max(1, Number(fields[3]) - 1));
+    fields[4] = address;
+    return [line, fields.join(' ')];
+  }).join('\r\n');
+}
+
 async function negotiate(command) {
   if (command.type === 'connect') {
-    await pc.setRemoteDescription({ type: 'answer', sdp: command.sdp });
+    await peers.get(command.peer)?.connection.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.address) });
     return;
   }
-
-  await setupAudio();
-  if (disposed) return;
-  makeConnection();
+  if (peers.has(command.peer) || peers.size >= 7) return;
+  await readyMedia();
+  if (disposed || peers.size >= 7) return;
+  const peer = new CallPeer(command.peer, command.name);
+  peers.set(command.peer, peer);
+  const pc = peer.connection;
   if (command.type === 'offer') {
     for (const kind of ['audio', 'video', 'video']) pc.addTransceiver(kind, { direction: 'sendrecv' });
-    setControl(pc.createDataChannel('orbit-media-state'));
+    peer.setControl(pc.createDataChannel('orbit-media-state'));
   } else {
-    await pc.setRemoteDescription({ type: 'offer', sdp: command.sdp });
+    await pc.setRemoteDescription({ type: 'offer', sdp: directHostCandidates(command.sdp, command.address) });
     const tracks = pc.getTransceivers();
     if (tracks.length !== 3 || tracks[0].receiver.track.kind !== 'audio' ||
         tracks[1].receiver.track.kind !== 'video' || tracks[2].receiver.track.kind !== 'video')
       throw new Error('Unsupported media session');
     for (const track of tracks) track.direction = 'sendrecv';
   }
-  [audioSender, cameraSender, screenSender] = pc.getTransceivers().map(track => track.sender);
+  [peer.audioSender, peer.cameraSender, peer.screenSender] = pc.getTransceivers().map(track => track.sender);
   updateKeys();
-  captureTask = openMicrophone();
+  captureTask ??= openMicrophone();
   await Promise.race([captureTask, new Promise(resolve => setTimeout(resolve, 850))]);
   if (disposed) return;
+  await Promise.allSettled([peer.attachAudio(localTrack()), peer.attachVideo('camera', localCam?.getVideoTracks()[0] ?? null),
+    peer.attachVideo('screen', localDisplay?.getVideoTracks()[0] ?? null)]);
   const local = command.type === 'offer' ? await pc.createOffer() : await pc.createAnswer();
   await pc.setLocalDescription(local);
-  await waitForCandidates();
-  if (!disposed) send(local.type, { sdp: pc.localDescription.sdp });
+  await waitForCandidates(pc);
+  if (!disposed && peers.get(command.peer) === peer) send(local.type, { peer: command.peer, sdp: pc.localDescription.sdp });
+}
+
+function dropPeer(id) {
+  const peer = peers.get(id);
+  if (!peer) return;
+  peers.delete(id);
+  peer.close();
+  refreshStage();
+}
+
+function assistanceStatus(message) {
+  helpState = message.state;
+  const launch = helpState === 'host' || helpState === 'helper';
+  byId('assistanceStatus').textContent = message.caption;
+  byId('assistance').hidden = helpState === 'idle' && !message.caption;
+  byId('assistanceNotice').hidden = !launch;
+  byId('acceptHelp').hidden = helpState !== 'invited';
+  byId('launchHelp').hidden = !launch;
+  byId('closeHelp').textContent = launch || helpState === 'idle' ? 'Готово' : 'Закрыть запрос';
+  refreshStage();
 }
 
 function stop(stream) {
@@ -284,8 +409,7 @@ function stop(stream) {
 
 async function setVideo(kind) {
   const isScreen = kind === 'screen';
-  const sender = isScreen ? screenSender : cameraSender;
-  if (!sender || disposed) return;
+  if (!peers.size || disposed) return;
   const button = byId(kind);
   const old = isScreen ? localDisplay : localCam;
   if (old) { await clearVideo(kind, old); return; }
@@ -310,29 +434,15 @@ async function setVideo(kind) {
     if (isScreen) track.contentHint = 'detail';
     if (isScreen) {
       const full = prefs.quality === '1080';
-      const size = track.getSettings();
       await track.applyConstraints({ width: { max: full ? 1920 : 1280 },
         height: { max: full ? 1080 : 720 }, frameRate: { max: full ? 60 : 30 } }).catch(() => {});
-      await sender.replaceTrack(track);
-      const parameters = sender.getParameters();
-      if (parameters.encodings?.length) {
-        parameters.encodings[0].maxBitrate = full ? 7000000 : 3000000;
-        parameters.encodings[0].maxFramerate = full ? 60 : 30;
-        const resolution = track.getSettings();
-        const scale = Math.max(1, (resolution.width || size.width || 0) / (full ? 1920 : 1280),
-          (resolution.height || size.height || 0) / (full ? 1080 : 720));
-        parameters.encodings[0].scaleResolutionDownBy = scale;
-        await sender.setParameters(parameters).catch(() => {});
-      }
       localDisplay = stream;
-    } else {
-      await sender.replaceTrack(track);
-      localCam = stream;
-    }
+    } else localCam = stream;
+    await Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, track)));
     track.addEventListener('ended', () => void clearVideo(kind, stream), { once: true });
     byId(isScreen ? 'localScreen' : 'localCamera').srcObject = stream;
     button.setAttribute('aria-pressed', 'true');
-    updateStage();
+    refreshStage();
     publishState();
     void refreshDevices();
   } catch (error) {
@@ -349,9 +459,9 @@ async function clearVideo(kind, stream) {
   stop(stream);
   byId(isScreen ? 'localScreen' : 'localCamera').srcObject = null;
   byId(kind).setAttribute('aria-pressed', 'false');
-  updateStage();
+  refreshStage();
   publishState();
-  await (isScreen ? screenSender : cameraSender).replaceTrack(null).catch(() => {});
+  await Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, null)));
 }
 
 function measure(analyser, buffer) {
@@ -364,18 +474,22 @@ function measure(analyser, buffer) {
 const samples = new Float32Array(512);
 let lastOverlay = '', overlaySent = 0;
 setInterval(() => {
-  if (!audioSender || disposed) return;
-  const localMuted = !audioSender.track?.enabled || localMicFailed;
+  if (!peers.size || disposed) return;
+  const localMuted = !localTrack()?.enabled || localMicFailed;
   const local = localMuted ? 0 : measure(micMeter, samples);
-  const remote = remoteState.muted ? 0 : measure(peerMeter, samples);
-  const speaking = local > .025;
+  const localSpeaking = local > .025;
+  const statuses = [];
+  for (const peer of peers.values()) {
+    const speaking = !peer.remote.muted && measure(peer.meter, samples) > .025;
+    peer.badge.classList.toggle('speaking', speaking);
+    if (peer.connected) statuses.push({ id: peer.id, muted: peer.remote.muted, speaking });
+  }
   byId('voiceMeter').value = Math.min(1, local * 4);
-  byId('voiceOnly').classList.toggle('speaking', speaking || remote > .025);
-  const state = { show: prefs.overlay, localSpeaking: speaking, remoteSpeaking: remote > .025,
-    localMuted, remoteMuted: remoteState.muted };
+  byId('voiceOnly').classList.toggle('speaking', localSpeaking || statuses.some(peer => peer.speaking));
+  const state = { show: prefs.overlay, localSpeaking, localMuted, peers: statuses };
   const encoded = JSON.stringify(state);
-  if (connected && (lastOverlay !== encoded || performance.now() - overlaySent > 650)) {
-    if (prefs.overlay || lastOverlay !== encoded) send('overlay', state);
+  if (lastOverlay !== encoded || prefs.overlay && performance.now() - overlaySent > 650) {
+    send('overlay', state);
     lastOverlay = encoded;
     overlaySent = performance.now();
   }
@@ -397,8 +511,8 @@ for (const id of controls) {
       updateMic();
     }
     applyFilter();
-    if (id === 'output') void useOutput();
-    if (audioSender && ['echo', 'noise', 'input'].includes(id)) captureTask = captureTask.then(openMicrophone);
+    if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
+    if (peers.size && ['echo', 'noise', 'input'].includes(id)) captureTask = (captureTask || Promise.resolve()).then(openMicrophone);
     send('settings', { value: prefs });
   });
 }
@@ -412,13 +526,20 @@ byId('mute').addEventListener('click', () => { muted = !muted; updateMic(); });
 byId('camera').addEventListener('click', () => void setVideo('camera'));
 byId('screen').addEventListener('click', () => void setVideo('screen'));
 byId('hangup').addEventListener('click', () => send('end'));
+byId('askHelp').addEventListener('click', () => send('ask-help'));
+byId('acceptHelp').addEventListener('click', () => send('accept-help'));
+byId('launchHelp').addEventListener('click', () => send('launch-help'));
+byId('closeHelp').addEventListener('click', () => {
+  if (helpState === 'idle') byId('assistance').hidden = true;
+  else send('close-help');
+});
 byId('enableAudio').addEventListener('click', () => {
   if (context) void context.resume().catch(() => {});
-  playRemoteAudio();
+  for (const peer of peers.values()) peer.playAudio();
 });
 document.addEventListener('click', () => {
   if (context?.state === 'suspended') void context.resume().catch(() => {});
-  if (audio.paused) playRemoteAudio();
+  for (const peer of peers.values()) if (peer.audio.paused) peer.playAudio();
 });
 window.addEventListener('pagehide', () => {
   disposed = true;
@@ -426,19 +547,27 @@ window.addEventListener('pagehide', () => {
   stop(localDisplay);
   stop(microphone);
   stop(micOut?.stream);
-  pc?.close();
+  for (const peer of peers.values()) peer.close();
   if (context) void context.close().catch(() => {});
 });
 
 host.addEventListener('message', event => {
   const command = event.data;
   if (command?.type === 'init') configurePreferences(command);
+  else if (command?.type === 'assistance' && personal) assistanceStatus(command);
   else if (command?.type === 'key-state') {
     talking = command.talk;
     if (command.toggle) muted = !muted;
     updateMic();
-  } else if (['offer', 'answer', 'connect'].includes(command?.type)) {
-    active = active.then(() => negotiate(command)).catch(() => send('failed'));
+  } else if (typeof command?.peer === 'string') {
+    const id = command.peer;
+    const previous = operations.get(id) || Promise.resolve();
+    const next = previous.then(() => {
+      if (command.type === 'drop') dropPeer(id);
+      else if (['offer', 'answer', 'connect'].includes(command.type)) return negotiate(command);
+    }).catch(() => send('failed', { peer: id }));
+    operations.set(id, next);
+    void next.then(() => { if (operations.get(id) === next) operations.delete(id); });
   }
 });
 send('ready');
