@@ -18,12 +18,52 @@ sealed partial class LocalMessenger
 {
     internal const int CallDescriptionLimit = 24 * 1024;
     internal event Action<ChatCallSignal>? CallSignalReceived;
+    ActiveGroupCall? groupCall;
+    sealed record ActiveGroupCall(Guid Room, Guid Session);
+
+    internal void AdvertiseGroupCall(Guid room, Guid session) =>
+        Volatile.Write(ref groupCall, new ActiveGroupCall(room, session));
+
+    internal void RetireGroupCall(Guid session)
+    {
+        var active = Volatile.Read(ref groupCall);
+        if (active?.Session == session) Interlocked.CompareExchange(ref groupCall, null, active);
+    }
+
+    internal async Task<Guid?> FindGroupCall(ChatGroup room, CancellationToken token)
+    {
+        if (Group(room.Id)?.State != ChatGroupState.Joined) return null;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(1400);
+        var request = new Frame(1, "group-call-state", Guid.NewGuid(), GroupId: room.Id);
+        var pending = Profile.Contacts.Where(contact => room.Members.Contains(contact.Id))
+            .Select(contact => ExchangeReply(contact, request, budget.Token)).ToList();
+        while (pending.Count != 0)
+        {
+            var next = await Task.WhenAny(pending).ConfigureAwait(false);
+            pending.Remove(next);
+            if ((await next.ConfigureAwait(false))?.CallId is not Guid session) continue;
+            budget.Cancel();
+            return session;
+        }
+        token.ThrowIfCancellationRequested();
+        return null;
+    }
+
+    Frame? GroupCallReply(string peer, Frame request)
+    {
+        if (request.GroupId is not Guid room || !CanCall(peer, room)) return null;
+        var active = Volatile.Read(ref groupCall);
+        Guid? session = active?.Room == room ? active.Session : null;
+        return new Frame(1, request.Kind, request.Id, GroupId: room, CallId: session);
+    }
 
     internal Task<bool> SendCall(string peer, Guid session, ChatCallAction action, string? description,
         CancellationToken token, Guid? group = null, int revision = 0)
     {
         if (session == Guid.Empty || !ValidCall(action, description, group, revision) ||
-            !CanCall(peer, group) || Contact(peer) is not { } contact) return Task.FromResult(false);
+            !CanCall(peer, group, allowLeft: action == ChatCallAction.End) || Contact(peer) is not { } contact)
+            return Task.FromResult(false);
         var frame = new Frame(1, "call", Guid.NewGuid(), Text: description, GroupId: group, CallId: session,
             CallAction: action, CallRevision: revision);
         return Exchange(contact, frame, token);
@@ -38,8 +78,9 @@ sealed partial class LocalMessenger
         return true;
     }
 
-    bool CanCall(string peer, Guid? group) => group is null ||
-        Group(group.Value) is { State: ChatGroupState.Joined } room && room.Members.Contains(peer);
+    bool CanCall(string peer, Guid? group, bool allowLeft = false) => group is null ||
+        Group(group.Value) is { } room && room.Members.Contains(peer) &&
+        (room.State == ChatGroupState.Joined || allowLeft && room.State == ChatGroupState.Left);
 
     static bool ValidCall(ChatCallAction action, string? description, Guid? group, int revision)
     {

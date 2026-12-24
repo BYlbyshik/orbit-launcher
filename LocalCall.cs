@@ -13,6 +13,7 @@ namespace Orbit;
 sealed partial class OrbitSession
 {
     LocalCall? localCall;
+    bool findingGroupCall;
 
     async void CallContact(string? conversation)
     {
@@ -30,7 +31,25 @@ sealed partial class OrbitSession
                 current.Focus();
                 return;
             }
-            var call = new LocalCall(service, target, room, Guid.NewGuid(), incoming: false, CallClosed);
+            Guid? active = null;
+            if (room is not null)
+            {
+                if (findingGroupCall) return;
+                findingGroupCall = true;
+                try { active = await service.FindGroupCall(room, CancellationToken.None); }
+                finally { findingGroupCall = false; }
+
+                if (exiting || !service.Listening ||
+                    !service.Profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)) return;
+                if (localCall is { } arrived)
+                {
+                    arrived.Focus();
+                    return;
+                }
+            }
+
+            var call = new LocalCall(service, target, room, active ?? Guid.NewGuid(), incoming: false, CallClosed,
+                joiningGroup: active.HasValue);
             TrackCall(call);
             call.Show();
             if (!await call.Start() && ReferenceEquals(localCall, call)) call.Fail("Не удалось связаться с участниками.");
@@ -102,6 +121,7 @@ sealed partial class LocalCall
     readonly CancellationToken token;
     readonly Dictionary<string, Link> links = new(StringComparer.Ordinal);
     readonly bool incoming;
+    readonly bool joiningGroup;
     LocalCallBrowser? browser;
     LocalCallOverlay? overlay;
     DateTime idleDeadline;
@@ -111,13 +131,14 @@ sealed partial class LocalCall
     string Title => room?.Name ?? caller!.Name;
 
     internal LocalCall(LocalMessenger messenger, ChatContact? caller, ChatGroup? room, Guid session, bool incoming,
-        Action<LocalCall> closed)
+        Action<LocalCall> closed, bool joiningGroup = false)
     {
         this.messenger = messenger;
         this.caller = caller;
         this.room = room;
         this.session = session;
         this.incoming = incoming;
+        this.joiningGroup = joiningGroup;
         this.closed = closed;
         token = lifetime.Token;
         ringing = incoming;
@@ -139,7 +160,7 @@ sealed partial class LocalCall
         var prompt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         card.Child = prompt;
         prompt.Children.Add(Label(Title, 23, Text, true));
-        string caption = !incoming ? "Приглашаем участников…" :
+        string caption = joiningGroup ? "Присоединяемся к звонку…" : !incoming ? "Приглашаем участников…" :
             room is null ? "Входящий звонок" : "Приглашает " + caller!.Name;
         var status = Label(caption, 13, Muted);
         status.Margin = new Thickness(0, 5, 0, 14);
@@ -169,7 +190,13 @@ sealed partial class LocalCall
     internal bool Matches(ChatCallSignal signal) => signal.Session == session && signal.Group == room?.Id &&
         (room?.Members.Contains(signal.Peer) ?? signal.Peer == caller!.Id);
 
-    internal Task<bool> Start() => Broadcast(ChatCallAction.Invite);
+    internal Task<bool> Start()
+    {
+        if (room is not null) messenger.AdvertiseGroupCall(room.Id, session);
+        if (!joiningGroup) return Broadcast(ChatCallAction.Invite);
+        StartMedia();
+        return Broadcast(ChatCallAction.Join);
+    }
 
     async Task Answer()
     {
@@ -180,6 +207,7 @@ sealed partial class LocalCall
         StartMedia();
         if (room is not null)
         {
+            messenger.AdvertiseGroupCall(room.Id, session);
             if (!await Broadcast(ChatCallAction.Join)) Fail("Не удалось присоединиться к звонку.");
             return;
         }
@@ -425,6 +453,7 @@ sealed partial class LocalCall
     {
         if (ended) return;
         ended = true;
+        if (room is not null) messenger.RetireGroupCall(session);
         timer.Stop();
         overlay?.Close();
         ClearAssistance();

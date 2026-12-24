@@ -263,10 +263,11 @@ sealed partial class LocalMessenger : IDisposable
                 if (frame.Version != 1 || frame.Id == Guid.Empty || token.IsCancellationRequested) return;
                 if (frame.ListenPort is >= 1024 and <= 65535 && client.Client.RemoteEndPoint is IPEndPoint source)
                     RememberRoute(peer, new ChatRoute(source.Address.ToString(), frame.ListenPort));
-                var result = ReceiveFrame(peer, frame);
-                if (result is null || Contact(peer) is null || token.IsCancellationRequested) return;
+                Frame? reply = frame.Kind == "group-call-state" ? GroupCallReply(peer, frame)
+                    : ReceiveFrame(peer, frame) is { } result ? new Frame(1, result, frame.Id) : null;
+                if (reply is null || Contact(peer) is null || token.IsCancellationRequested) return;
                 seen[peer] = Environment.TickCount64;
-                await Write(stream, new Frame(1, result, frame.Id), budget.Token).ConfigureAwait(false);
+                await Write(stream, reply, budget.Token).ConfigureAwait(false);
                 Changed?.Invoke();
             }
             catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { }
@@ -282,7 +283,10 @@ sealed partial class LocalMessenger : IDisposable
     async Task<bool> Exchange(ChatContact contact, Frame request, CancellationToken token) =>
         await ExchangeReceipt(contact, request, token).ConfigureAwait(false) == "ack";
 
-    async Task<string?> ExchangeReceipt(ChatContact contact, Frame request, CancellationToken token)
+    async Task<string?> ExchangeReceipt(ChatContact contact, Frame request, CancellationToken token) =>
+        (await ExchangeReply(contact, request, token).ConfigureAwait(false))?.Kind;
+
+    async Task<Frame?> ExchangeReply(ChatContact contact, Frame request, CancellationToken token)
     {
         CancellationTokenSource networkBudget;
         lock (networkLock)
@@ -298,15 +302,21 @@ sealed partial class LocalMessenger : IDisposable
             if (connection is null) return null;
             await Write(connection.Stream, request with { ListenPort = connection.LocalListenPort }, budget.Token).ConfigureAwait(false);
             var ack = await Read(connection.Stream, budget.Token).ConfigureAwait(false);
-            if (ack.Version != 1 || ack.Id != request.Id ||
-                !(ack.Kind == "ack" || request.Kind == "group-text" && ack.Kind == "group-declined")) return null;
+            if (ack.Version != 1 || ack.Id != request.Id || !RepliesTo(request, ack)) return null;
             seen[contact.Id] = Environment.TickCount64;
             RememberRoute(contact.Id, connection.Route);
             Changed?.Invoke();
-            return ack.Kind;
+            return ack;
         }
         catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return null; }
     }
+
+    static bool RepliesTo(Frame request, Frame reply) => request.Kind switch
+    {
+        "group-call-state" => reply.Kind == request.Kind && reply.GroupId == request.GroupId && reply.CallId != Guid.Empty,
+        "group-text" => reply.Kind is "ack" or "group-declined",
+        _ => reply.Kind == "ack"
+    };
 
     void RememberRoute(string peer, ChatRoute route)
     {

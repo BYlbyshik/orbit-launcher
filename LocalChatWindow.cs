@@ -231,8 +231,7 @@ sealed partial class OrbitSession
         var call = Button(Glyph("\uE717", 14, Accent), () => CallContact(active),
             Chrome(ThemeTone.Control, "#50476285"));
         call.Margin = new Thickness(0, 0, 4, 0);
-        call.ToolTip = "Начать голосовой звонок";
-        System.Windows.Automation.AutomationProperties.SetName(call, "Позвонить контакту");
+
         DockPanel.SetDock(call, Dock.Right);
         top.Children.Add(call);
         top.Children.Add(title);
@@ -302,6 +301,9 @@ sealed partial class OrbitSession
             call.Visibility = contact is not null || group is { State: ChatGroupState.Joined }
                 ? Visibility.Visible : Visibility.Collapsed;
             call.IsEnabled = service.Listening;
+            string callLabel = group is null ? "Начать голосовой звонок" : "Начать групповой звонок или присоединиться";
+            call.ToolTip = callLabel;
+            System.Windows.Automation.AutomationProperties.SetName(call, callLabel);
             title.Text = contact?.Name ?? group?.Name ?? "Локальная переписка";
             groupOptions.Visibility = group is { State: ChatGroupState.Joined } ? Visibility.Visible : Visibility.Collapsed;
             groupActions.Items.Clear();
