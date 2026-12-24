@@ -24,7 +24,7 @@ Orbit limits bursts of new messages, call requests, group invitations, and nearb
 
 In **Chats**, open **⋯** and choose **Nearby contacts** and turn on search on both PCs. Orbit advertises the chosen profile name and a rotating nearby code on the local IPv4 segment. The permanent contact code is exchanged directly over an authenticated connection after both people confirm the same pairing code. Compare the pairing code in person or over a channel where you already know the other person. When both people send a request at the same time, compatible clients keep one request and both people confirm its code.
 
-Switch search off or close the discovery window to stop advertising and cancel pending pairing requests. Contacts who already know one another can use nearby search to recover an address that changed. The app still verifies the known certificate before using the advertised route.
+Switch search off or close the discovery window to stop advertising and cancel pending pairing requests. Contacts who already know one another can use nearby search to recover an address that changed. If the same device advertises on several local interfaces, Orbit shows one contact and can try the available routes. The confirmation prompt opens only on the first connection verified against that device.
 
 Nearby search uses IPv4 multicast on UDP 32719 and direct pairing on TCP 32719. It requires a local network that allows those connections. Contact codes and the Tailscale route remain available for networks without multicast.
 

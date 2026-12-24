@@ -476,10 +476,14 @@ sealed partial class LocalMessenger : IDisposable
         if (ChatTailnet.Normalize(contact.TailnetName) is { } host) yield return ConnectTailnet(host, contact, token);
     }
 
-    async Task<RouteConnection?> Fastest(ChatContact contact, CancellationToken token)
+    Task<RouteConnection?> Fastest(ChatContact contact, CancellationToken token) =>
+        FastestConnection(cancel => ConnectCandidates(contact, cancel), token);
+
+    internal static async Task<T?> FastestConnection<T>(Func<CancellationToken, IEnumerable<Task<T?>>> connect,
+        CancellationToken token) where T : class, IDisposable
     {
         using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var pending = ConnectCandidates(contact, race.Token).ToList();
+        var pending = connect(race.Token).ToList();
         while (pending.Count > 0)
         {
             var completed = await Task.WhenAny(pending).ConfigureAwait(false);
@@ -537,7 +541,7 @@ sealed partial class LocalMessenger : IDisposable
         }
     }
 
-    static async Task Discard(Task<RouteConnection?> connection)
+    static async Task Discard<T>(Task<T?> connection) where T : class, IDisposable
     {
         using var ignored = await connection.ConfigureAwait(false);
     }

@@ -28,6 +28,8 @@ sealed class LocalDiscovery : IDisposable
     const int BeaconLimit = 1024;
     const int PairLimit = 8192;
     const int NearbyLimit = 48;
+    const int NearbyRouteLimit = 8;
+    const int NearbyLifetime = 8000;
     const string Protocol = "orbit-nearby1";
     static readonly IPEndPoint Group = new(IPAddress.Parse("239.255.71.18"), Port);
     static readonly SslProtocols Tls = SslProtocols.Tls12 | SslProtocols.Tls13;
@@ -35,6 +37,10 @@ sealed class LocalDiscovery : IDisposable
     sealed record Link(ChatLanInterface Network, TcpListener Listener, UdpClient Announcer, int ChatPort);
     sealed record Beacon(string Version, Guid Id, string Name, int Port, int ChatPort, string Commitment);
     sealed record Observation(Beacon Beacon, IPEndPoint EndPoint, long Seen);
+    sealed record NearbyConnection(SslStream Stream, Observation Route, string Peer) : IDisposable
+    {
+        public void Dispose() => Stream.Dispose();
+    }
     sealed record Lease(Guid Id, long Issued, Guid Previous);
     sealed record PairFrame(string Kind, Guid Attempt, Guid Target = default, string? Value = null);
     sealed record PairClaim(bool Outgoing, CancellationTokenSource Budget)
@@ -52,7 +58,7 @@ sealed class LocalDiscovery : IDisposable
     readonly UdpClient receiver;
     readonly CancellationTokenSource lifetime = new();
     readonly CancellationToken stopping;
-    readonly ConcurrentDictionary<Guid, Observation> nearby = new();
+    readonly ConcurrentDictionary<Guid, Observation[]> nearby = new();
     readonly ConcurrentDictionary<string, PairClaim> pending = new(StringComparer.Ordinal);
     readonly SemaphoreSlim inbound = new(3);
     readonly SemaphoreSlim outbound = new(1);
@@ -158,11 +164,8 @@ sealed class LocalDiscovery : IDisposable
                     if (beacon is not { Version: Protocol, Port: >= 1024 and <= 65535, ChatPort: >= 1024 and <= 65535, Commitment.Length: 64 } ||
                         beacon.Id == Guid.Empty || OwnLease(beacon.Id) || !ValidName(beacon.Name) ||
                         !beacon.Commitment.All(Uri.IsHexDigit)) continue;
-                    if (nearby.TryGetValue(beacon.Id, out var previous) && previous.Beacon.Commitment != beacon.Commitment)
-                        continue;
-                    if (nearby.Count >= NearbyLimit && !nearby.ContainsKey(beacon.Id)) Prune();
-                    if (nearby.Count < NearbyLimit || nearby.ContainsKey(beacon.Id))
-                        nearby[beacon.Id] = new Observation(beacon, new IPEndPoint(packet.RemoteEndPoint.Address, beacon.Port), Environment.TickCount64);
+                    RecordObservation(new Observation(beacon, new IPEndPoint(packet.RemoteEndPoint.Address, beacon.Port),
+                        Environment.TickCount64));
                 }
                 catch (JsonException) { }
             }
@@ -170,12 +173,27 @@ sealed class LocalDiscovery : IDisposable
         catch (Exception ex) when (NetworkError(ex)) { }
     }
 
+    void RecordObservation(Observation observation)
+    {
+        var id = observation.Beacon.Id;
+        if (nearby.Count >= NearbyLimit && !nearby.ContainsKey(id)) Prune();
+        if (nearby.Count >= NearbyLimit && !nearby.ContainsKey(id)) return;
+        nearby.AddOrUpdate(id, _ => new[] { observation }, (_, routes) =>
+        {
+            if (routes[0].Beacon.Commitment != observation.Beacon.Commitment) return routes;
+            // Each adapter advertises the same device ID but a different listening address.
+            return routes.Where(route => !route.EndPoint.Address.Equals(observation.EndPoint.Address))
+                .Prepend(observation).Take(NearbyRouteLimit).ToArray();
+        });
+    }
+
     internal NearbyContact[] Contacts()
     {
         Prune();
         var profile = messenger.Profile;
         var known = profile.Contacts;
-        return nearby.Values.Where(item => !profile.BlockedContacts.Any(contact => MatchesContact(item, contact.Id))).Select(item =>
+        return nearby.Values.Select(routes => routes[0])
+            .Where(item => !profile.BlockedContacts.Any(contact => MatchesContact(item, contact.Id))).Select(item =>
         {
             string? existing = known.FirstOrDefault(contact => MatchesContact(item, contact.Id))?.Id;
             return new NearbyContact(item.Beacon.Id, item.Beacon.Name, existing);
@@ -184,8 +202,9 @@ sealed class LocalDiscovery : IDisposable
 
     internal ChatRoute[] CandidateRoutes(string peer)
     {
-        long expiry = Environment.TickCount64 - 8000;
-        return nearby.Values.Where(item => item.Seen >= expiry && MatchesContact(item, peer))
+        long expiry = Environment.TickCount64 - NearbyLifetime;
+        return nearby.Values.Where(routes => MatchesContact(routes[0], peer)).SelectMany(routes => routes)
+            .Where(item => item.Seen >= expiry)
             .Select(item => new ChatRoute(item.EndPoint.Address.ToString(), item.Beacon.ChatPort))
             .Distinct().Take(8).ToArray();
     }
@@ -195,9 +214,14 @@ sealed class LocalDiscovery : IDisposable
 
     void Prune()
     {
-        long expiry = Environment.TickCount64 - 8000;
+        long expiry = Environment.TickCount64 - NearbyLifetime;
         foreach (var item in nearby)
-            if (item.Value.Seen < expiry) nearby.TryRemove(item);
+        {
+            if (item.Value.All(route => route.Seen >= expiry)) continue;
+            var recent = item.Value.Where(route => route.Seen >= expiry).ToArray();
+            if (recent.Length == 0) nearby.TryRemove(item);
+            else nearby.TryUpdate(item.Key, recent, item.Value);
+        }
     }
 
     bool OwnLease(Guid value)
@@ -305,34 +329,28 @@ sealed class LocalDiscovery : IDisposable
 
     internal async Task<ChatContact?> Connect(Guid id, CancellationToken token)
     {
-        if (!nearby.TryGetValue(id, out var target) || Environment.TickCount64 - target.Seen >= 8000 || !outbound.Wait(0))
-            return null;
+        if (!nearby.TryGetValue(id, out var routes)) return null;
+        long expiry = Environment.TickCount64 - NearbyLifetime;
+        var candidates = routes.Where(route => route.Seen >= expiry).ToArray();
+        if (candidates.Length == 0 || !outbound.Wait(0)) return null;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(stopping, token);
         budget.CancelAfter(6000);
         string? claimed = null;
         var claim = new PairClaim(Outgoing: true, budget);
         try
         {
-            using var client = new TcpClient(AddressFamily.InterNetwork);
-            await client.ConnectAsync(target.EndPoint, budget.Token).ConfigureAwait(false);
-            using var stream = new SslStream(client.GetStream(), false, (_, remote, _, _) =>
-                remote is not null && Commitment(id, ChatIdentity.Fingerprint(remote)) == target.Beacon.Commitment);
-            await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-            {
-                TargetHost = "orbit-nearby",
-                ClientCertificates = new X509CertificateCollection { certificate },
-                EnabledSslProtocols = Tls,
-                CertificateChainPolicy = ChatIdentity.ChainPolicy()
-            }, budget.Token).ConfigureAwait(false);
-            if (!stream.IsMutuallyAuthenticated || stream.RemoteCertificate is not { } remote) return null;
-            string peer = ChatIdentity.Fingerprint(remote);
+            using var connected = await LocalMessenger.FastestConnection(
+                cancel => candidates.Select(candidate => ConnectNearby(candidate, cancel)), budget.Token).ConfigureAwait(false);
+            if (connected is null || budget.IsCancellationRequested) return null;
+            var stream = connected.Stream;
+            string peer = connected.Peer;
             if (peer == messenger.Id || messenger.IsBlocked(peer) || !ClaimPair(peer, claim)) return null;
             claimed = peer;
             Guid attempt = Guid.NewGuid();
             await Write(stream, new PairFrame("request", attempt, id, messenger.Profile.Name), budget.Token).ConfigureAwait(false);
             budget.CancelAfter(51000);
             string comparison = Comparison(id, attempt, messenger.Id, peer);
-            var approval = messenger.ApproveNearby(target.Beacon.Name, comparison, incoming: false, budget.Token);
+            var approval = messenger.ApproveNearby(connected.Route.Beacon.Name, comparison, incoming: false, budget.Token);
             var reply = Read(stream, budget.Token);
             if (await Task.WhenAny(approval, reply).ConfigureAwait(false) == reply &&
                 (await reply.ConfigureAwait(false) is not { Kind: "accepted" } early || early.Attempt != attempt))
@@ -362,6 +380,31 @@ sealed class LocalDiscovery : IDisposable
             if (claimed is not null) pending.TryRemove(new KeyValuePair<string, PairClaim>(claimed, claim));
             outbound.Release();
         }
+    }
+
+    async Task<NearbyConnection?> ConnectNearby(Observation target, CancellationToken token)
+    {
+        var client = new TcpClient(AddressFamily.InterNetwork);
+        SslStream? stream = null;
+        try
+        {
+            await client.ConnectAsync(target.EndPoint, token).ConfigureAwait(false);
+            stream = new SslStream(client.GetStream(), false, (_, remote, _, _) =>
+                remote is not null && Commitment(target.Beacon.Id, ChatIdentity.Fingerprint(remote)) == target.Beacon.Commitment);
+            await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = "orbit-nearby",
+                ClientCertificates = new X509CertificateCollection { certificate },
+                EnabledSslProtocols = Tls,
+                CertificateChainPolicy = ChatIdentity.ChainPolicy()
+            }, token).ConfigureAwait(false);
+            if (stream.IsMutuallyAuthenticated && stream.RemoteCertificate is { } remote)
+                return new NearbyConnection(stream, target, ChatIdentity.Fingerprint(remote));
+        }
+        catch (Exception ex) when (NetworkError(ex)) { }
+        stream?.Dispose();
+        client.Dispose();
+        return null;
     }
 
     static async Task Observe(Task task)
