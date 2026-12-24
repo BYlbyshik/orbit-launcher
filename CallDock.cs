@@ -67,8 +67,7 @@ sealed partial class OrbitSession
             if (exiting) return;
             var profile = localChat?.Profile;
             Volatile.Write(ref unreadDockProfile, profile);
-            int unread = profile is null ? 0 : profile.Messages.Count(message => message.Unread) +
-                profile.Attachments.Count(file => !file.Outgoing && file.State == ChatFileState.Offered);
+            int unread = profile?.UnreadCounts.Values.Sum() ?? 0;
             if (unread == dockUnread) return;
             dockUnread = unread;
             RefreshChatDock();

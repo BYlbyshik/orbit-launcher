@@ -23,6 +23,7 @@ sealed partial class OrbitSession
     Task<LocalMessenger>? chatLoading;
     LocalMessenger? localChat;
     bool chatOpening;
+    string? openingConversation;
     Action<string?>? selectChat;
     bool chatHotkey;
 
@@ -77,7 +78,12 @@ sealed partial class OrbitSession
 
     async void OpenLocalChat(string? peer = null)
     {
-        if (preview || exiting || chatOpening) return;
+        if (preview || exiting) return;
+        if (chatOpening)
+        {
+            openingConversation = peer;
+            return;
+        }
         HideLauncherImmediately();
         if (chatWindow is { } existing)
         {
@@ -87,6 +93,7 @@ sealed partial class OrbitSession
             return;
         }
 
+        openingConversation = peer;
         chatOpening = true;
         try
         {
@@ -103,7 +110,7 @@ sealed partial class OrbitSession
             };
             window.SourceInitialized += (_, _) => Native.SetDarkTitle(window, !OrbitPalette.IsLight);
             chatWindow = window;
-            window.Content = LocalChatContent(messenger, window, peer);
+            window.Content = LocalChatContent(messenger, window, openingConversation);
             window.Closing += (_, _) =>
             {
                 var bounds = window.RestoreBounds;
@@ -137,7 +144,11 @@ sealed partial class OrbitSession
                 }
             }
         }
-        finally { chatOpening = false; }
+        finally
+        {
+            chatOpening = false;
+            openingConversation = null;
+        }
     }
 
     void PreviewLocalChat(string output)
@@ -643,10 +654,7 @@ sealed partial class OrbitSession
         void Render()
         {
             var profile = service.Profile;
-            var counts = profile.Messages.Where(message => message.Unread).GroupBy(message => message.Conversation)
-                .ToDictionary(rows => rows.Key, rows => rows.Count(), StringComparer.Ordinal);
-            foreach (var request in profile.Attachments.Where(file => !file.Outgoing && file.State == ChatFileState.Offered))
-                counts[request.Peer] = counts.GetValueOrDefault(request.Peer) + 1;
+            var counts = profile.UnreadCounts;
             var contact = profile.Contacts.FirstOrDefault(item => item.Id == active);
             var group = profile.Groups.FirstOrDefault(item => item.Conversation == active && item.State != ChatGroupState.Left);
             active = contact?.Id ?? group?.Conversation;

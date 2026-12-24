@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Automation;
@@ -27,31 +29,39 @@ sealed partial class OrbitSession
 
     LocalCall? ChatWidgetCall(string source) => localCall is { } call && call.Conversation == source ? call : null;
 
+    static string ChatWidgetCallLabel(LocalCall? call) =>
+        call?.Ringing == true ? "Ответить" : call is null ? "Позвонить" : "К звонку";
+
     bool CanCallFromWidget(string source) =>
-        localChat is { } service && !service.IsBlocked(source) &&
+        localChat is { } service && !service.IsBlocked(source) && FindChatTarget(service, source) is not null &&
         (ChatWidgetCall(source) is not null || localCall is null && service.Listening);
 
-    void CallFromWidget(string source)
+    async Task CallFromWidget(string source)
     {
-        if (ChatWidgetCall(source) is { } call) OpenTrackedCall(call);
-        else if (CanCallFromWidget(source)) CallContact(source);
+        if (!CanCallFromWidget(source)) return;
+        if (ChatWidgetCall(source) is not { } call)
+        {
+            CallContact(source);
+            return;
+        }
+        OpenTrackedCall(call);
+        if (call.Ringing) await call.Answer();
     }
 
     void AddChatWidgetActions(ContextMenu menu, MenuWidget widget)
     {
         if (widget.Source.Length == 0) return;
         var other = new MenuItem();
-        other.Click += (_, _) =>
+        other.Click += async (_, _) =>
         {
             if (widget.ChatQuickCall) OpenLocalChat(widget.Source);
-            else CallFromWidget(widget.Source);
+            else await CallFromWidget(widget.Source);
         };
         menu.Items.Add(other);
         menu.Opened += (_, _) =>
         {
             other.Visibility = FindChatTarget(localChat, widget.Source) is null ? Visibility.Collapsed : Visibility.Visible;
-            other.Header = widget.ChatQuickCall ? "Открыть чат"
-                : ChatWidgetCall(widget.Source) is null ? "Позвонить" : "Открыть звонок";
+            other.Header = widget.ChatQuickCall ? "Открыть чат" : ChatWidgetCallLabel(ChatWidgetCall(widget.Source));
             other.IsEnabled = widget.ChatQuickCall || CanCallFromWidget(widget.Source);
         };
     }
@@ -66,12 +76,23 @@ sealed partial class OrbitSession
         var actionContent = new DockPanel();
         actionContent.Children.Add(glyph);
         actionContent.Children.Add(caption);
-        var action = Button(actionContent, () =>
+        var action = Button(actionContent, async () =>
         {
-            if (configured && FindChatTarget(localChat, widget.Source) is null)
-                ChooseChatContact(widget, refreshed);
-            else if (configured && widget.ChatQuickCall) CallFromWidget(widget.Source);
-            else OpenLocalChat(widget.Source);
+            if (!configured)
+            {
+                OpenLocalChat();
+                return;
+            }
+
+            try
+            {
+                var service = await GetLocalChat();
+                if (exiting) return;
+                if (FindChatTarget(service, widget.Source) is null) ChooseChatContact(widget, refreshed);
+                else if (widget.ChatQuickCall) await CallFromWidget(widget.Source);
+                else OpenLocalChat(widget.Source);
+            }
+            catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }
         }, Chrome(ThemeTone.Control, "#50476285"), new Thickness(8, 7, 8, 7));
         action.MinWidth = 32;
         action.VerticalAlignment = VerticalAlignment.Center;
@@ -86,7 +107,16 @@ sealed partial class OrbitSession
         var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         var name = Label("", 12, Text, true);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
-        identity.Children.Add(name);
+        var title = new DockPanel();
+        var badge = Panel(Accent, 8, new Thickness(5, 1, 5, 1));
+        var badgeCount = Label("", 10, Dark, true);
+        badge.Child = badgeCount;
+        badge.Margin = new Thickness(5, 0, 0, 0);
+        badge.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(badge, Dock.Right);
+        title.Children.Add(badge);
+        title.Children.Add(name);
+        identity.Children.Add(title);
         var presence = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
         var dot = Panel(Muted, 3);
         dot.Width = dot.Height = 6;
@@ -111,16 +141,21 @@ sealed partial class OrbitSession
             var service = localChat;
             var target = FindChatTarget(service, widget.Source);
             var active = ChatWidgetCall(widget.Source);
-            bool missing = configured && target is null;
-            bool quickCall = configured && widget.ChatQuickCall && !missing;
-            caption.Text = missing ? "Выбрать чат" : quickCall ? (active is null ? "Позвонить" : "К звонку")
+            bool missing = configured && service is not null && target is null;
+            bool quickCall = configured && widget.ChatQuickCall && target is not null;
+            caption.Text = missing ? "Выбрать чат" : quickCall ? ChatWidgetCallLabel(active)
                 : configured ? "Открыть чат" : "Открыть чаты";
             glyph.Text = missing ? "\uE713" : quickCall ? "\uE717" : "\uE8BD";
             action.IsEnabled = !quickCall || CanCallFromWidget(widget.Source);
             action.ToolTip = caption.Text;
             AutomationProperties.SetName(action, target is null ? caption.Text : caption.Text + " · " + target.Name);
 
-            name.Text = target?.Name ?? (missing && service is not null ? "Чат недоступен" : "Локальный чат");
+            name.Text = target?.Name ?? (missing ? "Чат недоступен" : "Локальный чат");
+            int unread = target is null ? 0 : service!.Profile.UnreadCounts.GetValueOrDefault(widget.Source);
+            badgeCount.Text = unread > 99 ? "99+" : unread.ToString();
+            badge.Visibility = unread == 0 ? Visibility.Collapsed : Visibility.Visible;
+            string activity = "Новые сообщения и файлы: " + unread;
+            badge.ToolTip = activity;
             int online = service is null || target is null ? 0 : target.Peers.Count(service.Online);
             status.Text = service?.IsBlocked(widget.Source) == true ? "Контакт заблокирован" :
                 active?.DockStatus ?? (missing ? "Выберите контакт или группу"
@@ -129,7 +164,10 @@ sealed partial class OrbitSession
                 : target?.Group == true ? online + " из " + target.Peers.Length + " на связи"
                 : online > 0 ? "На связи" : "Связь не подтверждена");
             dot.Background = online > 0 || active is not null ? Accent : Muted;
-            identity.ToolTip = name.Text + " · " + status.Text;
+            string information = name.Text + " · " + status.Text + (unread == 0 ? "" : " · " + activity);
+            identity.ToolTip = information;
+            AutomationProperties.SetName(identity, information);
+            AutomationProperties.SetHelpText(action, status.Text + (unread == 0 ? "" : " · " + activity));
         }
 
         var watch = new ChatPresenceView(service => ChatPresenceTargets(service, widget.Source), Render);
@@ -170,7 +208,7 @@ sealed partial class OrbitSession
             body.Children.Add(done);
             if (!ShowEditor(dialog, picker.Control)) return;
             widget.Source = picker.Value;
-            widget.ChatQuickCall = quickCall.IsChecked == true;
+            widget.ChatQuickCall = widget.Source.Length != 0 && quickCall.IsChecked == true;
             refreshed();
         }
         catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }

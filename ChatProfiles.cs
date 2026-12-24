@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -77,6 +78,17 @@ sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, Cha
     public ChatReceipt[] Receipts { get; init; } = Array.Empty<ChatReceipt>();
     public BlockedChatContact[] BlockedContacts { get; init; } = Array.Empty<BlockedChatContact>();
     public ChatAttachment[] Attachments { get; init; } = Array.Empty<ChatAttachment>();
+
+    static readonly ConditionalWeakTable<ChatProfile, Dictionary<string, int>> unreadCounts = new();
+    internal IReadOnlyDictionary<string, int> UnreadCounts => unreadCounts.GetValue(this, static profile =>
+    {
+        var counts = profile.Messages.Where(message => message.Unread).GroupBy(message => message.Conversation)
+            .ToDictionary(rows => rows.Key, rows => rows.Count(), StringComparer.Ordinal);
+        foreach (var request in profile.Attachments.Where(file => !file.Outgoing && file.State == ChatFileState.Offered))
+            counts[request.Peer] = counts.GetValueOrDefault(request.Peer) + 1;
+        return counts;
+    });
+
     internal static ChatProfile Empty => new("Orbit", false, Array.Empty<ChatContact>(), Array.Empty<ChatMessage>());
 }
 
