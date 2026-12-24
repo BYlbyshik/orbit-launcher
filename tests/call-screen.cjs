@@ -8,7 +8,8 @@ const scope = vm.createContext({});
 for (const file of ['call-screen.js', 'call-quality.js']) {
   vm.runInContext(readFileSync(path.join(__dirname, '../Assets/LocalCall', file), 'utf8'), scope);
 }
-const { screenProfile, applyScreenCapture, configureScreenSender, screenCaptureCaption, screenStats } = scope;
+const { screenProfile, applyScreenCapture, configureScreenSender, screenCaptureCaption, screenStats,
+  selectedMediaRoute, peerCallQuality } = scope;
 
 test('motion and detail priorities change without restarting capture', async () => {
   assert.equal(screenProfile('720', 'auto').hint, 'detail');
@@ -49,6 +50,45 @@ test('capture stats distinguish measured frames and the configured cap', () => {
   const track = { getSettings: () => ({ width: 1920, height: 1080, frameRate: 60 }) };
   assert.equal(screenCaptureCaption(track, { width: 1920, height: 1080, fps: 57 }), 'Захват экрана 1920 × 1080 · 57 кадр/с');
   assert.equal(screenCaptureCaption(track), 'Захват экрана 1920 × 1080 · до 60 кадр/с');
+});
+
+test('route diagnostics follow the selected pair and preserve hidden addresses', () => {
+  const report = new Map([
+    ['transport', { type: 'transport', selectedCandidatePairId: 'chosen' }],
+    ['other', { type: 'candidate-pair', id: 'other', state: 'succeeded', currentRoundTripTime: .001 }],
+    ['chosen', { type: 'candidate-pair', id: 'chosen', localCandidateId: 'local', remoteCandidateId: 'remote',
+      currentRoundTripTime: .027 }],
+    ['local', { type: 'local-candidate', candidateType: 'host', protocol: 'udp', address: 'unresolved.local' }],
+    ['remote', { type: 'remote-candidate', candidateType: 'prflx', address: '192.0.2.2' }]
+  ]);
+  assert.equal(selectedMediaRoute(report).id, 'chosen');
+  assert.equal(selectedMediaRoute(report).rtt, 27);
+  assert.equal(selectedMediaRoute(report).protocol, 'UDP');
+  assert.equal(selectedMediaRoute(report).type, 'direct');
+  assert.equal(selectedMediaRoute(report).local, null);
+  assert.equal(selectedMediaRoute(report).remote, '192.0.2.2');
+  report.get('remote').candidateType = 'relay';
+  assert.equal(selectedMediaRoute(report).type, 'relay');
+});
+
+test('loss samples restart when the selected media pair changes', () => {
+  const report = new Map([
+    ['transport', { type: 'transport', selectedCandidatePairId: 'first' }],
+    ['first', { type: 'candidate-pair', id: 'first' }],
+    ['second', { type: 'candidate-pair', id: 'second' }],
+    ['audio', { id: 'audio', type: 'inbound-rtp', timestamp: 1000, packetsReceived: 10, packetsLost: 10 }]
+  ]);
+  const peer = { connection: { getTransceivers: () => [] }, remote: {} };
+  const initial = peerCallQuality(report, peer);
+  report.get('audio').packetsReceived = 28;
+  report.get('audio').packetsLost = 12;
+  assert.equal(peerCallQuality(report, peer, initial).loss, 10);
+  report.get('transport').selectedCandidatePairId = 'second';
+  const after = peerCallQuality(report, peer, initial);
+  assert.equal(after.loss, null);
+  report.get('audio').packetsReceived = 37;
+  report.get('audio').packetsLost = 13;
+  assert.equal(peerCallQuality(report, peer, after).loss, 10);
 });
 
 test('a resolution change discards the frame and bitrate sample that spans both modes', () => {

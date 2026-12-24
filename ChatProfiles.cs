@@ -170,6 +170,15 @@ static class ChatIdentity
         .Where(entry => entry.PrefixLength is >= 8 and < 32 && ChatLanInterface.IsPrivate(entry.Address))
         .Select(entry => new ChatLanInterface(entry.Address, entry.PrefixLength)).Distinct().Take(8).ToArray();
 
+    static readonly string[] VpnNames = { "Radmin VPN", "Tailscale", "WireGuard", "Wintun", "OpenVPN", "ZeroTier", "Hamachi" };
+
+    internal static string? VpnName(NetworkInterface adapter)
+    {
+        string label = adapter.Name + " " + adapter.Description;
+        return VpnNames.FirstOrDefault(name => label.Contains(name == "Radmin VPN" ? "Radmin" : name,
+            StringComparison.OrdinalIgnoreCase));
+    }
+
     internal static IPAddress[] LocalAddresses()
     {
         var addresses = new List<IPAddress>();
@@ -177,9 +186,7 @@ static class ChatIdentity
         {
             if (adapter.OperationalStatus != OperationalStatus.Up || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
                 continue;
-            string label = adapter.Name + " " + adapter.Description;
-            bool vpn = new[] { "radmin", "tailscale", "wireguard", "wintun", "openvpn", "zerotier", "hamachi" }
-                .Any(name => label.Contains(name, StringComparison.OrdinalIgnoreCase));
+            bool vpn = VpnName(adapter) is not null;
             foreach (var entry in adapter.GetIPProperties().UnicastAddresses)
             {
                 var ip = entry.Address;

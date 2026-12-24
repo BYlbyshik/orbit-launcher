@@ -337,6 +337,7 @@ button.danger:hover { background: var(--danger-hover); }
 .quality-row { min-width: 0; padding: 8px 10px; border-radius: 9px; background: var(--field); }
 .quality-row strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .quality-row div { color: var(--muted); font-size: 11px; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: pre-line; margin-top: 3px; }
+.quality-row .quality-adapter { color: color-mix(in srgb, var(--text) 70%, var(--accent)); }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 9px; }
 .settings-grid label, .key-field { display: grid; min-width: 0; align-content: start; gap: 5px; color: var(--muted); }
 .overlay-options { min-inline-size: 0; margin: 11px 0 0; padding: 0; border: 0; }

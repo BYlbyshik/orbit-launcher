@@ -216,6 +216,12 @@ sealed class LocalCallBrowser : IDisposable
                 }
                 else if (microphoneTestRequest == requestId) microphoneTestRequest = 0;
             }
+            else if (ready && !settingsOnly && type == "media-route" &&
+                data.TryGetProperty("request", out var routeRequest) && routeRequest.ValueKind == JsonValueKind.Number &&
+                routeRequest.TryGetInt32(out int routeId) && routeId > 0)
+            {
+                _ = ReportMediaRoute(routeId, StringField(data, "local"), StringField(data, "remote"));
+            }
             else if (ready && !settingsOnly && type == "keys")
             {
                 if (shortcutInput.Configure(Shortcut(data, "talk"), Shortcut(data, "mute"), Flag(data, "editing"), IsDown))
@@ -245,6 +251,12 @@ sealed class LocalCallBrowser : IDisposable
             }
         }
         catch (JsonException) { }
+    }
+
+    async Task ReportMediaRoute(int request, string? local, string? remote)
+    {
+        var route = await Task.Run(() => CallMediaRoute.Resolve(local, remote));
+        Post(new { type = "media-route", request, adapter = route?.Adapter, windowsRoute = route?.WindowsRoute == true });
     }
 
     static string? StringField(JsonElement data, string field) =>

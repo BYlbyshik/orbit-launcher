@@ -43,10 +43,29 @@ function screenStats(stat, earlier, outbound) {
   };
 }
 
-function peerCallQuality(report, peer, before) {
+function selectedMediaRoute(report) {
+  const transport = [...report.values()].find(stat => stat.type === 'transport' && stat.selectedCandidatePairId);
+  const pair = report.get(transport?.selectedCandidatePairId);
+  if (pair?.type !== 'candidate-pair') return null;
+  const local = report.get(pair.localCandidateId);
+  const remote = report.get(pair.remoteCandidateId);
+  const address = value => typeof value === 'string' && value.length <= 64 && /^[0-9a-f:.%]+$/i.test(value) ? value : null;
+  const types = [local?.candidateType, remote?.candidateType];
+  const type = types.includes('relay') ? 'relay'
+    : types.every(item => ['host', 'prflx', 'srflx'].includes(item)) ? 'direct' : '';
+  const protocol = local?.protocol ?? remote?.protocol;
+  const rtt = callStatNumber(pair.currentRoundTripTime);
+  return {
+    id: pair.id, type, local: address(local?.address), remote: address(remote?.address),
+    protocol: protocol === 'udp' || protocol === 'tcp' ? protocol.toUpperCase() : '',
+    rtt: rtt === null ? null : Math.round(rtt * 1000)
+  };
+}
+
+function peerCallQuality(report, peer, previous) {
+  const route = selectedMediaRoute(report);
+  const before = previous?.route?.id === route?.id ? previous?.baseline : undefined;
   const baseline = new Map();
-  let rtt = null;
-  let protocol = '';
   let received = 0;
   let lost = 0;
   const sample = stat => ({
@@ -56,12 +75,6 @@ function peerCallQuality(report, peer, before) {
     packetsReceived: stat.packetsReceived, packetsLost: stat.packetsLost
   });
   for (const stat of report.values()) {
-    if (stat.type === 'transport') {
-      const pair = report.get(stat.selectedCandidatePairId);
-      rtt ??= callStatNumber(pair?.currentRoundTripTime);
-      const selectedProtocol = report.get(pair?.localCandidateId)?.protocol;
-      if (selectedProtocol === 'udp' || selectedProtocol === 'tcp') protocol = selectedProtocol.toUpperCase();
-    }
     if (stat.type === 'inbound-rtp' || stat.type === 'outbound-rtp') baseline.set(stat.id, sample(stat));
     if (stat.type !== 'inbound-rtp') continue;
     const prior = before?.get(stat.id);
@@ -80,8 +93,7 @@ function peerCallQuality(report, peer, before) {
   const screenSource = media?.type === 'media-source' && callStatNumber(media.width) && callStatNumber(media.height)
     ? { width: media.width, height: media.height, fps: callStatNumber(media.framesPerSecond) } : null;
   return {
-    protocol,
-    rtt: rtt === null ? null : Math.round(rtt * 1000),
+    route,
     loss: received + lost > 0 ? lost * 100 / (received + lost) : null,
     outgoingScreen: screenStats(screen, before?.get(screen?.id), true),
     incomingScreen: metrics(peer.screenSender, peer.remote.screen, false),
@@ -115,10 +127,11 @@ function screenCaptureCaption(track, observed) {
   return caption && fps === null && limit !== null ? caption + ' · до ' + Math.round(limit) + ' кадр/с' : caption;
 }
 
-function bindCallQuality(button, panel, list, capture, empty, members, source) {
+function bindCallQuality(button, panel, list, capture, empty, members, source, requestRoute) {
   const previous = new Map();
   const elements = new Map();
   let generation = 0;
+  let request = 0;
   let timer;
 
   function reset() {
@@ -157,7 +170,7 @@ function bindCallQuality(button, panel, list, capture, empty, members, source) {
 
     peers.forEach((peer, index) => {
       const data = results[index];
-      if (data) previous.set(peer, data.baseline);
+      if (data) previous.set(peer, data);
       else previous.delete(peer);
       let entry = elements.get(peer);
       if (!entry) {
@@ -166,14 +179,35 @@ function bindCallQuality(button, panel, list, capture, empty, members, source) {
         const name = document.createElement('strong');
         name.textContent = peer.name;
         const values = document.createElement('div');
-        row.append(name, values);
+        const adapter = document.createElement('div');
+        adapter.className = 'quality-adapter';
+        adapter.hidden = true;
+        row.append(name, values, adapter);
         list.append(row);
-        entry = { row, values };
+        entry = { row, values, adapter, routeKey: '', routeRequest: 0, refreshRoute: 0 };
         elements.set(peer, entry);
       }
+      const route = data?.route;
+      const key = route?.type !== 'relay' && (route?.local || route?.remote)
+        ? JSON.stringify([route.id, route.local, route.remote]) : '';
+      if (key !== entry.routeKey) {
+        entry.routeKey = key;
+        entry.routeRequest = 0;
+        entry.refreshRoute = 0;
+        entry.adapter.hidden = true;
+      }
+      const now = performance.now();
+      if (key && now >= entry.refreshRoute) {
+        entry.routeRequest = ++request;
+        entry.refreshRoute = now + 12000;
+        requestRoute({ request, local: route.local, remote: route.remote });
+      }
+
       const network = [];
-      if (data?.protocol) network.push(data.protocol);
-      if (data?.rtt != null) network.push('Задержка ' + data.rtt + ' мс');
+      if (route?.type === 'direct') network.push('Прямое соединение');
+      if (route?.type === 'relay') network.push('Через ретранслятор');
+      if (route?.protocol) network.push(route.protocol);
+      if (route?.rtt != null) network.push('Задержка ' + route.rtt + ' мс');
       if (data?.loss != null) network.push('Потери ' + lossFormat.format(data.loss) + ' %');
       const screenLimit = data?.screenLimit === 'cpu' ? 'Показ экрана ограничен производительностью'
         : data?.screenLimit === 'bandwidth' ? 'Показ экрана ограничен пропускной способностью' : '';
@@ -197,4 +231,12 @@ function bindCallQuality(button, panel, list, capture, empty, members, source) {
   });
   document.addEventListener('visibilitychange', reset);
   window.addEventListener('pagehide', () => { generation++; clearTimeout(timer); });
+
+  return message => {
+    const entry = [...elements.values()].find(row => row.routeRequest === message.request);
+    if (!entry || !entry.routeKey || panel.hidden || document.hidden) return;
+    entry.adapter.hidden = !message.adapter;
+    entry.adapter.textContent = !message.adapter ? '' : (message.windowsRoute
+      ? 'Маршрут Windows · ' : 'Интерфейс медиа · ') + message.adapter;
+  };
 }
