@@ -5,7 +5,7 @@ const byId = id => document.getElementById(id);
 const send = (type, detail = {}) => host.postMessage({ type, ...detail });
 const defaults = {
   input: '', output: '', videoInput: '', noise: '1', noiseThreshold: -38, gain: 100, pitch: 0, wet: 65,
-  talkKey: 0, muteKey: 0, quality: '720', screenPriority: 'auto', echo: true,
+  talkKey: 0, muteKey: 0, quality: '720', screenPriority: 'auto', screenPreview: true, echo: true,
   overlay: true, overlayMonitor: 'active', overlayCorner: 'top-right', overlayMode: 'all', overlayScale: 100, overlayOpacity: 95,
   ...callLayoutDefaults
 };
@@ -21,6 +21,8 @@ let deviceListRevision = 0, deviceChangeRevision = 0, deviceChangeTimer, checked
 let checkingOutput = false;
 let screenUpdate = Promise.resolve();
 let screenRevision = 0;
+let screenSizeTimer;
+let watchedScreenSize;
 let settingsOnly = false, reportedMute = false;
 let voiceTest, voiceTransmission;
 let editingShortcut = null;
@@ -31,7 +33,7 @@ const operations = new Map();
 const layoutControls = Object.keys(callLayoutDefaults);
 const overlayControls = ['overlay', 'overlayMonitor', 'overlayCorner', 'overlayMode', 'overlayScale', 'overlayOpacity'];
 const voiceRanges = ['gain', 'pitch', 'wet', 'noiseThreshold'];
-const controls = ['input', 'output', 'videoInput', 'noise', ...voiceRanges, 'quality', 'screenPriority', 'echo',
+const controls = ['input', 'output', 'videoInput', 'noise', ...voiceRanges, 'quality', 'screenPriority', 'screenPreview', 'echo',
   ...overlayControls, ...layoutControls];
 const callActions = new CallActions(byId, document, tab => {
   if (tab !== 'callTabVoice') voiceTest?.stop();
@@ -78,7 +80,7 @@ function readPrefs(stored) {
     input: device('input'), output: device('output'), videoInput: device('videoInput'),
     noise: match('noise', ['0', '1', '2', '3']), noiseThreshold: bounded('noiseThreshold', -60, -24),
     quality: match('quality', ['720', '1080']),
-    screenPriority: match('screenPriority', ['auto', 'motion', 'detail']),
+    screenPriority: match('screenPriority', ['auto', 'motion', 'detail']), screenPreview: flag('screenPreview'),
     gain: bounded('gain', 0, 200), pitch: bounded('pitch', -8, 8), wet: bounded('wet', 0, 100),
     talkKey: shortcutValue(stored?.talkKey),
     muteKey: shortcutValue(stored?.muteKey),
@@ -660,6 +662,18 @@ function publishState(off) {
   for (const peer of peers.values()) peer.publish(off);
 }
 
+function refreshScreenPreview() {
+  const video = byId('localScreen');
+  const showScreen = !!localDisplay && prefs.screenPreview;
+  const stream = showScreen && !document.hidden ? localDisplay : null;
+  if (video.srcObject !== stream) video.srcObject = stream;
+  video.hidden = byId('localScreenTile').hidden = !showScreen;
+  localScreenViewer(showScreen);
+  byId('localPreviews').hidden = !localCam && !showScreen;
+  byId('toggleScreenPreview').hidden = !localDisplay;
+  byId('screenPreviewAction').textContent = prefs.screenPreview ? 'Скрыть предпросмотр' : 'Показать предпросмотр';
+}
+
 function refreshStage() {
   const members = Array.from(peers.values());
   for (const peer of members) peer.refresh();
@@ -669,16 +683,14 @@ function refreshStage() {
   byId('participants').hidden = members.length === 0;
   byId('remoteVideos').hidden = !remoteVisible;
   byId('localCamera').hidden = byId('localCameraTile').hidden = !localCam;
-  byId('localScreen').hidden = byId('localScreenTile').hidden = !localDisplay;
-  localScreenViewer(!!localDisplay);
-  byId('localPreviews').hidden = !localCam && !localDisplay;
+  refreshScreenPreview();
   const screenLabel = localDisplay ? 'Остановить показ' : 'Показ экрана';
   byId('screen').title = screenLabel;
   byId('screen').setAttribute('aria-label', screenLabel);
   byId('screenLabel').textContent = screenLabel;
   byId('switchScreen').hidden = !localDisplay;
   byId('switchScreen').disabled = !members.length || videoRequests.has('screen');
-  byId('voiceOnly').hidden = !!localCam || !!localDisplay || remoteVisible;
+  byId('voiceOnly').hidden = !!localCam || !!localDisplay && prefs.screenPreview || remoteVisible;
   const connected = members.filter(peer => peer.connected && !peer.recovering).length;
   const recovering = members.filter(peer => peer.recovering).length;
   byId('status').dataset.phase = recovering ? 'recovering' : connected ? 'connected' : 'waiting';
@@ -849,6 +861,15 @@ function scheduleScreenTuning() {
   }).catch(() => {});
 }
 
+function syncScreenSize() {
+  const track = liveTrack(localDisplay, 'video');
+  if (!track) return;
+  const { width, height } = track.getSettings();
+  if (watchedScreenSize?.track === track && watchedScreenSize.width === width && watchedScreenSize.height === height) return;
+  watchedScreenSize = { track, width, height };
+  scheduleScreenTuning();
+}
+
 function videoStream(kind) {
   return kind === 'screen' ? localDisplay : localCam;
 }
@@ -901,11 +922,15 @@ async function commitVideoSource(kind, stream, track, request) {
   else localCam = stream;
   track.enabled = true;
   stop(previous);
-  byId(isScreen ? 'localScreen' : 'localCamera').srcObject = stream;
+  if (!isScreen) byId('localCamera').srcObject = stream;
   byId(kind).setAttribute('aria-pressed', 'true');
   if (failed)
     showProblem(kind, isScreen ? 'Экран не удалось передать всем участникам.' : 'Камеру не удалось передать всем участникам.');
-  if (isScreen) scheduleScreenTuning();
+  if (isScreen) {
+    // Sender geometry must follow the source even with the preview detached.
+    syncScreenSize();
+    screenSizeTimer ??= setInterval(syncScreenSize, 750);
+  }
   refreshStage();
   publishState();
   void refreshDevices();
@@ -964,9 +989,16 @@ async function clearVideo(kind, stream) {
   if (staged && staged !== stream) stop(staged);
   videoRequests.delete(kind);
   const isScreen = kind === 'screen';
-  if (isScreen) localDisplay = null; else localCam = null;
+  if (isScreen) {
+    localDisplay = null;
+    clearInterval(screenSizeTimer);
+    screenSizeTimer = undefined;
+    watchedScreenSize = undefined;
+  } else {
+    localCam = null;
+    byId('localCamera').srcObject = null;
+  }
   stop(stream);
-  byId(isScreen ? 'localScreen' : 'localCamera').srcObject = null;
   const button = byId(kind);
   button.disabled = false;
   button.setAttribute('aria-pressed', 'false');
@@ -1039,7 +1071,10 @@ function sampleVoice() {
   }
 }
 
-document.addEventListener('visibilitychange', syncVoiceMeter);
+document.addEventListener('visibilitychange', () => {
+  syncVoiceMeter();
+  if (localDisplay) refreshScreenPreview();
+});
 
 for (const id of controls) {
   const field = byId(id);
@@ -1061,6 +1096,7 @@ for (const id of controls) {
     if (layoutControls.includes(id)) callActions.apply(prefs, settingsOnly);
     if (id === 'output') for (const peer of peers.values()) selectCallOutput(peer);
     if (id === 'quality' || id === 'screenPriority') scheduleScreenTuning();
+    if (id === 'screenPreview') refreshStage();
     if (id === 'noise') byId('noiseThresholdSetting').hidden = prefs.noise !== '2';
     const captureChanged = id === 'echo' || id === 'input' || id === 'noise' && hadNoiseReduction !== browserNoise(prefs, micFilter);
     if (peers.size && captureChanged) void queueMicrophone();
@@ -1116,7 +1152,12 @@ byId('retryMic').addEventListener('click', () => void queueMicrophone());
 navigator.mediaDevices?.addEventListener('devicechange', devicesChanged);
 byId('camera').addEventListener('click', () => void setVideo('camera'));
 byId('screen').addEventListener('click', () => void setVideo('screen'));
-byId('localScreen').addEventListener('resize', scheduleScreenTuning);
+byId('localScreen').addEventListener('resize', syncScreenSize);
+byId('toggleScreenPreview').addEventListener('click', () => {
+  const field = byId('screenPreview');
+  field.checked = !prefs.screenPreview;
+  field.dispatchEvent(new Event('change'));
+});
 byId('switchScreen').addEventListener('click', () => {
   if (localDisplay && peers.size && !disposed && !videoRequests.has('screen')) void openVideo('screen');
 });
@@ -1132,6 +1173,7 @@ document.addEventListener('click', () => {
 window.addEventListener('pagehide', () => {
   disposed = true;
   clearInterval(voiceTimer);
+  clearInterval(screenSizeTimer);
   clearTimeout(deviceChangeTimer);
   voiceTransmission?.update(undefined, undefined, false);
   voiceTest?.stop();

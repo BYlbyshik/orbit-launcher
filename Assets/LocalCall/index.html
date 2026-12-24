@@ -41,6 +41,9 @@
               <button id="switchScreen" class="quiet" type="button" hidden>
                 <span class="icon" aria-hidden="true">&#xE8AB;</span><span>Сменить источник показа</span>
               </button>
+              <button id="toggleScreenPreview" class="quiet" type="button" hidden>
+                <span class="icon" aria-hidden="true">&#xE7B3;</span><span id="screenPreviewAction">Скрыть предпросмотр</span>
+              </button>
             </div>
             <div id="callMenuExtras" class="action-list">
               <button id="options" class="quiet" type="button" aria-label="Настройки звонка" title="Настройки звонка" aria-expanded="false" aria-controls="settings">
@@ -142,6 +145,9 @@
                 <option value="detail">Чёткость текста</option>
               </select>
             </label>
+          </div>
+          <div class="checks">
+            <label><input id="screenPreview" type="checkbox" checked> Предпросмотр моего экрана</label>
           </div>
         </section>
         <div id="callSettingsVoice" class="setting-pages" role="tabpanel" aria-labelledby="callTabVoice" hidden>
