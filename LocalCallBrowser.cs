@@ -20,7 +20,7 @@ sealed record CallPeerStatus(string Id, bool Muted, bool Speaking);
 sealed record CallOverlayRow(string Name, bool Muted, bool Speaking);
 
 sealed record CallBrowserEvent(string Type, string? Peer, string? Sdp, bool Show, bool LocalSpeaking,
-    bool LocalMuted, IReadOnlyList<CallPeerStatus> Peers);
+    bool LocalMuted, IReadOnlyList<CallPeerStatus> Peers, int Revision);
 
 sealed class LocalCallBrowser : IDisposable
 {
@@ -181,13 +181,16 @@ sealed class LocalCallBrowser : IDisposable
                     value.GetRawText() is { Length: <= 4096 } serialized)
                     settingsSave = settingsSave.ContinueWith(_ => SaveSettings(serialized), TaskScheduler.Default);
             }
-            else if (ready && type is "offer" or "answer" or "connected" or "disconnected" or "failed" or "end" or "overlay" or
+            else if (ready && type is "offer" or "answer" or "repair-offer" or "repair-answer" or "connected" or "disconnected" or
+                "failed" or "end" or "overlay" or
                 "ask-help" or "accept-help" or "launch-help" or "close-help")
             {
                 string? sdp = data.TryGetProperty("sdp", out var field) && field.ValueKind == JsonValueKind.String
                     ? field.GetString() : null;
+                int revision = data.TryGetProperty("revision", out var value) && value.ValueKind == JsonValueKind.Number &&
+                    value.TryGetInt32(out int parsed) ? parsed : 0;
                 receive(new CallBrowserEvent(type, StringField(data, "peer"), sdp, Flag(data, "show"),
-                    Flag(data, "localSpeaking"), Flag(data, "localMuted"), ReadPeers(data)));
+                    Flag(data, "localSpeaking"), Flag(data, "localMuted"), ReadPeers(data), revision));
             }
         }
         catch (JsonException) { }

@@ -74,13 +74,17 @@ sealed partial class OrbitSession
 
 sealed partial class LocalCall
 {
-    enum Phase { WaitingOffer, Offering, WaitingAnswer, Answering, Connecting, Connected }
+    enum Phase { WaitingOffer, Offering, WaitingAnswer, Answering, Connecting, Connected, Reconnecting }
 
     sealed class Link(ChatContact contact, Phase phase)
     {
         internal ChatContact Peer { get; } = contact;
         internal Phase Phase { get; set; } = phase;
         internal DateTime Deadline { get; set; } = DateTime.UtcNow.AddSeconds(35);
+        internal DateTime RetryAt { get; set; }
+        internal bool Established { get; set; }
+        internal int Revision { get; set; }
+        internal bool WaitingForRepairAnswer { get; set; }
     }
 
     readonly LocalMessenger messenger;
@@ -211,7 +215,9 @@ sealed partial class LocalCall
             RegisterGroupLink(signal);
         else if (links.TryGetValue(signal.Peer, out var link))
         {
-            if (signal.Action == ChatCallAction.Offer && link.Phase == Phase.WaitingOffer)
+            if (signal.Action is ChatCallAction.RepairRequest or ChatCallAction.RepairOffer or ChatCallAction.RepairAnswer)
+                ReceiveRepair(link, signal);
+            else if (signal.Action == ChatCallAction.Offer && link.Phase == Phase.WaitingOffer)
             {
                 link.Phase = Phase.Answering;
                 browser!.Post(new
@@ -244,7 +250,7 @@ sealed partial class LocalCall
         }
         if (signal.Action == ChatCallAction.Join && !await Send(contact.Id, ChatCallAction.Ready))
         {
-            if (links.TryGetValue(contact.Id, out var current) && current == link && link.Phase != Phase.Connected)
+            if (links.TryGetValue(contact.Id, out var current) && current == link && !link.Established)
                 Drop(contact.Id);
             return;
         }
@@ -293,7 +299,8 @@ sealed partial class LocalCall
             overlay.Update(message.LocalMuted, message.LocalSpeaking, active);
             return;
         }
-        if (message.Peer is not { } peerId || !links.TryGetValue(peerId, out var current)) return;
+        if (message.Peer is not { } peerId || !links.TryGetValue(peerId, out var current) ||
+            message.Revision != current.Revision) return;
         switch (message.Type)
         {
             case "offer" when current.Phase == Phase.WaitingAnswer:
@@ -304,13 +311,18 @@ sealed partial class LocalCall
                 if (!await Send(peerId, ChatCallAction.Answer, message.Sdp) && current.Phase != Phase.Connected)
                     LinkFailed(current);
                 break;
-            case "connected" when current.Phase is Phase.Connecting or Phase.Connected:
-                current.Phase = Phase.Connected;
-                wasConnected = true;
-                current.Deadline = DateTime.MaxValue;
+            case "repair-offer" when current.Phase == Phase.Reconnecting && current.WaitingForRepairAnswer:
+                _ = Send(peerId, ChatCallAction.RepairOffer, message.Sdp, message.Revision);
                 break;
-            case "disconnected" when current.Phase == Phase.Connected:
-                current.Deadline = DateTime.UtcNow.AddSeconds(20);
+            case "repair-answer" when current.Phase == Phase.Reconnecting && !OffersRepair(current):
+                _ = Send(peerId, ChatCallAction.RepairAnswer, message.Sdp, message.Revision);
+                break;
+            case "connected" when current.Phase is Phase.Connecting or Phase.Connected ||
+                current.Phase == Phase.Reconnecting && !current.WaitingForRepairAnswer:
+                LinkConnected(current);
+                break;
+            case "disconnected" or "failed" when current.Established:
+                BeginRecovery(current);
                 break;
             case "failed":
                 LinkFailed(current);
@@ -321,7 +333,7 @@ sealed partial class LocalCall
     void LinkFailed(Link link)
     {
         if (ended || !links.TryGetValue(link.Peer.Id, out var current) || current != link) return;
-        if (room is null) Fail("Не удалось установить прямую связь.");
+        if (room is null) Fail(link.Established ? "Не удалось восстановить связь." : "Не удалось установить прямую связь.");
         else Drop(link.Peer.Id);
     }
 
@@ -333,8 +345,8 @@ sealed partial class LocalCall
         if (links.Count == 0) idleDeadline = DateTime.UtcNow.AddSeconds(40);
     }
 
-    Task<bool> Send(string peer, ChatCallAction action, string? sdp = null) =>
-        messenger.SendCall(peer, session, action, sdp, token, room?.Id);
+    Task<bool> Send(string peer, ChatCallAction action, string? sdp = null, int revision = 0) =>
+        messenger.SendCall(peer, session, action, sdp, token, room?.Id, revision);
 
     IEnumerable<string> Targets() => room?.Members.Where(id => id != messenger.Id) ?? new[] { caller!.Id };
 
@@ -348,7 +360,7 @@ sealed partial class LocalCall
     {
         if (ended) return;
         var profile = messenger.Profile;
-        if (!messenger.Listening || (room is null && profile.Contacts.All(contact => contact.Id != caller!.Id)) ||
+        if (!profile.Enabled || (room is null && profile.Contacts.All(contact => contact.Id != caller!.Id)) ||
             (room is not null && !profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)))
         {
             Fail("Звонок отключён.");
@@ -356,8 +368,12 @@ sealed partial class LocalCall
         }
         TickAssistance();
         var now = DateTime.UtcNow;
-        foreach (var link in links.Values.Where(link => link.Deadline <= now ||
-            profile.Contacts.All(contact => contact.Id != link.Peer.Id)).ToArray()) LinkFailed(link);
+        foreach (var link in links.Values.ToArray())
+        {
+            if (ended) return;
+            if (link.Deadline <= now || profile.Contacts.All(contact => contact.Id != link.Peer.Id)) LinkFailed(link);
+            else TickRecovery(link, now);
+        }
         if (!ended && links.Count == 0 && now >= idleDeadline)
             Fail(wasConnected ? "В звонке больше нет участников." : "Никто не ответил или прямой маршрут недоступен.");
     }

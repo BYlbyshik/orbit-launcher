@@ -11,6 +11,9 @@ let prefs = { ...defaults };
 let context, audioSetup, microphone, micSource, micFilter, micOut, micMeter, localCam, localDisplay;
 let muted = false, talking = false, disposed = false, localMicFailed = false;
 let captureTask;
+let screenUpdate = Promise.resolve();
+const screenModes = { '720': { width: 1280, height: 720, fps: 30, bitrate: 3000000 },
+  '1080': { width: 1920, height: 1080, fps: 60, bitrate: 7000000 } };
 let personal = false, helpState = 'idle';
 const peers = new Map();
 const operations = new Map();
@@ -174,8 +177,13 @@ class CallPeer {
     this.id = id;
     this.name = name;
     this.remote = { muted: true, camera: false, screen: false };
+    this.revision = 0;
+    this.recovering = false;
+    this.repairDescriptionReady = true;
+    this.reportedOnline = false;
     this.connection = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
     this.connection.onconnectionstatechange = () => this.connectionChanged();
+    this.connection.oniceconnectionstatechange = () => this.connectionChanged();
     this.connection.ontrack = event => this.receiveTrack(event);
     this.connection.ondatachannel = event => {
       if (event.channel.label === 'orbit-media-state') this.setControl(event.channel);
@@ -209,14 +217,30 @@ class CallPeer {
   }
 
   connectionChanged() {
-    this.connected = this.connection.connectionState === 'connected';
+    const transport = this.connection.connectionState;
+    const ice = this.connection.iceConnectionState;
+    this.connected = transport === 'connected' && (ice === 'connected' || ice === 'completed') &&
+      this.repairDescriptionReady;
     if (this.connected) {
-      send('connected', { peer: this.id });
-      void useOutput(this.audio);
-      this.playAudio();
-      this.publish();
-    } else if (this.connection.connectionState === 'disconnected') send('disconnected', { peer: this.id });
-    else if (this.connection.connectionState === 'failed') send('failed', { peer: this.id });
+      this.recovering = false;
+      if (!this.reportedOnline) {
+        this.reportedOnline = true;
+        send('connected', { peer: this.id, revision: this.revision });
+        void useOutput(this.audio);
+        this.playAudio();
+        this.publish();
+      }
+    } else {
+      this.reportedOnline = false;
+      if (transport === 'failed' || ice === 'failed') send('failed', { peer: this.id, revision: this.revision });
+      else if (transport === 'disconnected' || ice === 'disconnected') send('disconnected', { peer: this.id, revision: this.revision });
+    }
+    refreshStage();
+  }
+
+  markRecovering() {
+    this.recovering = true;
+    this.reportedOnline = false;
     refreshStage();
   }
 
@@ -266,17 +290,21 @@ class CallPeer {
 
   async attachVideo(kind, track) {
     const sender = kind === 'screen' ? this.screenSender : this.cameraSender;
-    if (!sender || sender.track === track) return;
-    await sender.replaceTrack(track);
-    if (kind !== 'screen' || !track) return;
-    const full = prefs.quality === '1080';
+    if (!sender) return;
+    if (sender.track !== track) await sender.replaceTrack(track);
+    if (kind === 'screen' && track) await this.configureScreen(screenModes[prefs.quality]);
+  }
+
+  async configureScreen(mode) {
+    const sender = this.screenSender;
+    if (!sender?.track) return;
     const parameters = sender.getParameters();
     if (!parameters.encodings?.length) return;
-    const resolution = track.getSettings();
-    parameters.encodings[0].maxBitrate = peers.size > 2 ? 2000000 : full ? 7000000 : 3000000;
-    parameters.encodings[0].maxFramerate = full ? 60 : 30;
+    const resolution = sender.track.getSettings();
+    parameters.encodings[0].maxBitrate = peers.size > 2 ? Math.min(mode.bitrate, 2000000) : mode.bitrate;
+    parameters.encodings[0].maxFramerate = mode.fps;
     parameters.encodings[0].scaleResolutionDownBy = Math.max(1,
-      (resolution.width || 0) / (full ? 1920 : 1280), (resolution.height || 0) / (full ? 1080 : 720));
+      (resolution.width || 0) / mode.width, (resolution.height || 0) / mode.height);
     await sender.setParameters(parameters).catch(() => {});
   }
 
@@ -284,11 +312,12 @@ class CallPeer {
     this.camera.hidden = !this.remote.camera || !this.camera.srcObject;
     this.screen.hidden = !this.remote.screen || !this.screen.srcObject;
     this.tile.hidden = this.camera.hidden && this.screen.hidden;
-    this.badge.textContent = this.name + (this.remote.muted ? ' · микрофон выкл.' : '');
+    this.badge.textContent = this.name + (this.recovering ? ' · переподключение' : this.remote.muted ? ' · микрофон выкл.' : '');
   }
 
   close() {
     this.connection.onconnectionstatechange = null;
+    this.connection.oniceconnectionstatechange = null;
     this.connection.close();
     this.meterSource?.disconnect();
     this.audio.srcObject = null;
@@ -311,8 +340,10 @@ function refreshStage() {
   byId('localCamera').hidden = !localCam;
   byId('localScreen').hidden = !localDisplay;
   byId('voiceOnly').hidden = !!localCam || !!localDisplay || remoteVisible;
-  const connected = members.filter(peer => peer.connected).length;
-  description(connected ? 'На связи · ' + (connected + 1) : 'Ожидаем подключения…');
+  const connected = members.filter(peer => peer.connected && !peer.recovering).length;
+  const recovering = members.some(peer => peer.recovering);
+  description(connected ? 'На связи · ' + (connected + 1)
+    : recovering ? 'Восстанавливаем связь…' : 'Ожидаем подключения…');
   byId('askHelp').hidden = !personal || !connected || helpState !== 'idle';
 }
 
@@ -383,6 +414,42 @@ async function negotiate(command) {
   if (!disposed && peers.get(command.peer) === peer) send(local.type, { peer: command.peer, sdp: pc.localDescription.sdp });
 }
 
+async function repair(command) {
+  const peer = peers.get(command.peer);
+  const revision = command.revision;
+  if (!peer || !Number.isSafeInteger(revision) || revision <= 0) return;
+  const pc = peer.connection;
+  if (command.type === 'repair-connect') {
+    if (revision !== peer.revision || pc.signalingState !== 'have-local-offer') return;
+    await pc.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.address) });
+    peer.repairDescriptionReady = true;
+    peer.connectionChanged();
+    return;
+  }
+
+  if (revision <= peer.revision) return;
+  peer.revision = revision;
+  peer.repairDescriptionReady = false;
+  peer.markRecovering();
+  let local;
+  if (command.type === 'repair-offer') {
+    if (pc.signalingState === 'have-local-offer') await pc.setLocalDescription({ type: 'rollback' });
+    local = await pc.createOffer({ iceRestart: true });
+  } else {
+    await pc.setRemoteDescription({ type: 'offer', sdp: directHostCandidates(command.sdp, command.address) });
+    local = await pc.createAnswer();
+  }
+  await pc.setLocalDescription(local);
+  await waitForCandidates(pc);
+  if (!disposed && peers.get(command.peer) === peer) {
+    send('repair-' + local.type, { peer: command.peer, revision, sdp: pc.localDescription.sdp });
+    if (local.type === 'answer') {
+      peer.repairDescriptionReady = true;
+      peer.connectionChanged();
+    }
+  }
+}
+
 function dropPeer(id) {
   const peer = peers.get(id);
   if (!peer) return;
@@ -399,12 +466,26 @@ function assistanceStatus(message) {
   byId('assistanceNotice').hidden = !launch;
   byId('acceptHelp').hidden = helpState !== 'invited';
   byId('launchHelp').hidden = !launch;
-  byId('closeHelp').textContent = launch || helpState === 'idle' ? 'Готово' : 'Закрыть запрос';
+  byId('closeHelp').textContent = helpState === 'idle' ? 'Готово' : 'Отозвать запрос';
   refreshStage();
 }
 
 function stop(stream) {
   for (const track of stream?.getTracks() || []) track.stop();
+}
+
+function applyScreenMode(track, mode) {
+  return track.applyConstraints({ width: { ideal: mode.width, max: mode.width },
+    height: { ideal: mode.height, max: mode.height }, frameRate: { ideal: mode.fps, max: mode.fps } }).catch(() => {});
+}
+
+async function changeScreenMode() {
+  const track = localDisplay?.getVideoTracks()[0];
+  if (!track || track.readyState !== 'live') return;
+  const mode = screenModes[prefs.quality];
+  await applyScreenMode(track, mode);
+  if (!disposed && localDisplay?.getVideoTracks()[0] === track)
+    await Promise.allSettled(Array.from(peers.values(), peer => peer.configureScreen(mode)));
 }
 
 async function setVideo(kind) {
@@ -418,10 +499,10 @@ async function setVideo(kind) {
   try {
     showProblem('');
     if (isScreen) {
-      const full = prefs.quality === '1080';
+      const mode = screenModes[prefs.quality];
       stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { width: { ideal: full ? 1920 : 1280 }, height: { ideal: full ? 1080 : 720 },
-          frameRate: { ideal: full ? 60 : 30, max: full ? 60 : 30 } }, audio: false
+        video: { width: { ideal: mode.width }, height: { ideal: mode.height },
+          frameRate: { ideal: mode.fps, max: mode.fps } }, audio: false
       });
     } else {
       const constraints = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } };
@@ -433,9 +514,8 @@ async function setVideo(kind) {
     const track = stream.getVideoTracks()[0];
     if (isScreen) track.contentHint = 'detail';
     if (isScreen) {
-      const full = prefs.quality === '1080';
-      await track.applyConstraints({ width: { max: full ? 1920 : 1280 },
-        height: { max: full ? 1080 : 720 }, frameRate: { max: full ? 60 : 30 } }).catch(() => {});
+      await applyScreenMode(track, screenModes[prefs.quality]);
+      if (disposed || track.readyState !== 'live') { stop(stream); return; }
       localDisplay = stream;
     } else localCam = stream;
     await Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, track)));
@@ -512,6 +592,7 @@ for (const id of controls) {
     }
     applyFilter();
     if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
+    if (id === 'quality') screenUpdate = screenUpdate.then(changeScreenMode);
     if (peers.size && ['echo', 'noise', 'input'].includes(id)) captureTask = (captureTask || Promise.resolve()).then(openMicrophone);
     send('settings', { value: prefs });
   });
@@ -564,8 +645,10 @@ host.addEventListener('message', event => {
     const previous = operations.get(id) || Promise.resolve();
     const next = previous.then(() => {
       if (command.type === 'drop') dropPeer(id);
+      else if (command.type === 'reconnecting') peers.get(id)?.markRecovering();
       else if (['offer', 'answer', 'connect'].includes(command.type)) return negotiate(command);
-    }).catch(() => send('failed', { peer: id }));
+      else if (['repair-offer', 'repair-answer', 'repair-connect'].includes(command.type)) return repair(command);
+    }).catch(() => send('failed', { peer: id, revision: command.revision || 0 }));
     operations.set(id, next);
     void next.then(() => { if (operations.get(id) === next) operations.delete(id); });
   }

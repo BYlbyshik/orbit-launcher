@@ -8,7 +8,7 @@ namespace Orbit;
 
 sealed partial class LocalCall
 {
-    enum Assistance { Idle, Requested, Invited, Host, Helper }
+    enum Assistance { Idle, Requested, Invited, Confirming, Host, Helper }
 
     static string RemoteAssistance => Path.Combine(Environment.SystemDirectory, "msra.exe");
     Assistance assistance;
@@ -26,20 +26,28 @@ sealed partial class LocalCall
                 assistance = Assistance.Requested;
                 assistanceDeadline = DateTime.UtcNow.AddSeconds(50);
                 AssistanceStatus("Ждём согласия собеседника.");
-                if (!await Send(caller.Id, ChatCallAction.AssistRequest, assistanceRequest.ToString("N")) &&
-                    assistance == Assistance.Requested) ResetAssistance("Не удалось отправить запрос помощи.");
+                Guid invite = assistanceRequest;
+                if (!await Send(caller.Id, ChatCallAction.AssistRequest, invite.ToString("N")) &&
+                    !ended && assistanceRequest == invite && assistance == Assistance.Requested)
+                    ResetAssistance("Не удалось отправить запрос помощи.");
                 break;
             case "accept-help" when assistance == Assistance.Invited:
-                assistance = Assistance.Helper;
-                if (await Send(caller.Id, ChatCallAction.AssistAccept, assistanceRequest.ToString("N")) &&
-                    assistance == Assistance.Helper && !ended)
+                Guid accepted = assistanceRequest;
+                assistance = Assistance.Confirming;
+                AssistanceStatus("Подтверждаем запрос…");
+                bool delivered = await Send(caller.Id, ChatCallAction.AssistAccept, accepted.ToString("N"));
+                if (ended || assistanceRequest != accepted || assistance != Assistance.Confirming) return;
+                if (delivered)
+                {
+                    assistance = Assistance.Helper;
+                    assistanceDeadline = DateTime.UtcNow.AddSeconds(60);
                     AssistanceStatus("Откройте помощь Windows и выберите «Помочь тому, кто пригласил».");
+                }
                 else ResetAssistance("Не удалось подтвердить запрос помощи.");
                 break;
             case "close-help" when assistance != Assistance.Idle:
-                if (assistance is Assistance.Invited or Assistance.Requested)
-                    _ = Send(caller.Id, ChatCallAction.AssistCancel, assistanceRequest.ToString("N"));
-                ResetAssistance("");
+                _ = Send(caller.Id, ChatCallAction.AssistCancel, assistanceRequest.ToString("N"));
+                ResetAssistance("Запрос помощи отозван.");
                 break;
             case "launch-help" when assistance is Assistance.Host or Assistance.Helper:
                 OpenRemoteAssistance();
@@ -63,6 +71,7 @@ sealed partial class LocalCall
             if (signal.Action == ChatCallAction.AssistAccept && assistance == Assistance.Requested)
             {
                 assistance = Assistance.Host;
+                assistanceDeadline = DateTime.UtcNow.AddSeconds(60);
                 AssistanceStatus("Собеседник согласился. Откройте помощь Windows и выберите «Пригласить того, кому доверяете».");
             }
             else if (signal.Action == ChatCallAction.AssistCancel && assistance != Assistance.Idle)
@@ -101,7 +110,7 @@ sealed partial class LocalCall
 
     void TickAssistance()
     {
-        if ((assistance is Assistance.Requested or Assistance.Invited) && DateTime.UtcNow >= assistanceDeadline)
+        if (assistance != Assistance.Idle && DateTime.UtcNow >= assistanceDeadline)
             ResetAssistance("Время запроса помощи истекло.");
     }
 }

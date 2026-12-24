@@ -22,10 +22,12 @@ Use **Add group** to select between two and seven contacts. Invitees can accept 
 
 Select the call button in a personal conversation or group. Incoming participants must accept. In a group call, people can join as the others speak or leave independently. Participants can switch microphones and speakers, adjust input gain and noise reduction, configure a function key for push-to-talk or mute, change voice pitch, enable a speaking overlay, and turn their camera on or off.
 
-Use **Share screen** and select a screen or window in the capture picker. The 720p at 30 fps and 1080p at 60 fps presets set capture and sending limits. Actual quality depends on the selected source, bandwidth, and hardware. Screen sharing does not send system audio. The WebRTC media connection is direct. A working text connection alone does not establish a media route.
+Use **Share screen** and select a screen or window in the capture picker. The 720p at 30 fps and 1080p at 60 fps presets set capture and sending limits. You can change presets while sharing the same display. Actual quality depends on the selected source, bandwidth, and hardware. Screen sharing does not send system audio. The WebRTC media connection is direct. A working text connection alone does not establish a media route.
+
+When a call link drops, compatible Orbit clients try to reconnect for up to 50 seconds. Camera and screen sharing remain selected within the call. In a group, reconnecting one participant leaves other links open.
 
 ## Remote assistance
 
-In a personal call, select **Ask for help**. The other participant can agree. Both can then open Windows Remote Assistance and finish setting up the session. Windows handles access to the screen, a separate grant for control, and ending the session. Windows Remote Assistance must be available and enabled on the PC being helped.
+In a personal call, select **Ask for help**. The other participant can agree. Both can then open Windows Remote Assistance and finish setting up the session. Either person can revoke the Orbit request before opening Windows Remote Assistance. Breaking the call connection also revokes the Orbit request. Windows handles access to the screen, a separate grant for control, and ending the session. Windows Remote Assistance must be available and enabled on the PC being helped.
 
 This is a development preview. Physical microphone, camera, screen capture, and remote assistance tests still need separate Windows PCs. A direct media route must also be verified for each intended VPN.

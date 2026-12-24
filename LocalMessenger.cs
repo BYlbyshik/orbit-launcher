@@ -447,7 +447,7 @@ sealed partial class LocalMessenger : IDisposable
         OperationCanceledException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException;
 
     sealed record Frame(int Version, string Kind, Guid Id, string? Text = null, Guid? GroupId = null,
-        string[]? Members = null, int ListenPort = 0, Guid? CallId = null, ChatCallAction? CallAction = null);
+        string[]? Members = null, int ListenPort = 0, Guid? CallId = null, ChatCallAction? CallAction = null, int CallRevision = 0);
 
     sealed record RouteConnection(SslStream Stream, ChatRoute Route, int LocalListenPort) : IDisposable
     {
