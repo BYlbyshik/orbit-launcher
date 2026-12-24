@@ -916,7 +916,8 @@ async function openVideo(kind) {
   try {
     showProblem(kind);
     if (isScreen) {
-      const { mode } = screenProfile(prefs.quality, prefs.screenPriority);
+      // Request a source that can support either preset, then apply the active limits before sending.
+      const mode = screenModes['1080'];
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: { width: { ideal: mode.width }, height: { ideal: mode.height },
           frameRate: { ideal: mode.fps, max: mode.fps } }, audio: false
@@ -1099,7 +1100,9 @@ for (const id of shortcutFields) {
 byId('options').addEventListener('click', () => showOptions(byId('settings').hidden, true));
 const receiveCallQuality = bindCallQuality(byId('qualityToggle'), byId('callQuality'), byId('qualityMembers'),
   byId('qualityCapture'), byId('qualityEmpty'), byId('qualityCopy'), byId('qualityCopyStatus'),
-  () => peers.values(), () => localDisplay?.getVideoTracks()[0],
+  () => peers.values(), () => ({
+    track: liveTrack(localDisplay, 'video'), mode: screenProfile(prefs.quality, prefs.screenPriority).mode
+  }),
   request => send('media-route', request), request => send('copy-quality-report', request));
 byId('qualityToggle').addEventListener('click', () => revealPanel(byId('callQuality')));
 byId('mute').addEventListener('click', toggleMute);
@@ -1107,6 +1110,7 @@ byId('retryMic').addEventListener('click', () => void queueMicrophone());
 navigator.mediaDevices?.addEventListener('devicechange', devicesChanged);
 byId('camera').addEventListener('click', () => void setVideo('camera'));
 byId('screen').addEventListener('click', () => void setVideo('screen'));
+byId('localScreen').addEventListener('resize', scheduleScreenTuning);
 byId('switchScreen').addEventListener('click', () => {
   if (localDisplay && peers.size && !disposed && !videoRequests.has('screen')) void openVideo('screen');
 });

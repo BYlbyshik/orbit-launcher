@@ -364,7 +364,7 @@ button.danger:hover { background: var(--danger-hover); }
   padding: 0;
   margin: 0;
 }
-#qualityCapture:not([hidden]) { margin-bottom: 8px; color: var(--text); }
+#qualityCapture:not([hidden]) { margin-bottom: 8px; color: var(--text); white-space: pre-line; }
 .quality-row { min-width: 0; padding: 8px 10px; border-radius: 9px; background: var(--field); }
 .quality-row strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .quality-row div { color: var(--muted); font-size: 11px; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: pre-line; margin-top: 3px; }

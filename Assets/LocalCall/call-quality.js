@@ -165,7 +165,11 @@ function bindCallQuality(button, panel, list, capture, empty, copy, copyStatus, 
     }));
     if (current !== generation || panel.hidden || document.hidden) return;
     const observed = results.find(data => data?.screenSource)?.screenSource;
-    const caption = screenCaptureCaption(source(), observed);
+    const { track, mode } = source();
+    const caption = track ? [
+      'Режим показа ' + mode.width + ' × ' + mode.height + ' · до ' + mode.fps + ' кадр/с',
+      screenCaptureCaption(track, observed)
+    ].filter(Boolean).join('\n') : '';
     capture.textContent = caption;
     capture.hidden = !caption;
     empty.hidden = peers.length > 0;
