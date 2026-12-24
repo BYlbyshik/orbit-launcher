@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/call.css">
   <script defer src="/call-quality.js"></script>
   <script defer src="/call-screen.js"></script>
+  <script defer src="/call-actions.js"></script>
   <script defer src="/voice-test.js"></script>
   <script defer src="/call.js"></script>
 </head>
@@ -18,16 +19,35 @@
         <h1 id="peer">Голосовой звонок</h1>
         <p id="status" role="status">Подключаем звонок…</p>
       </div>
-      <div class="header-actions">
-        <button id="askHelp" class="quiet" type="button" aria-label="Попросить помощь" title="Попросить помощь" hidden>
-          <span class="icon" aria-hidden="true">&#xE897;</span><span>Помощь</span>
-        </button>
-        <button id="qualityToggle" class="quiet" type="button" aria-label="Качество связи" title="Качество связи" aria-expanded="false" aria-controls="callQuality">
-          <span class="icon" aria-hidden="true">&#xE9D9;</span><span>Связь</span>
-        </button>
-        <button id="options" class="quiet" type="button" aria-label="Настройки звонка" title="Настройки звонка" aria-expanded="false" aria-controls="settings">
-          <span class="icon" aria-hidden="true">&#xE713;</span><span>Настройки</span>
-        </button>
+      <div id="callHeaderActions" class="header-actions">
+        <div id="callPinnedActions" class="header-actions"></div>
+        <div id="callMenuAnchor" class="call-menu-anchor">
+          <button id="callMore" class="quiet call-more" type="button" aria-expanded="false" aria-controls="callMenu" aria-label="Ещё в звонке" title="Ещё в звонке">
+            <span class="icon" aria-hidden="true">&#xE712;</span><span id="callMoreLabel">Ещё</span>
+          </button>
+          <div id="callMenu" class="call-menu" role="group" aria-label="Дополнительные действия звонка" hidden>
+            <div class="action-list">
+              <button id="enableAudio" class="quiet" type="button" hidden>
+                <span class="icon" aria-hidden="true">&#xE767;</span><span>Включить звук</span>
+              </button>
+              <button id="retryMic" class="quiet" type="button" hidden>
+                <span class="icon" aria-hidden="true">&#xE720;</span><span>Подключить микрофон</span>
+              </button>
+            </div>
+            <div id="callMenuMedia" class="action-list"></div>
+            <div id="callMenuExtras" class="action-list">
+              <button id="options" class="quiet" type="button" aria-label="Настройки звонка" title="Настройки звонка" aria-expanded="false" aria-controls="settings">
+                <span class="icon" aria-hidden="true">&#xE713;</span><span>Настройки</span>
+              </button>
+              <button id="qualityToggle" class="quiet" type="button" aria-label="Качество связи" title="Качество связи" aria-expanded="false" aria-controls="callQuality">
+                <span class="icon" aria-hidden="true">&#xE9D9;</span><span>Качество связи</span>
+              </button>
+              <button id="askHelp" class="quiet" type="button" aria-label="Попросить помощь" title="Попросить помощь" hidden>
+                <span class="icon" aria-hidden="true">&#xE897;</span><span>Помощь другу</span>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -78,7 +98,35 @@
       </section>
 
       <section id="settings" class="settings" aria-label="Настройки звонка" hidden>
-        <section class="details-panel" aria-labelledby="devicesTitle">
+        <div id="callSettingsTabs" class="settings-tabs" role="tablist" aria-label="Разделы настроек звонка">
+          <button id="callTabToolbar" type="button" role="tab" aria-selected="true" aria-controls="callSettingsToolbar">Панель</button>
+          <button id="callTabDevices" type="button" role="tab" aria-selected="false" aria-controls="callSettingsDevices" tabindex="-1">Устройства</button>
+          <button id="callTabVoice" type="button" role="tab" aria-selected="false" aria-controls="callSettingsVoice" tabindex="-1">Голос</button>
+          <button id="callTabKeys" type="button" role="tab" aria-selected="false" aria-controls="callSettingsKeys" tabindex="-1">Клавиши</button>
+        </div>
+        <section id="callSettingsToolbar" class="details-panel" role="tabpanel" aria-labelledby="callTabToolbar">
+          <h2 id="toolbarTitle">Панель звонка</h2>
+          <div class="settings-grid">
+            <label>Вид кнопок
+              <select id="toolbarLayout">
+                <option value="adaptive">Адаптивно</option>
+                <option value="compact">Значки на панели</option>
+                <option value="labels">С подписями</option>
+              </select>
+            </label>
+          </div>
+          <fieldset class="pin-settings">
+            <legend>На панели</legend>
+            <div class="checks">
+              <label><input id="pinCamera" type="checkbox" checked> Камера</label>
+              <label><input id="pinScreen" type="checkbox" checked> Показ экрана</label>
+              <label><input id="pinQuality" type="checkbox"> Качество связи</label>
+              <label><input id="pinHelp" type="checkbox"> Помощь другу</label>
+              <label><input id="pinOptions" type="checkbox"> Настройки</label>
+            </div>
+          </fieldset>
+        </section>
+        <section id="callSettingsDevices" class="details-panel" role="tabpanel" aria-labelledby="callTabDevices" hidden>
           <h2 id="devicesTitle">Устройства и видео</h2>
           <div class="settings-grid">
             <label>Микрофон<select id="input"></select></label>
@@ -99,6 +147,7 @@
             </label>
           </div>
         </section>
+        <div id="callSettingsVoice" class="setting-pages" role="tabpanel" aria-labelledby="callTabVoice" hidden>
         <section class="details-panel" aria-labelledby="audioTitle">
           <h2 id="audioTitle">Голос</h2>
           <div class="settings-grid">
@@ -138,7 +187,8 @@
           <p id="voiceTestOutputStatus" role="status" hidden>Выбранные динамики недоступны. Выберите другой выход.</p>
           <audio id="voiceTestAudio" muted hidden></audio>
         </section>
-        <section class="details-panel" aria-labelledby="keysTitle">
+        </div>
+        <section id="callSettingsKeys" class="details-panel" role="tabpanel" aria-labelledby="callTabKeys" hidden>
           <h2 id="keysTitle">Сочетания клавиш</h2>
           <div class="settings-grid">
             <div class="key-field">
@@ -155,26 +205,24 @@
       </section>
     </div>
 
-    <div id="callControls" class="toolbar" role="group" aria-label="Управление звонком">
-      <div class="controls">
+    <div id="callControls" class="toolbar" data-layout="adaptive" role="group" aria-label="Управление звонком">
+      <div class="controls primary-controls">
         <button id="mute" class="media-button" type="button" aria-label="Микрофон" title="Микрофон" aria-pressed="false">
           <span id="muteIcon" class="icon" aria-hidden="true">&#xE720;</span><span id="muteLabel">Микрофон</span>
         </button>
-        <button id="camera" class="media-button" type="button" aria-label="Камера" title="Камера" aria-pressed="false" disabled>
-          <span class="icon" aria-hidden="true">&#xE714;</span><span>Камера</span>
-        </button>
-        <button id="screen" class="media-button" type="button" aria-label="Показ экрана" title="Показ экрана" aria-pressed="false" disabled>
-          <span class="icon" aria-hidden="true">&#xE7F4;</span><span id="screenLabel">Показ экрана</span>
-        </button>
+        <div id="callMediaActions" class="controls">
+          <button id="camera" class="media-button" type="button" aria-label="Камера" title="Камера" aria-pressed="false" disabled>
+            <span class="icon" aria-hidden="true">&#xE714;</span><span>Камера</span>
+          </button>
+          <button id="screen" class="media-button" type="button" aria-label="Показ экрана" title="Показ экрана" aria-pressed="false" disabled>
+            <span class="icon" aria-hidden="true">&#xE7F4;</span><span id="screenLabel">Показ экрана</span>
+          </button>
+        </div>
       </div>
       <div class="controls call-actions">
         <button id="hangup" type="button" class="danger">
           <span class="icon" aria-hidden="true">&#xE137;</span><span>Завершить</span>
         </button>
-      </div>
-      <div class="controls device-actions">
-        <button id="enableAudio" class="quiet" type="button" hidden>Включить звук</button>
-        <button id="retryMic" class="quiet" type="button" hidden>Подключить микрофон</button>
       </div>
     </div>
   </main>

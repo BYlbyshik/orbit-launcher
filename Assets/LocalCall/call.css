@@ -43,6 +43,29 @@ main {
 }
 .call-header, .header-actions { display: flex; align-items: center; gap: 8px; }
 .call-header { gap: 12px; flex: 0 0 auto; }
+#callPinnedActions:not(:has(> button:not([hidden]))) { display: none; }
+#callPinnedActions > button { min-width: 34px; padding: 5px; }
+#callPinnedActions > button > span:not(.icon) { display: none; }
+.call-menu-anchor { position: relative; flex: 0 0 auto; }
+.call-more[data-notice] { border-color: color-mix(in srgb, var(--accent) 70%, transparent); }
+.call-menu {
+  position: absolute;
+  inset: calc(100% + 6px) 0 auto auto;
+  z-index: 4;
+  display: grid;
+  gap: 3px;
+  width: min(226px, calc(100vw - 26px));
+  max-height: calc(100vh - 82px);
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 72%, var(--window));
+  box-shadow: 0 14px 28px #0005;
+}
+.action-list { display: grid; gap: 2px; }
+.action-list:not(:has(> button:not([hidden]))) { display: none; }
+.call-menu button { justify-content: flex-start; text-align: left; padding-inline: 9px; }
 .call-content {
   flex: 1;
   min-height: 0;
@@ -220,6 +243,7 @@ meter::-webkit-meter-optimum-value { background: var(--accent); border-radius: 9
 }
 .participant.speaking { color: var(--text); background: color-mix(in srgb, var(--accent) 17%, var(--field)); }
 .toolbar {
+  container: call-toolbar / inline-size;
   flex: 0 0 auto;
   display: flex;
   justify-content: space-between;
@@ -232,8 +256,14 @@ meter::-webkit-meter-optimum-value { background: var(--accent); border-radius: 9
   background: color-mix(in srgb, var(--window) 57%, var(--surface));
 }
 .call-actions { margin-left: auto; }
-.device-actions:has(button:not([hidden])) { flex: 1 0 100%; border-top: 1px solid var(--border); padding-top: 6px; }
-.device-actions:not(:has(button:not([hidden]))) { display: none; }
+.primary-controls { max-width: 100%; }
+#callMediaActions { display: contents; }
+.toolbar[data-layout=compact] .media-button > span:not(.icon) { display: none; }
+.toolbar[data-layout=compact] .media-button { min-width: 38px; }
+@container call-toolbar (max-width: 460px) {
+  .toolbar[data-layout=adaptive] .media-button > span:not(.icon) { display: none; }
+  .toolbar[data-layout=adaptive] .media-button { min-width: 38px; }
+}
 button, select { font: inherit; color: var(--text); border: 1px solid var(--border); border-radius: 9px; background: var(--field); }
 button {
   display: inline-flex;
@@ -264,6 +294,25 @@ button.danger:hover { background: var(--danger-hover); }
   background: color-mix(in srgb, var(--surface) 72%, var(--window));
 }
 .settings { display: grid; gap: 8px; }
+.setting-pages { display: grid; gap: 8px; }
+.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--field);
+}
+.settings-tabs button { flex: 1 1 auto; min-height: 32px; border-color: transparent; background: transparent; }
+.settings-tabs button:hover { background: color-mix(in srgb, var(--accent) 13%, var(--field)); }
+.settings-tabs button[aria-selected=true] {
+  background: color-mix(in srgb, var(--accent) 20%, var(--field));
+  border-color: var(--border);
+}
+.pin-settings { margin: 12px 0 0; padding: 0; border: 0; color: var(--muted); }
+.pin-settings legend { padding: 0; }
+.pin-settings .checks { margin-top: 6px; color: var(--text); }
 .assistance-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 8px; }
 .assistance-heading h2 { margin: 0; }
 .assistance-phase {
@@ -327,12 +376,7 @@ input[type=range] { width: 100%; min-width: 0; margin: 4px 0; }
 @media (max-width: 450px) {
   .call-header { gap: 8px; }
   .avatar { width: 37px; height: 37px; flex-basis: 37px; border-radius: 12px; font-size: 17px; }
-  .header-actions button > span:not(.icon) { display: none; }
-  .header-actions button { min-width: 34px; padding: 5px; }
+  .header-actions { gap: 4px; }
   .media-button { padding-inline: 7px; }
-}
-@media (max-width: 420px) {
-  .toolbar .media-button > span:not(.icon) { display: none; }
-  .toolbar .media-button { min-width: 37px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }

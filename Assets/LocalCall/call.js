@@ -5,7 +5,8 @@ const byId = id => document.getElementById(id);
 const send = (type, detail = {}) => host.postMessage({ type, ...detail });
 const defaults = {
   input: '', output: '', videoInput: '', noise: '1', gain: 100, pitch: 0, wet: 65,
-  talkKey: 0, muteKey: 0, quality: '720', screenPriority: 'auto', echo: true, overlay: true
+  talkKey: 0, muteKey: 0, quality: '720', screenPriority: 'auto', echo: true, overlay: true,
+  ...callLayoutDefaults
 };
 let prefs = { ...defaults };
 let context, audioSetup, microphone, micSource, micFilter, micOut, micMeter, localCam, localDisplay;
@@ -23,7 +24,12 @@ const shortcutFields = ['talkKey', 'muteKey'];
 const shortcutModifiers = { Control: 0x100, Alt: 0x200, Shift: 0x400 };
 const peers = new Map();
 const operations = new Map();
-const controls = ['input', 'output', 'videoInput', 'noise', 'gain', 'pitch', 'wet', 'quality', 'screenPriority', 'echo', 'overlay'];
+const layoutControls = Object.keys(callLayoutDefaults);
+const controls = ['input', 'output', 'videoInput', 'noise', 'gain', 'pitch', 'wet', 'quality', 'screenPriority', 'echo', 'overlay',
+  ...layoutControls];
+const callActions = new CallActions(byId, document, tab => {
+  if (tab !== 'callTabVoice') voiceTest?.stop();
+});
 
 function description(text) {
   const status = byId('status');
@@ -48,6 +54,12 @@ function updateMicRetry() {
   const retry = byId('retryMic');
   retry.hidden = settingsOnly || !deviceProblems.has('input');
   retry.disabled = capturingMic;
+  callActions.updateDeviceNotice();
+}
+
+function showAudioEnable(show) {
+  byId('enableAudio').hidden = !show;
+  callActions.updateDeviceNotice();
 }
 
 function readPrefs(stored) {
@@ -63,7 +75,7 @@ function readPrefs(stored) {
     gain: bounded('gain', 0, 200), pitch: bounded('pitch', -8, 8), wet: bounded('wet', 0, 100),
     talkKey: shortcutValue(stored?.talkKey),
     muteKey: shortcutValue(stored?.muteKey),
-    echo: flag('echo'), overlay: flag('overlay')
+    echo: flag('echo'), overlay: flag('overlay'), ...readCallLayout(stored)
   };
 }
 
@@ -78,6 +90,8 @@ function configurePreferences(message) {
   byId('peer').textContent = message.remoteName;
   byId('avatar').textContent = Array.from(message.remoteName)[0]?.toLocaleUpperCase() || '●';
   updateShortcutFields();
+  callActions.apply(prefs, settingsOnly);
+  callActions.selectSettings(settingsOnly ? 'callTabVoice' : 'callTabToolbar');
   if (settingsOnly) {
     document.querySelector('.stage').hidden = true;
     byId('avatar').hidden = true;
@@ -188,9 +202,8 @@ function toggleMute() {
 async function setupAudio() {
   if (context) return;
   context = new AudioContext({ latencyHint: 'interactive' });
-  const enableAudio = byId('enableAudio');
-  const audioReady = () => { if (context.state === 'running') enableAudio.hidden = true; };
-  enableAudio.hidden = context.state === 'running';
+  const audioReady = () => { if (context.state === 'running') showAudioEnable(false); };
+  showAudioEnable(context.state !== 'running');
   context.addEventListener('statechange', audioReady);
   void context.resume().then(audioReady).catch(() => {});
   micMeter = context.createAnalyser();
@@ -451,8 +464,8 @@ class CallPeer {
   playAudio() {
     if (!this.audio.srcObject) return;
     void this.audio.play().then(() => {
-      if (context.state === 'running') byId('enableAudio').hidden = true;
-    }).catch(() => { if (!disposed) byId('enableAudio').hidden = false; });
+      if (context.state === 'running') showAudioEnable(false);
+    }).catch(() => { if (!disposed) showAudioEnable(true); });
   }
 
   setControl(channel) {
@@ -536,6 +549,7 @@ function refreshStage() {
   description(connected ? 'На связи · ' + (connected + 1) + (recovering ? ' · переподключаем: ' + recovering : '')
     : recovering ? 'Восстанавливаем связь…' : 'Ожидаем подключения…');
   byId('askHelp').hidden = !personal || !connected || helpState !== 'idle' || helpNativeOpen || helpStarting;
+  callActions.updateDeviceNotice();
 }
 
 function waitForCandidates(pc) {
@@ -854,6 +868,7 @@ for (const id of controls) {
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
 
     applyFilter();
+    if (layoutControls.includes(id)) callActions.apply(prefs, settingsOnly);
     if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
     if (id === 'quality' || id === 'screenPriority') scheduleScreenTuning();
     if (peers.size && ['echo', 'noise', 'input'].includes(id)) void queueMicrophone();
@@ -938,7 +953,10 @@ window.addEventListener('pagehide', () => {
 host.addEventListener('message', event => {
   const command = event.data;
   if (command?.type === 'init') configurePreferences(command);
-  else if (command?.type === 'open-settings') showOptions(true, true);
+  else if (command?.type === 'open-settings') {
+    callActions.selectSettings('callTabVoice');
+    showOptions(true, true);
+  }
   else if (command?.type === 'voice-test-permission') voiceTest?.receivePermission(command);
   else if (command?.type === 'stop-voice-test') voiceTest?.stop();
   else if (command?.type === 'toggle-mute' && !settingsOnly) toggleMute();

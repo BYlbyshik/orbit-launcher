@@ -35,6 +35,7 @@ sealed class LocalCallBrowser : IDisposable
         [Origin + "/call.js"] = ("call.js", "text/javascript"),
         [Origin + "/call-quality.js"] = ("call-quality.js", "text/javascript"),
         [Origin + "/call-screen.js"] = ("call-screen.js", "text/javascript"),
+        [Origin + "/call-actions.js"] = ("call-actions.js", "text/javascript"),
         [Origin + "/voice-filter.js"] = ("voice-filter.js", "text/javascript"),
         [Origin + "/voice-test.js"] = ("voice-test.js", "text/javascript")
     };

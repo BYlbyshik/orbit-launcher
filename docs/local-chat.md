@@ -21,6 +21,7 @@ Nearby search uses IPv4 multicast on UDP 32719 and direct pairing on TCP 32719. 
 ## Groups and calls
 
 ![Orbit call window with fictional contacts](screenshots/call.png)
+![Orbit call window in its compact layout](screenshots/call-compact.png)
 ![Orbit voice overlay with fictional contacts](screenshots/voice-overlay.png)
 
 Use **Add group** to select between two and seven contacts. Invitees can accept or decline. Each pair of participants needs to add one another as contacts to exchange text and media directly. Queued group messages show the number of people still waiting. Retries reuse the same message ID and only send to people who have not acknowledged it. If someone has declined the group or left, their device can close its part of the delivery and Orbit shows how many recipients did not receive the message.
@@ -30,6 +31,8 @@ Select the call button in a personal conversation or group. Incoming participant
 Participants can switch microphones and speakers, adjust input gain and noise reduction, record a chosen key or combination for push-to-talk or mute, change voice pitch, enable a speaking overlay, and turn their camera on or off. Selecting a different camera while broadcasting switches it in the current call. If the replacement fails, Orbit keeps the working camera. When the microphone is unplugged, Orbit marks the voice stream muted and offers to reconnect it from the call.
 
 Open **Voice settings** in Chats or in the dock button’s context menu to set voice preferences before a call. While a call is active the dock button opens it, and its context menu offers microphone and hang-up controls. Voice shortcuts work while the call is open, including when its window is minimized. The call controls stay visible while the video area, quality report or settings scroll. Voice settings group devices and screen quality, voice processing, and shortcuts. In the separate voice settings window, start the microphone check to compare input and processed levels. Turn on monitoring to hear the current effects through the selected output. The check runs locally and stops when the window is minimized or closed.
+
+Open **More → Settings → Toolbar** to choose adaptive labels, icons, or visible labels and pin the actions you use most. The microphone and hang-up stay on the main toolbar, while other actions stay available in **More**. If audio needs attention, the overflow button is marked **Audio**. Settings are divided into **Toolbar**, **Devices**, **Voice**, and **Shortcuts**.
 
 Use **Share screen** and select a screen or window in the capture picker. The 720p at 30 fps and 1080p at 60 fps presets set capture and sending limits. You can change presets while sharing the same display. Actual quality depends on the selected source, bandwidth, and hardware. Screen sharing does not send system audio. The WebRTC media connection is direct. A working text connection alone does not establish a media route. During call setup and reconnection, Orbit offers WebRTC recently authenticated IPv4 alternatives for peers that are reachable on several interfaces. This lets calls try a LAN or VPN interface even when the corresponding local name is unavailable.
 
