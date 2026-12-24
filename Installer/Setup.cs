@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -10,7 +9,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 using Orbit;
 
-static class Setup
+static partial class Setup
 {
     const string AppMutex = @"Local\OrbitLauncher";
     const string StopEvent = @"Local\OrbitLauncher.Shutdown";
@@ -23,8 +22,15 @@ static class Setup
     sealed class InstallPaths
     {
         public readonly string Root;
+        public readonly string DefaultRoot;
         public readonly string ShortcutFolder;
+        public readonly string DesktopFolder;
         public readonly string RegistryKey;
+        public readonly string MutexName;
+        public readonly string ShutdownEvent;
+#if TEST_PATHS
+        readonly string testRoot;
+#endif
 
         public InstallPaths()
         {
@@ -32,22 +38,112 @@ static class Setup
             Guid id;
             if (!Guid.TryParse(Environment.GetEnvironmentVariable("ORBIT_SETUP_TEST_ID"), out id))
                 throw new InvalidOperationException("Set ORBIT_SETUP_TEST_ID for an isolated test.");
-            string scope = Path.Combine(Path.GetTempPath(), "OrbitSetupTests", id.ToString("N"));
-            Root = Path.Combine(scope, "Orbit");
-            ShortcutFolder = Path.Combine(scope, "Programs");
+            testRoot = Path.Combine(Path.GetTempPath(), "OrbitSetupTests", id.ToString("N"));
+            DefaultRoot = Path.Combine(testRoot, "Orbit");
+            ShortcutFolder = Path.Combine(testRoot, "Programs");
+            DesktopFolder = Path.Combine(testRoot, "Desktop");
             RegistryKey = @"Software\OrbitSetupTests\" + id.ToString("N");
+            MutexName = AppMutex + "." + id.ToString("N");
+            ShutdownEvent = StopEvent + "." + id.ToString("N");
 #else
-            Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Orbit");
+            DefaultRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Orbit");
             ShortcutFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Orbit Launcher");
+            DesktopFolder = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             RegistryKey = RealKey;
+            MutexName = AppMutex;
+            ShutdownEvent = StopEvent;
 #endif
+            using (var registration = Registry.CurrentUser.OpenSubKey(RegistryKey))
+            {
+                string savedPath = registration == null ? null : registration.GetValue("InstallLocation") as string;
+                Root = ExistingRoot(savedPath) ?? DefaultRoot;
+            }
+        }
+
+        InstallPaths(InstallPaths current, string root)
+        {
+            Root = current.Normalize(root);
+            DefaultRoot = current.DefaultRoot;
+            ShortcutFolder = current.ShortcutFolder;
+            DesktopFolder = current.DesktopFolder;
+            RegistryKey = current.RegistryKey;
+            MutexName = current.MutexName;
+            ShutdownEvent = current.ShutdownEvent;
+#if TEST_PATHS
+            testRoot = current.testRoot;
+#endif
+        }
+
+        public InstallPaths At(string root) { return new InstallPaths(this, root); }
+
+        string ExistingRoot(string root)
+        {
+            if (string.IsNullOrWhiteSpace(root)) return null;
+            try
+            {
+                string path = Normalize(root);
+                return Owns(path) ? path : null;
+            }
+            catch (Exception ex)
+            {
+                if (!IsPathError(ex)) throw;
+                return null;
+            }
+        }
+
+        string Normalize(string root)
+        {
+            if (string.IsNullOrWhiteSpace(root)) throw new InvalidOperationException("Укажите папку установки.");
+            string typed = Environment.ExpandEnvironmentVariables(root.Trim());
+            if (typed.Length < 3 || !char.IsLetter(typed[0]) || typed[1] != ':' ||
+                (typed[2] != '\\' && typed[2] != '/'))
+                throw new InvalidOperationException("Укажите полный путь к папке на локальном диске.");
+            string full = Path.GetFullPath(typed);
+            if (full.TrimEnd('\\').Length <= Path.GetPathRoot(full).TrimEnd('\\').Length)
+                throw new InvalidOperationException("Выберите отдельную папку, а не корень диска.");
+            full = full.TrimEnd('\\');
+            string settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitLauncher");
+            if (full.Equals(settings, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Выберите папку программы отдельно от папки настроек Orbit.");
+#if TEST_PATHS
+            if (!full.StartsWith(testRoot.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The selected directory is outside the isolated setup test.");
+#endif
+            return full;
         }
 
         public string App { get { return Path.Combine(Root, AppExe); } }
         public string Uninstaller { get { return Path.Combine(Root, UninstallExe); } }
         public string Shortcut { get { return Path.Combine(ShortcutFolder, "Orbit.lnk"); } }
+        public string DesktopShortcut { get { return Path.Combine(DesktopFolder, "Orbit.lnk"); } }
         public string Ownership { get { return Path.Combine(Root, Marker); } }
-        public bool IsInstalled { get { return File.Exists(Ownership) && File.ReadAllText(Ownership) == Identity; } }
+        public bool IsInstalled { get { return Owns(Root); } }
+
+        static bool Owns(string root)
+        {
+            if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return false;
+            string marker = Path.Combine(root, Marker);
+            return File.Exists(marker) && (File.GetAttributes(marker) & FileAttributes.ReparsePoint) == 0 &&
+                new FileInfo(marker).Length <= 256 && File.ReadAllText(marker) == Identity;
+        }
+    }
+
+    sealed class SetupProgress
+    {
+        public readonly int Percent;
+        public readonly string Caption;
+        public SetupProgress(int percent, string caption) { Percent = percent; Caption = caption; }
+    }
+
+    static void Progress(IProgress<SetupProgress> progress, int percent, string caption)
+    {
+        if (progress != null) progress.Report(new SetupProgress(percent, caption));
+    }
+
+    static bool IsPathError(Exception ex)
+    {
+        return ex is IOException || ex is ArgumentException || ex is InvalidOperationException ||
+            ex is NotSupportedException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException;
     }
 
     [STAThread]
@@ -59,6 +155,22 @@ static class Setup
         try
         {
             var paths = new InstallPaths();
+#if TEST_PATHS && !UNINSTALL
+            int target = Array.IndexOf(args, "--target");
+            if (target >= 0)
+            {
+                if (target + 1 >= args.Length || paths.IsInstalled)
+                    throw new InvalidOperationException("The isolated target can only be chosen for a new installation.");
+                paths = paths.At(args[target + 1]);
+            }
+            int preview = Array.IndexOf(args, "--preview");
+            if (preview >= 0 && preview + 1 < args.Length)
+            {
+                using (var window = new SetupWindow(paths, Array.IndexOf(args, "--preview-removal") >= 0))
+                    window.SavePreview(args[preview + 1]);
+                return 0;
+            }
+#endif
 #if UNINSTALL
             int pid;
             if (args.Length >= 2 && args[0] == "--worker" && int.TryParse(args[1], out pid))
@@ -66,37 +178,42 @@ static class Setup
                 try
                 {
                     WaitForParent(pid);
-                    Maintain(delegate { Remove(paths); });
-                    if (!quiet) MessageBox.Show("Orbit удалён. Настройки и закрепления сохранены.", "Удаление Orbit",
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (quiet) Maintain(paths, delegate { Remove(paths, null); });
+                    else
+                    {
+                        using (var window = new SetupWindow(paths, true)) Application.Run(window);
+                    }
                 }
                 finally { CleanWorker(); }
             }
             else
             {
                 if (!paths.IsInstalled) throw new InvalidOperationException("Установка Orbit не найдена.");
-                if (!quiet && MessageBox.Show("Удалить Orbit с этого компьютера? Настройки и закрепления сохранятся.",
-                    "Удаление Orbit", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                    return 0;
                 StartWorker(quiet);
             }
 #else
             bool update = Array.IndexOf(args, "--update") >= 0;
             bool startAtLogin = Array.IndexOf(args, "--autostart") >= 0;
+            bool desktopShortcut = Array.IndexOf(args, "--desktop-shortcut") >= 0;
             Action install = delegate
             {
-                Install(paths);
+                if (desktopShortcut) ValidateDesktopShortcut(paths);
+                Install(paths, null);
                 if (startAtLogin) SetStartup(paths, true);
                 else MigrateStartup(paths);
+                if (desktopShortcut) SetDesktopShortcut(paths, true);
             };
             if (update)
             {
                 if (!paths.IsInstalled) throw new InvalidOperationException("Установленная версия Orbit не найдена.");
-                Maintain(install);
-                using (Process.Start(new ProcessStartInfo(paths.App) { UseShellExecute = true })) { }
+                Maintain(paths, install);
+                LaunchOrbit(paths);
             }
-            else if (quiet) Maintain(install);
-            else Application.Run(new InstallWindow(paths));
+            else if (quiet) Maintain(paths, install);
+            else
+            {
+                using (var window = new SetupWindow(paths, false)) Application.Run(window);
+            }
 #endif
             return 0;
         }
@@ -107,9 +224,9 @@ static class Setup
         }
     }
 
-    static void Maintain(Action action)
+    static void Maintain(InstallPaths paths, Action action)
     {
-        using (var app = new Mutex(false, AppMutex))
+        using (var app = new Mutex(false, paths.MutexName))
         {
             bool owned = Claim(app, 0);
             try
@@ -119,7 +236,7 @@ static class Setup
                     for (int attempt = 0; attempt < 10; attempt++)
                     {
                         EventWaitHandle exit;
-                        if (EventWaitHandle.TryOpenExisting(StopEvent, out exit))
+                        if (EventWaitHandle.TryOpenExisting(paths.ShutdownEvent, out exit))
                         {
                             using (exit) exit.Set();
                             break;
@@ -149,20 +266,28 @@ static class Setup
             throw new IOException("Папка установки является перенаправлением.");
     }
 
-    static void Install(InstallPaths paths)
+    static void ValidateTarget(InstallPaths paths)
     {
         RequireOrdinaryFolder(paths.Root);
-        Directory.CreateDirectory(paths.Root);
-        if (!paths.IsInstalled)
-        {
-            if (Directory.GetFileSystemEntries(paths.Root).Length != 0)
-                throw new IOException("Папка Orbit уже содержит файлы другой установки.");
-            File.WriteAllText(paths.Ownership, Identity);
-        }
+        if (File.Exists(paths.Root)) throw new IOException("По этому пути уже находится файл.");
+        if (Directory.Exists(paths.Root) && !paths.IsInstalled && Directory.GetFileSystemEntries(paths.Root).Length != 0)
+            throw new IOException("В папке уже есть файлы. Выберите пустую папку или укажите новую.");
+    }
 
-        Extract(AppExe, paths.App);
-        Extract(UninstallExe, paths.Uninstaller);
-        CreateShortcut(paths);
+    static void Install(InstallPaths paths, IProgress<SetupProgress> progress)
+    {
+        Progress(progress, 10, "Проверяем папку установки");
+        ValidateTarget(paths);
+        Directory.CreateDirectory(paths.Root);
+        if (!paths.IsInstalled) File.WriteAllText(paths.Ownership, Identity);
+
+        Extract(AppExe, paths.App, progress, 16, 75, "Копируем файлы Orbit");
+        Extract(UninstallExe, paths.Uninstaller, progress, 75, 82, "Устанавливаем деинсталлятор");
+        Progress(progress, 85, "Создаём ярлык в меню «Пуск»");
+        RequireOrdinaryFolder(paths.ShortcutFolder);
+        Directory.CreateDirectory(paths.ShortcutFolder);
+        CreateShortcut(paths, paths.Shortcut);
+        Progress(progress, 91, "Регистрируем Orbit в Windows");
         using (var key = Registry.CurrentUser.CreateSubKey(paths.RegistryKey))
         {
             key.SetValue("DisplayName", "Orbit");
@@ -178,53 +303,124 @@ static class Setup
         }
     }
 
-    static void Extract(string resource, string destination)
+    static void Extract(string resource, string destination, IProgress<SetupProgress> progress, int start, int end, string caption)
     {
-        string staging = destination + ".pending";
+        string staging = destination + "." + Guid.NewGuid().ToString("N") + ".pending";
+        Progress(progress, start, caption);
         try
         {
             using (var from = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource))
             {
                 if (from == null) throw new InvalidDataException("Установочный файл повреждён.");
-                using (var to = File.Create(staging)) from.CopyTo(to);
+                using (var to = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    if (progress == null) from.CopyTo(to);
+                    else
+                    {
+                        byte[] buffer = new byte[128 * 1024];
+                        long copied = 0;
+                        int lastPercent = start;
+                        for (int count; (count = from.Read(buffer, 0, buffer.Length)) != 0; )
+                        {
+                            to.Write(buffer, 0, count);
+                            copied += count;
+                            int percent = start + (int)(copied * (end - start) / Math.Max(1L, from.Length));
+                            if (percent == lastPercent) continue;
+                            lastPercent = percent;
+                            Progress(progress, percent, caption);
+                        }
+                    }
+                }
             }
 
             RetryFile(delegate
             {
-                if (File.Exists(destination)) File.Replace(staging, destination, null);
+                if (File.Exists(destination))
+                {
+                    if ((File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidOperationException("Файл Orbit является перенаправлением.");
+                    File.Replace(staging, destination, null);
+                }
                 else File.Move(staging, destination);
             });
         }
         finally { File.Delete(staging); }
     }
 
-    static void CreateShortcut(InstallPaths paths)
+    static void CreateShortcut(InstallPaths paths, string shortcutPath)
     {
-        RequireOrdinaryFolder(paths.ShortcutFolder);
-        Directory.CreateDirectory(paths.ShortcutFolder);
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        dynamic shortcut = shell.CreateShortcut(paths.Shortcut);
+        dynamic shortcut = shell.CreateShortcut(shortcutPath);
         shortcut.TargetPath = paths.App;
         shortcut.WorkingDirectory = paths.Root;
         shortcut.Description = "Orbit";
         shortcut.Save();
     }
 
-    static void Remove(InstallPaths paths)
+    static bool OwnDesktopShortcut(InstallPaths paths)
+    {
+        if (string.IsNullOrEmpty(paths.DesktopFolder) || !File.Exists(paths.DesktopShortcut)) return false;
+        try
+        {
+            if ((File.GetAttributes(paths.DesktopShortcut) & FileAttributes.ReparsePoint) != 0) return false;
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            dynamic shortcut = shell.CreateShortcut(paths.DesktopShortcut);
+            return string.Equals((string)shortcut.TargetPath, paths.App, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            if (!(ex is System.Runtime.InteropServices.COMException) && !IsPathError(ex)) throw;
+            return false;
+        }
+    }
+
+    static void SetDesktopShortcut(InstallPaths paths, bool enabled)
+    {
+        if (string.IsNullOrEmpty(paths.DesktopFolder)) return;
+        if (enabled)
+        {
+            ValidateDesktopShortcut(paths);
+            Directory.CreateDirectory(paths.DesktopFolder);
+            CreateShortcut(paths, paths.DesktopShortcut);
+        }
+        else if (OwnDesktopShortcut(paths)) File.Delete(paths.DesktopShortcut);
+    }
+
+    static void ValidateDesktopShortcut(InstallPaths paths)
+    {
+        if (!string.IsNullOrEmpty(paths.DesktopFolder) && File.Exists(paths.DesktopShortcut) && !OwnDesktopShortcut(paths))
+            throw new InvalidOperationException("На рабочем столе уже есть другой ярлык Orbit. Снимите флажок ярлыка или переименуйте существующий.");
+    }
+
+    static void Remove(InstallPaths paths, IProgress<SetupProgress> progress)
     {
         RequireOrdinaryFolder(paths.Root);
         if (!paths.IsInstalled) throw new InvalidOperationException("Установка Orbit не найдена.");
+        Progress(progress, 16, "Отключаем автозапуск");
         SetStartup(paths, false);
+        Progress(progress, 38, "Удаляем файлы Orbit");
         RetryFile(delegate { File.Delete(paths.App); });
         File.Delete(paths.App + ".pending");
         File.Delete(paths.Uninstaller + ".pending");
+        Progress(progress, 70, "Убираем ярлыки Orbit");
         RequireOrdinaryFolder(paths.ShortcutFolder);
         File.Delete(paths.Shortcut);
         RemoveEmpty(paths.ShortcutFolder);
-        Registry.CurrentUser.DeleteSubKeyTree(paths.RegistryKey, false);
+        SetDesktopShortcut(paths, false);
+        Progress(progress, 86, "Завершаем удаление");
         RetryFile(delegate { File.Delete(paths.Uninstaller); });
         File.Delete(paths.Ownership);
+        Registry.CurrentUser.DeleteSubKeyTree(paths.RegistryKey, false);
         RemoveEmpty(paths.Root);
+    }
+
+    static void LaunchOrbit(InstallPaths paths)
+    {
+#if TEST_PATHS
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(paths.DefaultRoot), "launch.txt"), paths.App);
+#else
+        using (Process.Start(new ProcessStartInfo(paths.App) { UseShellExecute = true, WorkingDirectory = paths.Root })) { }
+#endif
     }
 
     static bool StartsAtLogin(InstallPaths paths)
@@ -324,97 +520,6 @@ static class Setup
         command.EnvironmentVariables["ORBIT_WORKER_FILE"] = worker;
         try { using (Process.Start(command)) { } }
         catch (System.ComponentModel.Win32Exception) { }
-    }
-#else
-    sealed class InstallWindow : Form
-    {
-        internal InstallWindow(InstallPaths paths)
-        {
-            bool updating = paths.IsInstalled;
-            Text = updating ? "Обновление Orbit" : "Установка Orbit";
-            Font = new Font("Segoe UI", 10F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(484, 246);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            BackColor = Color.FromArgb(22, 26, 43);
-            ForeColor = Color.FromArgb(244, 246, 255);
-
-            var title = new Label
-            {
-                Text = Text, Font = new Font("Segoe UI", 21F, FontStyle.Bold),
-                Location = new Point(24, 21), Size = new Size(432, 45)
-            };
-            var description = new Label
-            {
-                Text = updating ? "Новая версия будет установлена поверх текущей. Закрепления и настройки сохранятся."
-                    : "Orbit будет установлен для текущего пользователя. Ярлык появится в меню «Пуск».",
-                Location = new Point(25, 82), Size = new Size(427, 54),
-                ForeColor = Color.FromArgb(187, 198, 222)
-            };
-            var progress = new ProgressBar
-            {
-                Location = new Point(25, 146), Size = new Size(430, 8),
-                Style = ProgressBarStyle.Marquee, Visible = false
-            };
-            bool startsAtLogin = updating && StartsAtLogin(paths);
-            var startup = new CheckBox { Text = "Запускать при входе в Windows", Checked = startsAtLogin,
-                AutoSize = true, Location = new Point(26, 168) };
-            var launch = new CheckBox { Text = "Запустить Orbit", Checked = true, AutoSize = true, Location = new Point(26, 197) };
-            var install = new Button
-            {
-                Text = updating ? "Обновить" : "Установить",
-                Location = new Point(315, 180), Size = new Size(140, 43),
-                FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(184, 244, 214),
-                ForeColor = Color.FromArgb(22, 32, 36)
-            };
-            install.FlatAppearance.BorderSize = 0;
-            Controls.AddRange(new Control[] { title, description, progress, startup, launch, install });
-            AcceptButton = install;
-            bool busy = false;
-            FormClosing += (sender, e) => { if (busy) e.Cancel = true; };
-            install.Click += async (sender, e) =>
-            {
-                install.Enabled = false;
-                launch.Enabled = false;
-                startup.Enabled = false;
-                bool enableStartup = startup.Checked;
-                progress.Visible = true;
-                busy = true;
-                string failure = null;
-                try
-                {
-                    await Task.Run(delegate
-                    {
-                        Maintain(delegate
-                        {
-                            Install(paths);
-                            if (enableStartup != startsAtLogin) SetStartup(paths, enableStartup);
-                            else if (updating) MigrateStartup(paths);
-                        });
-                    });
-                }
-                catch (Exception ex) { failure = ex.Message; }
-                busy = false;
-                progress.Visible = false;
-                if (failure != null)
-                {
-                    MessageBox.Show(this, failure, "Orbit", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    launch.Enabled = true;
-                    startup.Enabled = true;
-                    install.Enabled = true;
-                    return;
-                }
-                if (launch.Checked)
-                {
-                    try { using (Process.Start(new ProcessStartInfo(paths.App) { UseShellExecute = true })) { } }
-                    catch (System.ComponentModel.Win32Exception) { MessageBox.Show(this, "Orbit установлен. Его можно открыть из меню «Пуск»."); }
-                }
-                Close();
-            };
-        }
     }
 #endif
 }

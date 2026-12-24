@@ -6,7 +6,7 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ## Install
 
-Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlbyshik/orbit-launcher/releases/latest) and run it on Windows 10 version 2004 or later, or Windows 11 x64. The installer includes the .NET Desktop Runtime and installs for the current user. Enable **Settings → System → Launch with Windows** to open Orbit at sign-in. Running it again upgrades Orbit and keeps your settings. Starting with 1.5.2, **Settings → Updates** checks stable GitHub Releases and offers manual installation or optional automatic installation. Orbit verifies the downloaded installer against the SHA-256 digest published by GitHub before launching it.
+Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlbyshik/orbit-launcher/releases/latest) and run it on Windows 10 version 2004 or later, or Windows 11 x64. The installer includes the .NET Desktop Runtime and installs for the current user. Choose an installation folder and optional desktop shortcut on the setup screen. You can enable launch at sign-in during setup or through **Settings → System → Launch with Windows**. Running setup again upgrades Orbit in the registered folder and keeps your settings. Starting with 1.5.2, **Settings → Updates** checks stable GitHub Releases and offers manual installation or optional automatic installation. Orbit verifies the downloaded installer against the SHA-256 digest published by GitHub before launching it.
 
 ## Make it yours
 

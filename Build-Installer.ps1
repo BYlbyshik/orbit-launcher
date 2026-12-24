@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$RuntimeVersion = '8.0.34',
+    [string]$ApplicationPayload,
+    [string]$OutputPath,
     [switch]$TestBuild
 )
 
@@ -36,19 +38,26 @@ try {
         '-p:DebugType=None'
     )
 
-    & dotnet restore Orbit.csproj -r win-x64 --packages $packages @properties
-    if ($LASTEXITCODE -ne 0) { throw 'Не удалось подготовить .NET Runtime.' }
-    & dotnet publish Orbit.csproj -c Release -r win-x64 --no-restore -o $payload @properties
-    if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать Orbit.' }
+    if ($ApplicationPayload) {
+        $app = (Get-Item -LiteralPath $ApplicationPayload).FullName
+    } else {
+        & dotnet restore Orbit.csproj -r win-x64 --packages $packages @properties
+        if ($LASTEXITCODE -ne 0) { throw 'Не удалось подготовить .NET Runtime.' }
+        & dotnet publish Orbit.csproj -c Release -r win-x64 --no-restore -o $payload @properties
+        if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать Orbit.' }
+        $app = Join-Path $payload 'Orbit.exe'
+    }
+    Assert-GuiExecutable $app
 
     $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $manifest = Join-Path $PSScriptRoot 'Installer\Setup.manifest'
+    $icon = Join-Path $PSScriptRoot 'Installer\OrbitSetup.ico'
     $source = Join-Path $PSScriptRoot 'Installer\Setup.cs'
+    $windowSource = Join-Path $PSScriptRoot 'Installer\SetupWindow.cs'
     $startupSource = Join-Path $PSScriptRoot 'Installer\LoginStartup.cs'
     $compile = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
-        '/reference:System.Windows.Forms.dll,System.Drawing.dll,Microsoft.CSharp.dll', "/win32manifest:$manifest")
+        '/reference:System.Windows.Forms.dll,System.Drawing.dll,Microsoft.CSharp.dll', "/win32manifest:$manifest", "/win32icon:$icon")
     $uninstaller = Join-Path $payload 'OrbitUninstall.exe'
-    $app = Join-Path $payload 'Orbit.exe'
     $setup = Join-Path $dist 'Orbit-Setup-x64.exe'
     $uninstallDefine = '/define:UNINSTALL'
     $setupDefine = @()
@@ -59,11 +68,18 @@ try {
         $setupDefine = @('/define:TEST_PATHS')
     }
 
-    & $csc @compile $uninstallDefine "/out:$uninstaller" $source $startupSource
+    if ($OutputPath) {
+        $setup = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $setup) | Out-Null
+    }
+    if ($setup -eq $app -or $setup -eq $uninstaller) { throw 'Путь установщика совпадает с одним из его компонентов.' }
+
+    $versionResource = Join-Path $payload 'installer-version.txt'
+    [IO.File]::WriteAllText($versionResource, (Get-Item -LiteralPath $app).VersionInfo.ProductVersion, [Text.UTF8Encoding]::new($false))
+    & $csc @compile $uninstallDefine "/out:$uninstaller" $source $windowSource $startupSource
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать деинсталлятор.' }
-    & $csc @compile @setupDefine "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" $source $startupSource
+    & $csc @compile @setupDefine "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" "/resource:$versionResource,Orbit.Version.txt" $source $windowSource $startupSource
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать установщик.' }
-    Assert-GuiExecutable $app
     Assert-GuiExecutable $uninstaller
     Assert-GuiExecutable $setup
     Get-Item -LiteralPath $setup
