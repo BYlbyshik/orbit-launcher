@@ -161,12 +161,28 @@ static class Native
 
     [DllImport("user32.dll")] static extern int SetWindowLong(nint handle, int index, int value);
 
-    internal static void MakeOverlayClickThrough(nint handle)
+    internal static void MakeOverlayNoActivate(nint handle) => SetOverlayStyle(handle, 0);
+
+    internal static void MakeOverlayClickThrough(nint handle) => SetOverlayStyle(handle, 0x20);
+
+    static void SetOverlayStyle(nint handle, int flags)
     {
         const int extendedStyle = -20;
         const int noActivate = 0x08000000;
-        const int transparent = 0x20;
-        SetWindowLong(handle, extendedStyle, GetWindowLong(handle, extendedStyle) | noActivate | transparent);
+        SetWindowLong(handle, extendedStyle, GetWindowLong(handle, extendedStyle) | noActivate | flags);
+    }
+
+    internal static void PlaceCallNotice(nint handle, nint anchor, int padding)
+    {
+        const uint nearestMonitor = 2;
+        const uint keepSizeOrderAndFocus = 0x15;
+        nint monitor = MonitorFromWindow(anchor == 0 ? handle : anchor, nearestMonitor);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (monitor == 0 || !GetMonitorInfo(monitor, ref info) || !GetWindowRect(handle, out var bounds)) return;
+
+        int width = bounds.Right - bounds.Left;
+        int left = Math.Max(info.WorkArea.Left, info.WorkArea.Right - width - padding);
+        SetWindowPos(handle, 0, left, info.WorkArea.Top + padding, 0, 0, keepSizeOrderAndFocus);
     }
 
     internal static void PlaceOverlay(nint handle, Point center, Size pixels)

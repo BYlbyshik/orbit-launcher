@@ -2,6 +2,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Shapes;
 using static Orbit.Visuals;
 
 namespace Orbit;
@@ -21,7 +22,8 @@ sealed partial class OrbitSession
             menu.Items.Clear();
             if (localCall is { } call)
             {
-                AddMenu(menu, "Открыть звонок", call.Focus);
+                if (call.Ringing) AddMenu(menu, "Ответить", async () => await call.Answer());
+                AddMenu(menu, "Открыть звонок", () => OpenTrackedCall(call));
                 if (call.HasMedia)
                     AddMenu(menu, call.MicMuted ? "Включить микрофон" : "Выключить микрофон", call.ToggleMic);
                 AddMenu(menu, call.Ringing ? "Отклонить звонок" : "Завершить звонок", call.Shutdown);
@@ -44,13 +46,27 @@ sealed partial class OrbitSession
     {
         if (localCall?.HasMedia == true) voiceSettingsWindow?.Close();
         RefreshChatDock();
+        RefreshIncomingCallNotice();
     }
 
     void RefreshChatDock()
     {
         if (chatDockButton is not { } button) return;
         var call = localCall;
-        button.Content = Glyph(call is null ? "\uE8BD" : "\uE717", 15, OrbitPalette.Accent);
+        var icon = Glyph(call is null ? "\uE8BD" : "\uE717", 15, OrbitPalette.Accent);
+        if (call?.Ringing == true)
+        {
+            var incoming = new Grid { Width = 22, Height = 22 };
+            incoming.Children.Add(icon);
+            incoming.Children.Add(new Ellipse
+            {
+                Width = 8, Height = 8, Fill = OrbitPalette.Accent, Stroke = Chrome(ThemeTone.Window, "#182137"),
+                StrokeThickness = 1.5, HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false
+            });
+            button.Content = incoming;
+        }
+        else button.Content = icon;
         string info = call is null ? (chatHotkey ? "Чаты · " + ChatHotkeyLabel() : "Чаты") :
             call.DockStatus + " · " + call.DockTitle + (call.MicMuted ? " · микрофон выключен" : "");
         button.ToolTip = info;
@@ -59,7 +75,19 @@ sealed partial class OrbitSession
 
     void ChatOrCallFromDock()
     {
-        if (localCall is { } call) call.Focus();
+        if (localCall is { } call) OpenTrackedCall(call);
+        else ChatFromMenu();
+    }
+
+    void OpenTrackedCall(LocalCall call)
+    {
+        if (call.Ringing) DismissIncomingCallNotice(call);
+        call.Focus();
+    }
+
+    void ChatHotkeyPressed()
+    {
+        if (localCall is { Ringing: true } call) OpenTrackedCall(call);
         else ChatFromMenu();
     }
 
@@ -121,6 +149,7 @@ sealed partial class LocalCall
     internal bool MicMuted { get; private set; }
     internal bool Ringing => ringing;
     internal string DockTitle => Title;
+    internal string IncomingCaption => room is null ? "Входящий звонок" : "Приглашает " + caller!.Name;
     internal string DockStatus => ringing ? "Входящий звонок" :
         links.Any(link => link.Value.Phase == Phase.Connected) ? "В звонке" :
         links.Any(link => link.Value.Phase == Phase.Reconnecting) ? "Восстанавливаем связь" : "Подключаем звонок";

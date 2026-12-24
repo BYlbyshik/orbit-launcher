@@ -62,6 +62,7 @@ sealed partial class OrbitSession
     void ApplyFullscreen(bool active)
     {
         fullscreen = active;
+        RefreshIncomingCallNotice();
         if (active)
         {
             HideLauncherImmediately();

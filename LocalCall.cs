@@ -28,7 +28,7 @@ sealed partial class OrbitSession
             if (target is null && room is null) return;
             if (localCall is { } current)
             {
-                current.Focus();
+                OpenTrackedCall(current);
                 return;
             }
             Guid? active = null;
@@ -43,7 +43,7 @@ sealed partial class OrbitSession
                     !service.Profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)) return;
                 if (localCall is { } arrived)
                 {
-                    arrived.Focus();
+                    OpenTrackedCall(arrived);
                     return;
                 }
             }
@@ -80,8 +80,9 @@ sealed partial class OrbitSession
                 return;
             }
             var invitation = new LocalCall(service, contact, room, signal.Session, incoming: true, CallClosed);
+            RefreshFullscreen();
+            invitation.Show(showWindow: false);
             TrackCall(invitation);
-            invitation.Show();
         }, DispatcherPriority.Background);
     }
 
@@ -90,7 +91,7 @@ sealed partial class OrbitSession
         if (!ReferenceEquals(localCall, call)) return;
         call.DockChanged -= CallDockChanged;
         localCall = null;
-        RefreshChatDock();
+        CallDockChanged();
     }
 }
 
@@ -203,10 +204,16 @@ sealed partial class LocalCall
         timer.Tick += (_, _) => Tick();
     }
 
-    internal void Show() { window.Show(); timer.Start(); }
+    internal void Show(bool showWindow = true)
+    {
+        if (showWindow) window.Show();
+        timer.Start();
+    }
+
     internal void Focus()
     {
         if (ended) return;
+        if (!window.IsVisible) window.Show();
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
     }
@@ -222,7 +229,7 @@ sealed partial class LocalCall
         return Broadcast(ChatCallAction.Join);
     }
 
-    async Task Answer()
+    internal async Task Answer()
     {
         if (ended || !ringing) return;
         ringing = false;
@@ -335,6 +342,7 @@ sealed partial class LocalCall
         window.Height = 470;
         window.MinHeight = 270;
         window.Width = room is null ? 560 : 640;
+        if (!window.IsVisible) window.Show();
         _ = browser.Initialize();
     }
 
@@ -448,6 +456,11 @@ sealed partial class LocalCall
     internal void Fail(string message)
     {
         if (ended) return;
+        if (!window.IsVisible)
+        {
+            window.Close();
+            return;
+        }
         Stop();
         content.Children.Clear();
         var box = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(13) };

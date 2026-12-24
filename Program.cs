@@ -391,7 +391,7 @@ sealed partial class OrbitSession : IDisposable
     nint WindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
         if (message == 0x312 && wParam == 1) { Toggle(); handled = true; }
-        else if (message == 0x312 && wParam == ChatHotkeyRegistration) { ChatFromMenu(); handled = true; }
+        else if (message == 0x312 && wParam == ChatHotkeyRegistration) { ChatHotkeyPressed(); handled = true; }
         return 0;
     }
 
@@ -1500,6 +1500,18 @@ sealed partial class OrbitSession : IDisposable
                         StartupControl());
                 Section("Горячая клавиша чатов", "Нажмите кнопку и введите сочетание. Delete отключает, Esc отменяет.",
                     ChatHotkeyEditor());
+                Section("Входящие звонки", "Показывать сообщение с кнопками ответа при закрытом меню.",
+                    Switch(settings.CallNotifications, () =>
+                    {
+                        settings.CallNotifications = !settings.CallNotifications;
+                        RefreshIncomingCallNotice();
+                    }));
+                Section("Звонки поверх полноэкранных окон", "Также показывать сообщение поверх полноэкранных приложений.",
+                    Switch(settings.CallNotificationsInFullscreen, () =>
+                    {
+                        settings.CallNotificationsInFullscreen = !settings.CallNotificationsInFullscreen;
+                        RefreshIncomingCallNotice();
+                    }));
 
                 var remover = Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe");
                 var uninstall = Button(Label("Удалить", 12, Chrome(ThemeTone.Danger, "#FFC1C7"), true), () =>
