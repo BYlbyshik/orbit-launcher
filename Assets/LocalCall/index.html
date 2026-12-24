@@ -102,6 +102,7 @@
           <button id="callTabToolbar" type="button" role="tab" aria-selected="true" aria-controls="callSettingsToolbar">Панель</button>
           <button id="callTabDevices" type="button" role="tab" aria-selected="false" aria-controls="callSettingsDevices" tabindex="-1">Устройства</button>
           <button id="callTabVoice" type="button" role="tab" aria-selected="false" aria-controls="callSettingsVoice" tabindex="-1">Голос</button>
+          <button id="callTabOverlay" type="button" role="tab" aria-selected="false" aria-controls="callSettingsOverlay" tabindex="-1">Оверлей</button>
           <button id="callTabKeys" type="button" role="tab" aria-selected="false" aria-controls="callSettingsKeys" tabindex="-1">Клавиши</button>
         </div>
         <section id="callSettingsToolbar" class="details-panel" role="tabpanel" aria-labelledby="callTabToolbar">
@@ -166,7 +167,6 @@
           </div>
           <div class="checks">
             <label><input id="echo" type="checkbox" checked> Эхоподавление</label>
-            <label><input id="overlay" type="checkbox"> Голосовой оверлей</label>
           </div>
         </section>
         <section id="voiceTest" class="details-panel" aria-labelledby="voiceTestTitle" hidden>
@@ -188,6 +188,41 @@
           <audio id="voiceTestAudio" muted hidden></audio>
         </section>
         </div>
+        <section id="callSettingsOverlay" class="details-panel" role="tabpanel" aria-labelledby="callTabOverlay" hidden>
+          <div class="checks">
+            <label><input id="overlay" type="checkbox" checked> Показывать голосовой оверлей</label>
+          </div>
+          <fieldset id="overlayOptions" class="overlay-options" aria-label="Оформление оверлея">
+            <div class="settings-grid">
+              <label>Монитор
+                <select id="overlayMonitor">
+                  <option value="active">Активное приложение</option>
+                  <option value="call">Окно звонка</option>
+                </select>
+              </label>
+              <label>Положение
+                <select id="overlayCorner">
+                  <option value="top-right">Вверху справа</option>
+                  <option value="top-left">Вверху слева</option>
+                  <option value="bottom-right">Внизу справа</option>
+                  <option value="bottom-left">Внизу слева</option>
+                </select>
+              </label>
+              <label>Участники
+                <select id="overlayMode">
+                  <option value="all">Все участники</option>
+                  <option value="speakers">Только говорящие</option>
+                </select>
+              </label>
+              <label><span class="setting-label">Размер <span id="overlayScaleValue" aria-hidden="true">100%</span></span>
+                <input id="overlayScale" type="range" min="75" max="125" value="100" step="5">
+              </label>
+              <label><span class="setting-label">Непрозрачность <span id="overlayOpacityValue" aria-hidden="true">95%</span></span>
+                <input id="overlayOpacity" type="range" min="55" max="100" value="95" step="5">
+              </label>
+            </div>
+          </fieldset>
+        </section>
         <section id="callSettingsKeys" class="details-panel" role="tabpanel" aria-labelledby="callTabKeys" hidden>
           <h2 id="keysTitle">Сочетания клавиш</h2>
           <div class="settings-grid">

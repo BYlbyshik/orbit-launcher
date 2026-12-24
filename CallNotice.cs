@@ -101,7 +101,7 @@ sealed partial class OrbitSession
         {
             if (!notice.IsVisible) return;
             int padding = (int)Math.Round(16 * VisualTreeHelper.GetDpi(notice).DpiScaleX);
-            Native.PlaceCallNotice(interop.Handle, anchor, padding);
+            Native.PlaceOverlayAtWorkArea(interop.Handle, anchor, padding);
         }
 
         notice.SourceInitialized += (_, _) =>

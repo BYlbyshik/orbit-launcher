@@ -172,7 +172,7 @@ static class Native
         SetWindowLong(handle, extendedStyle, GetWindowLong(handle, extendedStyle) | noActivate | flags);
     }
 
-    internal static void PlaceCallNotice(nint handle, nint anchor, int padding)
+    internal static void PlaceOverlayAtWorkArea(nint handle, nint anchor, int padding, bool right = true, bool bottom = false)
     {
         const uint nearestMonitor = 2;
         const uint keepSizeOrderAndFocus = 0x15;
@@ -180,9 +180,13 @@ static class Native
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (monitor == 0 || !GetMonitorInfo(monitor, ref info) || !GetWindowRect(handle, out var bounds)) return;
 
-        int width = bounds.Right - bounds.Left;
-        int left = Math.Max(info.WorkArea.Left, info.WorkArea.Right - width - padding);
-        SetWindowPos(handle, 0, left, info.WorkArea.Top + padding, 0, 0, keepSizeOrderAndFocus);
+        var work = info.WorkArea;
+        int maxLeft = Math.Max(work.Left, work.Right - (bounds.Right - bounds.Left));
+        int maxTop = Math.Max(work.Top, work.Bottom - (bounds.Bottom - bounds.Top));
+        int left = right ? Math.Max(work.Left, maxLeft - padding) : Math.Min(maxLeft, work.Left + padding);
+        int top = bottom ? Math.Max(work.Top, maxTop - padding) : Math.Min(maxTop, work.Top + padding);
+        if (bounds.Left != left || bounds.Top != top)
+            SetWindowPos(handle, 0, left, top, 0, 0, keepSizeOrderAndFocus);
     }
 
     internal static void PlaceOverlay(nint handle, Point center, Size pixels)

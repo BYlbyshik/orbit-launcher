@@ -367,10 +367,10 @@ sealed partial class LocalCall
         if (message.Type == "overlay")
         {
             if (!message.Show || !links.Values.Any(link => link.Phase == Phase.Connected)) { overlay?.Hide(); return; }
-            overlay ??= new LocalCallOverlay(messenger.Profile.Name);
+            overlay ??= new LocalCallOverlay(window, messenger.Profile.Name);
             var active = message.Peers.Where(peer => links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)
                 .Select(peer => new CallOverlayRow(links[peer.Id].Peer.Name, peer.Muted, peer.Speaking));
-            overlay.Update(message.LocalMuted, message.LocalSpeaking, active);
+            overlay.Update(message.LocalMuted, message.LocalSpeaking, active, message.Overlay ?? CallOverlayOptions.Default);
             return;
         }
         if (message.Peer is not { } peerId || !links.TryGetValue(peerId, out var current) ||

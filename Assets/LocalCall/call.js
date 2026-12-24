@@ -5,7 +5,8 @@ const byId = id => document.getElementById(id);
 const send = (type, detail = {}) => host.postMessage({ type, ...detail });
 const defaults = {
   input: '', output: '', videoInput: '', noise: '1', gain: 100, pitch: 0, wet: 65,
-  talkKey: 0, muteKey: 0, quality: '720', screenPriority: 'auto', echo: true, overlay: true,
+  talkKey: 0, muteKey: 0, quality: '720', screenPriority: 'auto', echo: true,
+  overlay: true, overlayMonitor: 'active', overlayCorner: 'top-right', overlayMode: 'all', overlayScale: 100, overlayOpacity: 95,
   ...callLayoutDefaults
 };
 let prefs = { ...defaults };
@@ -25,8 +26,10 @@ const shortcutModifiers = { Control: 0x100, Alt: 0x200, Shift: 0x400 };
 const peers = new Map();
 const operations = new Map();
 const layoutControls = Object.keys(callLayoutDefaults);
-const controls = ['input', 'output', 'videoInput', 'noise', 'gain', 'pitch', 'wet', 'quality', 'screenPriority', 'echo', 'overlay',
-  ...layoutControls];
+const overlayControls = ['overlay', 'overlayMonitor', 'overlayCorner', 'overlayMode', 'overlayScale', 'overlayOpacity'];
+const voiceRanges = ['gain', 'pitch', 'wet'];
+const controls = ['input', 'output', 'videoInput', 'noise', ...voiceRanges, 'quality', 'screenPriority', 'echo',
+  ...overlayControls, ...layoutControls];
 const callActions = new CallActions(byId, document, tab => {
   if (tab !== 'callTabVoice') voiceTest?.stop();
 });
@@ -75,7 +78,13 @@ function readPrefs(stored) {
     gain: bounded('gain', 0, 200), pitch: bounded('pitch', -8, 8), wet: bounded('wet', 0, 100),
     talkKey: shortcutValue(stored?.talkKey),
     muteKey: shortcutValue(stored?.muteKey),
-    echo: flag('echo'), overlay: flag('overlay'), ...readCallLayout(stored)
+    echo: flag('echo'), overlay: flag('overlay'),
+    overlayMonitor: match('overlayMonitor', ['active', 'call']),
+    overlayCorner: match('overlayCorner', ['top-left', 'top-right', 'bottom-left', 'bottom-right']),
+    overlayMode: match('overlayMode', ['all', 'speakers']),
+    overlayScale: bounded('overlayScale', 75, 125),
+    overlayOpacity: bounded('overlayOpacity', 55, 100),
+    ...readCallLayout(stored)
   };
 }
 
@@ -108,6 +117,7 @@ function configurePreferences(message) {
     else if (!['input', 'output', 'videoInput'].includes(id)) control.value = prefs[id];
     if (control.type === 'range') updateRange(control);
   }
+  byId('overlayOptions').disabled = !prefs.overlay;
 }
 
 function updateRange(field) {
@@ -185,7 +195,7 @@ function updateMic() {
     : !muted && prefs.talkKey ? 'Говорить по кнопке ' + shortcutText(prefs.talkKey) : label;
   button.setAttribute('aria-label', hint);
   button.title = hint;
-  byId('muteIcon').textContent = muted || !available ? '\uE198' : '\uE720';
+  byId('muteIcon').textContent = muted || !available ? '\uEC54' : '\uE720';
   byId('muteLabel').textContent = label;
   if (!settingsOnly && muted !== reportedMute) {
     reportedMute = muted;
@@ -832,27 +842,45 @@ function measure(analyser, buffer) {
   return Math.sqrt(squares / buffer.length);
 }
 const samples = new Float32Array(512);
-let lastOverlay = '', overlaySent = 0;
+let lastOverlay = '', overlaySent = 0, localSpeakingUntil = 0;
+
+function speakingUntil(level, silent, until, now) {
+  if (silent) return 0;
+  return level > .025 ? now + 420 : until;
+}
+
 setInterval(() => {
-  if (!peers.size || disposed) return;
+  if (!peers.size || disposed) {
+    lastOverlay = '';
+    localSpeakingUntil = 0;
+    return;
+  }
+  const now = performance.now();
   const localMuted = !liveTrack(microphone, 'audio') || !localTrack()?.enabled;
   const local = localMuted ? 0 : measure(micMeter, samples);
-  const localSpeaking = local > .025;
+  localSpeakingUntil = speakingUntil(local, localMuted, localSpeakingUntil, now);
+  const localSpeaking = localSpeakingUntil > now;
   const statuses = [];
   for (const peer of peers.values()) {
     const online = peer.connected && !peer.recovering;
-    const speaking = online && !peer.remote.muted && measure(peer.meter, samples) > .025;
+    const silent = !online || peer.remote.muted;
+    const level = silent ? 0 : measure(peer.meter, samples);
+    peer.speakingUntil = speakingUntil(level, silent, peer.speakingUntil ?? 0, now);
+    const speaking = peer.speakingUntil > now;
     peer.badge.classList.toggle('speaking', speaking);
     if (online) statuses.push({ id: peer.id, muted: peer.remote.muted, speaking });
   }
   byId('voiceMeter').value = Math.min(1, local * 4);
   byId('voiceOnly').classList.toggle('speaking', localSpeaking || statuses.some(peer => peer.speaking));
-  const state = { show: prefs.overlay, localSpeaking, localMuted, peers: statuses };
+  const state = prefs.overlay ? {
+    show: true, localSpeaking, localMuted, peers: statuses, corner: prefs.overlayCorner,
+    monitor: prefs.overlayMonitor, mode: prefs.overlayMode, scale: prefs.overlayScale, opacity: prefs.overlayOpacity
+  } : { show: false };
   const encoded = JSON.stringify(state);
-  if (lastOverlay !== encoded || prefs.overlay && performance.now() - overlaySent > 650) {
+  if (lastOverlay !== encoded || prefs.overlay && now - overlaySent > 1000) {
     send('overlay', state);
     lastOverlay = encoded;
-    overlaySent = performance.now();
+    overlaySent = now;
   }
 }, 140);
 
@@ -861,13 +889,14 @@ for (const id of controls) {
   if (field.type === 'range') field.addEventListener('input', () => {
     updateRange(field);
     prefs[id] = Number(field.value);
-    applyFilter();
+    if (voiceRanges.includes(id)) applyFilter();
   });
   field.addEventListener('change', () => {
     prefs[id] = field.type === 'checkbox' ? field.checked
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
 
-    applyFilter();
+    if (overlayControls.includes(id)) byId('overlayOptions').disabled = !prefs.overlay;
+    else applyFilter();
     if (layoutControls.includes(id)) callActions.apply(prefs, settingsOnly);
     if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
     if (id === 'quality' || id === 'screenPriority') scheduleScreenTuning();
