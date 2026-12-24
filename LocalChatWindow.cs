@@ -293,8 +293,9 @@ sealed partial class OrbitSession
             var contact = profile.Contacts.FirstOrDefault(item => item.Id == active);
             var group = profile.Groups.FirstOrDefault(item => item.Conversation == active && item.State != ChatGroupState.Left);
             active = contact?.Id ?? group?.Conversation;
-            station.Text = service.Listening ? $"{profile.Name} · LAN / VPN" : $"{profile.Name} · сеть выключена";
-            toggle.Content = Label(service.Listening ? "Отключить сеть" : "Включить сеть", 12, Accent, true);
+            string networkStatus = service.Listening ? "LAN / VPN" : profile.Enabled ? "ожидаем LAN / VPN" : "сеть выключена";
+            station.Text = $"{profile.Name} · {networkStatus}";
+            toggle.Content = Label(profile.Enabled ? "Отключить сеть" : "Включить сеть", 12, Accent, true);
             toggle.IsEnabled = !changingNetwork;
             copy.IsEnabled = service.Listening;
             findNearby.IsEnabled = service.Listening;
@@ -493,9 +494,9 @@ sealed partial class OrbitSession
             Render();
             try
             {
-                bool enable = !service.Listening;
+                bool enable = !service.Profile.Enabled;
                 await Task.Run(() => service.Enable(enable));
-                status.Text = enable ? $"Локальная сеть включена · TCP {LocalMessenger.Port}" : "";
+                status.Text = "";
                 if (enable) Probe();
             }
             catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }

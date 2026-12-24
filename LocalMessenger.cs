@@ -33,12 +33,11 @@ sealed partial class LocalMessenger : IDisposable
     readonly ConcurrentDictionary<string, long> seen = new(StringComparer.Ordinal);
     readonly ConcurrentDictionary<string, ObservedRoute[]> reachableRoutes = new(StringComparer.Ordinal);
     readonly SemaphoreSlim clients = new(8);
-    readonly List<TcpListener> listeners = new();
+    readonly Dictionary<IPAddress, ListeningEndpoint> listeners = new();
     ChatProfile profile;
     ChatRoute[] routes = Array.Empty<ChatRoute>();
     CancellationTokenSource? listening;
     Timer? networkRefresh;
-    IPAddress[] lastAddressSet = Array.Empty<IPAddress>();
     bool disposed;
 
     internal LocalMessenger(string folder, X509Certificate2 certificate, Func<IPAddress[]>? addresses = null, int port = Port)
@@ -132,50 +131,27 @@ sealed partial class LocalMessenger : IDisposable
     }
 
     internal bool Online(string id) =>
-        seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000;
+        Listening && seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000;
 
-    internal void Resume()
-    {
-        lock (networkLock)
-            if (Profile.Enabled && !Listening) Enable(true);
-    }
+    internal void Resume() => RefreshNetwork();
 
     internal void Enable(bool value)
     {
         lock (networkLock)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (!value) discoverNearby = false;
-            StopListeners();
+            Change(state => state.Enabled == value ? state : state with { Enabled = value });
             if (value)
             {
-                var bound = new List<ChatRoute>();
-                try
-                {
-                    lastAddressSet = AddressSet();
-                    foreach (var address in lastAddressSet)
-                    {
-                        var listener = new TcpListener(address, listenPort);
-                        try { listener.Start(12); }
-                        catch (SocketException) { listener.Stop(); continue; }
-                        listeners.Add(listener);
-                        var endpoint = (IPEndPoint)listener.LocalEndpoint;
-                        bound.Add(new ChatRoute(address.ToString(), endpoint.Port));
-                    }
-                    if (bound.Count == 0)
-                        throw new InvalidOperationException($"Нет доступного IPv4-адреса LAN или VPN на порту {listenPort}.");
-
-                    Change(state => state.Enabled ? state : state with { Enabled = true });
-                    listening = new CancellationTokenSource();
-                    Volatile.Write(ref routes, bound.ToArray());
-                    foreach (var listener in listeners) _ = Accept(listener, listening.Token);
-                    if (discoverNearby)
-                        try { StartDiscovery(); }
-                        catch (NetworkInformationException) { }
-                }
-                catch { StopListeners(); throw; }
+                UpdateListeners(AddressSet());
+                RefreshDiscovery();
             }
-            else Change(state => state.Enabled ? state with { Enabled = false } : state);
+            else
+            {
+                discoverNearby = false;
+                networkRefresh?.Change(Timeout.Infinite, Timeout.Infinite);
+                StopListeners();
+            }
         }
         WakeOutbox();
         Changed?.Invoke();
@@ -193,14 +169,15 @@ sealed partial class LocalMessenger : IDisposable
     {
         try
         {
+            bool changed;
             lock (networkLock)
             {
                 if (disposed || !Profile.Enabled) return;
-                var available = AddressSet();
-                if (Listening && lastAddressSet.Length == available.Length && lastAddressSet.All(available.Contains)) return;
-                if (available.Length == 0) StopListeners();
-                else Enable(true);
+                changed = UpdateListeners(AddressSet());
+                changed |= RefreshDiscovery();
             }
+            if (!changed) return;
+            WakeOutbox();
             Changed?.Invoke();
         }
         catch (Exception ex) when (NetworkError(ex) || ex is NetworkInformationException)
@@ -209,17 +186,54 @@ sealed partial class LocalMessenger : IDisposable
         }
     }
 
+    bool UpdateListeners(IPAddress[] available)
+    {
+        var removed = listeners.Keys.Where(address => !available.Contains(address)).ToArray();
+        foreach (var address in removed)
+        {
+            listeners[address].Dispose();
+            listeners.Remove(address);
+        }
+
+        var added = new List<ListeningEndpoint>();
+        foreach (var address in available.Where(address => !listeners.ContainsKey(address)))
+        {
+            var listener = new TcpListener(address, listenPort);
+            try { listener.Start(12); }
+            catch (SocketException) { listener.Stop(); continue; }
+            var endpoint = (IPEndPoint)listener.LocalEndpoint;
+            var binding = new ListeningEndpoint(listener, new ChatRoute(address.ToString(), endpoint.Port));
+            listeners.Add(address, binding);
+            added.Add(binding);
+        }
+
+        // A newly attached adapter can take time to become ready to bind.
+        if (listeners.Count < available.Length) networkRefresh?.Change(10000, Timeout.Infinite);
+        if (added.Count == 0 && removed.Length == 0) return false;
+        if (listeners.Count == 0)
+        {
+            StopListeners();
+            return true;
+        }
+
+        listening ??= new CancellationTokenSource();
+        deliveryDelays.Clear();
+        Volatile.Write(ref routes, listeners.Values.Select(binding => binding.Route).ToArray());
+        foreach (var binding in added) _ = Accept(binding.Listener, binding.Token);
+        return true;
+    }
+
     void StopListeners()
     {
+        Volatile.Write(ref routes, Array.Empty<ChatRoute>());
         outboxTimer.Change(Timeout.Infinite, Timeout.Infinite);
         deliveryDelays.Clear();
         StopDiscovery();
         listening?.Cancel();
         listening?.Dispose();
         listening = null;
-        foreach (var listener in listeners) listener.Stop();
+        foreach (var binding in listeners.Values) binding.Dispose();
         listeners.Clear();
-        Volatile.Write(ref routes, Array.Empty<ChatRoute>());
         seen.Clear();
     }
 
@@ -462,6 +476,22 @@ sealed partial class LocalMessenger : IDisposable
 
     sealed record Frame(int Version, string Kind, Guid Id, string? Text = null, Guid? GroupId = null,
         string[]? Members = null, int ListenPort = 0, Guid? CallId = null, ChatCallAction? CallAction = null, int CallRevision = 0);
+
+    sealed class ListeningEndpoint(TcpListener listener, ChatRoute route) : IDisposable
+    {
+        readonly CancellationTokenSource lifetime = new();
+
+        internal TcpListener Listener => listener;
+        internal ChatRoute Route => route;
+        internal CancellationToken Token => lifetime.Token;
+
+        public void Dispose()
+        {
+            lifetime.Cancel();
+            listener.Stop();
+            lifetime.Dispose();
+        }
+    }
 
     sealed record RouteConnection(SslStream Stream, ChatRoute Route, int LocalListenPort) : IDisposable
     {

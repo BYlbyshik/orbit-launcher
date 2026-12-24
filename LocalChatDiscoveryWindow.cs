@@ -63,29 +63,32 @@ sealed partial class OrbitSession
         var timer = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher)
         { Interval = TimeSpan.FromSeconds(1) };
         var snapshot = Array.Empty<NearbyContact>();
-        var state = (Enabled: false, Pending: false);
+        var state = (Searching: false, Pending: false);
         bool changing = false, pairing = false, closed = false, initialized = false;
 
         void Render()
         {
             if (closed) return;
-            bool enabled = service.Discovering;
-            string label = enabled ? "Выключить поиск" : "Включить поиск";
+            bool requested = service.DiscoveryRequested;
+            string? code = service.NearbyCode;
+            bool searching = code is not null;
+            string label = requested ? "Выключить поиск" : "Включить поиск";
             if (toggle.Content is not TextBlock current || current.Text != label)
                 toggle.Content = Label(label, 12, Accent, true);
-            toggle.IsEnabled = service.Listening && !changing;
-            mode.Text = enabled
-                ? $"{service.Profile.Name} · код рядом {service.NearbyCode}\nВаше имя и временный код видны пользователям Orbit в локальной сети."
+            toggle.IsEnabled = (requested || service.Listening) && !changing;
+            mode.Text = searching
+                ? $"{service.Profile.Name} · код рядом {code}\nВаше имя и временный код видны пользователям Orbit в локальной сети."
+                : requested ? "Поиск возобновится, когда локальная сеть станет доступна."
                 : "Включите поиск, чтобы увидеть пользователей Orbit в локальной сети и показать им своё имя и временный код.";
-            var available = enabled ? service.NearbyContacts() : Array.Empty<NearbyContact>();
-            if (initialized && state == (enabled, pairing) && snapshot.SequenceEqual(available)) return;
+            var available = searching ? service.NearbyContacts() : Array.Empty<NearbyContact>();
+            if (initialized && state == (searching, pairing) && snapshot.SequenceEqual(available)) return;
             initialized = true;
-            state = (enabled, pairing);
+            state = (searching, pairing);
             snapshot = available;
             contacts.Children.Clear();
             if (available.Length == 0)
             {
-                if (enabled)
+                if (searching)
                 {
                     var empty = Label("Пока никого рядом. Поиск должен быть включён на обоих ПК.", 12, Muted);
                     empty.TextWrapping = TextWrapping.Wrap;
@@ -213,7 +216,7 @@ sealed partial class OrbitSession
         {
             if (changing) return;
             changing = true;
-            bool enable = !service.Discovering;
+            bool enable = !service.DiscoveryRequested;
             Render();
             try
             {

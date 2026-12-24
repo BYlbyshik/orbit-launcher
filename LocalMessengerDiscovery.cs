@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -9,8 +10,10 @@ namespace Orbit;
 sealed partial class LocalMessenger
 {
     LocalDiscovery? discovery;
-    bool discoverNearby;
+    ChatLanInterface[] searchInterfaces = Array.Empty<ChatLanInterface>();
+    volatile bool discoverNearby;
 
+    internal bool DiscoveryRequested => discoverNearby;
     internal bool Discovering => Volatile.Read(ref discovery) is not null;
     internal string? NearbyCode => Volatile.Read(ref discovery)?.Code;
     internal event Action<NearbyApproval>? NearbyApprovalRequested;
@@ -23,29 +26,50 @@ sealed partial class LocalMessenger
         lock (networkLock)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
+            if (value && discovery is null && !StartDiscovery(DiscoveryInterfaces()))
+                throw new InvalidOperationException("Для поиска нужен доступный IPv4-интерфейс локальной сети.");
             discoverNearby = value;
             if (!value) StopDiscovery();
-            else if (discovery is null && !StartDiscovery())
-            {
-                discoverNearby = false;
-                throw new InvalidOperationException("Для поиска нужен доступный IPv4-интерфейс локальной сети.");
-            }
         }
         Changed?.Invoke();
     }
 
-    bool StartDiscovery()
+    ChatLanInterface[] DiscoveryInterfaces()
     {
-        if (!discoverNearby || !Listening) return false;
         var active = Volatile.Read(ref routes);
-        var interfaces = ChatIdentity.DiscoveryInterfaces()
+        if (active.Length == 0) return Array.Empty<ChatLanInterface>();
+        return ChatIdentity.DiscoveryInterfaces()
             .Where(item => active.Any(route => route.Ip?.Equals(item.Address) == true)).ToArray();
-        if (interfaces.Length == 0) return false;
-        Volatile.Write(ref discovery, LocalDiscovery.Open(this, certificate, interfaces, listenPort == 0 ? 0 : LocalDiscovery.Port));
-        return discovery is not null;
     }
 
-    void StopDiscovery() => Interlocked.Exchange(ref discovery, null)?.Dispose();
+    bool StartDiscovery(ChatLanInterface[] interfaces)
+    {
+        if (interfaces.Length == 0) return false;
+        var search = LocalDiscovery.Open(this, certificate, interfaces, listenPort == 0 ? 0 : LocalDiscovery.Port);
+        if (search is null) return false;
+        searchInterfaces = interfaces;
+        Volatile.Write(ref discovery, search);
+        return true;
+    }
+
+    bool RefreshDiscovery()
+    {
+        if (!discoverNearby) return false;
+        ChatLanInterface[] interfaces;
+        try { interfaces = DiscoveryInterfaces(); }
+        catch (NetworkInformationException) { return false; }
+        bool running = discovery is not null;
+        if (running && searchInterfaces.Length == interfaces.Length && searchInterfaces.All(interfaces.Contains))
+            return false;
+        StopDiscovery();
+        return StartDiscovery(interfaces) || running;
+    }
+
+    void StopDiscovery()
+    {
+        searchInterfaces = Array.Empty<ChatLanInterface>();
+        Interlocked.Exchange(ref discovery, null)?.Dispose();
+    }
 
     internal int DiscoveryChatPort(IPAddress address) =>
         Volatile.Read(ref routes).FirstOrDefault(route => route.Ip?.Equals(address) == true)?.Port ?? 0;
