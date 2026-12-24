@@ -137,6 +137,7 @@ sealed partial class LocalMessenger : IDisposable
         lock (networkLock)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
+            if (!value) discoverNearby = false;
             StopListeners();
             if (value)
             {
@@ -160,6 +161,9 @@ sealed partial class LocalMessenger : IDisposable
                     listening = new CancellationTokenSource();
                     Volatile.Write(ref routes, bound.ToArray());
                     foreach (var listener in listeners) _ = Accept(listener, listening.Token);
+                    if (discoverNearby)
+                        try { StartDiscovery(); }
+                        catch (NetworkInformationException) { }
                 }
                 catch { StopListeners(); throw; }
             }
@@ -198,6 +202,7 @@ sealed partial class LocalMessenger : IDisposable
 
     void StopListeners()
     {
+        StopDiscovery();
         listening?.Cancel();
         listening?.Dispose();
         listening = null;
@@ -331,6 +336,8 @@ sealed partial class LocalMessenger : IDisposable
             Environment.TickCount64 - hint.Observed < 30 * 60 * 1000
             ? contact.Routes.Prepend(hint.Route).Distinct()
             : contact.Routes;
+        if (Volatile.Read(ref discovery) is { } nearby)
+            candidates = candidates.Concat(nearby.CandidateRoutes(contact.Id)).Distinct();
         var pending = candidates.Select(route => Connect(route, contact.Id, race.Token)).ToList();
         if (ChatTailnet.Normalize(contact.TailnetName) is { } host)
             pending.Add(ConnectTailnet(host, contact, race.Token));
@@ -459,6 +466,7 @@ sealed partial class LocalMessenger : IDisposable
                 networkRefresh.Dispose();
                 networkRefresh = null;
             }
+            discoverNearby = false;
             StopListeners();
             certificate.Dispose();
         }

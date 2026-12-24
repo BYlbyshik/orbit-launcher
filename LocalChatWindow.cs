@@ -179,6 +179,9 @@ sealed partial class OrbitSession
         });
         copy.HorizontalContentAlignment = HorizontalAlignment.Left;
         actions.Children.Add(copy);
+        var findNearby = Button(Label("Контакты рядом", 12, Text), () => OpenNearby(service, window));
+        findNearby.HorizontalAlignment = HorizontalAlignment.Left;
+        actions.Children.Add(findNearby);
         var name = Button(Label("Имя профиля", 12, Muted), async () =>
         {
             if (EditText("Имя профиля чата", "Имя", service.Profile.Name, 48) is not { } value) return;
@@ -189,7 +192,7 @@ sealed partial class OrbitSession
         actions.Children.Add(name);
 
         var contactRows = new StackPanel();
-        nav.Children.Add(Scroll(contactRows));
+        nav.Children.Add(ChatScroll(contactRows));
         var conversation = Panel(Chrome(ThemeTone.Surface, "#A72C3B55"), 16,
             new Thickness(14, 11, 14, 10), Chrome(ThemeTone.Edge, "#334F6483"));
         Grid.SetColumn(conversation, 1);
@@ -245,7 +248,7 @@ sealed partial class OrbitSession
         composer.Children.Add(inputSurface);
 
         var messages = new StackPanel { Margin = new Thickness(0, 3, 8, 8) };
-        var transcript = Scroll(messages);
+        var transcript = ChatScroll(messages);
         body.Children.Add(transcript);
         ChatMessage[]? drawn = null;
         string? drawnPeer = null;
@@ -286,6 +289,7 @@ sealed partial class OrbitSession
             toggle.Content = Label(service.Listening ? "Отключить сеть" : "Включить сеть", 12, Accent, true);
             toggle.IsEnabled = !changingNetwork;
             copy.IsEnabled = service.Listening;
+            findNearby.IsEnabled = service.Listening;
             call.Visibility = contact is not null || group is { State: ChatGroupState.Joined }
                 ? Visibility.Visible : Visibility.Collapsed;
             call.IsEnabled = service.Listening;
@@ -499,17 +503,17 @@ sealed partial class OrbitSession
         Render();
         Probe();
         return grid;
+    }
 
-        static ScrollViewer Scroll(FrameworkElement child)
+    static ScrollViewer ChatScroll(FrameworkElement child)
+    {
+        var scroll = new ScrollViewer
         {
-            var scroll = new ScrollViewer
-            {
-                Content = child, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-            };
-            scroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
-            return scroll;
-        }
+            Content = child, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        scroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
+        return scroll;
     }
 
     static bool ChatError(Exception ex) => ex is IOException or InvalidOperationException or CryptographicException or

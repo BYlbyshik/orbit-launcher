@@ -68,6 +68,26 @@ sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, Cha
     internal static ChatProfile Empty => new("Orbit", false, Array.Empty<ChatContact>(), Array.Empty<ChatMessage>());
 }
 
+sealed record ChatLanInterface(IPAddress Address, int PrefixLength)
+{
+    internal bool Contains(IPAddress other)
+    {
+        if (other.AddressFamily != AddressFamily.InterNetwork || !IsPrivate(other)) return false;
+        uint mask = uint.MaxValue << (32 - PrefixLength);
+        uint local = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(Address.GetAddressBytes());
+        uint remote = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(other.GetAddressBytes());
+        return (local & mask) == (remote & mask);
+    }
+
+    internal static bool IsPrivate(IPAddress address)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetwork) return false;
+        var b = address.GetAddressBytes();
+        return b[0] == 10 || b[0] == 172 && b[1] is >= 16 and <= 31 ||
+            b[0] == 192 && b[1] == 168 || b[0] == 169 && b[1] == 254;
+    }
+}
+
 static class ChatIdentity
 {
     internal static X509Certificate2 Open(string folder)
@@ -136,6 +156,13 @@ static class ChatIdentity
         }
         finally { File.Delete(temporary); }
     }
+
+    internal static ChatLanInterface[] DiscoveryInterfaces() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up && adapter.SupportsMulticast &&
+            adapter.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+        .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
+        .Where(entry => entry.PrefixLength is >= 8 and < 32 && ChatLanInterface.IsPrivate(entry.Address))
+        .Select(entry => new ChatLanInterface(entry.Address, entry.PrefixLength)).Distinct().Take(8).ToArray();
 
     internal static IPAddress[] LocalAddresses()
     {
