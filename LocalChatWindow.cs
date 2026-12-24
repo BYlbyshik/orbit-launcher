@@ -258,6 +258,17 @@ sealed partial class OrbitSession
             catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
         };
         shortcuts.Items.Add(name);
+        if (networkPreview)
+        {
+            var samples = new MenuItem { Header = "Проверка демонстрации" };
+            foreach (char label in new[] { 'A', 'B' })
+            {
+                var sample = new MenuItem { Header = "Тестовый экран " + label };
+                sample.Click += (_, _) => OpenCaptureSample(label);
+                samples.Items.Add(sample);
+            }
+            shortcuts.Items.Add(samples);
+        }
         shortcuts.Items.Add(new Separator());
         var forceSinglePane = new MenuItem { Header = "Всегда показывать одну панель", IsCheckable = true, IsChecked = settings.ChatSinglePane };
         shortcuts.Items.Add(forceSinglePane);

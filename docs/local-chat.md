@@ -62,7 +62,7 @@ Use the standalone **Orbit-2.1-Network-Test-x64.exe** on each Windows PC. It ope
 
 For development, **Orbit.exe --network-preview** opens the same isolated mode. The repository’s **Build-Network-Preview.ps1** builds the standalone test executable without requiring any command-line arguments on the other PC.
 
-Use two Windows PCs with paired test contacts and add a third client for the group checks. Record the Orbit build, Windows and WebView2 versions, and the connection shown in **Connection quality**. Use test windows and accounts for captured media.
+Use two Windows PCs with paired test contacts and add a third client for the group checks. Record the Orbit build, Windows and WebView2 versions, and the connection shown in **Connection quality**. Use test windows and accounts for captured media. In the test build, open **⋯ → Screen sharing test → Test screen A** and select that window in the Windows capture picker. Screen A and B have different colors and motion, so you can also check source switching. Enlarge the test window if it is smaller than the resolution you want to measure.
 
 | Check | Expected result |
 | --- | --- |
