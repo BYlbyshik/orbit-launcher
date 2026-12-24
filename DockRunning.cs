@@ -259,7 +259,7 @@ sealed partial class OrbitSession
 
     void SizeDockStrips(double areaWidth)
     {
-        double max = Math.Max(30, (areaWidth / dockScale.ScaleX - 134) / 2);
+        double max = Math.Max(30, (areaWidth / dockScale.ScaleX - 176) / 2);
         foreach (var strip in dockStrips) strip.MaxWidth = max;
     }
 }

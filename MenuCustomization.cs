@@ -26,6 +26,7 @@ sealed partial class OrbitSession
         yield return (FavoritesPage, Ui(FavoritesPage, "Favorites"), null);
         foreach (var section in settings.Sections) yield return (SectionPage(section), section.Title, section);
         yield return ("Steam", Ui("Steam", "Game Library"), null);
+        yield return (LocalChatPage, Ui("Чаты", "Chats"), null);
     }
 
     (Window Dialog, StackPanel Body) CreateEditor(string title, double width = 490)
@@ -196,6 +197,7 @@ sealed partial class OrbitSession
         MenuWidgetKind.Music => "Музыка",
         MenuWidgetKind.YandexMusic => "Яндекс Музыка",
         MenuWidgetKind.AuraMusic => "Aura · Музыка",
+        MenuWidgetKind.LocalChat => "Локальные чаты",
         MenuWidgetKind.Custom => "Пользовательский виджет",
         MenuWidgetKind.ImLauncher => "ImLauncher",
         MenuWidgetKind.GitHub => "GitHub",
@@ -214,6 +216,7 @@ sealed partial class OrbitSession
         MenuWidgetKind.Music or MenuWidgetKind.YandexMusic or MenuWidgetKind.AuraMusic => "\uE8D6",
         MenuWidgetKind.Custom => "\uE943",
         MenuWidgetKind.ImLauncher => "\uE7FC",
+        MenuWidgetKind.LocalChat => "\uE8BD",
         MenuWidgetKind.GitHub => "\uE943",
         MenuWidgetKind.Html => "\uE943",
         _ => "\uE7FC"
@@ -321,6 +324,8 @@ sealed partial class OrbitSession
         }
         if (widget.Kind == MenuWidgetKind.ImLauncher)
             AddMenu(menu, "Выбрать сборку или сервер…", () => { if (EditImLauncherWidget(widget)) RefreshWidget(); });
+        if (widget.Kind == MenuWidgetKind.LocalChat)
+            AddMenu(menu, "Выбрать контакт…", () => ChooseChatContact(widget, RefreshWidget));
         if (widget.Kind == MenuWidgetKind.GitHub)
             AddMenu(menu, "Настроить GitHub…", () => { if (EditGitHubWidget(widget)) RefreshWidget(); });
         if (widget.Kind == MenuWidgetKind.Html)
@@ -434,6 +439,11 @@ sealed partial class OrbitSession
 
 
 
+        if (widget.Kind == MenuWidgetKind.LocalChat)
+        {
+            body.Children.Add(ChatWidget(widget));
+            return card;
+        }
         if (widget.Kind == MenuWidgetKind.ImLauncher)
         {
             body.Children.Add(ImLauncherBody(widget, RefreshWidget));

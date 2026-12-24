@@ -17,6 +17,7 @@ sealed partial class OrbitSession
         (MenuWidgetKind.Music, "Плеер, обложка, управление и визуализация Aura"),
         (MenuWidgetKind.YandexMusic, "Обложка, управление и история Яндекс Музыки"),
         (MenuWidgetKind.AuraMusic, "Обложка, очередь, любимые треки и эффекты Aura"),
+        (MenuWidgetKind.LocalChat, "Список контактов или быстрый вход в локальный чат"),
         (MenuWidgetKind.ImLauncher, "Сборки Minecraft, вход на сервер и запуск своего сервера"),
         (MenuWidgetKind.GitHub, "Профили, репозитории, релизы, задачи и Actions"),
         (MenuWidgetKind.Html, "Локальная HTML-карточка с CSS и JavaScript"),

@@ -128,7 +128,12 @@ sealed partial class OrbitSession : IDisposable
         {
             dockSource = HwndSource.FromHwnd(new WindowInteropHelper(dock).Handle);
             dockSource?.AddHook(WindowMessage);
-            if (!preview) ConfigureLauncherKey();
+            if (!preview)
+            {
+                ConfigureLauncherKey();
+                if (dockSource is not null)
+                    chatHotkey = Native.RegisterHotKey(dockSource.Handle, 2, 0x4003, (uint)KeyInterop.VirtualKeyFromKey(Key.M));
+            }
         };
         launcher.Topmost = true;
         UpdateMenuSize(SystemParameters.WorkArea, SystemParameters.WorkArea.Height - 90);
@@ -171,6 +176,18 @@ sealed partial class OrbitSession : IDisposable
 
     public async void Start(string? previewPath, string? previewMode, bool login)
     {
+        if (previewPath is not null && previewMode == "docs-local-chat")
+        {
+            PreviewLocalChat(previewPath);
+            app.Shutdown();
+            return;
+        }
+        if (previewPath is not null && previewMode == "docs-voice-overlay")
+        {
+            PreviewVoiceOverlay(previewPath);
+            app.Shutdown();
+            return;
+        }
         if (previewPath is not null && previewMode is "island" or "island-timer" or "island-note")
         {
             PreviewIsland(previewPath, previewMode);
@@ -201,6 +218,7 @@ sealed partial class OrbitSession : IDisposable
             StartForegroundMonitor();
             MenuTheme.MenuClosed += OnContextMenuClosed;
             SetupTray();
+            ResumeLocalChat();
             monitor.Start();
             widgetTimer.Start();
             updateTimer.Start();
@@ -374,6 +392,7 @@ sealed partial class OrbitSession : IDisposable
     nint WindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
         if (message == 0x312 && wParam == 1) { Toggle(); handled = true; }
+        else if (message == 0x312 && wParam == 2) { ChatFromMenu(); handled = true; }
         return 0;
     }
 
@@ -644,8 +663,18 @@ sealed partial class OrbitSession : IDisposable
         };
         handle.PreviewMouseLeftButtonUp += (_, _) => { start = null; pull.Y = 0; };
         handle.LostMouseCapture += (_, _) => { start = null; pull.Y = 0; };
-        Grid.SetColumn(handle, 1);
-        row.Children.Add(handle);
+        var dockCenter = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        dockCenter.Children.Add(handle);
+        var chatButton = Button(Glyph("\uE8BD", 15, Accent), ChatFromMenu,
+            Chrome(ThemeTone.Control, "#303953"), new Thickness(8));
+        chatButton.Width = 38;
+        chatButton.Height = 36;
+        chatButton.Margin = new Thickness(0, 0, 4, 0);
+        chatButton.ToolTip = chatHotkey ? "Чаты · Ctrl+Alt+M" : "Чаты";
+        System.Windows.Automation.AutomationProperties.SetName(chatButton, "Чаты");
+        dockCenter.Children.Add(chatButton);
+        Grid.SetColumn(dockCenter, 1);
+        row.Children.Add(dockCenter);
 
         var surface = Panel(Brushes.Transparent, 19);
         surface.IsHitTestVisible = preview || dockWanted;
@@ -993,12 +1022,14 @@ sealed partial class OrbitSession : IDisposable
             caption.MaxWidth = 160;
             caption.TextTrimming = TextTrimming.CharacterEllipsis;
             var tabLabel = new DockPanel();
-            var tabIcon = Glyph(id == FavoritesPage ? "\uE735" : section is null ? "\uE7FC" : "\uE8B7", 13, current ? Accent : Muted);
+            var tabIcon = Glyph(id == FavoritesPage ? "\uE735" : id == LocalChatPage ? "\uE8BD" :
+                section is null ? "\uE7FC" : "\uE8B7", 13, current ? Accent : Muted);
             tabIcon.Margin = new Thickness(0, 0, 7, 0);
             tabLabel.Children.Add(tabIcon);
             tabLabel.Children.Add(caption);
             var button = Button(tabLabel, () =>
             {
+                if (id == LocalChatPage) { ChatFromMenu(); return; }
                 if (page == id && query.Length == 0) { search?.Focus(); return; }
                 page = id;
                 query = "";
@@ -1833,6 +1864,8 @@ sealed partial class OrbitSession : IDisposable
         MenuTheme.MenuClosed -= OnContextMenuClosed;
         CloseDockFlights();
         updateLifetime.Cancel();
+        if (chatHotkey && dockSource is { } source) Native.UnregisterHotKey(source.Handle, 2);
+        localChat?.Dispose();
         windowsKey?.Dispose();
         deactivateCheck.Stop();
         widgetTimer.Stop();

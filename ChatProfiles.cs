@@ -1,0 +1,143 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+
+namespace Orbit;
+
+sealed record ChatRoute(string Address, int Port)
+{
+    internal IPAddress? Ip => IPAddress.TryParse(Address, out var address) &&
+        address.AddressFamily == AddressFamily.InterNetwork &&
+        !address.Equals(IPAddress.Any) && !address.Equals(IPAddress.Broadcast) &&
+        address.GetAddressBytes()[0] < 224 ? address : null;
+
+    internal bool IsValid => Ip is not null && Port is >= 1024 and <= 65535;
+}
+
+sealed record ChatContact(string Id, string Name, ChatRoute[] Routes)
+{
+    const string Prefix = "orbit-chat1:";
+    internal string Code() => Prefix + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(this));
+
+    internal static ChatContact FromCode(string value)
+    {
+        value = value.Trim();
+        if (value.Length > 4096 || !value.StartsWith(Prefix, StringComparison.Ordinal))
+            throw new FormatException("Нужен код контакта Orbit.");
+        ChatContact? contact;
+        try { contact = JsonSerializer.Deserialize<ChatContact>(Convert.FromBase64String(value[Prefix.Length..])); }
+        catch (JsonException ex) { throw new FormatException("Код контакта повреждён.", ex); }
+        if (contact is not { Id.Length: 64, Name.Length: > 0 and <= 48, Routes.Length: > 0 and <= 8 } ||
+            !contact.Id.All(Uri.IsHexDigit) || contact.Routes.Any(route => route?.IsValid != true) ||
+            contact.Name.Any(char.IsControl))
+            throw new FormatException("В коде контакта неверный ID, имя или адрес.");
+        return contact with { Id = contact.Id.ToUpperInvariant(), Routes = contact.Routes.Distinct().ToArray() };
+    }
+}
+
+sealed record ChatMessage(Guid Id, string Peer, string Text, DateTimeOffset Stamp, bool Outgoing, bool Delivered);
+sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, ChatMessage[] Messages)
+{
+    internal static ChatProfile Empty => new("Orbit", false, Array.Empty<ChatContact>(), Array.Empty<ChatMessage>());
+}
+
+static class ChatIdentity
+{
+    internal static X509Certificate2 Open(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        string identity = Path.Combine(folder, "identity.txt");
+        using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+        store.Open(File.Exists(identity) ? OpenFlags.ReadOnly : OpenFlags.ReadWrite);
+        if (File.Exists(identity))
+        {
+            string id = File.ReadAllText(identity).Trim();
+            X509Certificate2? match = null;
+            foreach (var cert in store.Certificates)
+            {
+                if (match is null && cert.HasPrivateKey && Fingerprint(cert) == id) match = cert;
+                else cert.Dispose();
+            }
+            return match ?? throw new InvalidOperationException("Сертификат этого ID не найден в профиле Windows.");
+        }
+
+        using var generated = Create();
+        byte[] pfx = generated.Export(X509ContentType.Pfx);
+        try
+        {
+            var persisted = new X509Certificate2(pfx, (string?)null, X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.PersistKeySet);
+            try
+            {
+                store.Add(persisted);
+                ReplaceFile(identity, Encoding.ASCII.GetBytes(Fingerprint(persisted)));
+                return persisted;
+            }
+            catch { persisted.Dispose(); throw; }
+        }
+        finally { CryptographicOperations.ZeroMemory(pfx); }
+    }
+
+    internal static X509Certificate2 Create()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=Orbit Local Chat", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection
+        {
+            new Oid("1.3.6.1.5.5.7.3.1"),
+            new Oid("1.3.6.1.5.5.7.3.2")
+        }, false));
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(12));
+    }
+
+    internal static string Fingerprint(X509Certificate certificate) => certificate.GetCertHashString(HashAlgorithmName.SHA256);
+
+    internal static X509ChainPolicy ChainPolicy() => new()
+    {
+        DisableCertificateDownloads = true,
+        RevocationMode = X509RevocationMode.NoCheck
+    };
+
+    internal static void ReplaceFile(string path, byte[] bytes)
+    {
+        string temporary = path + ".tmp";
+        try
+        {
+            File.WriteAllBytes(temporary, bytes);
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    internal static IPAddress[] LocalAddresses()
+    {
+        var addresses = new List<IPAddress>();
+        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus != OperationalStatus.Up || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                continue;
+            string label = adapter.Name + " " + adapter.Description;
+            bool vpn = new[] { "radmin", "tailscale", "wireguard", "wintun", "openvpn", "zerotier", "hamachi" }
+                .Any(name => label.Contains(name, StringComparison.OrdinalIgnoreCase));
+            foreach (var entry in adapter.GetIPProperties().UnicastAddresses)
+            {
+                var ip = entry.Address;
+                if (ip.AddressFamily != AddressFamily.InterNetwork) continue;
+                var b = ip.GetAddressBytes();
+                if (vpn || b[0] == 10 || b[0] == 172 && b[1] is >= 16 and <= 31 ||
+                    b[0] == 192 && b[1] == 168 || b[0] == 100 && b[1] is >= 64 and <= 127 ||
+                    b[0] == 169 && b[1] == 254) addresses.Add(ip);
+            }
+        }
+        return addresses.Distinct().ToArray();
+    }
+}

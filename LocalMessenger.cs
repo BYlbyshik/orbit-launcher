@@ -1,0 +1,376 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Orbit;
+
+sealed class LocalMessenger : IDisposable
+{
+    internal const int Port = 32718;
+    internal const int MessageLimit = 2000;
+    const int FrameLimit = 16 * 1024;
+    const int HistoryLimit = 500;
+    const int ContactLimit = 64;
+    static readonly SslProtocols Protocols = SslProtocols.Tls12 | SslProtocols.Tls13;
+    readonly string profilePath;
+    readonly X509Certificate2 certificate;
+    readonly Func<IPAddress[]> addresses;
+    readonly int listenPort;
+    readonly object profileLock = new();
+    readonly object networkLock = new();
+    readonly ConcurrentDictionary<string, long> seen = new(StringComparer.Ordinal);
+    readonly SemaphoreSlim clients = new(8);
+    readonly List<TcpListener> listeners = new();
+    ChatProfile profile;
+    ChatRoute[] routes = Array.Empty<ChatRoute>();
+    CancellationTokenSource? listening;
+    bool disposed;
+
+    internal LocalMessenger(string folder, X509Certificate2 certificate, Func<IPAddress[]>? addresses = null, int port = Port)
+    {
+        Directory.CreateDirectory(folder);
+        profilePath = Path.Combine(folder, "profile.json");
+        this.certificate = certificate;
+        this.addresses = addresses ?? ChatIdentity.LocalAddresses;
+        listenPort = port;
+        profile = ChatProfile.Empty;
+        if (File.Exists(profilePath))
+        {
+            if (new FileInfo(profilePath).Length > 8 * 1024 * 1024)
+                throw new InvalidDataException("Профиль чатов превышает допустимый размер.");
+            profile = JsonSerializer.Deserialize<ChatProfile>(File.ReadAllBytes(profilePath))
+                is { Name: not null, Contacts: not null, Messages: not null } loaded
+                ? loaded : throw new InvalidDataException("Профиль чатов повреждён.");
+        }
+        Id = ChatIdentity.Fingerprint(certificate);
+    }
+
+    internal string Id { get; }
+    internal ChatProfile Profile => Volatile.Read(ref profile);
+    internal bool Listening => Volatile.Read(ref routes).Length != 0;
+    internal event Action? Changed;
+
+    internal static LocalMessenger Open(string folder)
+    {
+        var certificate = ChatIdentity.Open(folder);
+        try { return new LocalMessenger(folder, certificate); }
+        catch { certificate.Dispose(); throw; }
+    }
+
+    internal string ContactCode()
+    {
+        var current = Volatile.Read(ref routes);
+        if (current.Length == 0) throw new InvalidOperationException("Сначала включите локальную сеть.");
+        return new ChatContact(Id, Profile.Name, current).Code();
+    }
+
+    internal void Rename(string text)
+    {
+        string name = text.Trim();
+        if (name.Length is < 1 or > 48 || name.Any(char.IsControl))
+            throw new FormatException("Имя должно содержать от 1 до 48 знаков.");
+        Change(value => value.Name == name ? value : value with { Name = name });
+    }
+
+    internal ChatContact AddContact(string code)
+    {
+        var contact = ChatContact.FromCode(code);
+        if (contact.Id == Id) throw new FormatException("Это ваш собственный код.");
+        Change(value =>
+        {
+            var others = value.Contacts.Where(item => item.Id != contact.Id).ToArray();
+            if (others.Length >= ContactLimit) throw new InvalidOperationException("Достигнут лимит контактов.");
+            return value with { Contacts = others.Append(contact).ToArray() };
+        });
+        return contact;
+    }
+
+    internal void RemoveContact(string peer)
+    {
+        Change(value => value with { Contacts = value.Contacts.Where(contact => contact.Id != peer).ToArray() });
+        seen.TryRemove(peer, out _);
+    }
+
+    internal bool Online(string id) =>
+        seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000;
+
+    internal void Resume()
+    {
+        lock (networkLock)
+            if (Profile.Enabled && !Listening) Enable(true);
+    }
+
+    internal void Enable(bool value)
+    {
+        lock (networkLock)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            StopListeners();
+            if (value)
+            {
+                var bound = new List<ChatRoute>();
+                try
+                {
+                    foreach (var address in addresses().Distinct().Take(8))
+                    {
+                        var listener = new TcpListener(address, listenPort);
+                        try { listener.Start(12); }
+                        catch (SocketException) { listener.Stop(); continue; }
+                        listeners.Add(listener);
+                        var endpoint = (IPEndPoint)listener.LocalEndpoint;
+                        bound.Add(new ChatRoute(address.ToString(), endpoint.Port));
+                    }
+                    if (bound.Count == 0)
+                        throw new InvalidOperationException($"Нет доступного IPv4-адреса LAN или VPN на порту {listenPort}.");
+
+                    Change(state => state.Enabled ? state : state with { Enabled = true });
+                    listening = new CancellationTokenSource();
+                    Volatile.Write(ref routes, bound.ToArray());
+                    foreach (var listener in listeners) _ = Accept(listener, listening.Token);
+                }
+                catch { StopListeners(); throw; }
+            }
+            else Change(state => state.Enabled ? state with { Enabled = false } : state);
+        }
+        Changed?.Invoke();
+    }
+
+    void StopListeners()
+    {
+        listening?.Cancel();
+        listening?.Dispose();
+        listening = null;
+        foreach (var listener in listeners) listener.Stop();
+        listeners.Clear();
+        Volatile.Write(ref routes, Array.Empty<ChatRoute>());
+        seen.Clear();
+    }
+
+    async Task Accept(TcpListener listener, CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var client = await listener.AcceptTcpClientAsync(token).ConfigureAwait(false);
+                if (clients.Wait(0)) _ = Receive(client, token);
+                else client.Dispose();
+            }
+        }
+        catch (Exception ex) when (NetworkError(ex)) { }
+    }
+
+    async Task Receive(TcpClient client, CancellationToken token)
+    {
+        using (client)
+        using (var budget = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            budget.CancelAfter(4500);
+            try
+            {
+                using var stream = new SslStream(client.GetStream(), false, (_, remote, _, _) =>
+                    remote is not null && Contact(ChatIdentity.Fingerprint(remote)) is not null);
+                await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = certificate,
+                    ClientCertificateRequired = true,
+                    EnabledSslProtocols = Protocols,
+                    CertificateChainPolicy = ChatIdentity.ChainPolicy()
+                }, budget.Token).ConfigureAwait(false);
+                if (!stream.IsMutuallyAuthenticated || stream.RemoteCertificate is not { } remote)
+                    return;
+                string peer = ChatIdentity.Fingerprint(remote);
+                if (Contact(peer) is null) return;
+
+                var frame = await Read(stream, budget.Token).ConfigureAwait(false);
+                if (frame.Version != 1 || frame.Id == Guid.Empty || frame.Kind is not ("ping" or "text"))
+                    return;
+                if (frame.Kind == "text")
+                {
+                    if (frame.Text is not { Length: > 0 and <= MessageLimit } text || string.IsNullOrWhiteSpace(text))
+                        return;
+                    Change(value => value.Contacts.All(contact => contact.Id != peer) ||
+                        value.Messages.Any(message => message.Peer == peer && message.Id == frame.Id)
+                        ? value : Append(value, new(frame.Id, peer, text, DateTimeOffset.UtcNow, false, true)));
+                }
+                if (Contact(peer) is null || token.IsCancellationRequested) return;
+                seen[peer] = Environment.TickCount64;
+                await Write(stream, new Frame(1, "ack", frame.Id), budget.Token).ConfigureAwait(false);
+                Changed?.Invoke();
+            }
+            catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { }
+            finally { clients.Release(); }
+        }
+    }
+
+    internal async Task<bool> Send(string peer, string text, CancellationToken token)
+    {
+        text = text.Trim();
+        if (text.Length is < 1 or > MessageLimit) throw new FormatException("Введите сообщение до 2000 знаков.");
+        var contact = Contact(peer) ?? throw new InvalidOperationException("Контакт не найден.");
+        var message = new ChatMessage(Guid.NewGuid(), peer, text, DateTimeOffset.UtcNow, true, false);
+        Change(value => Append(value, message));
+        if (!await Exchange(contact, new Frame(1, "text", message.Id, text), token).ConfigureAwait(false)) return false;
+        MarkDelivered(message.Id);
+        return true;
+    }
+
+    internal async Task<bool> Retry(Guid id, CancellationToken token)
+    {
+        var message = Profile.Messages.FirstOrDefault(row => row.Id == id && row.Outgoing && !row.Delivered);
+        if (message is null || Contact(message.Peer) is not { } contact) return false;
+        if (!await Exchange(contact, new Frame(1, "text", id, message.Text), token).ConfigureAwait(false)) return false;
+        MarkDelivered(id);
+        return true;
+    }
+
+    void MarkDelivered(Guid id) => Change(value => value with
+    {
+        Messages = value.Messages.Select(row => row.Id == id && row.Outgoing ? row with { Delivered = true } : row).ToArray()
+    });
+
+    internal Task<bool> Ping(string peer, CancellationToken token) => Contact(peer) is { } contact
+        ? Exchange(contact, new Frame(1, "ping", Guid.NewGuid()), token) : Task.FromResult(false);
+
+    ChatContact? Contact(string id) => Profile.Contacts.FirstOrDefault(contact => contact.Id == id);
+
+    async Task<bool> Exchange(ChatContact contact, Frame request, CancellationToken token)
+    {
+        CancellationTokenSource networkBudget;
+        lock (networkLock)
+        {
+            if (listening is null) return false;
+            networkBudget = CancellationTokenSource.CreateLinkedTokenSource(token, listening.Token);
+        }
+        using var budget = networkBudget;
+        budget.CancelAfter(4000);
+        try
+        {
+            using var stream = await Fastest(contact, budget.Token).ConfigureAwait(false);
+            if (stream is null) return false;
+            await Write(stream, request, budget.Token).ConfigureAwait(false);
+            var ack = await Read(stream, budget.Token).ConfigureAwait(false);
+            if (ack.Version != 1 || ack.Kind != "ack" || ack.Id != request.Id) return false;
+            seen[contact.Id] = Environment.TickCount64;
+            Changed?.Invoke();
+            return true;
+        }
+        catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return false; }
+    }
+
+    async Task<SslStream?> Fastest(ChatContact contact, CancellationToken token)
+    {
+        using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var pending = contact.Routes.Select(route => Connect(route, contact.Id, race.Token)).ToList();
+        while (pending.Count > 0)
+        {
+            var completed = await Task.WhenAny(pending).ConfigureAwait(false);
+            pending.Remove(completed);
+            if (await completed.ConfigureAwait(false) is not { } stream) continue;
+            race.Cancel();
+            foreach (var other in pending) _ = Discard(other);
+            return stream;
+        }
+        return null;
+    }
+
+    async Task<SslStream?> Connect(ChatRoute route, string expected, CancellationToken token)
+    {
+        if (route.Ip is not { } address) return null;
+        var client = new TcpClient(AddressFamily.InterNetwork);
+        SslStream? stream = null;
+        try
+        {
+            await client.ConnectAsync(address, route.Port, token).ConfigureAwait(false);
+            stream = new SslStream(client.GetStream(), false, (_, remote, _, _) =>
+                remote is not null && ChatIdentity.Fingerprint(remote) == expected);
+            await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = "orbit-local",
+                ClientCertificates = new X509CertificateCollection { certificate },
+                EnabledSslProtocols = Protocols,
+                CertificateChainPolicy = ChatIdentity.ChainPolicy()
+            }, token).ConfigureAwait(false);
+            if (!stream.IsMutuallyAuthenticated) throw new AuthenticationException();
+            return stream;
+        }
+        catch (Exception ex) when (NetworkError(ex))
+        {
+            stream?.Dispose();
+            client.Dispose();
+            return null;
+        }
+    }
+
+    static async Task Discard(Task<SslStream?> connection)
+    {
+        using var ignored = await connection.ConfigureAwait(false);
+    }
+
+    void Change(Func<ChatProfile, ChatProfile> change)
+    {
+        bool updated;
+        lock (profileLock)
+        {
+            var next = change(profile);
+            updated = !ReferenceEquals(next, profile);
+            if (updated)
+            {
+                ChatIdentity.ReplaceFile(profilePath, JsonSerializer.SerializeToUtf8Bytes(next));
+                Volatile.Write(ref profile, next);
+            }
+        }
+        if (updated) Changed?.Invoke();
+    }
+
+    static ChatProfile Append(ChatProfile value, ChatMessage message) =>
+        value with { Messages = value.Messages.Append(message).TakeLast(HistoryLimit).ToArray() };
+
+    static async Task<Frame> Read(Stream stream, CancellationToken token)
+    {
+        var prefix = new byte[4];
+        await stream.ReadExactlyAsync(prefix, token).ConfigureAwait(false);
+        int size = BinaryPrimitives.ReadInt32BigEndian(prefix);
+        if (size is < 1 or > FrameLimit) throw new InvalidDataException("Недопустимый размер сообщения.");
+        var body = new byte[size];
+        await stream.ReadExactlyAsync(body, token).ConfigureAwait(false);
+        return JsonSerializer.Deserialize<Frame>(body) ?? throw new InvalidDataException("Пустое сообщение.");
+    }
+
+    static async Task Write(Stream stream, Frame frame, CancellationToken token)
+    {
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(frame);
+        if (body.Length > FrameLimit) throw new InvalidDataException("Сообщение слишком большое.");
+        var prefix = new byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(prefix, body.Length);
+        await stream.WriteAsync(prefix, token).ConfigureAwait(false);
+        await stream.WriteAsync(body, token).ConfigureAwait(false);
+    }
+
+    static bool NetworkError(Exception ex) => ex is IOException or SocketException or AuthenticationException or
+        OperationCanceledException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException;
+
+    sealed record Frame(int Version, string Kind, Guid Id, string? Text = null);
+
+    public void Dispose()
+    {
+        lock (networkLock)
+        {
+            if (disposed) return;
+            disposed = true;
+            StopListeners();
+            certificate.Dispose();
+        }
+    }
+}

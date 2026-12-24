@@ -1,0 +1,414 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using static Orbit.Visuals;
+
+namespace Orbit;
+
+sealed partial class OrbitSession
+{
+    static string LocalChatFolder => Path.Combine(Catalog.Data, "LocalChat");
+    const string LocalChatPage = "orbit:local-chat";
+    Window? chatWindow;
+    Task<LocalMessenger>? chatLoading;
+    LocalMessenger? localChat;
+    bool chatOpening;
+    Action<string?>? selectChat;
+    bool chatHotkey;
+
+    async Task<LocalMessenger> GetLocalChat()
+    {
+        if (localChat is { } ready) return ready;
+        try
+        {
+            var service = await (chatLoading ??= Task.Run(() => LocalMessenger.Open(LocalChatFolder)));
+            if (exiting)
+            {
+                service.Dispose();
+                throw new OperationCanceledException();
+            }
+            return localChat = service;
+        }
+        catch
+        {
+            chatLoading = null;
+            throw;
+        }
+    }
+
+    async void ResumeLocalChat()
+    {
+        if (!File.Exists(Path.Combine(LocalChatFolder, "profile.json"))) return;
+        try
+        {
+            var service = await GetLocalChat();
+            await Task.Run(service.Resume);
+        }
+        catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }
+    }
+
+    void ChatFromMenu() => OpenLocalChat();
+
+    async void OpenLocalChat(string? peer = null)
+    {
+        if (preview || exiting || chatOpening) return;
+        HideLauncherImmediately();
+        if (chatWindow is { } existing)
+        {
+            selectChat?.Invoke(peer);
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        chatOpening = true;
+        try
+        {
+            var messenger = await GetLocalChat();
+            var window = new Window
+            {
+                Title = "Чаты Orbit", Width = 800, Height = 535, MinWidth = 535, MinHeight = 390,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen, FontFamily = launcher.FontFamily,
+                Background = Chrome(ThemeTone.Window, "#182137"), Foreground = Text
+            };
+            window.SourceInitialized += (_, _) => Native.SetDarkTitle(window, !OrbitPalette.IsLight);
+            chatWindow = window;
+            window.Content = LocalChatContent(messenger, window, peer);
+            window.Closed += (_, _) => { chatWindow = null; selectChat = null; };
+            window.Show();
+        }
+        catch (Exception ex) when (ChatError(ex))
+        {
+            if (!exiting)
+            {
+                Open();
+                Report("Не удалось открыть чаты. " + ex.Message);
+            }
+        }
+        finally { chatOpening = false; }
+    }
+
+    void PreviewLocalChat(string output)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "Orbit-chat-preview-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, "profile.json");
+        try
+        {
+            var friend = new ChatContact(new string('A', 64), "Мира", Array.Empty<ChatRoute>());
+            var other = new ChatContact(new string('B', 64), "Ник", Array.Empty<ChatRoute>());
+            var now = new DateTimeOffset(2026, 12, 24, 19, 20, 0, TimeSpan.Zero);
+            var profile = new ChatProfile("Лёша", false, new[] { friend, other }, new[]
+            {
+                new ChatMessage(Guid.NewGuid(), friend.Id, "Заглянешь сегодня в наш мир?", now, false, true),
+                new ChatMessage(Guid.NewGuid(), friend.Id, "Да, освобожусь через десять минут.", now.AddMinutes(2), true, true),
+                new ChatMessage(Guid.NewGuid(), friend.Id, "Тогда встречаемся у маяка.", now.AddMinutes(3), false, true)
+            });
+            ChatIdentity.ReplaceFile(file, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(profile));
+            using var service = new LocalMessenger(folder, ChatIdentity.Create());
+            var window = new Window();
+            var plate = Panel(Chrome(ThemeTone.Window, "#182137"), 14);
+            plate.Child = LocalChatContent(service, window, friend.Id);
+            var size = new Size(800, 490);
+            plate.Measure(size);
+            plate.Arrange(new Rect(size));
+            plate.UpdateLayout();
+            SavePreview(plate, output, (int)size.Width, (int)size.Height);
+            window.Close();
+        }
+        finally
+        {
+            File.Delete(file);
+            Directory.Delete(folder);
+        }
+    }
+
+    FrameworkElement LocalChatContent(LocalMessenger service, Window window, string? initialPeer)
+    {
+        var status = Label("", 11, Muted);
+        var lifetime = new CancellationTokenSource();
+        var token = lifetime.Token;
+        string? active = initialPeer ?? service.Profile.Contacts.FirstOrDefault()?.Id;
+        bool sending = false, probing = false, changingNetwork = false;
+        int refreshQueued = 0;
+        var grid = new Grid { Margin = new Thickness(14) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(202) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var sidebar = Panel(Chrome(ThemeTone.Inset, "#7D1B2740"), 16,
+            new Thickness(11), Chrome(ThemeTone.Edge, "#334F6483"));
+        sidebar.Margin = new Thickness(0, 0, 10, 0);
+        grid.Children.Add(sidebar);
+        var nav = new DockPanel();
+        sidebar.Child = nav;
+
+        var heading = new StackPanel { Margin = new Thickness(3, 0, 3, 9) };
+        var h = Label("Чаты", 22, Text, true);
+        heading.Children.Add(h);
+        var station = Label("", 11, Muted);
+        station.TextTrimming = TextTrimming.CharacterEllipsis;
+        station.Margin = new Thickness(0, 4, 0, 0);
+        heading.Children.Add(station);
+        DockPanel.SetDock(heading, Dock.Top);
+        nav.Children.Add(heading);
+
+        var actions = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+        DockPanel.SetDock(actions, Dock.Bottom);
+        nav.Children.Add(actions);
+        var toggle = Button(null, null, Chrome(ThemeTone.Control, "#50476285"));
+        toggle.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        actions.Children.Add(toggle);
+        var copy = Button(Label("Копировать мой код", 12, Text), () =>
+        {
+            try { Clipboard.SetText(service.ContactCode()); status.Text = "Код скопирован."; }
+            catch (Exception ex) when (ChatError(ex) || ex is System.Runtime.InteropServices.ExternalException)
+            { status.Text = ex.Message; }
+        });
+        copy.HorizontalContentAlignment = HorizontalAlignment.Left;
+        actions.Children.Add(copy);
+        var name = Button(Label("Имя профиля", 12, Muted), async () =>
+        {
+            if (EditText("Имя профиля чата", "Имя", service.Profile.Name, 48) is not { } value) return;
+            try { await Task.Run(() => service.Rename(value)); }
+            catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
+        });
+        name.HorizontalContentAlignment = HorizontalAlignment.Left;
+        actions.Children.Add(name);
+
+        var contactRows = new StackPanel();
+        nav.Children.Add(Scroll(contactRows));
+        var conversation = Panel(Chrome(ThemeTone.Surface, "#A72C3B55"), 16,
+            new Thickness(14, 11, 14, 10), Chrome(ThemeTone.Edge, "#334F6483"));
+        Grid.SetColumn(conversation, 1);
+        grid.Children.Add(conversation);
+        var body = new DockPanel();
+        conversation.Child = body;
+        var top = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        DockPanel.SetDock(top, Dock.Top);
+        body.Children.Add(top);
+        var add = Button(Label("＋ Контакт", 12, Accent, true), null, Chrome(ThemeTone.Control, "#50476285"));
+        DockPanel.SetDock(add, Dock.Right);
+        top.Children.Add(add);
+        var title = Label("Локальная переписка", 18, Text, true);
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        top.Children.Add(title);
+
+        var footer = new StackPanel();
+        DockPanel.SetDock(footer, Dock.Bottom);
+        body.Children.Add(footer);
+        status.TextWrapping = TextWrapping.Wrap;
+        status.Margin = new Thickness(2, 0, 0, 5);
+        footer.Children.Add(status);
+        var composer = new DockPanel();
+        footer.Children.Add(composer);
+        var send = Button(Glyph("\uE724", 15, Dark), null, Accent, new Thickness(11, 7, 11, 7));
+        send.ToolTip = "Отправить";
+        System.Windows.Automation.AutomationProperties.SetName(send, "Отправить сообщение");
+        send.Margin = new Thickness(7, 0, 0, 0);
+        DockPanel.SetDock(send, Dock.Right);
+        composer.Children.Add(send);
+        var inputSurface = Input(out var input, "Сообщение", Accent, "");
+        input.MaxLength = LocalMessenger.MessageLimit;
+        composer.Children.Add(inputSurface);
+
+        var messages = new StackPanel { Margin = new Thickness(0, 3, 8, 8) };
+        var transcript = Scroll(messages);
+        body.Children.Add(transcript);
+        ChatMessage[]? drawn = null;
+        string? drawnPeer = null;
+
+        void UpdateSend() => send.IsEnabled = service.Listening && active is not null &&
+            !sending && !string.IsNullOrWhiteSpace(input.Text);
+
+        async Task Deliver(Guid? retry = null)
+        {
+            if (active is not { } id || sending || !service.Listening) return;
+            string message = input.Text.Trim();
+            if (retry is null && message.Length == 0) return;
+            sending = true;
+            if (retry is null) input.Clear();
+            UpdateSend();
+            try
+            {
+                var delivered = await Task.Run(() => retry is Guid prior
+                    ? service.Retry(prior, token)
+                    : service.Send(id, message, token));
+                status.Text = delivered ? "" : "Подтверждение доставки пока не получено.";
+            }
+            catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
+            finally { sending = false; UpdateSend(); }
+        }
+
+        void Render()
+        {
+            var profile = service.Profile;
+            var contact = profile.Contacts.FirstOrDefault(item => item.Id == active);
+            active = contact?.Id;
+            station.Text = service.Listening ? $"{profile.Name} · LAN / VPN" : $"{profile.Name} · сеть выключена";
+            toggle.Content = Label(service.Listening ? "Отключить сеть" : "Включить сеть", 12, Accent, true);
+            toggle.IsEnabled = !changingNetwork;
+            copy.IsEnabled = service.Listening;
+            title.Text = contact?.Name ?? "Локальная переписка";
+            contactRows.Children.Clear();
+            foreach (var friend in profile.Contacts.OrderBy(friend => friend.Name))
+            {
+                var line = new DockPanel();
+                var online = Panel(service.Online(friend.Id) ? Accent : Muted, 3);
+                online.Width = online.Height = 6;
+                online.Margin = new Thickness(0, 0, 8, 0);
+                line.Children.Add(online);
+                var caption = Label(friend.Name, 12, Text, friend.Id == active);
+                caption.TextTrimming = TextTrimming.CharacterEllipsis;
+                line.Children.Add(caption);
+                var contactButton = Button(line, () => Select(friend.Id),
+                    friend.Id == active ? Chrome(ThemeTone.Selected, "#8059758C") : Brushes.Transparent,
+                    new Thickness(8, 7, 8, 7));
+                contactButton.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                contactButton.ToolTip = service.Online(friend.Id) ? "На связи" : "Связь не подтверждена";
+                var options = new ContextMenu();
+                AddMenu(options, "Убрать контакт", async () =>
+                {
+                    try { await Task.Run(() => service.RemoveContact(friend.Id)); }
+                    catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
+                });
+                contactButton.ContextMenu = options;
+                contactRows.Children.Add(contactButton);
+            }
+
+            var conversationRows = profile.Messages.Where(message => message.Peer == active).TakeLast(100).ToArray();
+            if (drawn is null || drawnPeer != active || !drawn.SequenceEqual(conversationRows))
+            {
+                drawn = conversationRows;
+                drawnPeer = active;
+                messages.Children.Clear();
+                if (contact is null)
+                {
+                    messages.Children.Add(Label("Добавьте код друга, чтобы начать переписку.", 13, Muted));
+                }
+                foreach (var message in conversationRows)
+                {
+                    var bubble = Panel(Chrome(message.Outgoing ? ThemeTone.Selected : ThemeTone.Inset,
+                        message.Outgoing ? "#85495D84" : "#6F273650"), 12, new Thickness(11, 7, 11, 6));
+                    bubble.HorizontalAlignment = message.Outgoing ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+                    bubble.MaxWidth = 385;
+                    bubble.Margin = new Thickness(0, 0, 0, 5);
+                    var lines = new StackPanel();
+                    var paragraph = Label(message.Text, 13, Text);
+                    paragraph.TextWrapping = TextWrapping.Wrap;
+                    lines.Children.Add(paragraph);
+                    var time = Label(message.Stamp.ToLocalTime().ToString("HH:mm"), 10, Muted);
+                    time.HorizontalAlignment = HorizontalAlignment.Right;
+                    lines.Children.Add(time);
+                    if (message.Outgoing && !message.Delivered)
+                    {
+                        var again = Button(Label("Повторить отправку", 10.5, Accent), async () => await Deliver(message.Id),
+                            padding: new Thickness(0, 2, 0, 0));
+                        again.HorizontalAlignment = HorizontalAlignment.Right;
+                        lines.Children.Add(again);
+                    }
+                    bubble.Child = lines;
+                    messages.Children.Add(bubble);
+                }
+                transcript.ScrollToBottom();
+            }
+            input.IsEnabled = service.Listening && active is not null;
+            UpdateSend();
+        }
+
+        async void Probe()
+        {
+            if (probing || !service.Listening || active is not { } id) return;
+            probing = true;
+            try { await service.Ping(id, token); }
+            finally { probing = false; if (!token.IsCancellationRequested) Render(); }
+        }
+
+        void Select(string? id)
+        {
+            if (id is null) return;
+            active = id;
+            Render();
+            Probe();
+        }
+
+        selectChat = Select;
+        void Event()
+        {
+            if (Interlocked.Exchange(ref refreshQueued, 1) != 0 || window.Dispatcher.HasShutdownStarted) return;
+            window.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                Interlocked.Exchange(ref refreshQueued, 0);
+                if (!token.IsCancellationRequested) Render();
+            });
+        }
+        service.Changed += Event;
+        var pulse = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
+        pulse.Tick += (_, _) => Probe();
+        if (!preview) pulse.Start();
+        window.Closed += (_, _) =>
+        {
+            pulse.Stop();
+            service.Changed -= Event;
+            lifetime.Cancel();
+            lifetime.Dispose();
+        };
+
+        toggle.Click += async (_, _) =>
+        {
+            changingNetwork = true;
+            Render();
+            try
+            {
+                bool enable = !service.Listening;
+                await Task.Run(() => service.Enable(enable));
+                status.Text = enable ? $"Локальная сеть включена · TCP {LocalMessenger.Port}" : "";
+                if (enable) Probe();
+            }
+            catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
+            finally { changingNetwork = false; Render(); }
+        };
+        add.Click += async (_, _) =>
+        {
+            if (EditText("Добавить контакт", "Код друга", "", 4096) is not { } code) return;
+            try
+            {
+                var contact = await Task.Run(() => service.AddContact(code));
+                Select(contact.Id);
+                status.Text = "Обменяйтесь кодами на обоих ПК.";
+            }
+            catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
+        };
+        send.Click += async (_, _) => await Deliver();
+        input.TextChanged += (_, _) => UpdateSend();
+        input.PreviewKeyDown += async (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            await Deliver();
+        };
+        Render();
+        Probe();
+        return grid;
+
+        static ScrollViewer Scroll(FrameworkElement child)
+        {
+            var scroll = new ScrollViewer
+            {
+                Content = child, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            scroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
+            return scroll;
+        }
+    }
+
+    static bool ChatError(Exception ex) => ex is IOException or InvalidOperationException or CryptographicException or
+        FormatException or UnauthorizedAccessException or OperationCanceledException or System.Text.Json.JsonException;
+}
