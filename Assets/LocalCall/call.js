@@ -14,7 +14,9 @@ let context, audioSetup, microphone, micSource, micFilter, micOut, micMeter, loc
 let muted = false, talking = false, disposed = false, capturingMic = false;
 const deviceProblems = new Map();
 const videoRequests = new Map();
-let captureTask;
+let captureTask, micRequest = 0, retryOnDeviceChange = false;
+let deviceListRevision = 0, deviceChangeRevision = 0, deviceChangeTimer, checkedOutput;
+let checkingOutput = false;
 let screenUpdate = Promise.resolve();
 let screenRevision = 0;
 let personal = false, settingsOnly = false, reportedMute = false;
@@ -265,7 +267,9 @@ function microphoneConstraints(values) {
 }
 
 async function refreshDevices() {
-  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  const revision = ++deviceListRevision;
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => null);
+  if (!devices || disposed || revision !== deviceListRevision) return devices;
   for (const [id, kind, title] of [
     ['input', 'audioinput', 'Микрофон'], ['output', 'audiooutput', 'Динамики'], ['videoInput', 'videoinput', 'Камера']
   ]) {
@@ -281,37 +285,62 @@ async function refreshDevices() {
     select.value = prefs[id];
     select.disabled = id === 'output' && typeof HTMLMediaElement.prototype.setSinkId !== 'function';
   }
+  return devices;
 }
 
-async function useOutput(audio) {
-  if (typeof audio.setSinkId !== 'function') return;
+function updateOutputProblem() {
+  const unavailable = Array.from(peers.values()).some(peer => peer.output.unavailable);
+  showProblem('output', unavailable ? 'Выбранное устройство вывода недоступно. Подключите его или выберите другое в настройках.' : '');
+}
+
+function selectCallOutput(peer) {
   const device = prefs.output;
-  try {
-    await audio.setSinkId(device);
-    if (device === prefs.output) showProblem('output');
-  } catch {
-    if (device !== prefs.output) return;
-    await audio.setSinkId('').catch(() => {});
-    if (device === prefs.output && device)
-      showProblem('output', 'Выбранные динамики недоступны. Используется устройство Windows по умолчанию.');
+  if (device && checkingOutput) {
+    peer.output.pause();
+    return;
   }
+  void peer.output.select(device, device === checkedOutput?.device && checkedOutput.missing);
+}
+
+function devicesChanged() {
+  if (disposed) return;
+  const revision = ++deviceChangeRevision;
+  clearTimeout(deviceChangeTimer);
+  checkingOutput = true;
+  if (prefs.output) for (const peer of peers.values()) peer.output.pause();
+  deviceChangeTimer = setTimeout(async () => {
+    const devices = await refreshDevices();
+    if (disposed || revision !== deviceChangeRevision) return;
+    checkingOutput = false;
+    checkedOutput = devices && prefs.output ? {
+      device: prefs.output,
+      missing: !devices.some(device => device.kind === 'audiooutput' && device.deviceId === prefs.output)
+    } : undefined;
+    for (const peer of peers.values())
+      if (prefs.output || peer.output.unavailable) selectCallOutput(peer);
+    if (retryOnDeviceChange && !captureTask && devices?.some(device =>
+      device.kind === 'audioinput' && (!prefs.input || device.deviceId === prefs.input)))
+      void queueMicrophone();
+  }, 250);
 }
 
 function queueMicrophone() {
-  const current = (captureTask || Promise.resolve()).then(openMicrophone)
+  const request = ++micRequest;
+  const constraints = microphoneConstraints(prefs);
+  const current = (captureTask || Promise.resolve()).then(() => openMicrophone(request, constraints))
     .finally(() => { if (captureTask === current) captureTask = null; });
   captureTask = current;
   return current;
 }
 
-async function openMicrophone() {
-  if (!navigator.mediaDevices?.getUserMedia || disposed || !context || !peers.size) return;
+async function openMicrophone(request, constraints) {
+  if (request !== micRequest || !navigator.mediaDevices?.getUserMedia || disposed || !context || !peers.size) return;
   let next;
   capturingMic = true;
   updateMicRetry();
   try {
-    next = await navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(prefs) });
-    if (disposed || !peers.size) { stop(next); return; }
+    next = await navigator.mediaDevices.getUserMedia({ audio: constraints });
+    if (request !== micRequest || disposed || !peers.size) { stop(next); return; }
     const input = liveTrack(next, 'audio');
     if (!input) throw new Error('No live microphone track');
     input.enabled = false;
@@ -328,18 +357,22 @@ async function openMicrophone() {
       micSource = null;
       microphone = null;
       stop(next);
-      showProblem('input', 'Микрофон отключился. Подключите устройство и повторите или выберите другое в настройках.');
+      retryOnDeviceChange = true;
+      showProblem('input', 'Микрофон отключился. Подключите его снова или выберите другой в настройках.');
       updateMic();
       void refreshDevices();
     }, { once: true });
     stop(previous);
+    retryOnDeviceChange = false;
     showProblem('input');
     updateMic();
     const track = localTrack();
     await Promise.allSettled(Array.from(peers.values(), peer => peer.attachAudio(track)));
     void refreshDevices();
-  } catch {
+  } catch (error) {
     stop(next);
+    if (request !== micRequest || disposed || !peers.size) return;
+    retryOnDeviceChange = error?.name === 'NotFoundError' || error?.name === 'NotReadableError';
     showProblem('input', liveTrack(microphone, 'audio')
       ? 'Выбранный микрофон недоступен. Используется предыдущее устройство.'
       : 'Микрофон недоступен. Проверьте устройство или выберите другое в настройках.');
@@ -383,6 +416,10 @@ class CallPeer {
     };
     this.audio = document.createElement('audio');
     this.audio.autoplay = true;
+    this.output = new CallOutput(this.audio, () => {
+      updateOutputProblem();
+      this.playAudio();
+    });
     document.body.append(this.audio);
     this.tile = document.createElement('figure');
     this.tile.className = 'remote';
@@ -437,8 +474,7 @@ class CallPeer {
       if (!this.reportedOnline) {
         this.reportedOnline = true;
         send('connected', { peer: this.id, revision: this.revision });
-        void useOutput(this.audio);
-        this.playAudio();
+        selectCallOutput(this);
         this.publish();
       }
     } else {
@@ -479,7 +515,7 @@ class CallPeer {
   }
 
   playAudio() {
-    if (!this.audio.srcObject) return;
+    if (!this.audio.srcObject || this.audio.muted) return;
     void this.audio.play().then(() => {
       if (context.state === 'running') showAudioEnable(false);
     }).catch(() => { if (!disposed) showAudioEnable(true); });
@@ -533,6 +569,7 @@ class CallPeer {
     this.connection.oniceconnectionstatechange = null;
     this.connection.close();
     this.meterSource?.disconnect();
+    this.output.close();
     this.audio.srcObject = null;
     this.audio.remove();
     this.tile.remove();
@@ -698,6 +735,7 @@ function dropPeer(id) {
   if (!peer) return;
   peers.delete(id);
   peer.close();
+  updateOutputProblem();
   if (!peers.size) updateMic();
   scheduleScreenTuning();
   refreshStage();
@@ -907,7 +945,7 @@ for (const id of controls) {
     if (overlayControls.includes(id)) byId('overlayOptions').disabled = !prefs.overlay;
     else applyFilter();
     if (layoutControls.includes(id)) callActions.apply(prefs, settingsOnly);
-    if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
+    if (id === 'output') for (const peer of peers.values()) selectCallOutput(peer);
     if (id === 'quality' || id === 'screenPriority') scheduleScreenTuning();
     if (id === 'noise') byId('noiseThresholdSetting').hidden = prefs.noise !== '2';
     const captureChanged = id === 'echo' || id === 'input' || id === 'noise' && hadNoiseReduction !== (prefs.noise !== '0');
@@ -958,7 +996,7 @@ const receiveMediaRoute = bindCallQuality(byId('qualityToggle'), byId('callQuali
 byId('qualityToggle').addEventListener('click', () => revealPanel(byId('callQuality')));
 byId('mute').addEventListener('click', toggleMute);
 byId('retryMic').addEventListener('click', () => void queueMicrophone());
-navigator.mediaDevices?.addEventListener('devicechange', () => { if (!disposed) void refreshDevices(); });
+navigator.mediaDevices?.addEventListener('devicechange', devicesChanged);
 byId('camera').addEventListener('click', () => void setVideo('camera'));
 byId('screen').addEventListener('click', () => void setVideo('screen'));
 byId('hangup').addEventListener('click', () => send('end'));
@@ -982,6 +1020,7 @@ document.addEventListener('click', () => {
 });
 window.addEventListener('pagehide', () => {
   disposed = true;
+  clearTimeout(deviceChangeTimer);
   voiceTransmission?.update(undefined, undefined, false);
   voiceTest?.stop();
   stop(localCam);
