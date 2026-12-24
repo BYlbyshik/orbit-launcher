@@ -27,6 +27,39 @@ test('motion and detail priorities change without restarting capture', async () 
   assert.equal(requests[1].frameRate.max, 30);
 });
 
+test('a capture source can keep its native size and still accept the frame rate cap', async () => {
+  const requests = [];
+  const track = {
+    readyState: 'live',
+    async applyConstraints(value) {
+      requests.push(value);
+      if (value.width) throw Object.assign(new Error('Geometry unavailable'), { name: 'OverconstrainedError' });
+    }
+  };
+  await applyScreenCapture(track, screenProfile('1080', 'motion'));
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].width.max, 1920);
+  assert.equal(requests[1].width, undefined);
+  assert.equal(requests[1].frameRate.max, 60);
+  await applyScreenCapture(track, screenProfile('1080', 'detail'));
+  assert.equal(requests.length, 2);
+});
+
+test('a failed attempt does not prevent applying the same capture preset later', async () => {
+  let attempts = 0;
+  const track = {
+    readyState: 'live',
+    async applyConstraints() {
+      if (++attempts === 1) throw Object.assign(new Error('Source is busy'), { name: 'NotReadableError' });
+    }
+  };
+  const profile = screenProfile('720', 'motion');
+  await applyScreenCapture(track, profile);
+  await applyScreenCapture(track, profile);
+  await applyScreenCapture(track, profile);
+  assert.equal(attempts, 2);
+});
+
 test('fallback preserves frame rate, scaling and the aggregate group budget', async () => {
   const applied = [];
   const sender = {

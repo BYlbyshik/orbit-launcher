@@ -20,8 +20,16 @@ async function applyScreenCapture(track, profile) {
   const { mode, hint } = profile;
   if ('contentHint' in track && track.contentHint !== hint) track.contentHint = hint;
   if (requestedCaptureModes.get(track) === mode) return;
-  await track.applyConstraints({ width: { ideal: mode.width, max: mode.width },
-    height: { ideal: mode.height, max: mode.height }, frameRate: { ideal: mode.fps, max: mode.fps } }).catch(() => {});
+  const frameRate = { ideal: mode.fps, max: mode.fps };
+  try {
+    await track.applyConstraints({ width: { ideal: mode.width, max: mode.width },
+      height: { ideal: mode.height, max: mode.height }, frameRate });
+  } catch (error) {
+    if (track.readyState === 'ended' || !['OverconstrainedError', 'NotSupportedError'].includes(error?.name)) return;
+    // Leave dimensions to the sender when the capture source cannot apply the geometry.
+    try { await track.applyConstraints({ frameRate }); }
+    catch { return; }
+  }
   requestedCaptureModes.set(track, mode);
 }
 
