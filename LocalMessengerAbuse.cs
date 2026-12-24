@@ -25,21 +25,23 @@ sealed partial class LocalMessenger
 
     internal bool IsBlocked(string peer) => IsBlocked(Profile, peer);
 
-    internal void SetContactBlocked(string peer, bool blocked)
+    internal void SetContactBlocked(string peer, bool blocked) => SetPeerBlocked(peer, blocked, null);
+
+    void SetPeerBlocked(string peer, bool blocked, string? nearbyName)
     {
         Change(value =>
         {
             if (IsBlocked(value, peer) == blocked) return value;
             if (!blocked)
                 return value with { BlockedContacts = value.BlockedContacts.Where(contact => contact.Id != peer).ToArray() };
-            if (value.Contacts.FirstOrDefault(contact => contact.Id == peer) is not { } contact)
+            string name = value.Contacts.FirstOrDefault(contact => contact.Id == peer)?.Name ?? nearbyName ??
                 throw new InvalidOperationException("Контакт больше недоступен.");
             if (value.BlockedContacts.Length >= BlockLimit)
                 throw new InvalidOperationException("Список заблокированных заполнен.");
 
             return value with
             {
-                BlockedContacts = value.BlockedContacts.Append(new BlockedChatContact(peer, contact.Name)).ToArray(),
+                BlockedContacts = value.BlockedContacts.Append(new BlockedChatContact(peer, name)).ToArray(),
                 Groups = value.Groups.Select(group => group.Owner == peer && group.State == ChatGroupState.Invited
                     ? group with { State = ChatGroupState.Left } : group).ToArray(),
                 Messages = TrimHistory(value.Messages.Select(row =>

@@ -78,13 +78,19 @@ sealed partial class LocalMessenger
     internal Task<ChatContact?> PairNearby(Guid contact, CancellationToken token) =>
         Volatile.Read(ref discovery) is { } active ? active.Connect(contact, token) : Task.FromResult<ChatContact?>(null);
 
-    internal Task<bool> ApproveNearby(string name, string comparison, bool incoming, CancellationToken token)
+    internal Task<bool> ApproveNearby(string peer, string name, string comparison, bool incoming, CancellationToken token)
     {
         if (NearbyApprovalRequested is not { } handler || token.IsCancellationRequested)
             return Task.FromResult(false);
-        var approval = new NearbyApproval(name, comparison, incoming, token);
+        var approval = new NearbyApproval(peer, name, comparison, incoming, token);
         handler(approval);
         return approval.Result.WaitAsync(token);
+    }
+
+    internal void BlockNearby(NearbyApproval approval)
+    {
+        if (!approval.Incoming) throw new InvalidOperationException("Можно заблокировать входящий запрос.");
+        SetPeerBlocked(approval.Peer, true, approval.Name);
     }
 
     internal ChatContact SaveNearby(LocalDiscovery owner, string code, CancellationToken token)
@@ -101,10 +107,11 @@ sealed partial class LocalMessenger
     }
 }
 
-sealed class NearbyApproval(string name, string comparison, bool incoming, CancellationToken token)
+sealed class NearbyApproval(string peer, string name, string comparison, bool incoming, CancellationToken token)
 {
     readonly TaskCompletionSource<bool> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    internal string Peer { get; } = peer;
     internal string Name { get; } = name;
     internal string Comparison { get; } = comparison;
     internal bool Incoming { get; } = incoming;

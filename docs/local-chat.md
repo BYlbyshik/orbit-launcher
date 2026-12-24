@@ -16,9 +16,9 @@ Resize the chat window to switch between two panes and one pane. Use the back ar
 
 ## Spam protection
 
-Right-click a contact and choose **Block contact** to stop incoming messages, invitations and calls from that person, including in shared groups. The block follows their contact ID and stays in place after restarts or after removing the contact. Open **⋯ → Blocked contacts** or right-click the contact to unblock them. Existing chat history stays available.
+Right-click a contact and choose **Block contact** to stop incoming messages, invitations and calls from that person, including in shared groups. You can also block the sender directly from an incoming nearby request, before adding them as a contact. The block follows their contact ID and stays in place after restarts or after removing the contact. Open **⋯ → Blocked contacts** or right-click the contact to unblock them. Existing chat history stays available.
 
-Orbit limits bursts of new messages, call requests, group invitations, and nearby pairing prompts. Already delivered message IDs can still be acknowledged, and messages held by the rate limit stay queued for retry.
+Orbit limits bursts of new messages, call requests, group invitations, and nearby pairing prompts. Nearby requests have a per-device limit as well as a shared limit, so one device cannot use every prompt in the window. Already delivered message IDs can still be acknowledged, and messages held by the rate limit stay queued for retry.
 
 ## Nearby contacts
 

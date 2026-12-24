@@ -168,7 +168,7 @@ sealed partial class OrbitSession
 
         async void ShowApproval(NearbyApproval approval)
         {
-            if (closed || approval.Token.IsCancellationRequested || !service.Discovering)
+            if (closed || approval.Token.IsCancellationRequested || !service.Discovering || service.IsBlocked(approval.Peer))
             {
                 approval.Decide(false);
                 return;
@@ -192,12 +192,34 @@ sealed partial class OrbitSession
             var help = Label("Сверьте этот код с собеседником лично или по телефону.", 11, Muted);
             help.TextWrapping = TextWrapping.Wrap;
             prompt.Children.Add(help);
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
             var accept = Button(Label("Код совпадает", 12, Dark, true), () => approval.Decide(true), Accent);
-            accept.Margin = new Thickness(0, 0, 6, 0);
+            var decline = Button(Label("Отклонить", 12, Text), () => approval.Decide(false),
+                Chrome(ThemeTone.Control, "#50476285"));
+            accept.Margin = decline.Margin = new Thickness(0, 0, 6, 4);
             actions.Children.Add(accept);
-            actions.Children.Add(Button(Label("Отклонить", 12, Text), () => approval.Decide(false),
-                Chrome(ThemeTone.Control, "#50476285")));
+            actions.Children.Add(decline);
+            if (approval.Incoming)
+            {
+                var block = Button(Label("Заблокировать", 12, Text), null, Chrome(ThemeTone.Control, "#50476285"));
+                block.Margin = new Thickness(0, 0, 0, 4);
+                block.Click += async (_, _) =>
+                {
+                    if (approval.Result.IsCompleted || approval.Token.IsCancellationRequested) return;
+                    actions.IsEnabled = false;
+                    try
+                    {
+                        await Task.Run(() => service.BlockNearby(approval), token);
+                        if (!closed) notice.Text = approval.Name + " заблокирован.";
+                    }
+                    catch (Exception ex) when (ChatError(ex))
+                    {
+                        if (!closed) notice.Text = ex.Message;
+                        actions.IsEnabled = true;
+                    }
+                };
+                actions.Children.Add(block);
+            }
             prompt.Children.Add(actions);
             requests.Children.Add(card);
             try

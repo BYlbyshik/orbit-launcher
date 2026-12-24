@@ -30,6 +30,9 @@ sealed class LocalDiscovery : IDisposable
     const int NearbyLimit = 48;
     const int NearbyRouteLimit = 8;
     const int NearbyLifetime = 8000;
+    const int PromptWindow = 30000;
+    const int PromptLimit = 6;
+    const int PromptLimitPerPeer = 4;
     const string Protocol = "orbit-nearby1";
     static readonly IPEndPoint Group = new(IPAddress.Parse("239.255.71.18"), Port);
     static readonly SslProtocols Tls = SslProtocols.Tls12 | SslProtocols.Tls13;
@@ -62,7 +65,7 @@ sealed class LocalDiscovery : IDisposable
     readonly ConcurrentDictionary<string, PairClaim> pending = new(StringComparer.Ordinal);
     readonly SemaphoreSlim inbound = new(3);
     readonly SemaphoreSlim outbound = new(1);
-    readonly ChatRequestBudget pairingPrompts = new(6, 30000);
+    readonly Queue<(string Peer, long At)> pairingPrompts = new();
     Lease lease = new(Guid.NewGuid(), Environment.TickCount64, Guid.Empty);
 
     LocalDiscovery(LocalMessenger messenger, X509Certificate2 certificate, UdpClient receiver, Link[] links)
@@ -265,6 +268,20 @@ sealed class LocalDiscovery : IDisposable
         if (pending.TryGetValue(peer, out var claim)) claim.Cancel();
     }
 
+    bool TakePairingPrompt(string peer)
+    {
+        lock (pairingPrompts)
+        {
+            long now = Environment.TickCount64;
+            while (pairingPrompts.TryPeek(out var oldest) && now - oldest.At >= PromptWindow)
+                pairingPrompts.Dequeue();
+            if (pairingPrompts.Count >= PromptLimit || pairingPrompts.Count(prompt => prompt.Peer == peer) >= PromptLimitPerPeer)
+                return false;
+            pairingPrompts.Enqueue((peer, now));
+            return true;
+        }
+    }
+
     async Task ReceivePairing(TcpClient client)
     {
         using (client)
@@ -290,10 +307,10 @@ sealed class LocalDiscovery : IDisposable
                 if (hello.Kind != "request" || hello.Attempt == Guid.Empty || hello.Target == Guid.Empty ||
                     !OwnLease(hello.Target) || !ValidName(hello.Value) || messenger.IsBlocked(peer) || !ClaimPair(peer, claim)) return;
                 claimed = peer;
-                if (!pairingPrompts.TryTake()) return;
+                if (messenger.IsBlocked(peer) || !TakePairingPrompt(peer)) return;
                 budget.CancelAfter(50000);
                 string comparison = Comparison(hello.Target, hello.Attempt, peer, messenger.Id);
-                var approval = messenger.ApproveNearby(hello.Value!, comparison, incoming: true, budget.Token);
+                var approval = messenger.ApproveNearby(peer, hello.Value!, comparison, incoming: true, budget.Token);
                 var response = Read(stream, budget.Token);
                 if (await Task.WhenAny(approval, response).ConfigureAwait(false) == response)
                 {
@@ -350,7 +367,7 @@ sealed class LocalDiscovery : IDisposable
             await Write(stream, new PairFrame("request", attempt, id, messenger.Profile.Name), budget.Token).ConfigureAwait(false);
             budget.CancelAfter(51000);
             string comparison = Comparison(id, attempt, messenger.Id, peer);
-            var approval = messenger.ApproveNearby(connected.Route.Beacon.Name, comparison, incoming: false, budget.Token);
+            var approval = messenger.ApproveNearby(peer, connected.Route.Beacon.Name, comparison, incoming: false, budget.Token);
             var reply = Read(stream, budget.Token);
             if (await Task.WhenAny(approval, reply).ConfigureAwait(false) == reply &&
                 (await reply.ConfigureAwait(false) is not { Kind: "accepted" } early || early.Attempt != attempt))
