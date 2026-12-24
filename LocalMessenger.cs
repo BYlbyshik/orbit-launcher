@@ -327,16 +327,65 @@ sealed partial class LocalMessenger : IDisposable
         if (budget is null) return null;
         try
         {
-            using var connection = await Fastest(contact, budget.Token).ConfigureAwait(false);
-            if (connection is null) return null;
-            await Write(connection.Stream, WithRouteHints(request, connection.LocalListenPort), budget.Token).ConfigureAwait(false);
-            var ack = await Read(connection.Stream, budget.Token).ConfigureAwait(false);
-            if (ack.Version != 1 || ack.Id != request.Id || !RepliesTo(request, ack)) return null;
+            var result = request.Kind is "text" or "group-text" or "ping" or "group-call-state"
+                ? await FirstReceipt(contact, request, budget.Token).ConfigureAwait(false)
+                : await ExchangeOnRoute(Fastest(contact, budget.Token), request, budget.Token).ConfigureAwait(false);
+            if (result is null || budget.IsCancellationRequested) return null;
             seen[contact.Id] = Environment.TickCount64;
-            RememberRoute(contact.Id, connection.Route);
-            if (ack.ListenPort == connection.Route.Port) RememberRouteHints(contact.Id, ack);
+            RememberRoute(contact.Id, result.Route);
+            if (result.Reply.ListenPort == result.Route.Port) RememberRouteHints(contact.Id, result.Reply);
             Changed?.Invoke();
-            return ack;
+            return result.Reply;
+        }
+        catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return null; }
+    }
+
+    async Task<RouteReply?> FirstReceipt(ChatContact contact, Frame request, CancellationToken token)
+    {
+        using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var started = new ConcurrentDictionary<ChatRoute, byte>();
+        int leading = 0;
+        var pending = ConnectCandidates(contact, race.Token).Select(Attempt).ToList();
+        try
+        {
+            while (pending.Count > 0)
+            {
+                var completed = await Task.WhenAny(pending).ConfigureAwait(false);
+                pending.Remove(completed);
+                if (await completed.ConfigureAwait(false) is { } reply) return reply;
+            }
+            return null;
+        }
+        finally
+        {
+            race.Cancel();
+            await Task.WhenAll(pending).ConfigureAwait(false);
+        }
+
+        Task<RouteReply?> Attempt(Task<RouteConnection?> connection) =>
+            ExchangeOnRoute(connection, request, race.Token, async (route, cancel) =>
+            {
+                if (!started.TryAdd(route, 0)) return false;
+                // Give the leading connection time to acknowledge before retrying the same frame.
+                if (Interlocked.Exchange(ref leading, 1) != 0)
+                    await Task.Delay(250, cancel).ConfigureAwait(false);
+                return true;
+            });
+    }
+
+    async Task<RouteReply?> ExchangeOnRoute(Task<RouteConnection?> pending, Frame request, CancellationToken token,
+        Func<ChatRoute, CancellationToken, Task<bool>>? beforeSend = null)
+    {
+        try
+        {
+            using var connection = await pending.ConfigureAwait(false);
+            if (connection is null || beforeSend is not null &&
+                !await beforeSend(connection.Route, token).ConfigureAwait(false)) return null;
+            token.ThrowIfCancellationRequested();
+            await Write(connection.Stream, WithRouteHints(request, connection.LocalListenPort), token).ConfigureAwait(false);
+            var reply = await Read(connection.Stream, token).ConfigureAwait(false);
+            return reply.Version == 1 && reply.Id == request.Id && RepliesTo(request, reply)
+                ? new RouteReply(connection.Route, reply) : null;
         }
         catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return null; }
     }
@@ -385,12 +434,16 @@ sealed partial class LocalMessenger : IDisposable
         return candidates.Distinct();
     }
 
+    IEnumerable<Task<RouteConnection?>> ConnectCandidates(ChatContact contact, CancellationToken token)
+    {
+        foreach (var route in CandidateRoutes(contact)) yield return Connect(route, contact.Id, token);
+        if (ChatTailnet.Normalize(contact.TailnetName) is { } host) yield return ConnectTailnet(host, contact, token);
+    }
+
     async Task<RouteConnection?> Fastest(ChatContact contact, CancellationToken token)
     {
         using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var pending = CandidateRoutes(contact).Select(route => Connect(route, contact.Id, race.Token)).ToList();
-        if (ChatTailnet.Normalize(contact.TailnetName) is { } host)
-            pending.Add(ConnectTailnet(host, contact, race.Token));
+        var pending = ConnectCandidates(contact, race.Token).ToList();
         while (pending.Count > 0)
         {
             var completed = await Task.WhenAny(pending).ConfigureAwait(false);
@@ -516,6 +569,8 @@ sealed partial class LocalMessenger : IDisposable
             lifetime.Dispose();
         }
     }
+
+    sealed record RouteReply(ChatRoute Route, Frame Reply);
 
     sealed record RouteConnection(SslStream Stream, ChatRoute Route, int LocalListenPort) : IDisposable
     {
