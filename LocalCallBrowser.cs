@@ -163,13 +163,14 @@ sealed class LocalCallBrowser : IDisposable
                 ready = true;
                 var palette = new Dictionary<string, string>
                 {
+                    ["window"] = ToCss(Chrome(ThemeTone.Window, "#182137")),
                     ["surface"] = ToCss(Chrome(ThemeTone.Surface, "#A72C3B55")),
                     ["inset"] = ToCss(Chrome(ThemeTone.Inset, "#7D1B2740")),
                     ["control"] = ToCss(Chrome(ThemeTone.Control, "#50476285")),
                     ["text"] = ToCss(Text), ["muted"] = ToCss(Muted), ["accent"] = ToCss(OrbitPalette.Accent),
                     ["edge"] = ToCss(Line), ["ink"] = ToCss(Dark)
                 };
-                Post(new { type = "init", localName, remoteName, personal, settingsOnly, palette, settings = settingsSnapshot ?? LoadSettings() });
+                Post(new { type = "init", localName, remoteName, personal, settingsOnly, light = OrbitPalette.IsLight, palette, settings = settingsSnapshot ?? LoadSettings() });
                 Ready?.Invoke();
                 while (pending.TryDequeue(out var command)) View.CoreWebView2.PostWebMessageAsJson(command);
             }
@@ -275,7 +276,7 @@ sealed class LocalCallBrowser : IDisposable
 sealed class LocalCallOverlay
 {
     readonly Window window;
-    readonly StackPanel rows = new();
+    readonly StackPanel rows;
     readonly string localName;
     CallOverlayRow[] previous = Array.Empty<CallOverlayRow>();
 
@@ -286,26 +287,68 @@ sealed class LocalCallOverlay
         {
             WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, AllowsTransparency = true,
             Topmost = true, ResizeMode = ResizeMode.NoResize, Background = Brushes.Transparent,
-            SizeToContent = SizeToContent.Height, Width = 195, WindowStartupLocation = WindowStartupLocation.Manual,
+            SizeToContent = SizeToContent.Height, Width = 220, WindowStartupLocation = WindowStartupLocation.Manual,
             FontFamily = new("Segoe UI"), Focusable = false
         };
         window.SourceInitialized += (_, _) => Native.MakeOverlayClickThrough(new WindowInteropHelper(window).Handle);
-        var plate = Panel(Chrome(ThemeTone.Window, "#182137"), 14, new Thickness(12, 9, 12, 10),
-            Chrome(ThemeTone.Edge, "#635F84A9"));
-        var stack = new StackPanel();
-        stack.Children.Add(Label("Голосовой чат", 11, Muted, true));
-        stack.Children.Add(rows);
-        plate.Child = stack;
-        window.Content = plate;
+        window.Content = Surface(out rows);
     }
 
-    static TextBlock Participant(StackPanel stack)
+    static Border Surface(out StackPanel list)
     {
-        var name = Label("", 12, Text, true);
-        name.Margin = new Thickness(0, 3, 0, 0);
+        var plate = Panel(Chrome(ThemeTone.Window, "#182137"), 16, new Thickness(10, 9, 10, 10),
+            Chrome(ThemeTone.Edge, "#635F84A9"));
+        var content = new StackPanel();
+        var header = new DockPanel { Margin = new Thickness(3, 0, 3, 6) };
+        var microphone = Glyph("\uE720", 12, OrbitPalette.Accent);
+        DockPanel.SetDock(microphone, Dock.Right);
+        header.Children.Add(microphone);
+        header.Children.Add(Label("Голосовой чат", 11.5, Text, true));
+        content.Children.Add(header);
+        list = new StackPanel();
+        content.Children.Add(list);
+        plate.Child = content;
+        return plate;
+    }
+
+    static Border Participant(CallOverlayRow state)
+    {
+        var accent = OrbitPalette.Accent;
+        bool active = state.Speaking && !state.Muted;
+        var background = Chrome(active ? ThemeTone.Selected : ThemeTone.Inset, active ? "#674B6E9C" : "#40405271");
+        var plate = Panel(background, 9, new Thickness(5, 4, 7, 4), active ? accent : null);
+        plate.Margin = new Thickness(0, 2, 0, 0);
+        var row = new DockPanel();
+        plate.Child = row;
+        var avatar = Panel(Chrome(ThemeTone.Control, "#59476285"), 7);
+        avatar.Width = avatar.Height = 22;
+        avatar.Margin = new Thickness(0, 0, 7, 0);
+        var initials = Label(string.IsNullOrEmpty(state.Name)
+            ? "•" : System.Globalization.StringInfo.GetNextTextElement(state.Name), 11, active ? accent : Text, true);
+        initials.HorizontalAlignment = HorizontalAlignment.Center;
+        initials.VerticalAlignment = VerticalAlignment.Center;
+        avatar.Child = initials;
+        row.Children.Add(avatar);
+
+        var mic = Glyph(state.Muted ? "\uE198" : "\uE720", 11, active ? accent : Muted);
+        mic.VerticalAlignment = VerticalAlignment.Center;
+        mic.Margin = new Thickness(5, 0, 0, 0);
+        DockPanel.SetDock(mic, Dock.Right);
+        row.Children.Add(mic);
+        var name = Label(state.Name, 12, state.Muted ? Muted : Text, active);
+        name.VerticalAlignment = VerticalAlignment.Center;
         name.TextTrimming = TextTrimming.CharacterEllipsis;
-        stack.Children.Add(name);
-        return name;
+        row.Children.Add(name);
+        string status = state.Muted ? "микрофон выключен" : active ? "говорит" : "на связи";
+        System.Windows.Automation.AutomationProperties.SetName(plate, state.Name + " · " + status);
+        return plate;
+    }
+
+    internal static Border Preview(params CallOverlayRow[] states)
+    {
+        var surface = Surface(out var list);
+        foreach (var state in states) list.Children.Add(Participant(state));
+        return surface;
     }
 
     internal void Update(bool localMuted, bool localSpeaking, IEnumerable<CallOverlayRow> remote)
@@ -313,20 +356,22 @@ sealed class LocalCallOverlay
         var current = remote.Prepend(new CallOverlayRow(localName, localMuted, localSpeaking)).ToArray();
         if (!current.SequenceEqual(previous))
         {
-            rows.Children.Clear();
-            foreach (var status in current) Set(Participant(rows), status.Name, status.Speaking, status.Muted);
+            while (rows.Children.Count > current.Length) rows.Children.RemoveAt(rows.Children.Count - 1);
+            for (int i = 0; i < current.Length; i++)
+            {
+                if (i >= rows.Children.Count) rows.Children.Add(Participant(current[i]));
+                else if (current[i] != previous[i])
+                {
+                    rows.Children.RemoveAt(i);
+                    rows.Children.Insert(i, Participant(current[i]));
+                }
+            }
             previous = current;
         }
         if (window.IsVisible) return;
         window.Left = SystemParameters.WorkArea.Right - window.Width - 16;
         window.Top = SystemParameters.WorkArea.Top + 85;
         window.Show();
-    }
-
-    static void Set(TextBlock row, string name, bool speaking, bool muted)
-    {
-        row.Text = (muted ? "○  " : speaking ? "●  " : "·  ") + name + (muted ? " · выкл." : "");
-        row.Foreground = muted ? Muted : speaking ? OrbitPalette.Accent : Text;
     }
 
     internal void Hide() => window.Hide();

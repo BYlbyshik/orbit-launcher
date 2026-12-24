@@ -146,7 +146,7 @@ sealed partial class LocalCall
         idleDeadline = DateTime.UtcNow.AddSeconds(43);
         window = new Window
         {
-            Title = "Звонок Orbit · " + Title, Width = 480, Height = 248, MinWidth = 390, MinHeight = 210,
+            Title = "Звонок Orbit · " + Title, Width = 474, Height = 248, MinWidth = 390, MinHeight = 218,
             WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowActivated = !incoming,
             Background = Chrome(ThemeTone.Window, "#182137"), Foreground = Text, FontFamily = new("Segoe UI")
         };
@@ -154,27 +154,51 @@ sealed partial class LocalCall
         window.Closed += (_, _) => Stop();
         content = new Grid { Margin = new Thickness(12) };
         window.Content = content;
-        var card = Panel(Chrome(ThemeTone.Surface, "#A72C3B55"), 16, new Thickness(16),
+        var card = Panel(Chrome(ThemeTone.Surface, "#A72C3B55"), 20, new Thickness(18),
             Chrome(ThemeTone.Edge, "#334F6483"));
         content.Children.Add(card);
         var prompt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         card.Child = prompt;
-        prompt.Children.Add(Label(Title, 23, Text, true));
+        var line = new DockPanel { LastChildFill = true };
+        prompt.Children.Add(line);
+
+        var icon = Panel(Chrome(ThemeTone.Selected, "#735275A7"), 15, stroke: Chrome(ThemeTone.Edge, "#526287A5"));
+        icon.Width = icon.Height = 52;
+        icon.Margin = new Thickness(0, 0, 12, 0);
+        var phone = Glyph("\uE717", 22, OrbitPalette.Accent);
+        phone.HorizontalAlignment = HorizontalAlignment.Center;
+        phone.VerticalAlignment = VerticalAlignment.Center;
+        icon.Child = phone;
+        DockPanel.SetDock(icon, Dock.Left);
+        line.Children.Add(icon);
+
+        var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        line.Children.Add(identity);
+        var title = Label(Title, 22, Text, true);
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        identity.Children.Add(title);
         string caption = joiningGroup ? "Присоединяемся к звонку…" : !incoming ? "Приглашаем участников…" :
             room is null ? "Входящий звонок" : "Приглашает " + caller!.Name;
-        var status = Label(caption, 13, Muted);
-        status.Margin = new Thickness(0, 5, 0, 14);
-        prompt.Children.Add(status);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        var status = Label(caption, 12, Muted);
+        status.Margin = new Thickness(0, 3, 0, 0);
+        status.TextWrapping = TextWrapping.Wrap;
+        identity.Children.Add(status);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 16, 0, 0) };
         prompt.Children.Add(actions);
         if (incoming)
         {
             var answer = Button(Label("Ответить", 12, Dark, true), async () => await Answer(), OrbitPalette.Accent);
-            answer.Margin = new Thickness(0, 0, 6, 0);
+            answer.Margin = new Thickness(0, 0, 7, 0);
+            answer.MinWidth = 104;
+            answer.MinHeight = 36;
             actions.Children.Add(answer);
         }
-        actions.Children.Add(Button(Label(incoming ? "Отклонить" : "Отменить", 12, Text), window.Close,
-            Chrome(ThemeTone.Control, "#50476285")));
+        var cancel = Button(Label(incoming ? "Отклонить" : "Отменить", 12, Text), window.Close,
+            Chrome(ThemeTone.Control, "#50476285"));
+        cancel.MinWidth = 94;
+        cancel.MinHeight = 36;
+        actions.Children.Add(cancel);
         timer = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher) { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) => Tick();
     }
@@ -253,22 +277,21 @@ sealed partial class LocalCall
             else if (signal.Action == ChatCallAction.Offer && link.Phase == Phase.WaitingOffer)
             {
                 link.Phase = Phase.Answering;
-                browser!.Post(new
-                {
-                    type = "answer", peer = link.Peer.Id, name = link.Peer.Name,
-                    sdp = signal.Description, address = messenger.VerifiedAddress(signal.Peer)
-                });
+                _ = ApplyDescription(link, "answer", signal.Description, link.Revision);
             }
             else if (signal.Action == ChatCallAction.Answer && link.Phase == Phase.WaitingAnswer)
             {
                 link.Phase = Phase.Connecting;
-                browser!.Post(new
-                {
-                    type = "connect", peer = link.Peer.Id, sdp = signal.Description,
-                    address = messenger.VerifiedAddress(signal.Peer)
-                });
+                _ = ApplyDescription(link, "connect", signal.Description, link.Revision);
             }
         }
+    }
+
+    async Task ApplyDescription(Link link, string command, string? sdp, int revision)
+    {
+        var addresses = await messenger.CallAddresses(link.Peer.Id, token);
+        if (!ended && links.TryGetValue(link.Peer.Id, out var current) && current == link && link.Revision == revision)
+            browser!.Post(new { type = command, peer = link.Peer.Id, name = link.Peer.Name, sdp, addresses, revision });
     }
 
     async void RegisterGroupLink(ChatCallSignal signal)

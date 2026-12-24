@@ -110,47 +110,8 @@ sealed partial class OrbitSession
 
     void PreviewVoiceOverlay(string path)
     {
-        var plate = Panel(Chrome(ThemeTone.Window, "#182137"), 16,
-            new Thickness(12, 9, 12, 10), Chrome(ThemeTone.Edge, "#635F84A9"));
-        var content = new StackPanel();
-        plate.Child = content;
-        var header = new DockPanel { Margin = new Thickness(1, 0, 1, 5) };
-        var muted = Glyph("\uE720", 12, Muted);
-        DockPanel.SetDock(muted, Dock.Right);
-        header.Children.Add(muted);
-        header.Children.Add(Label("Голосовой чат", 12, Text, true));
-        content.Children.Add(header);
-        Add("Мира", true, false);
-        Add("Ник", false, true);
-
-        void Add(string name, bool speaking, bool micMuted)
-        {
-            var line = new DockPanel();
-            var avatar = Panel(Chrome(speaking ? ThemeTone.Selected : ThemeTone.Inset, "#7F547298"),
-                8, stroke: speaking ? Accent : null);
-            avatar.Width = avatar.Height = 23;
-            avatar.Margin = new Thickness(0, 0, 8, 0);
-            avatar.Child = new TextBlock
-            {
-                Text = name[..1], FontSize = 11, Foreground = speaking ? Accent : Text,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-            };
-            line.Children.Add(avatar);
-            var symbol = Glyph(micMuted ? "\uE198" : "\uE720", 11, speaking ? Accent : Muted);
-            symbol.VerticalAlignment = VerticalAlignment.Center;
-            DockPanel.SetDock(symbol, Dock.Right);
-            line.Children.Add(symbol);
-            var label = Label(name, 12, Text, true);
-            label.VerticalAlignment = VerticalAlignment.Center;
-            line.Children.Add(label);
-            var row = Panel(Chrome(speaking ? ThemeTone.Selected : ThemeTone.Inset, "#46405271"),
-                9, new Thickness(5, 3, 7, 3));
-            row.Child = line;
-            row.Margin = new Thickness(0, 2, 0, 0);
-            content.Children.Add(row);
-        }
-
-        var size = new Size(224, 110);
+        var plate = LocalCallOverlay.Preview(new CallOverlayRow("Мира", false, true), new CallOverlayRow("Ник", true, false));
+        var size = new Size(224, 112);
         plate.Measure(size);
         plate.Arrange(new Rect(size));
         plate.UpdateLayout();

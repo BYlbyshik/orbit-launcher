@@ -31,7 +31,7 @@ sealed partial class LocalMessenger : IDisposable
     readonly object profileLock = new();
     readonly object networkLock = new();
     readonly ConcurrentDictionary<string, long> seen = new(StringComparer.Ordinal);
-    readonly ConcurrentDictionary<string, (ChatRoute Route, long Observed)> reachableRoutes = new(StringComparer.Ordinal);
+    readonly ConcurrentDictionary<string, ObservedRoute[]> reachableRoutes = new(StringComparer.Ordinal);
     readonly SemaphoreSlim clients = new(8);
     readonly List<TcpListener> listeners = new();
     ChatProfile profile;
@@ -288,14 +288,8 @@ sealed partial class LocalMessenger : IDisposable
 
     async Task<Frame?> ExchangeReply(ChatContact contact, Frame request, CancellationToken token)
     {
-        CancellationTokenSource networkBudget;
-        lock (networkLock)
-        {
-            if (listening is null) return null;
-            networkBudget = CancellationTokenSource.CreateLinkedTokenSource(token, listening.Token);
-        }
-        using var budget = networkBudget;
-        budget.CancelAfter(4000);
+        using var budget = NetworkBudget(token, 4000);
+        if (budget is null) return null;
         try
         {
             using var connection = await Fastest(contact, budget.Token).ConfigureAwait(false);
@@ -318,25 +312,47 @@ sealed partial class LocalMessenger : IDisposable
         _ => reply.Kind == "ack"
     };
 
-    void RememberRoute(string peer, ChatRoute route)
+    CancellationTokenSource? NetworkBudget(CancellationToken token, int milliseconds)
     {
-        if (route.IsValid && Contact(peer) is not null)
-            reachableRoutes[peer] = (route, Environment.TickCount64);
+        lock (networkLock)
+        {
+            if (listening is null) return null;
+            var budget = CancellationTokenSource.CreateLinkedTokenSource(token, listening.Token);
+            budget.CancelAfter(milliseconds);
+            return budget;
+        }
     }
 
-    internal string? VerifiedAddress(string peer) => reachableRoutes.TryGetValue(peer, out var route) &&
-        Environment.TickCount64 - route.Observed < 30000 ? route.Route.Address : null;
+    sealed record ObservedRoute(ChatRoute Route, long Time);
+
+    void RememberRoute(string peer, ChatRoute route)
+    {
+        if (!route.IsValid || Contact(peer) is null) return;
+        var observed = new ObservedRoute(route, Environment.TickCount64);
+        reachableRoutes.AddOrUpdate(peer, _ => new[] { observed }, (_, previous) =>
+            previous.Where(item => item.Route.Address != route.Address).Prepend(observed).Take(8).ToArray());
+    }
+
+    IEnumerable<ChatRoute> VerifiedRoutes(string peer, long lifetime)
+    {
+        long cutoff = Environment.TickCount64 - lifetime;
+        return reachableRoutes.TryGetValue(peer, out var observed)
+            ? observed.Where(item => item.Time >= cutoff).Select(item => item.Route)
+            : Enumerable.Empty<ChatRoute>();
+    }
+
+    IEnumerable<ChatRoute> CandidateRoutes(ChatContact contact)
+    {
+        var candidates = VerifiedRoutes(contact.Id, 30 * 60 * 1000).Concat(contact.Routes);
+        if (Volatile.Read(ref discovery) is { } nearby)
+            candidates = candidates.Concat(nearby.CandidateRoutes(contact.Id));
+        return candidates.Distinct();
+    }
 
     async Task<RouteConnection?> Fastest(ChatContact contact, CancellationToken token)
     {
         using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var candidates = reachableRoutes.TryGetValue(contact.Id, out var hint) &&
-            Environment.TickCount64 - hint.Observed < 30 * 60 * 1000
-            ? contact.Routes.Prepend(hint.Route).Distinct()
-            : contact.Routes;
-        if (Volatile.Read(ref discovery) is { } nearby)
-            candidates = candidates.Concat(nearby.CandidateRoutes(contact.Id)).Distinct();
-        var pending = candidates.Select(route => Connect(route, contact.Id, race.Token)).ToList();
+        var pending = CandidateRoutes(contact).Select(route => Connect(route, contact.Id, race.Token)).ToList();
         if (ChatTailnet.Normalize(contact.TailnetName) is { } host)
             pending.Add(ConnectTailnet(host, contact, race.Token));
         while (pending.Count > 0)

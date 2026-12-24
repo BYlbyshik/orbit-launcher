@@ -57,20 +57,12 @@ sealed partial class LocalCall
                 BeginRecovery(link);
                 link.Revision = signal.Revision;
                 link.RetryAt = DateTime.UtcNow.AddSeconds(13);
-                browser?.Post(new
-                {
-                    type = "repair-answer", peer = link.Peer.Id, revision = link.Revision, sdp = signal.Description,
-                    address = messenger.VerifiedAddress(signal.Peer)
-                });
+                _ = ApplyDescription(link, "repair-answer", signal.Description, link.Revision);
                 break;
             case ChatCallAction.RepairAnswer when offerer && link.Phase == Phase.Reconnecting &&
                 link.WaitingForRepairAnswer && signal.Revision == link.Revision:
                 link.WaitingForRepairAnswer = false;
-                browser?.Post(new
-                {
-                    type = "repair-connect", peer = link.Peer.Id, revision = link.Revision, sdp = signal.Description,
-                    address = messenger.VerifiedAddress(signal.Peer)
-                });
+                _ = ApplyDescription(link, "repair-connect", signal.Description, link.Revision);
                 break;
         }
     }

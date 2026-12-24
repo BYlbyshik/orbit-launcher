@@ -20,15 +20,18 @@ Nearby search uses IPv4 multicast on UDP 32719 and direct pairing on TCP 32719. 
 
 ## Groups and calls
 
+![Orbit call window with fictional contacts](screenshots/call.png)
+![Orbit voice overlay with fictional contacts](screenshots/voice-overlay.png)
+
 Use **Add group** to select between two and seven contacts. Invitees can accept or decline. Each pair of participants needs to add one another as contacts to exchange text and media directly. Queued group messages show the number of people still waiting. Retries reuse the same message ID and only send to people who have not acknowledged it. If someone has declined the group or left, their device can close its part of the delivery and Orbit shows how many recipients did not receive the message.
 
 Select the call button in a personal conversation or group. Incoming participants must accept. In a group call, people can join as the others speak or leave independently. Open the group conversation or its call widget and select **Call** to rejoin an ongoing call. Orbit checks the group's reachable contacts for an active session before starting a new one. Participants running this preview can keep a group call going after its initiator leaves.
 
 Participants can switch microphones and speakers, adjust input gain and noise reduction, record a chosen key or combination for push-to-talk or mute, change voice pitch, enable a speaking overlay, and turn their camera on or off. Selecting a different camera while broadcasting switches it in the current call. If the replacement fails, Orbit keeps the working camera. When the microphone is unplugged, Orbit marks the voice stream muted and offers to reconnect it from the call.
 
-Open **Voice settings** in Chats or in the dock button’s context menu to set voice preferences before a call. While a call is active the dock button opens it, and its context menu offers microphone and hang-up controls. Voice shortcuts work while the call is open, including when its window is minimized.
+Open **Voice settings** in Chats or in the dock button’s context menu to set voice preferences before a call. While a call is active the dock button opens it, and its context menu offers microphone and hang-up controls. Voice shortcuts work while the call is open, including when its window is minimized. The call controls stay visible while the video area, quality report or settings scroll. Voice settings group devices and screen quality, voice processing, and shortcuts.
 
-Use **Share screen** and select a screen or window in the capture picker. The 720p at 30 fps and 1080p at 60 fps presets set capture and sending limits. You can change presets while sharing the same display. Actual quality depends on the selected source, bandwidth, and hardware. Screen sharing does not send system audio. The WebRTC media connection is direct. A working text connection alone does not establish a media route.
+Use **Share screen** and select a screen or window in the capture picker. The 720p at 30 fps and 1080p at 60 fps presets set capture and sending limits. You can change presets while sharing the same display. Actual quality depends on the selected source, bandwidth, and hardware. Screen sharing does not send system audio. The WebRTC media connection is direct. A working text connection alone does not establish a media route. During call setup and reconnection, Orbit offers WebRTC recently authenticated IPv4 alternatives for peers that are reachable on several interfaces. This lets calls try a LAN or VPN interface even when the corresponding local name is unavailable.
 
 Open **Connection quality** in a call to check transport, round-trip delay, packet loss and the actual frame size, frame rate and bitrate for each participant’s camera and screen. The panel samples stats while it is visible. Values come from WebRTC, stay on the local PC and update over the recent sample interval. Check the receiving participant’s panel while the shared screen is moving to compare 720p30 and 1080p60. In group calls, Orbit shares the outgoing screen bitrate budget among active links and adjusts the limits when people join or leave.
 

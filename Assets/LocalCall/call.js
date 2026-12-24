@@ -70,6 +70,8 @@ function configurePreferences(message) {
   personal = message.personal === true;
   settingsOnly = message.settingsOnly === true;
   if (prefs.talkKey && prefs.talkKey === prefs.muteKey) prefs.muteKey = 0;
+  document.documentElement.dataset.scheme = message.light ? 'light' : 'dark';
+  document.querySelector('main').classList.toggle('settings-only', settingsOnly);
   for (const [key, color] of Object.entries(message.palette)) document.documentElement.style.setProperty('--' + key, color);
   byId('peer').textContent = message.remoteName;
   byId('avatar').textContent = Array.from(message.remoteName)[0]?.toLocaleUpperCase() || '●';
@@ -78,6 +80,7 @@ function configurePreferences(message) {
     document.querySelector('.stage').hidden = true;
     byId('avatar').hidden = true;
     byId('options').hidden = true;
+    byId('qualityToggle').hidden = true;
     byId('callControls').hidden = true;
     description('Эти настройки применяются при следующем звонке.');
     showOptions(true);
@@ -86,7 +89,12 @@ function configurePreferences(message) {
     const control = byId(id);
     if (control.type === 'checkbox') control.checked = prefs[id];
     else if (!['input', 'output', 'videoInput'].includes(id)) control.value = prefs[id];
+    if (control.type === 'range') updateRange(control);
   }
+}
+
+function updateRange(field) {
+  byId(field.id + 'Value').textContent = field.value + (field.id === 'pitch' ? '' : '%');
 }
 
 function shortcutValue(value) {
@@ -153,9 +161,15 @@ function updateMic() {
   const available = !!liveTrack(microphone, 'audio');
   const on = available && !muted && (!prefs.talkKey || talking);
   if (track) track.enabled = on;
-  byId('mute').setAttribute('aria-pressed', String(muted));
-  byId('mute').textContent = muted ? 'Микрофон выкл.' : !available && deviceProblems.has('input') ? 'Микрофон недоступен'
-    : prefs.talkKey ? 'По кнопке ' + shortcutText(prefs.talkKey) : 'Микрофон';
+  const button = byId('mute');
+  button.setAttribute('aria-pressed', String(muted));
+  const label = muted ? 'Микрофон выкл.' : 'Микрофон';
+  const hint = !available && deviceProblems.has('input') ? 'Микрофон недоступен'
+    : !muted && prefs.talkKey ? 'Говорить по кнопке ' + shortcutText(prefs.talkKey) : label;
+  button.setAttribute('aria-label', hint);
+  button.title = hint;
+  byId('muteIcon').textContent = muted || !available ? '\uE198' : '\uE720';
+  byId('muteLabel').textContent = label;
   if (!settingsOnly && muted !== reportedMute) {
     reportedMute = muted;
     send('mute-state', { localMuted: muted });
@@ -336,6 +350,7 @@ class CallPeer {
     this.tile.append(this.screenSlot.frame, this.cameraSlot.frame, this.caption);
     byId('remoteVideos').append(this.tile);
     this.badge = document.createElement('span');
+    this.badge.className = 'participant';
     byId('participants').append(this.badge);
     this.meter = context.createAnalyser();
     this.meter.fftSize = 512;
@@ -359,8 +374,10 @@ class CallPeer {
     slot.frame.hidden = !this.remote[slot.kind];
     const track = liveTrack(slot.video.srcObject, 'video');
     const interrupted = this.recovering || !this.connected;
+    const wasHidden = slot.video.hidden;
     slot.video.hidden = slot.frame.hidden || interrupted || !track || track.muted;
     slot.notice.hidden = !slot.video.hidden;
+    if (wasHidden && !slot.video.hidden) void slot.video.play().catch(() => {});
     const caption = slot.label + (interrupted ? ' · восстанавливаем связь' : ' · ждём видео');
     if (slot.notice.textContent !== caption) slot.notice.textContent = caption;
   }
@@ -505,11 +522,17 @@ function refreshStage() {
     byId(kind).disabled = !members.length || videoRequests.has(kind) && !videoStream(kind);
   byId('participants').hidden = members.length === 0;
   byId('remoteVideos').hidden = !remoteVisible;
-  byId('localCamera').hidden = !localCam;
-  byId('localScreen').hidden = !localDisplay;
+  byId('localCamera').hidden = byId('localCameraTile').hidden = !localCam;
+  byId('localScreen').hidden = byId('localScreenTile').hidden = !localDisplay;
+  byId('localPreviews').hidden = !localCam && !localDisplay;
+  const screenLabel = localDisplay ? 'Остановить показ' : 'Показ экрана';
+  byId('screen').title = screenLabel;
+  byId('screen').setAttribute('aria-label', screenLabel);
+  byId('screenLabel').textContent = screenLabel;
   byId('voiceOnly').hidden = !!localCam || !!localDisplay || remoteVisible;
   const connected = members.filter(peer => peer.connected && !peer.recovering).length;
   const recovering = members.filter(peer => peer.recovering).length;
+  byId('status').dataset.phase = recovering ? 'recovering' : connected ? 'connected' : 'waiting';
   description(connected ? 'На связи · ' + (connected + 1) + (recovering ? ' · переподключаем: ' + recovering : '')
     : recovering ? 'Восстанавливаем связь…' : 'Ожидаем подключения…');
   byId('askHelp').hidden = !personal || !connected || helpState !== 'idle';
@@ -529,27 +552,47 @@ function waitForCandidates(pc) {
   });
 }
 
-function directHostCandidates(sdp, address) {
-  // A VPN may carry the authenticated IPv4 route without carrying local-name multicast.
-  // Keep the advertised candidates and also give ICE the known address of the same peer.
-  if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(address || '') || address.split('.').some(part => Number(part) > 255))
-    return sdp;
-  let added = 0;
-  return sdp.split('\r\n').flatMap(line => {
-    if (!line.startsWith('a=candidate:') || added >= 8) return [line];
+function directHostCandidates(sdp, addresses = []) {
+  // A VPN can carry direct packets even if the peer's mDNS name is unavailable.
+  const paths = [...new Set(addresses)].filter(address => typeof address === 'string' &&
+    /^(?:\d{1,3}\.){3}\d{1,3}$/.test(address) && address.split('.').every(part => Number(part) <= 255)).slice(0, 4);
+  if (!paths.length) return sdp;
+
+  function udpHostCandidate(line) {
+    if (!line.startsWith('a=candidate:')) return null;
     const fields = line.split(' ');
-    if (fields[1] !== '1' || fields[2]?.toLowerCase() !== 'udp' ||
-        !fields[4]?.endsWith('.local') || fields[6] !== 'typ' || fields[7] !== 'host') return [line];
-    fields[0] = 'a=candidate:orbit' + (++added);
-    fields[3] = String(Math.max(1, Number(fields[3]) - 1));
-    fields[4] = address;
-    return [line, fields.join(' ')];
-  }).join('\r\n');
+    const priority = Number(fields[3]), port = Number(fields[5]);
+    return fields[1] === '1' && fields[2]?.toLowerCase() === 'udp' && fields[6] === 'typ' && fields[7] === 'host' &&
+      Number.isInteger(priority) && priority >= 1 && priority <= 2147483647 &&
+      Number.isInteger(port) && port > 0 && port <= 65535 ? fields : null;
+  }
+
+  let remaining = 24;
+  return sdp.split('\r\nm=').map((section, index) => {
+    if (!index || !remaining) return section;
+    const lines = section.split('\r\n');
+    const originals = lines.map(udpHostCandidate);
+    const endpoints = new Set(originals.filter(Boolean).map(fields => fields[4] + ':' + fields[5]));
+    return lines.flatMap((line, lineIndex) => {
+      const fields = originals[lineIndex];
+      if (!fields || !/\.local\.?$/i.test(fields[4])) return [line];
+      const result = [line];
+      for (const [rank, address] of paths.entries()) {
+        const endpoint = address + ':' + fields[5];
+        if (!remaining || endpoints.has(endpoint)) continue;
+        endpoints.add(endpoint);
+        remaining--;
+        const priority = Math.max(1, Number(fields[3]) - rank - 1);
+        result.push(['a=candidate:orbit' + rank, '1', 'udp', priority, address, fields[5], 'typ', 'host'].join(' '));
+      }
+      return result;
+    }).join('\r\n');
+  }).join('\r\nm=');
 }
 
 async function negotiate(command) {
   if (command.type === 'connect') {
-    await peers.get(command.peer)?.connection.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.address) });
+    await peers.get(command.peer)?.connection.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.addresses) });
     return;
   }
   if (peers.has(command.peer) || peers.size >= 7) return;
@@ -563,7 +606,7 @@ async function negotiate(command) {
     for (const kind of ['audio', 'video', 'video']) pc.addTransceiver(kind, { direction: 'sendrecv' });
     peer.setControl(pc.createDataChannel('orbit-media-state'));
   } else {
-    await pc.setRemoteDescription({ type: 'offer', sdp: directHostCandidates(command.sdp, command.address) });
+    await pc.setRemoteDescription({ type: 'offer', sdp: directHostCandidates(command.sdp, command.addresses) });
     const tracks = pc.getTransceivers();
     if (tracks.length !== 3 || tracks[0].receiver.track.kind !== 'audio' ||
         tracks[1].receiver.track.kind !== 'video' || tracks[2].receiver.track.kind !== 'video')
@@ -590,7 +633,7 @@ async function repair(command) {
   const pc = peer.connection;
   if (command.type === 'repair-connect') {
     if (revision !== peer.revision || pc.signalingState !== 'have-local-offer') return;
-    await pc.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.address) });
+    await pc.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.addresses) });
     peer.repairDescriptionReady = true;
     peer.connectionChanged();
     return;
@@ -605,7 +648,7 @@ async function repair(command) {
     if (pc.signalingState === 'have-local-offer') await pc.setLocalDescription({ type: 'rollback' });
     local = await pc.createOffer({ iceRestart: true });
   } else {
-    await pc.setRemoteDescription({ type: 'offer', sdp: directHostCandidates(command.sdp, command.address) });
+    await pc.setRemoteDescription({ type: 'offer', sdp: directHostCandidates(command.sdp, command.addresses) });
     local = await pc.createAnswer();
   }
   await pc.setLocalDescription(local);
@@ -794,6 +837,7 @@ setInterval(() => {
 
 for (const id of controls) {
   const field = byId(id);
+  if (field.type === 'range') field.addEventListener('input', () => updateRange(field));
   field.addEventListener('change', () => {
     prefs[id] = field.type === 'checkbox' ? field.checked
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
@@ -806,11 +850,22 @@ for (const id of controls) {
     send('settings', { value: prefs });
   });
 }
-function showOptions(show) {
+function revealPanel(panel) {
+  if (panel.hidden) {
+    document.querySelector('.call-content').scrollTo({ top: 0 });
+  } else {
+    requestAnimationFrame(() => panel.scrollIntoView({
+      block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+    }));
+  }
+}
+
+function showOptions(show, scroll = false) {
   byId('settings').hidden = !show;
   byId('options').setAttribute('aria-expanded', String(show));
   if (show) void refreshDevices();
   else if (editingShortcut) editShortcut(null);
+  if (scroll) revealPanel(byId('settings'));
 }
 
 for (const id of shortcutFields) {
@@ -828,9 +883,10 @@ for (const id of shortcutFields) {
   });
   button.addEventListener('blur', () => { if (editingShortcut === id) editShortcut(null); });
 }
-byId('options').addEventListener('click', () => showOptions(byId('settings').hidden));
+byId('options').addEventListener('click', () => showOptions(byId('settings').hidden, true));
 bindCallQuality(byId('qualityToggle'), byId('callQuality'), byId('qualityMembers'), byId('qualityCapture'),
   byId('qualityEmpty'), () => peers.values(), () => localDisplay?.getVideoTracks()[0]);
+byId('qualityToggle').addEventListener('click', () => revealPanel(byId('callQuality')));
 byId('mute').addEventListener('click', toggleMute);
 byId('retryMic').addEventListener('click', () => void queueMicrophone());
 navigator.mediaDevices?.addEventListener('devicechange', () => { if (!disposed) void refreshDevices(); });
@@ -866,7 +922,7 @@ window.addEventListener('pagehide', () => {
 host.addEventListener('message', event => {
   const command = event.data;
   if (command?.type === 'init') configurePreferences(command);
-  else if (command?.type === 'open-settings') showOptions(true);
+  else if (command?.type === 'open-settings') showOptions(true, true);
   else if (command?.type === 'toggle-mute' && !settingsOnly) toggleMute();
   else if (command?.type === 'assistance' && personal) assistanceStatus(command);
   else if (command?.type === 'key-state') {

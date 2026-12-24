@@ -50,6 +50,35 @@ sealed partial class LocalMessenger
         return null;
     }
 
+    internal async Task<string[]> CallAddresses(string peer, CancellationToken token)
+    {
+        var contact = Contact(peer);
+        using var budget = NetworkBudget(token, 1000);
+        if (contact is null || budget is null) return Array.Empty<string>();
+
+        var observed = VerifiedRoutes(peer, 30000).ToArray();
+        var addresses = observed.Select(route => route.Address).ToHashSet(StringComparer.Ordinal);
+        var probes = CandidateRoutes(contact).Where(route => !addresses.Contains(route.Address)).Take(6)
+            .Select(route => Connect(route, peer, budget.Token)).ToList();
+        if (ChatTailnet.Normalize(contact.TailnetName) is { } host &&
+            !observed.Any(route => route.Ip is { } ip && ChatTailnet.IsAddress(ip)))
+            probes.Add(ConnectTailnet(host, contact, budget.Token));
+
+        var authenticated = await Task.WhenAll(probes.Select(Verify)).ConfigureAwait(false);
+        if (budget.IsCancellationRequested && (!Listening || token.IsCancellationRequested))
+            return Array.Empty<string>();
+        return observed.Select(route => route.Address).Concat(authenticated.OfType<string>())
+            .Distinct(StringComparer.Ordinal).Take(4).ToArray();
+
+        async Task<string?> Verify(Task<RouteConnection?> pending)
+        {
+            using var connection = await pending.ConfigureAwait(false);
+            if (connection is null) return null;
+            RememberRoute(peer, connection.Route);
+            return connection.Route.Address;
+        }
+    }
+
     Frame? GroupCallReply(string peer, Frame request)
     {
         if (request.GroupId is not Guid room || !CanCall(peer, room)) return null;

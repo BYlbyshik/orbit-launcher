@@ -10,82 +10,143 @@
 </head>
 <body>
   <main>
-    <header>
+    <header class="call-header">
       <span class="avatar" id="avatar" aria-hidden="true">●</span>
-      <div>
+      <div class="identity">
         <h1 id="peer">Голосовой звонок</h1>
         <p id="status" role="status">Подключаем звонок…</p>
       </div>
-      <button id="options" class="quiet" type="button" aria-expanded="false" aria-controls="settings">Настройки</button>
+      <div class="header-actions">
+        <button id="askHelp" class="quiet" type="button" aria-label="Попросить помощь" title="Попросить помощь" hidden>
+          <span class="icon" aria-hidden="true">&#xE897;</span><span>Помощь</span>
+        </button>
+        <button id="qualityToggle" class="quiet" type="button" aria-label="Качество связи" title="Качество связи" aria-expanded="false" aria-controls="callQuality">
+          <span class="icon" aria-hidden="true">&#xE9D9;</span><span>Связь</span>
+        </button>
+        <button id="options" class="quiet" type="button" aria-label="Настройки звонка" title="Настройки звонка" aria-expanded="false" aria-controls="settings">
+          <span class="icon" aria-hidden="true">&#xE713;</span><span>Настройки</span>
+        </button>
+      </div>
     </header>
-    <section class="stage" aria-label="Видео">
-      <div id="remoteVideos" class="remote-videos" hidden></div>
-      <video id="localCamera" playsinline autoplay muted hidden aria-label="Моя камера"></video>
-      <video id="localScreen" playsinline autoplay muted hidden aria-label="Мой экран"></video>
-      <div id="voiceOnly" class="voice">
-        <div class="orb" aria-hidden="true"><div></div></div>
-        <meter id="voiceMeter" min="0" max="1" value="0" aria-label="Уровень микрофона"></meter>
-      </div>
-    </section>
-    <div id="participants" class="participants" aria-label="Участники звонка" hidden></div>
-    <ul id="problem" aria-label="Состояние устройств" aria-live="polite" hidden></ul>
-    <div id="callControls" class="controls" aria-label="Управление звонком">
-      <button id="enableAudio" type="button" hidden>Включить звук</button>
-      <button id="mute" type="button" aria-pressed="false">Микрофон</button>
-      <button id="retryMic" class="quiet" type="button" hidden>Подключить микрофон</button>
-      <button id="camera" type="button" aria-pressed="false" disabled>Камера</button>
-      <button id="screen" type="button" aria-pressed="false" disabled>Показ экрана</button>
-      <button id="qualityToggle" class="quiet" type="button" aria-expanded="false" aria-controls="callQuality">Качество связи</button>
-      <button id="askHelp" type="button" hidden>Попросить помощь</button>
-      <button id="hangup" type="button" class="danger">Завершить</button>
+
+    <div class="call-content">
+      <section class="stage" aria-label="Видео">
+        <div id="remoteVideos" class="remote-videos" hidden></div>
+        <div id="localPreviews" class="local-previews" hidden>
+          <figure id="localScreenTile" class="local-preview" hidden>
+            <video id="localScreen" playsinline autoplay muted hidden aria-label="Мой экран"></video>
+            <figcaption>Мой экран</figcaption>
+          </figure>
+          <figure id="localCameraTile" class="local-preview" hidden>
+            <video id="localCamera" playsinline autoplay muted hidden aria-label="Моя камера"></video>
+            <figcaption>Моя камера</figcaption>
+          </figure>
+        </div>
+        <div id="voiceOnly" class="voice">
+          <div class="orb" aria-hidden="true">
+            <div class="orb-core"><span class="icon">&#xE720;</span></div>
+          </div>
+          <meter id="voiceMeter" min="0" max="1" value="0" aria-label="Уровень микрофона"></meter>
+        </div>
+      </section>
+
+      <div id="participants" class="participants" aria-label="Участники звонка" hidden></div>
+      <ul id="problem" aria-label="Состояние устройств" aria-live="polite" hidden></ul>
+
+      <section id="callQuality" class="details-panel" aria-labelledby="qualityTitle" hidden>
+        <h2 id="qualityTitle">Качество связи</h2>
+        <p id="qualityCapture" hidden></p>
+        <p id="qualityEmpty">Показатели появятся после подключения.</p>
+        <ul id="qualityMembers"></ul>
+      </section>
+
+      <section id="assistance" class="details-panel" aria-labelledby="assistanceTitle" hidden>
+        <h2 id="assistanceTitle">Помощь другу</h2>
+        <p id="assistanceStatus" role="status"></p>
+        <p id="assistanceNotice" hidden>Доступ к экрану и управление подтверждаются отдельно в окне Windows. Там же можно закончить сеанс.</p>
+        <div class="controls">
+          <button id="acceptHelp" type="button" hidden>Согласиться помочь</button>
+          <button id="launchHelp" type="button" hidden>Открыть помощь Windows</button>
+          <button id="sendHelpInvitation" type="button" hidden>Отправить приглашение…</button>
+          <button id="closeHelp" class="quiet" type="button">Закрыть запрос</button>
+        </div>
+      </section>
+
+      <section id="settings" class="settings" aria-label="Настройки звонка" hidden>
+        <section class="details-panel" aria-labelledby="devicesTitle">
+          <h2 id="devicesTitle">Устройства и видео</h2>
+          <div class="settings-grid">
+            <label>Микрофон<select id="input"></select></label>
+            <label>Динамики<select id="output"></select></label>
+            <label>Камера<select id="videoInput"></select></label>
+            <label>Качество показа экрана
+              <select id="quality">
+                <option value="720">720p · 30 кадр/с</option>
+                <option value="1080">1080p · 60 кадр/с</option>
+              </select>
+            </label>
+          </div>
+        </section>
+        <section class="details-panel" aria-labelledby="audioTitle">
+          <h2 id="audioTitle">Голос</h2>
+          <div class="settings-grid">
+            <label>Шумоподавление
+              <select id="noise"><option value="0">Выкл.</option><option value="1">Обычное</option><option value="2">Усиленное</option></select>
+            </label>
+            <label><span class="setting-label">Громкость микрофона <span id="gainValue" aria-hidden="true">100%</span></span>
+              <input id="gain" type="range" min="0" max="200" value="100" step="5">
+            </label>
+            <label><span class="setting-label">Тон голоса, полутонов <span id="pitchValue" aria-hidden="true">0</span></span>
+              <input id="pitch" type="range" min="-8" max="8" value="0">
+            </label>
+            <label><span class="setting-label">Сила эффекта <span id="wetValue" aria-hidden="true">65%</span></span>
+              <input id="wet" type="range" min="0" max="100" value="65" step="5">
+            </label>
+          </div>
+          <div class="checks">
+            <label><input id="echo" type="checkbox" checked> Эхоподавление</label>
+            <label><input id="overlay" type="checkbox"> Голосовой оверлей</label>
+          </div>
+        </section>
+        <section class="details-panel" aria-labelledby="keysTitle">
+          <h2 id="keysTitle">Сочетания клавиш</h2>
+          <div class="settings-grid">
+            <div class="key-field">
+              <span id="talkKeyLabel">Говорить по кнопке</span>
+              <button id="talkKey" type="button" aria-labelledby="talkKeyLabel talkKey" aria-describedby="keyHelp">Выкл.</button>
+            </div>
+            <div class="key-field">
+              <span id="muteKeyLabel">Отключать микрофон</span>
+              <button id="muteKey" type="button" aria-labelledby="muteKeyLabel muteKey" aria-describedby="keyHelp">Выкл.</button>
+            </div>
+          </div>
+          <p id="keyHelp">Для назначения нажмите кнопку и введите сочетание. Delete сбрасывает, Esc отменяет.</p>
+        </section>
+      </section>
     </div>
-    <section id="callQuality" aria-label="Качество связи" hidden>
-      <p id="qualityCapture" hidden></p>
-      <p id="qualityEmpty">Показатели появятся после подключения.</p>
-      <ul id="qualityMembers"></ul>
-    </section>
-    <section id="assistance" aria-label="Удалённая помощь Windows" hidden>
-      <p id="assistanceStatus" role="status"></p>
-      <p id="assistanceNotice" hidden>Доступ к экрану и управление подтверждаются отдельно в окне Windows. Там же можно закончить сеанс.</p>
+
+    <div id="callControls" class="toolbar" role="group" aria-label="Управление звонком">
       <div class="controls">
-        <button id="acceptHelp" type="button" hidden>Согласиться помочь</button>
-        <button id="launchHelp" type="button" hidden>Открыть помощь Windows</button>
-        <button id="sendHelpInvitation" type="button" hidden>Отправить приглашение…</button>
-        <button id="closeHelp" class="quiet" type="button">Закрыть запрос</button>
+        <button id="mute" class="media-button" type="button" aria-label="Микрофон" title="Микрофон" aria-pressed="false">
+          <span id="muteIcon" class="icon" aria-hidden="true">&#xE720;</span><span id="muteLabel">Микрофон</span>
+        </button>
+        <button id="camera" class="media-button" type="button" aria-label="Камера" title="Камера" aria-pressed="false" disabled>
+          <span class="icon" aria-hidden="true">&#xE714;</span><span>Камера</span>
+        </button>
+        <button id="screen" class="media-button" type="button" aria-label="Показ экрана" title="Показ экрана" aria-pressed="false" disabled>
+          <span class="icon" aria-hidden="true">&#xE7F4;</span><span id="screenLabel">Показ экрана</span>
+        </button>
       </div>
-    </section>
-    <section id="settings" aria-label="Настройки звонка" hidden>
-      <div class="settings-grid">
-        <label>Микрофон<select id="input"></select></label>
-        <label>Динамики<select id="output"></select></label>
-        <label>Шумоподавление
-          <select id="noise"><option value="0">Выкл.</option><option value="1">Обычное</option><option value="2">Усиленное</option></select>
-        </label>
-        <label>Громкость микрофона<input id="gain" type="range" min="0" max="200" value="100" step="5"></label>
-        <label>Тон голоса, полутонов<input id="pitch" type="range" min="-8" max="8" value="0"></label>
-        <label>Сила эффекта<input id="wet" type="range" min="0" max="100" value="65" step="5"></label>
-        <div class="key-field">
-          <span id="talkKeyLabel">Говорить по кнопке</span>
-          <button id="talkKey" type="button" aria-labelledby="talkKeyLabel talkKey" aria-describedby="keyHelp">Выкл.</button>
-        </div>
-        <div class="key-field">
-          <span id="muteKeyLabel">Отключать микрофон</span>
-          <button id="muteKey" type="button" aria-labelledby="muteKeyLabel muteKey" aria-describedby="keyHelp">Выкл.</button>
-        </div>
-        <label>Показ экрана
-          <select id="quality">
-            <option value="720">720p · 30 кадр/с</option>
-            <option value="1080">1080p · 60 кадр/с</option>
-          </select>
-        </label>
-        <label>Камера<select id="videoInput"></select></label>
+      <div class="controls call-actions">
+        <button id="hangup" type="button" class="danger">
+          <span class="icon" aria-hidden="true">&#xE137;</span><span>Завершить</span>
+        </button>
       </div>
-      <p id="keyHelp">Для назначения нажмите кнопку и введите сочетание. Delete сбрасывает, Esc отменяет.</p>
-      <div class="checks">
-        <label><input id="echo" type="checkbox" checked> Эхоподавление</label>
-        <label><input id="overlay" type="checkbox"> Голосовой оверлей</label>
+      <div class="controls device-actions">
+        <button id="enableAudio" class="quiet" type="button" hidden>Включить звук</button>
+        <button id="retryMic" class="quiet" type="button" hidden>Подключить микрофон</button>
       </div>
-    </section>
+    </div>
   </main>
 </body>
 </html>
