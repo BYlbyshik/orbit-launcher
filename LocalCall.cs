@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using static Orbit.Visuals;
 
@@ -153,6 +154,8 @@ sealed partial class LocalCall
     LocalCallBrowser? browser;
     LocalCallOverlay? overlay;
     DateTime idleDeadline;
+    Rect? windowedBounds;
+    WindowState windowedState;
     bool sendEnd = true;
     bool ringing, joined, ended, wasConnected;
 
@@ -391,17 +394,51 @@ sealed partial class LocalCall
         content.Children.Add(browser.View);
         content.Children.Add(loading);
         browser.Ready += () => content.Children.Remove(loading);
-        window.Height = 470;
+        window.Height = Math.Max(window.Height, 470);
         window.MinHeight = 270;
-        window.Width = room is null ? 560 : 640;
+        window.Width = Math.Max(window.Width, room is null ? 560 : 640);
         if (!window.IsVisible) window.Show();
         _ = browser.Initialize();
+    }
+
+    void SetVideoFullscreen(bool fullscreen)
+    {
+        if (fullscreen)
+        {
+            if (ended || windowedBounds.HasValue || window.WindowState == WindowState.Minimized) return;
+            nint handle = new WindowInteropHelper(window).Handle;
+            if (Native.MonitorBounds(handle) is not { } monitor || window.RestoreBounds.IsEmpty) return;
+            windowedBounds = window.RestoreBounds;
+            windowedState = window.WindowState;
+            window.WindowState = WindowState.Normal;
+            window.WindowStyle = WindowStyle.None;
+            window.ResizeMode = ResizeMode.NoResize;
+            content.Margin = new Thickness(0);
+            Native.FillMonitor(handle, monitor);
+            return;
+        }
+
+        if (windowedBounds is not { } bounds) return;
+        windowedBounds = null;
+        window.WindowStyle = WindowStyle.SingleBorderWindow;
+        window.ResizeMode = ResizeMode.CanResize;
+        content.Margin = new Thickness(12);
+        window.Left = bounds.Left;
+        window.Top = bounds.Top;
+        window.Width = bounds.Width;
+        window.Height = bounds.Height;
+        if (window.WindowState != WindowState.Minimized) window.WindowState = windowedState;
     }
 
     async void BrowserEvent(CallBrowserEvent message)
     {
         if (ended) return;
         if (message.Type == "end") { window.Close(); return; }
+        if (message.Type == "screen-fullscreen")
+        {
+            SetVideoFullscreen(message.Show);
+            return;
+        }
         if (message.Type == "mute-state")
         {
             if (MicMuted != message.LocalMuted)
@@ -515,6 +552,7 @@ sealed partial class LocalCall
             window.Close();
             return;
         }
+        SetVideoFullscreen(false);
         Stop();
         content.Children.Clear();
         var box = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(13) };

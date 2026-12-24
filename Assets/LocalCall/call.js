@@ -397,6 +397,60 @@ function readyMedia() {
   return audioSetup;
 }
 
+let fullscreenScreen = null;
+
+function screenViewer(frame, video) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'quiet screen-expand';
+  const icon = document.createElement('span');
+  icon.className = 'icon';
+  icon.setAttribute('aria-hidden', 'true');
+  button.append(icon);
+  frame.append(button);
+
+  function sync() {
+    const active = fullscreenScreen === frame;
+    const label = active ? 'Выйти из полноэкранного режима' : 'На весь экран';
+    button.hidden = video.hidden && !active;
+    if (button.getAttribute('aria-label') === label) return;
+    button.title = active ? label + ' (Esc)' : label;
+    button.setAttribute('aria-label', label);
+    icon.textContent = active ? '\uE73F' : '\uE740';
+  }
+
+  function setFullscreen(active) {
+    fullscreenScreen = active ? frame : null;
+    frame.toggleAttribute('data-fullscreen', active);
+    send('screen-fullscreen', { show: active });
+    sync();
+    button.focus({ preventScroll: true });
+  }
+
+  function toggle() {
+    if (fullscreenScreen === frame) setFullscreen(false);
+    else if (!video.hidden && !fullscreenScreen) setFullscreen(true);
+  }
+
+  video.addEventListener('click', toggle);
+  button.addEventListener('click', toggle);
+  sync();
+  return available => {
+    if (!available && fullscreenScreen === frame) setFullscreen(false);
+    sync();
+  };
+}
+
+document.addEventListener('keydown', event => {
+  if (!fullscreenScreen || (event.key !== 'Escape' && event.key !== 'Tab')) return;
+  event.preventDefault();
+  const button = fullscreenScreen.querySelector('.screen-expand');
+  if (event.key === 'Escape') button.click();
+  else button.focus({ preventScroll: true });
+}, true);
+
+const localScreenViewer = screenViewer(byId('localScreenFrame'), byId('localScreen'));
+
 class CallPeer {
   constructor(id, name, generation) {
     this.id = id;
@@ -449,8 +503,13 @@ class CallPeer {
     video.setAttribute('aria-label', label + ' · ' + this.name);
     const notice = document.createElement('span');
     frame.append(video, notice);
+    let viewer;
+    if (kind === 'screen') {
+      frame.classList.add('screen-video');
+      viewer = screenViewer(frame, video);
+    }
     this[kind] = video;
-    return { kind, label, frame, video, notice };
+    return { kind, label, frame, video, notice, viewer };
   }
 
   updateVideoSlot(slot) {
@@ -460,6 +519,7 @@ class CallPeer {
     const wasHidden = slot.video.hidden;
     slot.video.hidden = slot.frame.hidden || interrupted || !track || track.muted;
     slot.notice.hidden = !slot.video.hidden;
+    slot.viewer?.(!slot.frame.hidden);
     if (wasHidden && !slot.video.hidden) void slot.video.play().catch(() => {});
     const caption = slot.label + (interrupted ? ' · восстанавливаем связь' : ' · ждём видео');
     if (slot.notice.textContent !== caption) slot.notice.textContent = caption;
@@ -575,6 +635,7 @@ class CallPeer {
     this.output.close();
     this.audio.srcObject = null;
     this.audio.remove();
+    this.screenSlot.viewer(false);
     this.tile.remove();
     this.badge.remove();
   }
@@ -594,6 +655,7 @@ function refreshStage() {
   byId('remoteVideos').hidden = !remoteVisible;
   byId('localCamera').hidden = byId('localCameraTile').hidden = !localCam;
   byId('localScreen').hidden = byId('localScreenTile').hidden = !localDisplay;
+  localScreenViewer(!!localDisplay);
   byId('localPreviews').hidden = !localCam && !localDisplay;
   const screenLabel = localDisplay ? 'Остановить показ' : 'Показ экрана';
   byId('screen').title = screenLabel;

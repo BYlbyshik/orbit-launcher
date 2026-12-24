@@ -189,6 +189,20 @@ static class Native
             SetWindowPos(handle, 0, left, top, 0, 0, keepSizeOrderAndFocus);
     }
 
+    internal static Taskbar.RectI? MonitorBounds(nint handle)
+    {
+        nint monitor = MonitorFromWindow(handle, 2);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        return monitor != 0 && GetMonitorInfo(monitor, ref info) ? info.Bounds : null;
+    }
+
+    internal static void FillMonitor(nint handle, Taskbar.RectI monitor)
+    {
+        const uint keepOrderAndFocus = 0x14;
+        SetWindowPos(handle, 0, monitor.Left, monitor.Top, monitor.Right - monitor.Left,
+            monitor.Bottom - monitor.Top, keepOrderAndFocus);
+    }
+
     internal static void PlaceOverlay(nint handle, Point center, Size pixels)
     {
         int left = (int)Math.Round(center.X - pixels.Width / 2);

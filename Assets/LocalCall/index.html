@@ -63,7 +63,9 @@
         <div id="remoteVideos" class="remote-videos" hidden></div>
         <div id="localPreviews" class="local-previews" hidden>
           <figure id="localScreenTile" class="local-preview" hidden>
-            <video id="localScreen" playsinline autoplay muted hidden aria-label="Мой экран"></video>
+            <div id="localScreenFrame" class="screen-video">
+              <video id="localScreen" playsinline autoplay muted hidden aria-label="Мой экран"></video>
+            </div>
             <figcaption>Мой экран</figcaption>
           </figure>
           <figure id="localCameraTile" class="local-preview" hidden>

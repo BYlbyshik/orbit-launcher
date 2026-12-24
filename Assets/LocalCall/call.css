@@ -184,6 +184,46 @@ p, #status { color: var(--muted); line-height: 1.4; }
   background: var(--window);
 }
 .video-slot > span { padding: 8px; text-align: center; color: var(--muted); font-size: 11px; }
+.remote > .screen-video { grid-area: 1 / 1 / auto / -1; }
+.screen-video { position: relative; }
+.stage .remote .screen-video > video { max-height: 68vh; }
+.screen-video > video { cursor: zoom-in; }
+.screen-video .screen-expand {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  z-index: 1;
+  width: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  color: #fff;
+  background: #192133e8;
+  border-color: #ffffff40;
+}
+.screen-video .screen-expand:hover { background: #2d3b54; }
+.screen-video[data-fullscreen] {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: 0;
+  background: #0a0d14;
+}
+.stage .screen-video[data-fullscreen] > video {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+  cursor: zoom-out;
+}
+.screen-video[data-fullscreen] .screen-expand { right: 18px; bottom: 18px; }
+
 .voice {
   align-self: center;
   justify-self: center;
