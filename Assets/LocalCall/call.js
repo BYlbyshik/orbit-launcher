@@ -5,7 +5,7 @@ const byId = id => document.getElementById(id);
 const send = (type, detail = {}) => host.postMessage({ type, ...detail });
 const defaults = {
   input: '', output: '', videoInput: '', noise: '1', gain: 100, pitch: 0, wet: 65,
-  talkKey: 0, muteKey: 0, quality: '720', echo: true, overlay: true
+  talkKey: 0, muteKey: 0, quality: '720', screenPriority: 'auto', echo: true, overlay: true
 };
 let prefs = { ...defaults };
 let context, audioSetup, microphone, micSource, micFilter, micOut, micMeter, localCam, localDisplay;
@@ -14,8 +14,7 @@ const deviceProblems = new Map();
 const videoRequests = new Map();
 let captureTask;
 let screenUpdate = Promise.resolve();
-const screenModes = { '720': { width: 1280, height: 720, fps: 30, bitrate: 3000000 },
-  '1080': { width: 1920, height: 1080, fps: 60, bitrate: 7000000 } };
+let screenRevision = 0;
 let personal = false, settingsOnly = false, reportedMute = false;
 let voiceTest;
 let helpState = 'idle', helpNativeOpen = false, helpStarting = false;
@@ -24,7 +23,7 @@ const shortcutFields = ['talkKey', 'muteKey'];
 const shortcutModifiers = { Control: 0x100, Alt: 0x200, Shift: 0x400 };
 const peers = new Map();
 const operations = new Map();
-const controls = ['input', 'output', 'videoInput', 'noise', 'gain', 'pitch', 'wet', 'quality', 'echo', 'overlay'];
+const controls = ['input', 'output', 'videoInput', 'noise', 'gain', 'pitch', 'wet', 'quality', 'screenPriority', 'echo', 'overlay'];
 
 function description(text) {
   const status = byId('status');
@@ -60,6 +59,7 @@ function readPrefs(stored) {
   return {
     input: device('input'), output: device('output'), videoInput: device('videoInput'),
     noise: match('noise', ['0', '1', '2']), quality: match('quality', ['720', '1080']),
+    screenPriority: match('screenPriority', ['auto', 'motion', 'detail']),
     gain: bounded('gain', 0, 200), pitch: bounded('pitch', -8, 8), wet: bounded('wet', 0, 100),
     talkKey: shortcutValue(stored?.talkKey),
     muteKey: shortcutValue(stored?.muteKey),
@@ -489,20 +489,6 @@ class CallPeer {
     if (sender && sender.track !== track) await sender.replaceTrack(track);
   }
 
-  async configureScreen(mode, recipients) {
-    const sender = this.screenSender;
-    if (!sender?.track) return;
-    const parameters = sender.getParameters();
-    if (!parameters.encodings?.length) return;
-    const resolution = sender.track.getSettings();
-    // Direct group calls send a separate stream per participant.
-    parameters.encodings[0].maxBitrate = Math.floor(mode.bitrate * 2 / Math.max(2, recipients));
-    parameters.encodings[0].maxFramerate = mode.fps;
-    parameters.encodings[0].scaleResolutionDownBy = Math.max(1,
-      (resolution.width || 0) / mode.width, (resolution.height || 0) / mode.height);
-    await sender.setParameters(parameters).catch(() => {});
-  }
-
   refresh() {
     this.updateVideoSlot(this.cameraSlot);
     this.updateVideoSlot(this.screenSlot);
@@ -720,27 +706,20 @@ function stop(stream) {
   for (const track of stream?.getTracks() || []) track.stop();
 }
 
-function applyScreenMode(track, mode) {
-  return track.applyConstraints({ width: { ideal: mode.width, max: mode.width },
-    height: { ideal: mode.height, max: mode.height }, frameRate: { ideal: mode.fps, max: mode.fps } }).catch(() => {});
-}
-
-async function changeScreenMode() {
-  const track = localDisplay?.getVideoTracks()[0];
-  if (!track || track.readyState !== 'live') return;
-  const mode = screenModes[prefs.quality];
-  await applyScreenMode(track, mode);
-  if (!disposed && localDisplay?.getVideoTracks()[0] === track) await configureScreenSenders(mode);
-}
-
-async function configureScreenSenders(mode) {
-  if (disposed || !localDisplay) return;
-  const recipients = Array.from(peers.values()).filter(peer => peer.connected && !peer.recovering && peer.screenSender?.track);
-  await Promise.allSettled(recipients.map(peer => peer.configureScreen(mode, recipients.length)));
-}
-
 function scheduleScreenTuning() {
-  if (localDisplay) screenUpdate = screenUpdate.then(() => configureScreenSenders(screenModes[prefs.quality]));
+  const track = liveTrack(localDisplay, 'video');
+  if (!track) return;
+  const revision = ++screenRevision;
+  const current = () => !disposed && revision === screenRevision && liveTrack(localDisplay, 'video') === track;
+  screenUpdate = screenUpdate.then(async () => {
+    if (!current()) return;
+    const profile = screenProfile(prefs.quality, prefs.screenPriority);
+    await applyScreenCapture(track, profile);
+    if (!current()) return;
+    const recipients = Array.from(peers.values()).filter(peer =>
+      peer.connected && !peer.recovering && peer.screenSender?.track === track);
+    await Promise.allSettled(recipients.map(peer => configureScreenSender(peer.screenSender, profile, recipients.length)));
+  }).catch(() => {});
 }
 
 function videoStream(kind) {
@@ -764,7 +743,7 @@ async function openVideo(kind, previous) {
   try {
     showProblem(kind);
     if (isScreen) {
-      const mode = screenModes[prefs.quality];
+      const { mode } = screenProfile(prefs.quality, prefs.screenPriority);
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: { width: { ideal: mode.width }, height: { ideal: mode.height },
           frameRate: { ideal: mode.fps, max: mode.fps } }, audio: false
@@ -778,10 +757,7 @@ async function openVideo(kind, previous) {
 
     const track = liveTrack(stream, 'video');
     if (!track) throw new Error('No live video track');
-    if (isScreen) {
-      track.contentHint = 'detail';
-      await applyScreenMode(track, screenModes[prefs.quality]);
-    }
+    if (isScreen) await applyScreenCapture(track, screenProfile(prefs.quality, prefs.screenPriority));
     if (disposed || !peers.size || videoRequests.get(kind) !== request) { stop(stream); return; }
     if (track.readyState !== 'live') throw new Error('Capture ended');
     track.addEventListener('ended', () => {
@@ -879,7 +855,7 @@ for (const id of controls) {
 
     applyFilter();
     if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
-    if (id === 'quality') screenUpdate = screenUpdate.then(changeScreenMode);
+    if (id === 'quality' || id === 'screenPriority') scheduleScreenTuning();
     if (peers.size && ['echo', 'noise', 'input'].includes(id)) void queueMicrophone();
     if (id === 'output') voiceTest?.selectOutput();
     if (['echo', 'noise', 'input'].includes(id)) voiceTest?.changeCapture();

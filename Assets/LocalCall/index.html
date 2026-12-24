@@ -6,6 +6,7 @@
   <title>Звонок Orbit</title>
   <link rel="stylesheet" href="/call.css">
   <script defer src="/call-quality.js"></script>
+  <script defer src="/call-screen.js"></script>
   <script defer src="/voice-test.js"></script>
   <script defer src="/call.js"></script>
 </head>
@@ -87,6 +88,13 @@
               <select id="quality">
                 <option value="720">720p · 30 кадр/с</option>
                 <option value="1080">1080p · 60 кадр/с</option>
+              </select>
+            </label>
+            <label>Приоритет показа
+              <select id="screenPriority">
+                <option value="auto">По выбранному качеству</option>
+                <option value="motion">Плавность движения</option>
+                <option value="detail">Чёткость текста</option>
               </select>
             </label>
           </div>

@@ -28,6 +28,8 @@ function callStatDelta(value, previous) {
 
 function screenStats(stat, earlier, outbound) {
   if (!stat) return null;
+  if (earlier && (earlier.frameWidth !== stat.frameWidth || earlier.frameHeight !== stat.frameHeight))
+    return { width: stat.frameWidth, height: stat.frameHeight, fps: null, kbps: null };
   const time = callStatDelta(stat.timestamp, earlier?.timestamp);
   const count = outbound ? 'framesEncoded' : 'framesDecoded';
   const size = outbound ? 'bytesSent' : 'bytesReceived';
@@ -49,6 +51,7 @@ function peerCallQuality(report, peer, before) {
   let lost = 0;
   const sample = stat => ({
     timestamp: stat.timestamp, framesEncoded: stat.framesEncoded, framesDecoded: stat.framesDecoded,
+    frameWidth: stat.frameWidth, frameHeight: stat.frameHeight,
     bytesSent: stat.bytesSent, bytesReceived: stat.bytesReceived,
     packetsReceived: stat.packetsReceived, packetsLost: stat.packetsLost
   });
@@ -72,14 +75,20 @@ function peerCallQuality(report, peer, before) {
     const stat = outbound || received ? streamStats(report, peer.connection, sender, outbound) : null;
     return screenStats(stat, before?.get(stat?.id), outbound);
   };
+  const screen = streamStats(report, peer.connection, peer.screenSender, true);
+  const media = report.get(screen?.mediaSourceId);
+  const screenSource = media?.type === 'media-source' && callStatNumber(media.width) && callStatNumber(media.height)
+    ? { width: media.width, height: media.height, fps: callStatNumber(media.framesPerSecond) } : null;
   return {
     protocol,
     rtt: rtt === null ? null : Math.round(rtt * 1000),
     loss: received + lost > 0 ? lost * 100 / (received + lost) : null,
-    outgoingScreen: metrics(peer.screenSender, false, true),
+    outgoingScreen: screenStats(screen, before?.get(screen?.id), true),
     incomingScreen: metrics(peer.screenSender, peer.remote.screen, false),
     outgoingCamera: metrics(peer.cameraSender, false, true),
     incomingCamera: metrics(peer.cameraSender, peer.remote.camera, false),
+    screenLimit: screen?.qualityLimitationReason,
+    screenSource,
     baseline
   };
 }
@@ -93,6 +102,17 @@ function screenQualityCaption(label, stats) {
   return label + ' ' + stats.width + ' × ' + stats.height +
     (fps === null ? '' : ' · ' + Math.round(fps) + ' кадр/с') +
     (kbps === null ? '' : ' · ' + kbps + ' кбит/с');
+}
+
+function screenCaptureCaption(track, observed) {
+  if (!track) return '';
+  const settings = track.getSettings();
+  const fps = callStatNumber(observed?.fps);
+  const caption = screenQualityCaption('Захват экрана', {
+    width: observed?.width ?? settings.width, height: observed?.height ?? settings.height, fps
+  });
+  const limit = callStatNumber(settings.frameRate);
+  return caption && fps === null && limit !== null ? caption + ' · до ' + Math.round(limit) + ' кадр/с' : caption;
 }
 
 function bindCallQuality(button, panel, list, capture, empty, members, source) {
@@ -122,9 +142,8 @@ function bindCallQuality(button, panel, list, capture, empty, members, source) {
       } catch { return null; }
     }));
     if (current !== generation || panel.hidden || document.hidden) return;
-    const track = source();
-    const settings = track?.getSettings();
-    const caption = screenQualityCaption('Захват экрана', { width: settings?.width, height: settings?.height, fps: settings?.frameRate });
+    const observed = results.find(data => data?.screenSource)?.screenSource;
+    const caption = screenCaptureCaption(source(), observed);
     capture.textContent = caption;
     capture.hidden = !caption;
     empty.hidden = peers.length > 0;
@@ -156,8 +175,11 @@ function bindCallQuality(button, panel, list, capture, empty, members, source) {
       if (data?.protocol) network.push(data.protocol);
       if (data?.rtt != null) network.push('Задержка ' + data.rtt + ' мс');
       if (data?.loss != null) network.push('Потери ' + lossFormat.format(data.loss) + ' %');
+      const screenLimit = data?.screenLimit === 'cpu' ? 'Показ экрана ограничен производительностью'
+        : data?.screenLimit === 'bandwidth' ? 'Показ экрана ограничен пропускной способностью' : '';
       const values = [network.join(' · '),
         screenQualityCaption('Мой экран', data?.outgoingScreen),
+        screenLimit,
         screenQualityCaption('Экран собеседника', data?.incomingScreen),
         screenQualityCaption('Моя камера', data?.outgoingCamera),
         screenQualityCaption('Камера собеседника', data?.incomingCamera)];

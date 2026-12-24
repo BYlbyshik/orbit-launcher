@@ -1,0 +1,62 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const scope = vm.createContext({});
+for (const file of ['call-screen.js', 'call-quality.js']) {
+  vm.runInContext(readFileSync(path.join(__dirname, '../Assets/LocalCall', file), 'utf8'), scope);
+}
+const { screenProfile, applyScreenCapture, configureScreenSender, screenCaptureCaption, screenStats } = scope;
+
+test('motion and detail priorities change without restarting capture', async () => {
+  assert.equal(screenProfile('720', 'auto').hint, 'detail');
+  const requests = [];
+  const track = { contentHint: '', async applyConstraints(value) { requests.push(value); } };
+  await applyScreenCapture(track, screenProfile('1080', 'auto'));
+  assert.equal(track.contentHint, 'motion');
+  assert.equal(requests[0].frameRate.max, 60);
+  await applyScreenCapture(track, screenProfile('1080', 'detail'));
+  assert.equal(track.contentHint, 'detail');
+  assert.equal(requests.length, 1);
+  await applyScreenCapture(track, screenProfile('720', 'motion'));
+  assert.equal(track.contentHint, 'motion');
+  assert.equal(requests[1].width.max, 1280);
+  assert.equal(requests[1].frameRate.max, 30);
+});
+
+test('fallback preserves frame rate, scaling and the aggregate group budget', async () => {
+  const applied = [];
+  const sender = {
+    track: { readyState: 'live', getSettings: () => ({ width: 3840, height: 2160 }) },
+    getParameters: () => ({ encodings: [{}] }),
+    async setParameters(params) {
+      applied.push(params);
+      if (params.degradationPreference) throw new TypeError('unsupported option');
+    }
+  };
+  await configureScreenSender(sender, screenProfile('1080', 'motion'), 4);
+  assert.equal(applied.length, 2);
+  assert.equal(applied[0].degradationPreference, 'maintain-framerate');
+  assert.equal(applied[1].degradationPreference, undefined);
+  assert.equal(applied[1].encodings[0].maxBitrate * 4, 14000000);
+  assert.equal(applied[1].encodings[0].maxFramerate, 60);
+  assert.equal(applied[1].encodings[0].scaleResolutionDownBy, 2);
+});
+
+test('capture stats distinguish measured frames and the configured cap', () => {
+  const track = { getSettings: () => ({ width: 1920, height: 1080, frameRate: 60 }) };
+  assert.equal(screenCaptureCaption(track, { width: 1920, height: 1080, fps: 57 }), 'Захват экрана 1920 × 1080 · 57 кадр/с');
+  assert.equal(screenCaptureCaption(track), 'Захват экрана 1920 × 1080 · до 60 кадр/с');
+});
+
+test('a resolution change discards the frame and bitrate sample that spans both modes', () => {
+  const first = { timestamp: 1000, framesDecoded: 55, frameWidth: 1920, frameHeight: 1080, bytesReceived: 22000 };
+  const second = { timestamp: 2000, framesDecoded: 100, frameWidth: 1280, frameHeight: 720, bytesReceived: 44000 };
+  const third = { ...second, timestamp: 3000, framesDecoded: 130, bytesReceived: 64000 };
+  assert.equal(screenStats(second, first, false).fps, null);
+  assert.equal(screenStats(second, first, false).kbps, null);
+  assert.equal(screenStats(third, second, false).fps, 30);
+  assert.equal(screenStats(third, second, false).kbps, 160);
+});
