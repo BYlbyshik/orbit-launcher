@@ -62,6 +62,7 @@ sealed class LocalCallBrowser : IDisposable
     readonly bool settingsOnly;
     readonly DispatcherTimer keys;
     readonly CallShortcutInput shortcutInput = new();
+    long nextTalkUpdate;
     int microphoneTestRequest;
     long microphoneTestExpires;
     bool ready, disposed;
@@ -77,8 +78,8 @@ sealed class LocalCallBrowser : IDisposable
         this.settingsOnly = settingsOnly;
         this.receive = receive;
         this.fail = fail;
-        keys = new DispatcherTimer(DispatcherPriority.Background, View.Dispatcher) { Interval = TimeSpan.FromMilliseconds(35) };
-        keys.Tick += (_, _) => ReadKeys();
+        keys = new DispatcherTimer(DispatcherPriority.Input, View.Dispatcher) { Interval = TimeSpan.FromMilliseconds(35) };
+        keys.Tick += (_, _) => ReadKeys(IsDown);
     }
 
     internal async Task Initialize()
@@ -345,10 +346,14 @@ sealed class LocalCallBrowser : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    void ReadKeys()
+    void ReadKeys(Func<int, bool> isDown)
     {
-        var state = shortcutInput.Read(IsDown);
-        if (state.Changed) Post(new { type = "key-state", talk = state.Talking, toggle = state.ToggleMute });
+        var state = shortcutInput.Read(isDown);
+        long now = Environment.TickCount64;
+        if (!state.Changed && (!state.Talking || now < nextTalkUpdate)) return;
+        nextTalkUpdate = now + 100;
+        long until = state.Talking ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 400 : 0;
+        Post(new { type = "key-state", talk = state.Talking, toggle = state.ToggleMute, until });
     }
 
     static bool IsDown(int key) => GetAsyncKeyState(key) < 0;

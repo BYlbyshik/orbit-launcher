@@ -61,14 +61,18 @@ sealed class CallShortcutInput
         bool reserved = isDown(0x5B) || isDown(0x5C);
         bool talkDown = talk.Key != 0 && isDown(talk.Key);
         bool muteDown = mute.Key != 0 && isDown(mute.Key);
+        bool talkMatches = !reserved && talk.Accepts(modifiers);
+        bool muteMatches = !reserved && mute.Accepts(modifiers);
         if (!talkDown) talkArmed = true;
+        else if (!talkMatches) talkArmed = false;
         if (!muteDown) muteArmed = true;
-        bool nextTalk = !reserved && talkArmed && talkDown && talk.Accepts(modifiers);
-        bool nextMute = !reserved && muteArmed && muteDown && mute.Accepts(modifiers);
+        else if (!muteMatches) muteArmed = false;
+        bool nextTalk = talkArmed && talkDown && talkMatches;
+        bool nextMute = muteArmed && muteDown && muteMatches;
         if (talk.Key == mute.Key && nextTalk && nextMute)
         {
-            if (mute.Modifiers != 0) nextTalk = false;
-            else nextMute = false;
+            if (mute.Modifiers != 0) nextTalk = talkArmed = false;
+            else nextMute = muteArmed = false;
         }
         bool toggle = nextMute && !mutePressed;
         bool changed = nextTalk != talking || toggle;

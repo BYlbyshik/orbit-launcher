@@ -11,7 +11,8 @@ const defaults = {
 };
 let prefs = { ...defaults };
 let context, audioSetup, microphone, micSource, micFilter, micOut, micMeter, localCam, localDisplay;
-let muted = false, talking = false, disposed = false, capturingMic = false;
+let muted = false, disposed = false, capturingMic = false;
+let talkUntil = 0;
 const deviceProblems = new Map();
 const videoRequests = new Map();
 const videoCommits = new Map();
@@ -169,7 +170,7 @@ function updateShortcutFields() {
 
 function editShortcut(id) {
   editingShortcut = id;
-  talking = false;
+  talkUntil = 0;
   updateShortcutFields();
   updateKeys();
   updateMic();
@@ -190,8 +191,10 @@ function updateKeys() {
 function updateMic() {
   const input = liveTrack(microphone, 'audio');
   const available = !!input;
-  const wanted = peers.size > 0 && !muted && (!prefs.talkKey || talking);
-  const on = voiceTransmission?.update(input, localTrack(), wanted) ?? false;
+  const wanted = peers.size > 0 && !muted && (!prefs.talkKey || talkUntil > Date.now());
+  const on = voiceTransmission?.update(input, localTrack(), wanted, prefs.talkKey ? talkUntil : 0) ?? false;
+  showProblem('ptt', prefs.talkKey && voiceTransmission && !voiceTransmission.port
+    ? 'Говорить по кнопке недоступно. Голосовой фильтр не запустился.' : '');
   const button = byId('mute');
   button.setAttribute('aria-pressed', String(muted));
   const label = muted ? 'Микрофон выкл.' : 'Микрофон';
@@ -234,7 +237,10 @@ async function setupAudio() {
   } catch {
     showProblem('filter', 'Фильтр голоса недоступен. Можно использовать микрофон без эффекта.');
   }
-  voiceTransmission = new VoiceTransmission(micOut ? micFilter.port : null, () => publishState(false));
+  voiceTransmission = new VoiceTransmission(micOut ? micFilter.port : null, open => {
+    if (!open) talkUntil = 0;
+    publishState(!open);
+  });
 }
 
 async function createVoiceFilter(audioContext, transmitting = true) {
@@ -1151,9 +1157,15 @@ host.addEventListener('message', event => {
   else if (command?.type === 'stop-voice-test') voiceTest?.stop();
   else if (command?.type === 'toggle-mute' && !settingsOnly) toggleMute();
   else if (command?.type === 'key-state') {
-    talking = command.talk;
-    if (command.toggle) muted = !muted;
-    updateMic();
+    const now = Date.now();
+    const until = command.talk && Number.isSafeInteger(command.until) ? command.until : 0;
+    const renewing = talkUntil > now && until > now && !command.toggle;
+    talkUntil = until;
+    if (renewing) voiceTransmission?.renew(until);
+    else {
+      if (command.toggle) muted = !muted;
+      updateMic();
+    }
   } else if (typeof command?.peer === 'string') {
     const id = command.peer;
     const generation = command.generation ?? 0;

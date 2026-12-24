@@ -18,6 +18,7 @@ class OrbitVoiceFilter extends AudioWorkletProcessor {
     this.attack = 1 - Math.exp(-1 / (sampleRate * .001));
     this.release = 1 - Math.exp(-1 / (sampleRate * .024));
     this.transmitting = options?.processorOptions?.transmitting !== false;
+    this.until = 0;
     if (sampleRate === 48000 && globalThis.OrbitNoiseSuppressor)
       this.denoiser = new globalThis.OrbitNoiseSuppressor();
     this.reset();
@@ -27,9 +28,19 @@ class OrbitVoiceFilter extends AudioWorkletProcessor {
         this.request = data.request;
         this.acknowledge = true;
         this.reset();
-      } else if (data?.type === 'start-voice' && data.request === this.request && !this.acknowledge) {
-        this.reset();
-        this.transmitting = true;
+      } else if (data?.request === this.request && !this.acknowledge) {
+        const start = data.type === 'start-voice' && !this.transmitting;
+        const renew = data.type === 'renew-voice' && this.transmitting && this.until && data.until > this.until &&
+          currentFrame < this.untilFrame && Date.now() < this.until;
+        if (!start && !renew) return;
+        if (start) {
+          this.reset();
+          this.transmitting = true;
+        }
+        // The frame bound also expires a burst if the system clock moves backwards.
+        this.until = data.until || 0;
+        if (this.until) this.untilFrame = currentFrame +
+          Math.min(400, Math.max(0, this.until - Date.now())) * sampleRate / 1000;
       }
     };
   }
@@ -56,6 +67,11 @@ class OrbitVoiceFilter extends AudioWorkletProcessor {
     const input = inputs[0]?.[0];
     const output = outputs[0]?.[0];
     if (!output) return true;
+    if (this.transmitting && this.until && (currentFrame >= this.untilFrame || Date.now() >= this.until)) {
+      this.transmitting = false;
+      this.reset();
+      this.port.postMessage({ type: 'voice-expired', request: this.request });
+    }
     if (!this.transmitting || !input) {
       output.fill(0);
       if (this.acknowledge) {
