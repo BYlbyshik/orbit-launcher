@@ -67,7 +67,8 @@ sealed partial class OrbitSession
             if (exiting) return;
             var profile = localChat?.Profile;
             Volatile.Write(ref unreadDockProfile, profile);
-            int unread = profile?.Messages.Count(message => message.Unread) ?? 0;
+            int unread = profile is null ? 0 : profile.Messages.Count(message => message.Unread) +
+                profile.Attachments.Count(file => !file.Outgoing && file.State == ChatFileState.Offered);
             if (unread == dockUnread) return;
             dockUnread = unread;
             RefreshChatDock();
@@ -160,7 +161,7 @@ sealed partial class OrbitSession
         var loading = Label("Открываем настройки…", 13, Muted);
         loading.HorizontalAlignment = HorizontalAlignment.Center;
         loading.VerticalAlignment = VerticalAlignment.Center;
-        var browser = new LocalCallBrowser("", title, false, _ => { }, message =>
+        var browser = new LocalCallBrowser("", title, _ => { }, message =>
         {
             loading.Text = message;
             if (!content.Children.Contains(loading)) content.Children.Add(loading);

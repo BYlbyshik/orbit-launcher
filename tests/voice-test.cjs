@@ -54,6 +54,7 @@ function setup() {
     liveTrack: media => media.track,
     stop: media => media?.track.stop(),
     microphoneConstraints: values => values,
+    browserNoise: (values, filter) => values.noise !== '0' && !(values.noise === '3' && filter?.orbitDenoise),
     async createVoiceFilter() { return makeNode(); },
     applyVoiceFilter(filter, values) { if (filter) applied.push(values.gain); },
     measure(analyser, samples) { samples.fill(analyser.peak || 0); return analyser.rms; },

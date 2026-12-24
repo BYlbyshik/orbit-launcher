@@ -4,6 +4,7 @@ class OrbitVoiceFilter extends AudioWorkletProcessor {
       { name: 'pitch', defaultValue: 0, minValue: -8, maxValue: 8, automationRate: 'k-rate' },
       { name: 'wet', defaultValue: 0.65, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
       { name: 'gain', defaultValue: 1, minValue: 0, maxValue: 2, automationRate: 'k-rate' },
+      { name: 'denoise', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
       { name: 'gate', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
       { name: 'threshold', defaultValue: .0126, minValue: .001, maxValue: .064, automationRate: 'k-rate' }
     ];
@@ -17,6 +18,8 @@ class OrbitVoiceFilter extends AudioWorkletProcessor {
     this.attack = 1 - Math.exp(-1 / (sampleRate * .001));
     this.release = 1 - Math.exp(-1 / (sampleRate * .024));
     this.transmitting = options?.processorOptions?.transmitting !== false;
+    if (sampleRate === 48000 && globalThis.OrbitNoiseSuppressor)
+      this.denoiser = new globalThis.OrbitNoiseSuppressor();
     this.reset();
     this.port.onmessage = ({ data }) => {
       if (data?.type === 'prepare-voice') {
@@ -38,6 +41,8 @@ class OrbitVoiceFilter extends AudioWorkletProcessor {
     this.envelope = 0;
     this.level = 0;
     this.hold = 0;
+    this.denoiser?.reset();
+    this.denoiseActive = false;
   }
 
   read(delay) {
@@ -63,10 +68,14 @@ class OrbitVoiceFilter extends AudioWorkletProcessor {
     const wet = pitch ? parameters.wet[0] : 0;
     const speed = 1 - Math.pow(2, pitch / 12);
     const gate = parameters.gate[0];
+    const denoise = this.denoiser && parameters.denoise?.[0] > 0;
+    if (this.denoiseActive && !denoise) this.denoiser.reset();
+    this.denoiseActive = denoise;
     const gain = parameters.gain[0];
     const threshold = parameters.threshold[0];
     for (let i = 0; i < output.length; i++) {
-      const current = input[i] || 0;
+      const raw = input[i] || 0;
+      const current = denoise ? this.denoiser.process(raw) : raw;
       this.delay[this.index] = current;
       const amplitude = Math.abs(current);
       this.envelope += (amplitude - this.envelope) * (amplitude > this.envelope ? this.attack : this.release);

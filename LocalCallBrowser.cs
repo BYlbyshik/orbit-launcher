@@ -32,7 +32,7 @@ sealed class LocalCallBrowser : IDisposable
 {
     const string Origin = "https://orbit-call.internal";
     const string Page = Origin + "/";
-    const string Policy = "default-src 'none'; script-src 'self'; style-src 'self'; media-src blob:; " +
+    const string Policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; media-src blob:; " +
         "connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
     static readonly Dictionary<string, (string Name, string Type)> Resources = new()
     {
@@ -43,6 +43,8 @@ sealed class LocalCallBrowser : IDisposable
         [Origin + "/call-screen.js"] = ("call-screen.js", "text/javascript"),
         [Origin + "/call-actions.js"] = ("call-actions.js", "text/javascript"),
         [Origin + "/voice-filter.js"] = ("voice-filter.js", "text/javascript"),
+        [Origin + "/voice-denoise.js"] = ("voice-denoise.js", "text/javascript"),
+        [Origin + "/rnnoise-sync.js"] = ("rnnoise-sync.js", "text/javascript"),
         [Origin + "/voice-test.js"] = ("voice-test.js", "text/javascript"),
         [Origin + "/voice-transmission.js"] = ("voice-transmission.js", "text/javascript"),
         [Origin + "/call-output.js"] = ("call-output.js", "text/javascript")
@@ -57,7 +59,6 @@ sealed class LocalCallBrowser : IDisposable
     readonly Queue<string> pending = new();
     readonly string localName;
     readonly string remoteName;
-    readonly bool personal;
     readonly bool settingsOnly;
     readonly DispatcherTimer keys;
     readonly CallShortcutInput shortcutInput = new();
@@ -68,12 +69,11 @@ sealed class LocalCallBrowser : IDisposable
     internal WebView2CompositionControl View { get; } = new() { DefaultBackgroundColor = System.Drawing.Color.Transparent };
     internal event Action? Ready;
 
-    internal LocalCallBrowser(string localName, string remoteName, bool personal, Action<CallBrowserEvent> receive,
+    internal LocalCallBrowser(string localName, string remoteName, Action<CallBrowserEvent> receive,
         Action<string> fail, bool settingsOnly = false)
     {
         this.localName = localName;
         this.remoteName = remoteName;
-        this.personal = personal;
         this.settingsOnly = settingsOnly;
         this.receive = receive;
         this.fail = fail;
@@ -202,7 +202,7 @@ sealed class LocalCallBrowser : IDisposable
                     ["text"] = ToCss(Text), ["muted"] = ToCss(Muted), ["accent"] = ToCss(OrbitPalette.Accent),
                     ["edge"] = ToCss(Line), ["ink"] = ToCss(Dark)
                 };
-                Post(new { type = "init", localName, remoteName, personal, settingsOnly, light = OrbitPalette.IsLight, palette, settings = settingsSnapshot ?? LoadSettings() });
+                Post(new { type = "init", localName, remoteName, settingsOnly, light = OrbitPalette.IsLight, palette, settings = settingsSnapshot ?? LoadSettings() });
                 Ready?.Invoke();
                 while (pending.TryDequeue(out var command)) View.CoreWebView2.PostWebMessageAsJson(command);
             }
@@ -245,8 +245,7 @@ sealed class LocalCallBrowser : IDisposable
                 }
             }
             else if (ready && type is "offer" or "answer" or "repair-offer" or "repair-answer" or "connected" or "disconnected" or
-                "failed" or "end" or "overlay" or "mute-state" or "screen-fullscreen" or
-                "ask-help" or "accept-help" or "launch-help" or "close-help" or "send-help-invitation")
+                "failed" or "end" or "overlay" or "mute-state" or "screen-fullscreen")
             {
                 string? sdp = data.TryGetProperty("sdp", out var field) && field.ValueKind == JsonValueKind.String
                     ? field.GetString() : null;

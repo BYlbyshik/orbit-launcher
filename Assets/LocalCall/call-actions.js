@@ -2,7 +2,7 @@
 
 const callLayoutDefaults = {
   toolbarLayout: 'adaptive', pinCamera: true, pinScreen: true,
-  pinQuality: false, pinHelp: false, pinOptions: false
+  pinQuality: false, pinOptions: false
 };
 
 function readCallLayout(stored) {
@@ -98,7 +98,7 @@ class CallActions {
     element('callControls').dataset.layout = layout.toolbarLayout;
 
     const media = [['pinCamera', element('camera')], ['pinScreen', element('screen')]];
-    const extras = [['pinOptions', element('options')], ['pinQuality', element('qualityToggle')], ['pinHelp', element('askHelp')]];
+    const extras = [['pinOptions', element('options')], ['pinQuality', element('qualityToggle')]];
     const actions = (entries, pinned) => entries.filter(([key]) => layout[key] === pinned).map(([, button]) => button);
     element('callMediaActions').replaceChildren(...actions(media, true));
     element('callMenuMedia').replaceChildren(...actions(media, false));

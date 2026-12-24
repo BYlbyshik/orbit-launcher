@@ -54,11 +54,12 @@ sealed partial class LocalMessenger : IDisposable
                 throw new InvalidDataException("Профиль чатов превышает допустимый размер.");
             profile = JsonSerializer.Deserialize<ChatProfile>(File.ReadAllBytes(profilePath))
                 is { Name: not null, Contacts: not null, Messages: not null, Groups: not null, Receipts: not null,
-                    BlockedContacts: not null } loaded
+                    BlockedContacts: not null, Attachments: not null } loaded
                 ? loaded : throw new InvalidDataException("Профиль чатов повреждён.");
         }
         Id = ChatIdentity.Fingerprint(certificate);
         outboxTimer = new Timer(state => { _ = DrainOutbox(); });
+        fileTimer = new Timer(state => { _ = RunFileQueue(); });
     }
 
     internal string Id { get; }
@@ -133,6 +134,7 @@ sealed partial class LocalMessenger : IDisposable
         reachableRoutes.TryRemove(peer, out _);
         routeHints.TryRemove(peer, out _);
         incomingLimits.TryRemove(peer, out _);
+        CancelPeerFiles(peer);
     }
 
     internal bool Online(string id) =>
@@ -175,6 +177,7 @@ sealed partial class LocalMessenger : IDisposable
             }
         }
         WakeOutbox();
+        WakeFiles();
         Changed?.Invoke();
     }
 
@@ -200,6 +203,7 @@ sealed partial class LocalMessenger : IDisposable
             }
             if (!changed) return;
             WakeOutbox();
+            WakeFiles();
             Changed?.Invoke();
         }
         catch (Exception ex) when (NetworkError(ex) || ex is NetworkInformationException)
@@ -299,8 +303,17 @@ sealed partial class LocalMessenger : IDisposable
                 if (frame.Version != 1 || frame.Id == Guid.Empty || token.IsCancellationRequested) return;
                 if (frame.ListenPort is >= 1024 and <= 65535 && client.Client.RemoteEndPoint is IPEndPoint source)
                     RememberRoute(peer, new ChatRoute(source.Address.ToString(), frame.ListenPort));
-                Frame? reply = frame.Kind == "group-call-state" ? GroupCallReply(peer, frame)
-                    : ReceiveFrame(peer, frame) is { } result ? new Frame(1, result, frame.Id) : null;
+                if (frame.Kind == "file-upload")
+                {
+                    await ReceiveUpload(peer, frame, stream, budget).ConfigureAwait(false);
+                    return;
+                }
+                Frame? reply = frame.Kind switch
+                {
+                    "group-call-state" => GroupCallReply(peer, frame),
+                    "file-offer" or "file-cancel" => ReceiveFileControl(peer, frame),
+                    _ => ReceiveFrame(peer, frame) is { } result ? new Frame(1, result, frame.Id) : null
+                };
                 if (reply is null || Contact(peer) is null || token.IsCancellationRequested) return;
                 RememberRouteHints(peer, frame);
                 seen[peer] = Environment.TickCount64;
@@ -336,7 +349,7 @@ sealed partial class LocalMessenger : IDisposable
         if (budget is null) return null;
         try
         {
-            var result = request.Kind is "text" or "group-text" or "ping" or "group-call-state" or RepeatableCall
+            var result = request.Kind is "text" or "group-text" or "ping" or "group-call-state" or "file-offer" or "file-cancel" or RepeatableCall
                 ? await FirstReceipt(contact, request, budget.Token).ConfigureAwait(false)
                 : await ExchangeOnRoute(Fastest(contact, budget.Token), request, budget.Token).ConfigureAwait(false);
             if (result is null || budget.IsCancellationRequested) return null;
@@ -402,6 +415,7 @@ sealed partial class LocalMessenger : IDisposable
     static bool RepliesTo(Frame request, Frame reply) => request.Kind switch
     {
         "group-call-state" => reply.Kind == request.Kind && reply.GroupId == request.GroupId && reply.CallId != Guid.Empty,
+        "file-offer" or "file-cancel" => FileReplyMatches(request, reply),
         "text" => reply.Kind is "ack" or RateLimited,
         "group-text" => reply.Kind is "ack" or "group-declined" or RateLimited,
         _ => reply.Kind == "ack"
@@ -570,7 +584,9 @@ sealed partial class LocalMessenger : IDisposable
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         Guid? CallMember = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        Guid? CallTarget = null);
+        Guid? CallTarget = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        FilePacket? File = null);
 
     sealed class ListeningEndpoint(TcpListener listener, ChatRoute route) : IDisposable
     {
@@ -610,6 +626,7 @@ sealed partial class LocalMessenger : IDisposable
             discoverNearby = false;
             StopListeners();
             outboxTimer.Dispose();
+            fileTimer.Dispose();
             certificate.Dispose();
         }
     }

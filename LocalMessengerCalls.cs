@@ -8,8 +8,8 @@ namespace Orbit;
 
 enum ChatCallAction
 {
-    Invite, Accept, Offer, Answer, End, Join, Ready, AssistRequest, AssistAccept, AssistCancel,
-    RepairRequest, RepairOffer, RepairAnswer, AssistInvitation, AssistInvitationReceived
+    Invite, Accept, Offer, Answer, End, Join, Ready,
+    RepairRequest = 10, RepairOffer, RepairAnswer
 }
 
 sealed record ChatCallSignal(string Peer, Guid Session, ChatCallAction Action, string? Description,
@@ -195,7 +195,7 @@ sealed partial class LocalMessenger
             if (IsBlocked(peer)) return false;
             var key = (peer, frame.Id);
             if (receivedCalls.Contains(key)) return true;
-            if (action is ChatCallAction.Invite or ChatCallAction.AssistRequest && !LimitsFor(peer).CallPrompts.TryTake())
+            if (action == ChatCallAction.Invite && !LimitsFor(peer).CallPrompts.TryTake())
                 return false;
             receivedCalls.Add(key);
             recentCallOrder.Enqueue(key);
@@ -225,10 +225,6 @@ sealed partial class LocalMessenger
             ChatCallAction.Invite or ChatCallAction.End => description is null,
             ChatCallAction.Accept => group is null && description is null,
             ChatCallAction.Join or ChatCallAction.Ready => group is not null && description is null,
-            ChatCallAction.AssistRequest or ChatCallAction.AssistAccept or ChatCallAction.AssistCancel =>
-                group is null && Guid.TryParseExact(description, "N", out var request) && request != Guid.Empty,
-            ChatCallAction.AssistInvitation or ChatCallAction.AssistInvitationReceived =>
-                group is null && WindowsAssistanceInvitation.ValidWire(description, action == ChatCallAction.AssistInvitation),
             _ => false
         };
     }

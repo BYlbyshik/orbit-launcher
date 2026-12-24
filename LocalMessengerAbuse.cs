@@ -16,6 +16,7 @@ sealed partial class LocalMessenger
         internal readonly ChatRequestBudget Messages = new(12, 10000);
         internal readonly ChatRequestBudget CallPrompts = new(4, 30000);
         internal readonly ChatRequestBudget GroupInvites = new(3, 60000);
+        internal readonly ChatRequestBudget FileOffers = new(4, 60000);
     }
 
     IncomingLimits LimitsFor(string peer) => incomingLimits.GetOrAdd(peer, _ => new IncomingLimits());
@@ -55,6 +56,7 @@ sealed partial class LocalMessenger
             reachableRoutes.TryRemove(peer, out _);
             routeHints.TryRemove(peer, out _);
             System.Threading.Volatile.Read(ref discovery)?.CancelPair(peer);
+            CancelPeerFiles(peer);
         }
         incomingLimits.TryRemove(peer, out _);
         WakeOutbox();

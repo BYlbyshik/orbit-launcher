@@ -17,8 +17,6 @@ sealed partial class LocalCall
         link.RetryAt = now.AddSeconds(2);
         if (links.Values.All(other => other.Phase != Phase.Connected)) overlay?.Hide();
         browser?.Post(new { type = "reconnecting", peer = link.Peer.Id, generation = link.Generation });
-        if (room is null && (assistance != Assistance.Idle || nativeAssistance is not null))
-            RevokeAssistance("Связь прервалась. Запрос помощи отозван.");
     }
 
     void TickRecovery(Link link, DateTime now)

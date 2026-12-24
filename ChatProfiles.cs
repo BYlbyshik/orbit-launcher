@@ -76,6 +76,7 @@ sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, Cha
     public ChatGroup[] Groups { get; init; } = Array.Empty<ChatGroup>();
     public ChatReceipt[] Receipts { get; init; } = Array.Empty<ChatReceipt>();
     public BlockedChatContact[] BlockedContacts { get; init; } = Array.Empty<BlockedChatContact>();
+    public ChatAttachment[] Attachments { get; init; } = Array.Empty<ChatAttachment>();
     internal static ChatProfile Empty => new("Orbit", false, Array.Empty<ChatContact>(), Array.Empty<ChatMessage>());
 }
 

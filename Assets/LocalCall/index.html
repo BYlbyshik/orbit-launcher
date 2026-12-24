@@ -49,9 +49,6 @@
               <button id="qualityToggle" class="quiet" type="button" aria-label="Качество связи" title="Качество связи" aria-expanded="false" aria-controls="callQuality">
                 <span class="icon" aria-hidden="true">&#xE9D9;</span><span>Качество связи</span>
               </button>
-              <button id="askHelp" class="quiet" type="button" aria-label="Попросить помощь" title="Попросить помощь" hidden>
-                <span class="icon" aria-hidden="true">&#xE897;</span><span>Помощь другу</span>
-              </button>
             </div>
           </div>
         </div>
@@ -97,21 +94,6 @@
         </div>
       </section>
 
-      <section id="assistance" class="details-panel" aria-labelledby="assistanceTitle" hidden>
-        <div class="assistance-heading">
-          <h2 id="assistanceTitle">Помощь другу</h2>
-          <span id="assistancePhase" class="assistance-phase"></span>
-        </div>
-        <p id="assistanceStatus" role="status"></p>
-        <p id="assistanceNotice" hidden>Просмотр экрана и управление подтверждаются отдельно в окне Windows.</p>
-        <div class="controls">
-          <button id="acceptHelp" type="button" hidden>Согласиться помочь</button>
-          <button id="launchHelp" type="button" hidden>Открыть помощь Windows</button>
-          <button id="sendHelpInvitation" type="button" hidden>Отправить приглашение…</button>
-          <button id="closeHelp" class="quiet" type="button">Закрыть запрос</button>
-        </div>
-      </section>
-
       <section id="settings" class="settings" aria-label="Настройки звонка" hidden>
         <div id="callSettingsTabs" class="settings-tabs" role="tablist" aria-label="Разделы настроек звонка">
           <button id="callTabToolbar" type="button" role="tab" aria-selected="true" aria-controls="callSettingsToolbar">Панель</button>
@@ -137,7 +119,6 @@
               <label><input id="pinCamera" type="checkbox" checked> Камера</label>
               <label><input id="pinScreen" type="checkbox" checked> Показ экрана</label>
               <label><input id="pinQuality" type="checkbox"> Качество связи</label>
-              <label><input id="pinHelp" type="checkbox"> Помощь другу</label>
               <label><input id="pinOptions" type="checkbox"> Настройки</label>
             </div>
           </fieldset>
@@ -168,7 +149,7 @@
           <h2 id="audioTitle">Голос</h2>
           <div class="settings-grid">
             <label>Шумоподавление
-              <select id="noise"><option value="0">Выкл.</option><option value="1">Обычное</option><option value="2">Усиленное</option></select>
+              <select id="noise"><option value="0">Выкл.</option><option value="1">Обычное</option><option value="2">Усиленное</option><option value="3">RNNoise · нейросеть</option></select>
             </label>
             <label id="noiseThresholdSetting" hidden><span class="setting-label">Порог подавления <span id="noiseThresholdValue" aria-hidden="true">-38 дБ</span></span>
               <input id="noiseThreshold" type="range" min="-60" max="-24" value="-38">

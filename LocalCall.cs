@@ -325,12 +325,6 @@ sealed partial class LocalCall
         }
 
         if (ringing) return;
-        if (signal.Action is ChatCallAction.AssistRequest or ChatCallAction.AssistAccept or ChatCallAction.AssistCancel or
-            ChatCallAction.AssistInvitation or ChatCallAction.AssistInvitationReceived)
-        {
-            ReceiveAssistance(signal);
-            return;
-        }
         if (signal.Action == ChatCallAction.Accept && room is null && !incoming && !joined)
         {
             joined = true;
@@ -416,7 +410,7 @@ sealed partial class LocalCall
         var loading = Label("Подключаем звонок…", 13, Muted);
         loading.HorizontalAlignment = HorizontalAlignment.Center;
         loading.VerticalAlignment = VerticalAlignment.Center;
-        browser = new LocalCallBrowser(messenger.Profile.Name, Title, room is null, BrowserEvent, Fail);
+        browser = new LocalCallBrowser(messenger.Profile.Name, Title, BrowserEvent, Fail);
         DockChanged?.Invoke();
         content.Children.Add(browser.View);
         content.Children.Add(loading);
@@ -473,11 +467,6 @@ sealed partial class LocalCall
                 MicMuted = message.LocalMuted;
                 DockChanged?.Invoke();
             }
-            return;
-        }
-        if (message.Type is "ask-help" or "accept-help" or "close-help" or "launch-help" or "send-help-invitation")
-        {
-            await AssistanceCommand(message.Type);
             return;
         }
         if (message.Type == "overlay")
@@ -560,7 +549,6 @@ sealed partial class LocalCall
             Fail("Звонок отключён.");
             return;
         }
-        TickAssistance();
         var now = DateTime.UtcNow;
         foreach (var link in links.Values.ToArray())
         {
@@ -613,7 +601,6 @@ sealed partial class LocalCall
         if (room is not null) messenger.RetireGroupCall(session);
         timer.Stop();
         overlay?.Close();
-        ResetAssistance("Звонок завершён.");
         browser?.Dispose();
         lifetime.Cancel();
         lifetime.Dispose();

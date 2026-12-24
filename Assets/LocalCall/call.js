@@ -20,9 +20,8 @@ let deviceListRevision = 0, deviceChangeRevision = 0, deviceChangeTimer, checked
 let checkingOutput = false;
 let screenUpdate = Promise.resolve();
 let screenRevision = 0;
-let personal = false, settingsOnly = false, reportedMute = false;
+let settingsOnly = false, reportedMute = false;
 let voiceTest, voiceTransmission;
-let helpState = 'idle', helpNativeOpen = false, helpStarting = false;
 let editingShortcut = null;
 const shortcutFields = ['talkKey', 'muteKey'];
 const shortcutModifiers = { Control: 0x100, Alt: 0x200, Shift: 0x400 };
@@ -76,7 +75,7 @@ function readPrefs(stored) {
   const flag = key => typeof stored?.[key] === 'boolean' ? stored[key] : defaults[key];
   return {
     input: device('input'), output: device('output'), videoInput: device('videoInput'),
-    noise: match('noise', ['0', '1', '2']), noiseThreshold: bounded('noiseThreshold', -60, -24),
+    noise: match('noise', ['0', '1', '2', '3']), noiseThreshold: bounded('noiseThreshold', -60, -24),
     quality: match('quality', ['720', '1080']),
     screenPriority: match('screenPriority', ['auto', 'motion', 'detail']),
     gain: bounded('gain', 0, 200), pitch: bounded('pitch', -8, 8), wet: bounded('wet', 0, 100),
@@ -94,7 +93,6 @@ function readPrefs(stored) {
 
 function configurePreferences(message) {
   prefs = readPrefs(message.settings);
-  personal = message.personal === true;
   settingsOnly = message.settingsOnly === true;
   if (prefs.talkKey && prefs.talkKey === prefs.muteKey) prefs.muteKey = 0;
   document.documentElement.dataset.scheme = message.light ? 'light' : 'dark';
@@ -217,7 +215,7 @@ function toggleMute() {
 
 async function setupAudio() {
   if (context) return;
-  context = new AudioContext({ latencyHint: 'interactive' });
+  context = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
   const audioReady = () => { if (context.state === 'running') showAudioEnable(false); };
   showAudioEnable(context.state !== 'running');
   context.addEventListener('statechange', audioReady);
@@ -240,29 +238,40 @@ async function setupAudio() {
 }
 
 async function createVoiceFilter(audioContext, transmitting = true) {
+  const denoise = audioContext.sampleRate === 48000 && await audioContext.audioWorklet.addModule('/voice-denoise.js')
+    .then(() => true, () => false);
   await audioContext.audioWorklet.addModule('/voice-filter.js');
-  return new AudioWorkletNode(audioContext, 'orbit-voice-filter', {
+  const filter = new AudioWorkletNode(audioContext, 'orbit-voice-filter', {
     channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 1, outputChannelCount: [1],
     processorOptions: { transmitting }
   });
+  filter.orbitDenoise = denoise;
+  return filter;
 }
 
 function applyVoiceFilter(filter, values) {
   if (!filter) return;
   for (const [name, value] of Object.entries({
     pitch: values.pitch, wet: values.wet / 100, gain: values.gain / 100, gate: values.noise === '2' ? 1 : 0,
+    denoise: values.noise === '3' && filter.orbitDenoise ? 1 : 0,
     threshold: Math.pow(10, values.noiseThreshold / 20)
   })) filter.parameters.get(name).value = value;
 }
 
 function applyFilter() {
   applyVoiceFilter(micFilter, prefs);
+  if (context) showProblem('denoise', prefs.noise === '3' && !micFilter?.orbitDenoise
+    ? 'RNNoise недоступен. Используется обычное шумоподавление.' : '');
   voiceTest?.updateFilter();
 }
 
-function microphoneConstraints(values) {
+function browserNoise(values, filter) {
+  return values.noise !== '0' && !(values.noise === '3' && filter?.orbitDenoise);
+}
+
+function microphoneConstraints(values, filter) {
   const constraints = {
-    echoCancellation: values.echo, noiseSuppression: values.noise !== '0', autoGainControl: false, channelCount: 1
+    echoCancellation: values.echo, noiseSuppression: browserNoise(values, filter), autoGainControl: false, channelCount: 1
   };
   return values.input ? { ...constraints, deviceId: { exact: values.input } } : constraints;
 }
@@ -327,7 +336,7 @@ function devicesChanged() {
 
 function queueMicrophone() {
   const request = ++micRequest;
-  const constraints = microphoneConstraints(prefs);
+  const constraints = microphoneConstraints(prefs, micFilter);
   const current = (captureTask || Promise.resolve()).then(() => openMicrophone(request, constraints))
     .finally(() => { if (captureTask === current) captureTask = null; });
   captureTask = current;
@@ -669,7 +678,6 @@ function refreshStage() {
   byId('status').dataset.phase = recovering ? 'recovering' : connected ? 'connected' : 'waiting';
   description(connected ? 'На связи · ' + (connected + 1) + (recovering ? ' · переподключаем: ' + recovering : '')
     : recovering ? 'Восстанавливаем связь…' : 'Ожидаем подключения…');
-  byId('askHelp').hidden = !personal || !connected || helpState !== 'idle' || helpNativeOpen || helpStarting;
   callActions.updateDeviceNotice();
   syncVoiceMeter();
 }
@@ -812,37 +820,6 @@ function dropPeer(id) {
   updateOutputProblem();
   if (!peers.size) updateMic();
   scheduleScreenTuning();
-  refreshStage();
-}
-
-function assistanceStatus(message) {
-  const panel = byId('assistance');
-  const wasHidden = panel.hidden;
-  helpState = message.state;
-  helpNativeOpen = message.nativeOpen === true;
-  helpStarting = message.starting === true;
-  const host = helpState === 'host', helper = helpState === 'helper', idle = helpState === 'idle';
-  const actions = {
-    idle: 'Запрос закрыт', requested: 'Ждём ответа', invited: 'Требуется ответ', confirming: 'Подтверждаем',
-    host: 'Подготовка приглашения', helper: message.canOpenInvitation ? 'Приглашение получено' : 'Ждём приглашение'
-  };
-  byId('assistancePhase').textContent = message.closing ? 'Завершаем помощь'
-    : helpStarting && !idle ? 'Запускаем Windows' : helpNativeOpen ? 'Окно Windows открыто' : actions[helpState] || '';
-  byId('assistanceStatus').textContent = message.caption;
-  panel.hidden = idle && !helpNativeOpen && !message.caption;
-  byId('assistanceNotice').hidden = !host && !helper && !helpNativeOpen;
-  byId('acceptHelp').hidden = helpState !== 'invited';
-  const launch = byId('launchHelp');
-  launch.hidden = helpNativeOpen || !host && !(helper && message.canOpenInvitation);
-  launch.disabled = helpStarting;
-  launch.textContent = message.canOpenInvitation ? 'Открыть полученное приглашение' : 'Открыть помощь Windows';
-  byId('sendHelpInvitation').hidden = !host || !message.canSend;
-  const close = byId('closeHelp');
-  close.disabled = message.closing === true;
-  close.classList.toggle('danger', helpNativeOpen && !message.closing);
-  close.textContent = message.closing ? 'Закрываем…' : helpNativeOpen ? 'Завершить помощь'
-    : idle ? 'Готово' : helpState === 'invited' ? 'Отклонить' : 'Отозвать запрос';
-  if (wasHidden && !panel.hidden) revealPanel(panel);
   refreshStage();
 }
 
@@ -1065,7 +1042,7 @@ for (const id of controls) {
     if (voiceRanges.includes(id)) applyFilter();
   });
   field.addEventListener('change', () => {
-    const hadNoiseReduction = prefs.noise !== '0';
+    const hadNoiseReduction = browserNoise(prefs, micFilter);
     prefs[id] = field.type === 'checkbox' ? field.checked
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
 
@@ -1078,7 +1055,7 @@ for (const id of controls) {
     if (id === 'output') for (const peer of peers.values()) selectCallOutput(peer);
     if (id === 'quality' || id === 'screenPriority') scheduleScreenTuning();
     if (id === 'noise') byId('noiseThresholdSetting').hidden = prefs.noise !== '2';
-    const captureChanged = id === 'echo' || id === 'input' || id === 'noise' && hadNoiseReduction !== (prefs.noise !== '0');
+    const captureChanged = id === 'echo' || id === 'input' || id === 'noise' && hadNoiseReduction !== browserNoise(prefs, micFilter);
     if (peers.size && captureChanged) void queueMicrophone();
     if (id === 'output') voiceTest?.selectOutput();
     if (['echo', 'noise', 'input'].includes(id)) voiceTest?.changeCapture();
@@ -1134,16 +1111,6 @@ byId('switchScreen').addEventListener('click', () => {
   if (localDisplay && peers.size && !disposed && !videoRequests.has('screen')) void openVideo('screen');
 });
 byId('hangup').addEventListener('click', () => send('end'));
-byId('askHelp').addEventListener('click', () => send('ask-help'));
-byId('acceptHelp').addEventListener('click', () => send('accept-help'));
-byId('launchHelp').addEventListener('click', () => send('launch-help'));
-byId('sendHelpInvitation').addEventListener('click', () => send('send-help-invitation'));
-byId('closeHelp').addEventListener('click', () => {
-  if (helpState === 'idle' && !helpNativeOpen) {
-    byId('assistance').hidden = true;
-    revealPanel(byId('assistance'));
-  } else send('close-help');
-});
 byId('enableAudio').addEventListener('click', () => {
   if (context) void context.resume().catch(() => {});
   for (const peer of peers.values()) peer.playAudio();
@@ -1179,7 +1146,6 @@ host.addEventListener('message', event => {
   else if (command?.type === 'voice-test-permission') voiceTest?.receivePermission(command);
   else if (command?.type === 'stop-voice-test') voiceTest?.stop();
   else if (command?.type === 'toggle-mute' && !settingsOnly) toggleMute();
-  else if (command?.type === 'assistance' && personal) assistanceStatus(command);
   else if (command?.type === 'key-state') {
     talking = command.talk;
     if (command.toggle) muted = !muted;

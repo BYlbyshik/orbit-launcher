@@ -28,7 +28,7 @@ class VoiceTest {
     const settings = this.preferences();
     const session = {
       request: ++this.nextRequest, input: settings.input, echo: settings.echo,
-      noise: settings.noise !== '0', clipUntil: 0
+      noise: browserNoise(settings), clipUntil: 0
     };
     this.session = session;
     this.toggle.textContent = 'Отменить';
@@ -36,8 +36,13 @@ class VoiceTest {
     this.status.textContent = 'Подключаем микрофон…';
 
     try {
-      const context = session.context = new AudioContext({ latencyHint: 'interactive' });
+      const context = session.context = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
       void context.resume().catch(() => {});
+      if (settings.noise === '3') {
+        session.filter = await createVoiceFilter(context).catch(() => null);
+        if (this.session !== session) return;
+        session.noise = browserNoise(settings, session.filter);
+      }
       // WebView2 does not identify which getUserMedia call raised its permission event.
       if (this.captureInFlight) await this.captureInFlight.catch(() => {});
       if (this.session !== session) return;
@@ -53,7 +58,7 @@ class VoiceTest {
         this.stop('Не удалось начать проверку. Откройте настройки голоса и попробуйте ещё раз.');
         return;
       }
-      const capture = navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(settings) });
+      const capture = navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(settings, session.filter) });
       this.captureInFlight = capture;
       let stream;
       try { stream = await capture; }
@@ -66,7 +71,7 @@ class VoiceTest {
         if (this.session === session) this.stop('Микрофон отключился. Подключите устройство и повторите проверку.');
       }, { once: true });
 
-      session.filter = await createVoiceFilter(context).catch(() => null);
+      if (settings.noise !== '3') session.filter = await createVoiceFilter(context).catch(() => null);
       if (this.session !== session) return;
 
       const source = context.createMediaStreamSource(stream);
@@ -85,6 +90,8 @@ class VoiceTest {
       this.toggle.textContent = 'Остановить';
       this.status.textContent = session.filter ? 'Микрофон включён. Сигнал остаётся на этом компьютере.'
         : 'Микрофон включён. Звуковые эффекты недоступны.';
+      if (settings.noise === '3' && !session.filter?.orbitDenoise)
+        this.status.textContent = 'RNNoise недоступен. Используется обычное шумоподавление.';
       byId('voiceTestMeters').hidden = false;
       byId('voiceTestMonitor').hidden = false;
       session.timer = setInterval(() => this.sample(session, input, output), 90);
@@ -120,7 +127,7 @@ class VoiceTest {
     const session = this.session;
     if (!session) return;
     const values = this.preferences();
-    if (session.input !== values.input || session.echo !== values.echo || session.noise !== (values.noise !== '0'))
+    if (session.input !== values.input || session.echo !== values.echo || session.noise !== browserNoise(values, session.filter))
       void this.start();
   }
 

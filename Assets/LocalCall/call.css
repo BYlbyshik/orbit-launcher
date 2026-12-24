@@ -289,14 +289,17 @@ meter::-webkit-meter-optimum-value { background: var(--accent); border-radius: 9
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 7px;
+  gap: 8px 12px;
+  padding: 8px;
   border: 1px solid var(--border);
-  border-radius: 15px;
-  background: color-mix(in srgb, var(--window) 57%, var(--surface));
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--window) 64%, var(--surface));
+  box-shadow: 0 8px 24px #0002;
 }
 .call-actions { margin-left: auto; }
 .primary-controls { max-width: 100%; }
+.toolbar .media-button { min-height: 36px; }
+.toolbar .media-button[aria-pressed=true]:not(.danger) { color: var(--accent); }
 #callMediaActions { display: contents; }
 .toolbar[data-layout=compact] .media-button > span:not(.icon) { display: none; }
 .toolbar[data-layout=compact] .media-button { min-width: 38px; }
@@ -353,18 +356,6 @@ button.danger:hover { background: var(--danger-hover); }
 .pin-settings { margin: 12px 0 0; padding: 0; border: 0; color: var(--muted); }
 .pin-settings legend { padding: 0; }
 .pin-settings .checks { margin-top: 6px; color: var(--text); }
-.assistance-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 8px; }
-.assistance-heading h2 { margin: 0; }
-.assistance-phase {
-  padding: 3px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 15%, var(--field));
-  color: var(--text);
-  font-size: 11px;
-}
-#assistance p + p { margin-top: 5px; font-size: 12px; }
-#assistance button.danger { margin-left: auto; }
-#assistance .controls { margin-top: 9px; }
 #qualityMembers {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
