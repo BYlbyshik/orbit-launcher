@@ -479,7 +479,7 @@ sealed partial class LocalCall
         if (room is not null) messenger.RetireGroupCall(session);
         timer.Stop();
         overlay?.Close();
-        ClearAssistance();
+        ResetAssistance("Звонок завершён.");
         browser?.Dispose();
         lifetime.Cancel();
         lifetime.Dispose();

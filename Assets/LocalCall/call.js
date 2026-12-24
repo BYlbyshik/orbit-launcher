@@ -16,7 +16,8 @@ let captureTask;
 let screenUpdate = Promise.resolve();
 const screenModes = { '720': { width: 1280, height: 720, fps: 30, bitrate: 3000000 },
   '1080': { width: 1920, height: 1080, fps: 60, bitrate: 7000000 } };
-let personal = false, settingsOnly = false, helpState = 'idle', reportedMute = false;
+let personal = false, settingsOnly = false, reportedMute = false;
+let helpState = 'idle', helpNativeOpen = false, helpStarting = false;
 let editingShortcut = null;
 const shortcutFields = ['talkKey', 'muteKey'];
 const shortcutModifiers = { Control: 0x100, Alt: 0x200, Shift: 0x400 };
@@ -535,7 +536,7 @@ function refreshStage() {
   byId('status').dataset.phase = recovering ? 'recovering' : connected ? 'connected' : 'waiting';
   description(connected ? 'На связи · ' + (connected + 1) + (recovering ? ' · переподключаем: ' + recovering : '')
     : recovering ? 'Восстанавливаем связь…' : 'Ожидаем подключения…');
-  byId('askHelp').hidden = !personal || !connected || helpState !== 'idle';
+  byId('askHelp').hidden = !personal || !connected || helpState !== 'idle' || helpNativeOpen || helpStarting;
 }
 
 function waitForCandidates(pc) {
@@ -672,16 +673,33 @@ function dropPeer(id) {
 }
 
 function assistanceStatus(message) {
+  const panel = byId('assistance');
+  const wasHidden = panel.hidden;
   helpState = message.state;
-  const launch = helpState === 'host' || helpState === 'helper';
+  helpNativeOpen = message.nativeOpen === true;
+  helpStarting = message.starting === true;
+  const host = helpState === 'host', helper = helpState === 'helper', idle = helpState === 'idle';
+  const actions = {
+    idle: 'Запрос закрыт', requested: 'Ждём ответа', invited: 'Требуется ответ', confirming: 'Подтверждаем',
+    host: 'Подготовка приглашения', helper: message.canOpenInvitation ? 'Приглашение получено' : 'Ждём приглашение'
+  };
+  byId('assistancePhase').textContent = message.closing ? 'Завершаем помощь'
+    : helpStarting && !idle ? 'Запускаем Windows' : helpNativeOpen ? 'Окно Windows открыто' : actions[helpState] || '';
   byId('assistanceStatus').textContent = message.caption;
-  byId('assistance').hidden = helpState === 'idle' && !message.caption;
-  byId('assistanceNotice').hidden = !launch;
+  panel.hidden = idle && !helpNativeOpen && !message.caption;
+  byId('assistanceNotice').hidden = !host && !helper && !helpNativeOpen;
   byId('acceptHelp').hidden = helpState !== 'invited';
-  byId('launchHelp').hidden = !launch;
-  byId('launchHelp').textContent = message.canOpenInvitation ? 'Открыть полученное приглашение' : 'Открыть помощь Windows';
-  byId('sendHelpInvitation').hidden = helpState !== 'host' || !message.canSend;
-  byId('closeHelp').textContent = helpState === 'idle' ? 'Готово' : 'Отозвать запрос';
+  const launch = byId('launchHelp');
+  launch.hidden = helpNativeOpen || !host && !(helper && message.canOpenInvitation);
+  launch.disabled = helpStarting;
+  launch.textContent = message.canOpenInvitation ? 'Открыть полученное приглашение' : 'Открыть помощь Windows';
+  byId('sendHelpInvitation').hidden = !host || !message.canSend;
+  const close = byId('closeHelp');
+  close.disabled = message.closing === true;
+  close.classList.toggle('danger', helpNativeOpen && !message.closing);
+  close.textContent = message.closing ? 'Закрываем…' : helpNativeOpen ? 'Завершить помощь'
+    : idle ? 'Готово' : helpState === 'invited' ? 'Отклонить' : 'Отозвать запрос';
+  if (wasHidden && !panel.hidden) revealPanel(panel);
   refreshStage();
 }
 
@@ -898,8 +916,10 @@ byId('acceptHelp').addEventListener('click', () => send('accept-help'));
 byId('launchHelp').addEventListener('click', () => send('launch-help'));
 byId('sendHelpInvitation').addEventListener('click', () => send('send-help-invitation'));
 byId('closeHelp').addEventListener('click', () => {
-  if (helpState === 'idle') byId('assistance').hidden = true;
-  else send('close-help');
+  if (helpState === 'idle' && !helpNativeOpen) {
+    byId('assistance').hidden = true;
+    revealPanel(byId('assistance'));
+  } else send('close-help');
 });
 byId('enableAudio').addEventListener('click', () => {
   if (context) void context.resume().catch(() => {});

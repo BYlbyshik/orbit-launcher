@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -98,7 +99,7 @@ static class WindowsAssistanceInvitation
 
     internal static ProcessStartInfo Command(string? file)
     {
-        var info = new ProcessStartInfo(Executable) { UseShellExecute = false };
+        var info = new ProcessStartInfo(Executable) { UseShellExecute = true };
         if (file is not null)
         {
             info.ArgumentList.Add("-openfile");
@@ -107,7 +108,7 @@ static class WindowsAssistanceInvitation
         return info;
     }
 
-    internal static void Open(byte[]? invitation)
+    internal static AssistanceWindow Open(byte[]? invitation)
     {
         string? path = null;
         try
@@ -126,12 +127,17 @@ static class WindowsAssistanceInvitation
 
             var process = Process.Start(Command(path));
             if (process is null) throw new InvalidOperationException("Windows не запустила удалённую помощь.");
-            if (path is not null)
+            try
             {
-                _ = RemoveAfterLaunch(path, process);
+                var window = new AssistanceWindow(process, path);
                 path = null;
+                return window;
             }
-            else process.Dispose();
+            catch
+            {
+                process.Dispose();
+                throw;
+            }
         }
         finally
         {
@@ -139,14 +145,54 @@ static class WindowsAssistanceInvitation
         }
     }
 
-    static async Task RemoveAfterLaunch(string path, Process process)
+    internal sealed class AssistanceWindow : IDisposable
     {
-        using (process)
+        readonly Process process;
+        readonly string? invitationCopy;
+
+        internal AssistanceWindow(Process process, string? invitationCopy)
         {
-            using var budget = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-            try { await process.WaitForExitAsync(budget.Token).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException) { }
+            this.process = process;
+            this.invitationCopy = invitationCopy;
+            Exited = process.WaitForExitAsync();
+            if (invitationCopy is not null) _ = RemoveAfterLaunch(invitationCopy, Exited);
         }
+
+        internal Task Exited { get; }
+
+        internal bool EndNow()
+        {
+            if (invitationCopy is not null) Remove(invitationCopy);
+            try
+            {
+                if (!process.HasExited) process.Kill();
+                return true;
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+            { return Exited.IsCompletedSuccessfully; }
+        }
+
+        internal async Task<bool> CloseAsync()
+        {
+            if (invitationCopy is not null) Remove(invitationCopy);
+            try
+            {
+                if (!Exited.IsCompleted && process.CloseMainWindow() &&
+                    await Task.WhenAny(Exited, Task.Delay(900)).ConfigureAwait(false) == Exited)
+                    return Exited.IsCompletedSuccessfully;
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
+
+            return EndNow() && await Task.WhenAny(Exited, Task.Delay(1600)).ConfigureAwait(false) == Exited &&
+                Exited.IsCompletedSuccessfully;
+        }
+
+        public void Dispose() => process.Dispose();
+    }
+
+    static async Task RemoveAfterLaunch(string path, Task processExit)
+    {
+        await Task.WhenAny(processExit, Task.Delay(TimeSpan.FromMinutes(3))).ConfigureAwait(false);
         await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
         Remove(path);
     }

@@ -61,9 +61,12 @@
       </section>
 
       <section id="assistance" class="details-panel" aria-labelledby="assistanceTitle" hidden>
-        <h2 id="assistanceTitle">Помощь другу</h2>
+        <div class="assistance-heading">
+          <h2 id="assistanceTitle">Помощь другу</h2>
+          <span id="assistancePhase" class="assistance-phase"></span>
+        </div>
         <p id="assistanceStatus" role="status"></p>
-        <p id="assistanceNotice" hidden>Доступ к экрану и управление подтверждаются отдельно в окне Windows. Там же можно закончить сеанс.</p>
+        <p id="assistanceNotice" hidden>Просмотр экрана и управление подтверждаются отдельно в окне Windows.</p>
         <div class="controls">
           <button id="acceptHelp" type="button" hidden>Согласиться помочь</button>
           <button id="launchHelp" type="button" hidden>Открыть помощь Windows</button>

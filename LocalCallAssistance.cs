@@ -16,15 +16,24 @@ sealed partial class LocalCall
     Guid assistanceRequest, sendingInvitation;
     byte[]? receivedInvitation;
     TaskCompletionSource<bool>? invitationReceipt;
+    WindowsAssistanceInvitation.AssistanceWindow? nativeAssistance;
+    bool startingAssistance, closingAssistance;
 
     async Task AssistanceCommand(string type)
     {
-        if (room is not null || caller is null || !links.TryGetValue(caller.Id, out var link) ||
-            link.Phase != Phase.Connected || ended) return;
+        if (ended || room is not null || caller is null) return;
+        if (type == "close-help")
+        {
+            if (assistance != Assistance.Idle || nativeAssistance is not null)
+                RevokeAssistance("Запрос помощи отозван.");
+            return;
+        }
+
+        if (startingAssistance || closingAssistance || !links.TryGetValue(caller.Id, out var link) || link.Phase != Phase.Connected) return;
         TickAssistance();
         switch (type)
         {
-            case "ask-help" when assistance == Assistance.Idle:
+            case "ask-help" when assistance == Assistance.Idle && nativeAssistance is null:
                 assistanceRequest = Guid.NewGuid();
                 assistance = Assistance.Requested;
                 assistanceDeadline = DateTime.UtcNow.AddSeconds(50);
@@ -48,12 +57,9 @@ sealed partial class LocalCall
                 }
                 else ResetAssistance("Не удалось подтвердить запрос помощи.");
                 break;
-            case "close-help" when assistance != Assistance.Idle:
-                _ = Send(caller.Id, ChatCallAction.AssistCancel, assistanceRequest.ToString("N"));
-                ResetAssistance("Запрос помощи отозван.");
-                break;
-            case "launch-help" when assistance is Assistance.Host or Assistance.Helper:
-                OpenRemoteAssistance();
+            case "launch-help" when nativeAssistance is null &&
+                (assistance == Assistance.Host || assistance == Assistance.Helper && receivedInvitation is not null):
+                await OpenRemoteAssistance();
                 break;
             case "send-help-invitation" when assistance == Assistance.Host && sendingInvitation == Guid.Empty:
                 await SendAssistanceInvitation(caller.Id);
@@ -95,9 +101,11 @@ sealed partial class LocalCall
             AssistanceStatus("Отправляем приглашение собеседнику…");
             string wire = WindowsAssistanceInvitation.Format(request, transfer, payload);
             if (await Send(helper, ChatCallAction.AssistInvitation, wire) &&
-                await receipt.Task.WaitAsync(TimeSpan.FromSeconds(6), token))
+                await receipt.Task.WaitAsync(TimeSpan.FromSeconds(6), token) && CurrentAssistance(request, Assistance.Host))
+            {
+                assistanceDeadline = DateTime.MaxValue;
                 result = "Собеседник получил приглашение. Пароль, который показала Windows, передайте ему в разговоре.";
-
+            }
         }
         catch (TimeoutException) { }
         catch (OperationCanceledException) { }
@@ -124,7 +132,8 @@ sealed partial class LocalCall
             return;
         }
         if (!Guid.TryParseExact(signal.Description, "N", out var request)) return;
-        if (signal.Action == ChatCallAction.AssistRequest && assistance == Assistance.Idle)
+        if (signal.Action == ChatCallAction.AssistRequest && assistance == Assistance.Idle &&
+            nativeAssistance is null && !startingAssistance)
         {
             assistanceRequest = request;
             assistance = Assistance.Invited;
@@ -153,7 +162,7 @@ sealed partial class LocalCall
                 invitationReceipt?.TrySetResult(true);
             return;
         }
-        if (!CurrentAssistance(request, Assistance.Helper)) return;
+        if (!CurrentAssistance(request, Assistance.Helper) || nativeAssistance is not null) return;
         receivedInvitation = null;
         if (WindowsAssistanceInvitation.Decode(signal.Description!, DateTimeOffset.UtcNow) is not { } payload)
         {
@@ -178,42 +187,130 @@ sealed partial class LocalCall
         invitationReceipt = null;
     }
 
+    void RevokeAssistance(string caption)
+    {
+        if (caller is not null && assistanceRequest != Guid.Empty)
+            _ = Send(caller.Id, ChatCallAction.AssistCancel, assistanceRequest.ToString("N"));
+        ResetAssistance(caption);
+    }
+
     void ResetAssistance(string caption)
     {
         ClearAssistance();
-        AssistanceStatus(caption);
+        if (nativeAssistance is not { } native)
+        {
+            AssistanceStatus(caption);
+            return;
+        }
+
+        if (ended) native.EndNow();
+        if (closingAssistance) return;
+        closingAssistance = true;
+        AssistanceStatus(caption + " Закрываем окно Windows…");
+        _ = FinishNativeAssistance(native, caption);
     }
 
-    void AssistanceStatus(string caption) => browser?.Post(new
+    async Task FinishNativeAssistance(WindowsAssistanceInvitation.AssistanceWindow native, string caption)
     {
-        type = "assistance", state = assistance.ToString().ToLowerInvariant(), caption,
-        canSend = assistance == Assistance.Host && sendingInvitation == Guid.Empty,
-        canOpenInvitation = assistance == Assistance.Helper && receivedInvitation is not null
-    });
+        bool closed = await native.CloseAsync();
+        if (!ReferenceEquals(nativeAssistance, native)) return;
+        closingAssistance = false;
+        if (closed || ended)
+        {
+            nativeAssistance = null;
+            native.Dispose();
+        }
+        AssistanceStatus(closed ? caption + " Окно помощи Windows закрыто."
+            : caption + " Закройте оставшееся окно помощи средствами Windows.");
+    }
 
-    void OpenRemoteAssistance()
+    async Task ObserveNativeAssistance(WindowsAssistanceInvitation.AssistanceWindow native)
+    {
+        try { await native.Exited; }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { return; }
+        if (!ReferenceEquals(nativeAssistance, native) || closingAssistance) return;
+        nativeAssistance = null;
+        native.Dispose();
+        if (!ended) RevokeAssistance("Окно помощи Windows закрыто.");
+    }
+
+    void AssistanceStatus(string caption)
+    {
+        if (ended) return;
+        browser?.Post(new
+        {
+            type = "assistance", state = assistance.ToString().ToLowerInvariant(), caption,
+            canSend = assistance == Assistance.Host && sendingInvitation == Guid.Empty,
+            canOpenInvitation = assistance == Assistance.Helper && receivedInvitation is not null,
+            nativeOpen = nativeAssistance is not null, starting = startingAssistance, closing = closingAssistance
+        });
+    }
+
+    async Task OpenRemoteAssistance()
     {
         if (!File.Exists(WindowsAssistanceInvitation.Executable))
         {
             AssistanceStatus("Штатная удалённая помощь Windows недоступна на этом компьютере.");
             return;
         }
+
+        Guid request = assistanceRequest;
+        Assistance role = assistance;
+        byte[]? invitation = role == Assistance.Helper ? receivedInvitation : null;
+        string caption;
+        WindowsAssistanceInvitation.AssistanceWindow? observe = null;
+        startingAssistance = true;
+        AssistanceStatus("Ожидаем запуска помощи Windows…");
         try
         {
-            byte[]? invitation = assistance == Assistance.Helper ? receivedInvitation : null;
-            WindowsAssistanceInvitation.Open(invitation);
-            if (invitation is not null)
-                AssistanceStatus("Приглашение открыто в помощи Windows. Управление и завершение сеанса подтверждаются там.");
+            var native = await Task.Run(() => WindowsAssistanceInvitation.Open(invitation));
+            if (!CurrentAssistance(request, role))
+            {
+                if (ended) native.EndNow();
+                if (await native.CloseAsync() || ended)
+                {
+                    native.Dispose();
+                    caption = "Запрос помощи отозван.";
+                }
+                else
+                {
+                    nativeAssistance = native;
+                    caption = "Запрос помощи отозван. Закройте оставшееся окно помощи средствами Windows.";
+                    observe = native;
+                }
+            }
+            else
+            {
+                nativeAssistance = native;
+                if (invitation is not null)
+                {
+                    assistanceDeadline = DateTime.MaxValue;
+                    receivedInvitation = null;
+                }
+                caption = invitation is null
+                    ? "В открытом окне Windows сохраните приглашение как файл и отправьте его из Orbit."
+                    : "Окно Windows открыто. Введите пароль. Собеседник продолжает управлять допуском к экрану.";
+                observe = native;
+            }
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            caption = CurrentAssistance(request, role) ? "Запуск помощи Windows отменён." : "Запрос помощи отозван.";
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
-            AssistanceStatus("Windows не удалось открыть удалённую помощь. " + ex.Message);
+            caption = CurrentAssistance(request, role) ? "Windows не удалось открыть удалённую помощь. " + ex.Message
+                : "Запрос помощи отозван.";
         }
+        finally { startingAssistance = false; }
+
+        AssistanceStatus(caption);
+        if (observe is not null) _ = ObserveNativeAssistance(observe);
     }
 
     void TickAssistance()
     {
         if (assistance != Assistance.Idle && DateTime.UtcNow >= assistanceDeadline)
-            ResetAssistance("Время запроса помощи истекло.");
+            RevokeAssistance("Время запроса помощи истекло.");
     }
 }
