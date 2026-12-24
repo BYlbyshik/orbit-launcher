@@ -256,6 +256,7 @@ sealed partial class LocalMessenger : IDisposable
     {
         Volatile.Write(ref routes, Array.Empty<ChatRoute>());
         outboxTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        fileTimer.Change(Timeout.Infinite, Timeout.Infinite);
         deliveryDelays.Clear();
         StopDiscovery();
         listening?.Cancel();
@@ -286,6 +287,7 @@ sealed partial class LocalMessenger : IDisposable
         using (var budget = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
             budget.CancelAfter(4500);
+            bool controlSlot = true;
             try
             {
                 using var stream = new SslStream(client.GetStream(), false, (_, remote, _, _) =>
@@ -308,7 +310,12 @@ sealed partial class LocalMessenger : IDisposable
                     RememberRoute(peer, new ChatRoute(source.Address.ToString(), frame.ListenPort));
                 if (frame.Kind == "file-upload")
                 {
-                    await ReceiveUpload(peer, frame, stream, budget).ConfigureAwait(false);
+                    if (!inboundFiles.Wait(0)) return;
+                    // The upload owns a transfer slot once the peer and frame have been authenticated.
+                    controlSlot = false;
+                    clients.Release();
+                    try { await ReceiveUpload(peer, frame, stream, budget).ConfigureAwait(false); }
+                    finally { inboundFiles.Release(); }
                     return;
                 }
                 Frame? reply = frame.Kind switch
@@ -326,7 +333,7 @@ sealed partial class LocalMessenger : IDisposable
                 Changed?.Invoke();
             }
             catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { }
-            finally { clients.Release(); }
+            finally { if (controlSlot) clients.Release(); }
         }
     }
 

@@ -28,7 +28,8 @@ sealed partial class LocalMessenger
     readonly SemaphoreSlim filePump = new(1, 1);
     readonly SemaphoreSlim inboundFiles = new(2, 2);
     readonly SemaphoreSlim outboundFiles = new(2, 2);
-    readonly ConcurrentDictionary<Guid, byte> receivingFiles = new();
+    readonly ConcurrentDictionary<Guid, CancellationTokenSource> receivingFiles = new();
+    readonly ConcurrentDictionary<Guid, CancellationTokenSource> sendingFiles = new();
     readonly ConcurrentDictionary<Guid, long> fileProgress = new();
 
     sealed record FilePacket(Guid Id, string? Name = null, long Length = 0, string? Digest = null,
@@ -106,7 +107,16 @@ sealed partial class LocalMessenger
                     profile.Contacts.Any(contact => contact.Id == item.Peer)
             });
         });
-        if (cancelled is not null) fileProgress.TryRemove(id, out _);
+        if (cancelled is not null)
+        {
+            fileProgress.TryRemove(id, out _);
+            var active = cancelled.Outgoing ? sendingFiles : receivingFiles;
+            if (active.TryGetValue(id, out var transfer))
+            {
+                try { transfer.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
         if (cancelled is { Outgoing: false, Path: not null } item) DeletePart(PartPath(item));
         WakeFiles();
     }
@@ -115,6 +125,13 @@ sealed partial class LocalMessenger
     {
         foreach (var item in Profile.Attachments.Where(row => row.Peer == peer && row.Pending).ToArray())
             CancelFile(item.Id);
+        Change(profile => profile.Attachments.Any(row => row.Peer == peer && row.NotifyCancel)
+            ? profile with
+            {
+                Attachments = profile.Attachments.Select(row => row.Peer == peer && row.NotifyCancel
+                    ? row with { NotifyCancel = false } : row).ToArray()
+            }
+            : profile);
     }
 
     static bool HasFileSpace(ChatProfile profile, string peer) =>
@@ -178,9 +195,12 @@ sealed partial class LocalMessenger
         return FileResult(request, state);
     }
 
+    bool NeedsFileControl(ChatAttachment file) =>
+        file.Outgoing && (file.NotifyCancel || file.Pending && !sendingFiles.ContainsKey(file.Id));
+
     void WakeFiles(int delay = 0)
     {
-        if (!Listening || !Profile.Attachments.Any(row => row.Outgoing && (row.Pending || row.NotifyCancel))) return;
+        if (!Listening || !Profile.Attachments.Any(NeedsFileControl)) return;
         try { fileTimer.Change(delay, Timeout.Infinite); }
         catch (ObjectDisposedException) { }
     }
@@ -190,7 +210,7 @@ sealed partial class LocalMessenger
         if (!Listening || !filePump.Wait(0)) return;
         try
         {
-            var queued = Profile.Attachments.Where(row => row.Outgoing && (row.Pending || row.NotifyCancel)).ToArray();
+            var queued = Profile.Attachments.Where(NeedsFileControl).ToArray();
             await Task.WhenAll(queued.Select(UpdateOfferedFile)).ConfigureAwait(false);
         }
         catch (Exception ex) when (NetworkError(ex)) { }
@@ -217,10 +237,33 @@ sealed partial class LocalMessenger
             return;
         }
         bool active = UpdateFileState(item, remote.State);
-        if (active && remote.State == ChatFileState.Accepted && outboundFiles.Wait(0))
+        if (active && remote.State == ChatFileState.Accepted) StartFileUpload(contact, item);
+    }
+
+    void StartFileUpload(ChatContact peer, ChatAttachment item)
+    {
+        if (!outboundFiles.Wait(0)) return;
+        var stop = new CancellationTokenSource();
+        if (sendingFiles.TryAdd(item.Id, stop))
         {
-            try { await UploadFile(contact, item).ConfigureAwait(false); }
-            finally { outboundFiles.Release(); }
+            _ = RunFileUpload(peer, item, stop);
+            return;
+        }
+        stop.Dispose();
+        outboundFiles.Release();
+    }
+
+    async Task RunFileUpload(ChatContact peer, ChatAttachment item, CancellationTokenSource stop)
+    {
+        try { await UploadFile(peer, item, stop.Token).ConfigureAwait(false); }
+        finally
+        {
+            if (FindAttachment(item.Id, peer.Id, true) is not { State: ChatFileState.Accepted })
+                fileProgress.TryRemove(item.Id, out _);
+            sendingFiles.TryRemove(item.Id, out _);
+            stop.Dispose();
+            outboundFiles.Release();
+            WakeFiles(3000);
         }
     }
 
@@ -239,9 +282,9 @@ sealed partial class LocalMessenger
         return updated;
     }
 
-    async Task UploadFile(ChatContact peer, ChatAttachment item)
+    async Task UploadFile(ChatContact peer, ChatAttachment item, CancellationToken token)
     {
-        using var budget = NetworkBudget(CancellationToken.None, 4000);
+        using var budget = NetworkBudget(token, 4000);
         if (budget is null) return;
         try
         {
@@ -283,11 +326,11 @@ sealed partial class LocalMessenger
             await Write(stream, FileResult(request, incoming?.State ?? ChatFileState.Declined), budget.Token).ConfigureAwait(false);
             return;
         }
-        if (!inboundFiles.Wait(0)) return;
-        if (!receivingFiles.TryAdd(incoming.Id, 0)) { inboundFiles.Release(); return; }
+        if (!receivingFiles.TryAdd(incoming.Id, budget)) return;
         string part = PartPath(incoming);
         try
         {
+            if (FindAttachment(incoming.Id, peer, false) != incoming || IsBlocked(peer)) return;
             budget.CancelAfter(TransferTimeout);
             if (!File.Exists(part))
             {
@@ -302,7 +345,12 @@ sealed partial class LocalMessenger
             using (var target = new FileStream(part, FileMode.Open, FileAccess.Write, FileShare.Read, 131072, useAsync: true))
             {
                 long offset = target.Length;
-                if (offset > incoming.Length) throw new InvalidDataException("Неверный размер частично принятого файла.");
+                if (offset > incoming.Length)
+                {
+                    if (UpdateFileState(incoming, ChatFileState.Failed))
+                        await Write(stream, FileResult(request, ChatFileState.Failed), budget.Token).ConfigureAwait(false);
+                    return;
+                }
                 target.Position = offset;
                 await Write(stream, FileResult(request, ChatFileState.Accepted, offset), budget.Token).ConfigureAwait(false);
                 await CopyAttachment(stream, target, incoming, offset, budget).ConfigureAwait(false);
@@ -334,7 +382,6 @@ sealed partial class LocalMessenger
                 fileProgress.TryRemove(incoming.Id, out _);
             }
             receivingFiles.TryRemove(incoming.Id, out _);
-            inboundFiles.Release();
         }
     }
 
