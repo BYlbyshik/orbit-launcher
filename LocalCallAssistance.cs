@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32;
 
@@ -17,6 +18,7 @@ sealed partial class LocalCall
     byte[]? receivedInvitation;
     TaskCompletionSource<bool>? invitationReceipt;
     WindowsAssistanceInvitation.AssistanceWindow? nativeAssistance;
+    CancellationTokenSource? assistanceLaunch;
     bool startingAssistance, closingAssistance;
 
     async Task AssistanceCommand(string type)
@@ -196,6 +198,7 @@ sealed partial class LocalCall
 
     void ResetAssistance(string caption)
     {
+        assistanceLaunch?.Cancel();
         ClearAssistance();
         if (nativeAssistance is not { } native)
         {
@@ -259,11 +262,13 @@ sealed partial class LocalCall
         byte[]? invitation = role == Assistance.Helper ? receivedInvitation : null;
         string caption;
         WindowsAssistanceInvitation.AssistanceWindow? observe = null;
+        using var launch = new CancellationTokenSource();
+        assistanceLaunch = launch;
         startingAssistance = true;
         AssistanceStatus("Ожидаем запуска помощи Windows…");
         try
         {
-            var native = await Task.Run(() => WindowsAssistanceInvitation.Open(invitation));
+            var native = await WindowsAssistanceInvitation.OpenAsync(invitation, launch.Token);
             if (!CurrentAssistance(request, role))
             {
                 if (ended) native.EndNow();
@@ -293,6 +298,10 @@ sealed partial class LocalCall
                 observe = native;
             }
         }
+        catch (OperationCanceledException) when (launch.IsCancellationRequested)
+        {
+            caption = "Запрос помощи отозван.";
+        }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
             caption = CurrentAssistance(request, role) ? "Запуск помощи Windows отменён." : "Запрос помощи отозван.";
@@ -302,7 +311,11 @@ sealed partial class LocalCall
             caption = CurrentAssistance(request, role) ? "Windows не удалось открыть удалённую помощь. " + ex.Message
                 : "Запрос помощи отозван.";
         }
-        finally { startingAssistance = false; }
+        finally
+        {
+            assistanceLaunch = null;
+            startingAssistance = false;
+        }
 
         AssistanceStatus(caption);
         if (observe is not null) _ = ObserveNativeAssistance(observe);

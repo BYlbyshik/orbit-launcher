@@ -108,8 +108,23 @@ static class WindowsAssistanceInvitation
         return info;
     }
 
-    internal static AssistanceWindow Open(byte[]? invitation)
+    internal static Task<AssistanceWindow> OpenAsync(byte[]? invitation, CancellationToken token)
     {
+        var result = new TaskCompletionSource<AssistanceWindow>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Keep cleanup alive if the last Orbit window closes while Windows is launching assistance.
+        var launch = new Thread(() =>
+        {
+            try { result.SetResult(Open(invitation, token)); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { result.SetCanceled(token); }
+            catch (Exception ex) { result.SetException(ex); }
+        }) { Name = "Orbit Windows assistance", IsBackground = false };
+        launch.Start();
+        return result.Task;
+    }
+
+    static AssistanceWindow Open(byte[]? invitation, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         string? path = null;
         try
         {
@@ -125,12 +140,14 @@ static class WindowsAssistanceInvitation
                 file.Write(invitation);
             }
 
+            token.ThrowIfCancellationRequested();
             var process = Process.Start(Command(path));
             if (process is null) throw new InvalidOperationException("Windows не запустила удалённую помощь.");
             try
             {
                 var window = new AssistanceWindow(process, path);
                 path = null;
+                token.Register(static state => ((AssistanceWindow)state!).EndNow(), window);
                 return window;
             }
             catch
