@@ -31,30 +31,52 @@ sealed partial class OrbitSession
                 OpenTrackedCall(current);
                 return;
             }
-            Guid? active = null;
-            if (room is not null)
+            var proposed = Guid.NewGuid();
+            if (room is null)
             {
-                if (findingGroupCall) return;
-                findingGroupCall = true;
-                try { active = await service.FindGroupCall(room, CancellationToken.None); }
-                finally { findingGroupCall = false; }
-
+                await StartOutgoingCall(service, target, null, proposed, joiningGroup: false);
+                return;
+            }
+            if (findingGroupCall) return;
+            findingGroupCall = true;
+            Task started;
+            try
+            {
+                var active = await service.CoordinateGroupCall(room, proposed, CancellationToken.None);
                 if (exiting || !service.Listening ||
                     !service.Profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)) return;
                 if (localCall is { } arrived)
                 {
-                    OpenTrackedCall(arrived);
-                    return;
+                    if (!arrived.Ringing || arrived.Conversation != conversation)
+                    {
+                        OpenTrackedCall(arrived);
+                        return;
+                    }
+                    if (!active.HasValue || arrived.SessionId == active) started = arrived.Answer();
+                    else
+                    {
+                        arrived.Shutdown();
+                        started = StartOutgoingCall(service, null, room, active.Value, joiningGroup: true);
+                    }
                 }
+                else started = StartOutgoingCall(service, null, room, active ?? proposed, joiningGroup: active.HasValue);
             }
-
-            var call = new LocalCall(service, target, room, active ?? Guid.NewGuid(), incoming: false, CallClosed,
-                joiningGroup: active.HasValue);
-            TrackCall(call);
-            call.Show();
-            if (!await call.Start() && ReferenceEquals(localCall, call)) call.Fail("Не удалось связаться с участниками.");
+            finally
+            {
+                service.ClearGroupCallProposal(proposed);
+                findingGroupCall = false;
+            }
+            await started;
         }
         catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }
+    }
+
+    async Task StartOutgoingCall(LocalMessenger service, ChatContact? target, ChatGroup? room, Guid session, bool joiningGroup)
+    {
+        var call = new LocalCall(service, target, room, session, incoming: false, CallClosed, joiningGroup);
+        TrackCall(call);
+        call.Show();
+        if (!await call.Start() && ReferenceEquals(localCall, call)) call.Fail("Не удалось связаться с участниками.");
     }
 
     void OnCallSignal(ChatCallSignal signal)
@@ -217,6 +239,8 @@ sealed partial class LocalCall
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
     }
+
+    internal Guid SessionId => session;
 
     internal bool Matches(ChatCallSignal signal) => signal.Session == session && signal.Group == room?.Id &&
         (room?.Members.Contains(signal.Peer) ?? signal.Peer == caller!.Id);

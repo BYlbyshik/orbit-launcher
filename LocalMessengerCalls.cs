@@ -23,8 +23,28 @@ sealed partial class LocalMessenger
     readonly HashSet<(string Peer, Guid Frame)> receivedCalls = new();
     readonly Queue<(string Peer, Guid Frame)> recentCallOrder = new();
     internal event Action<ChatCallSignal>? CallSignalReceived;
+    readonly object groupProposalLock = new();
     ActiveGroupCall? groupCall;
+    GroupCallProposal? groupProposal;
     sealed record ActiveGroupCall(Guid Room, Guid Session);
+
+    sealed class GroupCallProposal(Guid room, Guid session)
+    {
+        internal readonly Guid Room = room;
+        internal readonly Guid Session = session;
+        internal Guid Preferred = session;
+        internal bool Decided;
+        internal bool PrefersReservation;
+        internal bool ReservedHere;
+
+        internal void Consider(Guid candidate, bool reserved = false)
+        {
+            if (Decided || candidate == Guid.Empty || PrefersReservation && !reserved) return;
+            if (reserved == PrefersReservation && candidate.CompareTo(Preferred) >= 0) return;
+            Preferred = candidate;
+            PrefersReservation = reserved;
+        }
+    }
 
     internal void AdvertiseGroupCall(Guid room, Guid session) =>
         Volatile.Write(ref groupCall, new ActiveGroupCall(room, session));
@@ -35,21 +55,70 @@ sealed partial class LocalMessenger
         if (active?.Session == session) Interlocked.CompareExchange(ref groupCall, null, active);
     }
 
-    internal async Task<Guid?> FindGroupCall(ChatGroup room, CancellationToken token)
+    internal async Task<Guid?> CoordinateGroupCall(ChatGroup room, Guid session, CancellationToken token)
+    {
+        var proposal = new GroupCallProposal(room.Id, session);
+        lock (groupProposalLock) groupProposal = proposal;
+        var active = await FindGroupCall(room, token, proposal).ConfigureAwait(false);
+        if (active.HasValue) return active;
+
+        lock (groupProposalLock)
+        {
+            proposal.Decided = true;
+            proposal.ReservedHere = proposal.Preferred == session;
+            if (proposal.ReservedHere) return null;
+        }
+
+        // Wait until the other starter can accept Join. Its proposal alone does not mean that the call is open.
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+        wait.CancelAfter(1700);
+        try
+        {
+            while (Listening && !wait.IsCancellationRequested)
+            {
+                active = await FindGroupCall(room, wait.Token).ConfigureAwait(false);
+                if (active.HasValue) return active;
+                await Task.Delay(150, wait.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+        token.ThrowIfCancellationRequested();
+        lock (groupProposalLock) proposal.ReservedHere = true;
+        return null;
+    }
+
+    internal void ClearGroupCallProposal(Guid session)
+    {
+        lock (groupProposalLock)
+        {
+            if (groupProposal?.Session == session) groupProposal = null;
+        }
+    }
+
+    internal Task<Guid?> FindGroupCall(ChatGroup room, CancellationToken token) => FindGroupCall(room, token, null);
+
+    async Task<Guid?> FindGroupCall(ChatGroup room, CancellationToken token, GroupCallProposal? proposal)
     {
         if (Group(room.Id)?.State != ChatGroupState.Joined) return null;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(1400);
-        var request = new Frame(1, "group-call-state", Guid.NewGuid(), GroupId: room.Id);
+        var request = new Frame(1, "group-call-state", Guid.NewGuid(), GroupId: room.Id, CallProposal: proposal?.Session);
         var pending = Profile.Contacts.Where(contact => room.Members.Contains(contact.Id))
             .Select(contact => ExchangeReply(contact, request, budget.Token)).ToList();
         while (pending.Count != 0)
         {
             var next = await Task.WhenAny(pending).ConfigureAwait(false);
             pending.Remove(next);
-            if ((await next.ConfigureAwait(false))?.CallId is not Guid session) continue;
-            budget.Cancel();
-            return session;
+            var reply = await next.ConfigureAwait(false);
+            if (reply?.CallId is Guid session)
+            {
+                budget.Cancel();
+                return session;
+            }
+            if (proposal is not null && reply?.CallProposal is Guid candidate)
+            {
+                lock (groupProposalLock) proposal.Consider(candidate, reply.CallReserved);
+            }
         }
         token.ThrowIfCancellationRequested();
         return null;
@@ -87,9 +156,16 @@ sealed partial class LocalMessenger
     Frame? GroupCallReply(string peer, Frame request)
     {
         if (request.GroupId is not Guid room || !CanCall(peer, room)) return null;
-        var active = Volatile.Read(ref groupCall);
-        Guid? session = active?.Room == room ? active.Session : null;
-        return new Frame(1, request.Kind, request.Id, GroupId: room, CallId: session);
+        lock (groupProposalLock)
+        {
+            var active = Volatile.Read(ref groupCall);
+            if (active?.Room == room)
+                return new Frame(1, request.Kind, request.Id, GroupId: room, CallId: active.Session);
+            if (request.CallProposal is not Guid remote || remote == Guid.Empty || groupProposal is not { } local || local.Room != room)
+                return new Frame(1, request.Kind, request.Id, GroupId: room);
+            local.Consider(remote);
+            return new Frame(1, request.Kind, request.Id, GroupId: room, CallProposal: local.Session, CallReserved: local.ReservedHere);
+        }
     }
 
     internal async Task<bool> SendCall(string peer, Guid session, ChatCallAction action, string? description,

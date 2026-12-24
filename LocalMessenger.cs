@@ -552,7 +552,11 @@ sealed partial class LocalMessenger : IDisposable
     sealed record Frame(int Version, string Kind, Guid Id, string? Text = null, Guid? GroupId = null,
         string[]? Members = null, int ListenPort = 0, Guid? CallId = null, ChatCallAction? CallAction = null, int CallRevision = 0,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string[]? Addresses = null);
+        string[]? Addresses = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Guid? CallProposal = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool CallReserved = false);
 
     sealed class ListeningEndpoint(TcpListener listener, ChatRoute route) : IDisposable
     {
