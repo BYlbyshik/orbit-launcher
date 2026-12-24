@@ -44,6 +44,7 @@ sealed partial class LocalMessenger : IDisposable
     {
         Directory.CreateDirectory(folder);
         profilePath = Path.Combine(folder, "profile.json");
+        routeCachePath = Path.Combine(folder, "route-cache.json");
         this.certificate = certificate;
         this.addresses = addresses ?? ChatIdentity.LocalAddresses;
         listenPort = port;
@@ -60,6 +61,8 @@ sealed partial class LocalMessenger : IDisposable
         Id = ChatIdentity.Fingerprint(certificate);
         outboxTimer = new Timer(state => { _ = DrainOutbox(); });
         fileTimer = new Timer(state => { _ = RunFileQueue(); });
+        LoadRouteHints();
+        routeCacheTimer = new Timer(_ => SaveRouteHints());
     }
 
     internal string Id { get; }
@@ -132,7 +135,7 @@ sealed partial class LocalMessenger : IDisposable
         WakeOutbox();
         seen.TryRemove(peer, out _);
         reachableRoutes.TryRemove(peer, out _);
-        routeHints.TryRemove(peer, out _);
+        ForgetRouteHints(peer);
         incomingLimits.TryRemove(peer, out _);
         CancelPeerFiles(peer);
     }
@@ -627,6 +630,7 @@ sealed partial class LocalMessenger : IDisposable
             StopListeners();
             outboxTimer.Dispose();
             fileTimer.Dispose();
+            CloseRouteCache();
             certificate.Dispose();
         }
     }

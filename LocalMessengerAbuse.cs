@@ -54,7 +54,7 @@ sealed partial class LocalMessenger
         {
             seen.TryRemove(peer, out _);
             reachableRoutes.TryRemove(peer, out _);
-            routeHints.TryRemove(peer, out _);
+            ForgetRouteHints(peer);
             System.Threading.Volatile.Read(ref discovery)?.CancelPair(peer);
             CancelPeerFiles(peer);
         }

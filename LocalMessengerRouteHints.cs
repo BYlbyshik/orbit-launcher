@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text.Json;
 using System.Threading;
 
 namespace Orbit;
@@ -12,11 +14,17 @@ namespace Orbit;
 sealed partial class LocalMessenger
 {
     const int RouteHintLimit = 8;
-    const int RouteHintLifetime = 30 * 60 * 1000;
+    const int RouteCacheLimit = 128 * 1024;
+    static readonly TimeSpan RouteHintLifetime = TimeSpan.FromDays(7);
+    static readonly TimeSpan RouteHintRenewal = TimeSpan.FromDays(1);
     readonly ConcurrentDictionary<string, RouteHints> routeHints = new(StringComparer.Ordinal);
+    readonly object routeHintsLock = new();
+    readonly string routeCachePath;
+    readonly Timer routeCacheTimer;
+    bool routeCacheDirty, routeCacheClosed;
     HintInterface[] hintInterfaces = Array.Empty<HintInterface>();
 
-    sealed record RouteHints(ChatRoute[] Routes, long ExpiresAt);
+    sealed record RouteHints(ChatRoute[] Routes, DateTimeOffset ExpiresAt);
     sealed record HintInterface(int Index, bool Vpn, ChatLanInterface[] Networks)
     {
         internal bool CanReach(IPAddress address) => Vpn
@@ -36,23 +44,102 @@ sealed partial class LocalMessenger
     void RememberRouteHints(string peer, Frame frame)
     {
         if (listenPort == 0 || (frame.ListenPort != 0 && frame.ListenPort != listenPort) ||
-            frame.Addresses is not { Length: <= RouteHintLimit } advertised || Contact(peer) is null) return;
+            frame.Addresses is not { Length: <= RouteHintLimit } advertised) return;
 
         var accepted = advertised.Where(address => address is { Length: > 0 and <= 15 })
             .Select(address => new ChatRoute(address, listenPort))
-            .Where(route => route.Ip is { } ip && !IPAddress.IsLoopback(ip) && route.Address == ip.ToString())
-            .Distinct().ToArray();
-        routeHints[peer] = new RouteHints(accepted, Environment.TickCount64 + RouteHintLifetime);
+            .Where(ValidRouteHint).Distinct().OrderBy(route => route.Address, StringComparer.Ordinal).ToArray();
+        lock (routeHintsLock)
+        {
+            if (routeCacheClosed || Contact(peer) is null) return;
+            if (accepted.Length == 0)
+            {
+                if (advertised.Length == 0 && routeHints.TryRemove(peer, out _)) ScheduleRouteCacheSave();
+                return;
+            }
+
+            var expiry = DateTimeOffset.UtcNow + RouteHintLifetime;
+            if (routeHints.TryGetValue(peer, out var previous) && previous.Routes.SequenceEqual(accepted) &&
+                expiry - previous.ExpiresAt < RouteHintRenewal) return;
+
+            routeHints[peer] = new RouteHints(accepted, expiry);
+            ScheduleRouteCacheSave();
+        }
     }
 
     IEnumerable<ChatRoute> AdvertisedRoutes(string peer)
     {
-        if (!routeHints.TryGetValue(peer, out var hints) || hints.ExpiresAt <= Environment.TickCount64)
+        if (Contact(peer) is null || !routeHints.TryGetValue(peer, out var hints) || hints.ExpiresAt <= DateTimeOffset.UtcNow)
             return Enumerable.Empty<ChatRoute>();
         var interfaces = Volatile.Read(ref hintInterfaces);
         return hints.Routes.Where(route => route.Ip is { } address &&
             ChatIdentity.WindowsInterfaceIndex(address) is int index &&
             interfaces.Any(item => item.Index == index && item.CanReach(address)));
+    }
+
+    bool ValidRouteHint(ChatRoute? route) => route is { Address.Length: > 0 and <= 15 } &&
+        route.Port == listenPort && route.Ip is { } ip && !IPAddress.IsLoopback(ip) && route.Address == ip.ToString();
+
+    void LoadRouteHints()
+    {
+        if (listenPort == 0) return;
+        try
+        {
+            if (new FileInfo(routeCachePath) is not { Exists: true, Length: > 0 and <= RouteCacheLimit }) return;
+            var saved = JsonSerializer.Deserialize<Dictionary<string, RouteHints>>(File.ReadAllBytes(routeCachePath));
+            if (saved is null) return;
+            var now = DateTimeOffset.UtcNow;
+            foreach (var contact in Profile.Contacts)
+            {
+                if (!IsBlocked(contact.Id) && saved.TryGetValue(contact.Id, out var hints) &&
+                    hints is { Routes.Length: > 0 and <= RouteHintLimit } && hints.ExpiresAt > now &&
+                    hints.ExpiresAt <= now + RouteHintLifetime && hints.Routes.All(ValidRouteHint))
+                    routeHints[contact.Id] = hints;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+    }
+
+    void ForgetRouteHints(string peer)
+    {
+        lock (routeHintsLock)
+        {
+            if (routeCacheClosed || !routeHints.TryRemove(peer, out _)) return;
+            routeCacheDirty = true;
+            SaveRouteHints();
+        }
+    }
+
+    // Route updates share one write. Presence acknowledgements with the same addresses do not write to disk.
+    void ScheduleRouteCacheSave()
+    {
+        if (routeCacheDirty) return;
+        routeCacheDirty = true;
+        routeCacheTimer.Change(800, Timeout.Infinite);
+    }
+
+    void SaveRouteHints()
+    {
+        lock (routeHintsLock)
+        {
+            if (!routeCacheDirty) return;
+            routeCacheDirty = false;
+            var now = DateTimeOffset.UtcNow;
+            var saved = routeHints.Where(pair => pair.Value.ExpiresAt > now && Contact(pair.Key) is not null)
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+            try { ChatIdentity.ReplaceFile(routeCachePath, JsonSerializer.SerializeToUtf8Bytes(saved)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    void CloseRouteCache()
+    {
+        lock (routeHintsLock)
+        {
+            routeCacheClosed = true;
+            routeCacheTimer.Dispose();
+            SaveRouteHints();
+        }
     }
 
     void RefreshRouteHintScope()
