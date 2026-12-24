@@ -37,7 +37,14 @@ sealed class LocalDiscovery : IDisposable
     sealed record Observation(Beacon Beacon, IPEndPoint EndPoint, long Seen);
     sealed record Lease(Guid Id, long Issued, Guid Previous);
     sealed record PairFrame(string Kind, Guid Attempt, Guid Target = default, string? Value = null);
-    sealed record PairClaim(bool Outgoing, CancellationTokenSource Budget);
+    sealed record PairClaim(bool Outgoing, CancellationTokenSource Budget)
+    {
+        internal void Cancel()
+        {
+            try { Budget.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
 
     readonly LocalMessenger messenger;
     readonly X509Certificate2 certificate;
@@ -49,6 +56,7 @@ sealed class LocalDiscovery : IDisposable
     readonly ConcurrentDictionary<string, PairClaim> pending = new(StringComparer.Ordinal);
     readonly SemaphoreSlim inbound = new(3);
     readonly SemaphoreSlim outbound = new(1);
+    readonly ChatRequestBudget pairingPrompts = new(6, 30000);
     Lease lease = new(Guid.NewGuid(), Environment.TickCount64, Guid.Empty);
 
     LocalDiscovery(LocalMessenger messenger, X509Certificate2 certificate, UdpClient receiver, Link[] links)
@@ -165,8 +173,9 @@ sealed class LocalDiscovery : IDisposable
     internal NearbyContact[] Contacts()
     {
         Prune();
-        var known = messenger.Profile.Contacts;
-        return nearby.Values.Select(item =>
+        var profile = messenger.Profile;
+        var known = profile.Contacts;
+        return nearby.Values.Where(item => !profile.BlockedContacts.Any(contact => MatchesContact(item, contact.Id))).Select(item =>
         {
             string? existing = known.FirstOrDefault(contact => MatchesContact(item, contact.Id))?.Id;
             return new NearbyContact(item.Beacon.Id, item.Beacon.Name, existing);
@@ -221,11 +230,15 @@ sealed class LocalDiscovery : IDisposable
             if (!pending.TryGetValue(peer, out var previous)) continue;
             if (!previous.Outgoing) return false;
             if (!pending.TryUpdate(peer, claim, previous)) continue;
-            try { previous.Budget.Cancel(); }
-            catch (ObjectDisposedException) { }
+            previous.Cancel();
             return true;
         }
         return true;
+    }
+
+    internal void CancelPair(string peer)
+    {
+        if (pending.TryGetValue(peer, out var claim)) claim.Cancel();
     }
 
     async Task ReceivePairing(TcpClient client)
@@ -251,8 +264,9 @@ sealed class LocalDiscovery : IDisposable
                 string peer = ChatIdentity.Fingerprint(remote);
                 var hello = await Read(stream, budget.Token).ConfigureAwait(false);
                 if (hello.Kind != "request" || hello.Attempt == Guid.Empty || hello.Target == Guid.Empty ||
-                    !OwnLease(hello.Target) || !ValidName(hello.Value) || !ClaimPair(peer, claim)) return;
+                    !OwnLease(hello.Target) || !ValidName(hello.Value) || messenger.IsBlocked(peer) || !ClaimPair(peer, claim)) return;
                 claimed = peer;
+                if (!pairingPrompts.TryTake()) return;
                 budget.CancelAfter(50000);
                 string comparison = Comparison(hello.Target, hello.Attempt, peer, messenger.Id);
                 var approval = messenger.ApproveNearby(hello.Value!, comparison, incoming: true, budget.Token);
@@ -312,7 +326,7 @@ sealed class LocalDiscovery : IDisposable
             }, budget.Token).ConfigureAwait(false);
             if (!stream.IsMutuallyAuthenticated || stream.RemoteCertificate is not { } remote) return null;
             string peer = ChatIdentity.Fingerprint(remote);
-            if (peer == messenger.Id || !ClaimPair(peer, claim)) return null;
+            if (peer == messenger.Id || messenger.IsBlocked(peer) || !ClaimPair(peer, claim)) return null;
             claimed = peer;
             Guid attempt = Guid.NewGuid();
             await Write(stream, new PairFrame("request", attempt, id, messenger.Profile.Name), budget.Token).ConfigureAwait(false);

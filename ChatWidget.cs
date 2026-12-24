@@ -28,7 +28,8 @@ sealed partial class OrbitSession
     LocalCall? ChatWidgetCall(string source) => localCall is { } call && call.Conversation == source ? call : null;
 
     bool CanCallFromWidget(string source) =>
-        ChatWidgetCall(source) is not null || localCall is null && localChat?.Listening == true;
+        localChat is { } service && !service.IsBlocked(source) &&
+        (ChatWidgetCall(source) is not null || localCall is null && service.Listening);
 
     void CallFromWidget(string source)
     {
@@ -121,7 +122,8 @@ sealed partial class OrbitSession
 
             name.Text = target?.Name ?? (missing && service is not null ? "Чат недоступен" : "Локальный чат");
             int online = service is null || target is null ? 0 : target.Peers.Count(service.Online);
-            status.Text = active?.DockStatus ?? (missing ? "Выберите контакт или группу"
+            status.Text = service?.IsBlocked(widget.Source) == true ? "Контакт заблокирован" :
+                active?.DockStatus ?? (missing ? "Выберите контакт или группу"
                 : service is null ? "Загрузка контактов"
                 : !service.Listening ? (service.Profile.Enabled ? "Ожидаем LAN / VPN" : "Сеть выключена")
                 : target?.Group == true ? online + " из " + target.Peers.Length + " на связи"

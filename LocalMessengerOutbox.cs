@@ -26,13 +26,18 @@ sealed partial class LocalMessenger
 
             if (value.Groups.FirstOrDefault(group => group.Conversation == conversation) is { State: ChatGroupState.Joined } room)
             {
+                var recipients = room.Members.Where(member => member != Id && !IsBlocked(value, member)).ToArray();
+                if (recipients.Length == 0) throw new InvalidOperationException("В группе нет доступных получателей.");
                 message = message with
                 {
                     Peer = Id,
                     GroupId = room.Id,
-                    PendingRecipients = room.Members.Where(member => member != Id).ToArray()
+                    PendingRecipients = recipients,
+                    SkippedRecipients = room.Members.Length - 1 - recipients.Length
                 };
             }
+            else if (IsBlocked(value, conversation))
+                throw new InvalidOperationException("Контакт заблокирован.");
             else if (!value.Contacts.Any(contact => contact.Id == conversation))
                 throw new InvalidOperationException("Этот чат недоступен.");
             return Append(value, message);
@@ -159,7 +164,7 @@ sealed partial class LocalMessenger
         string kind = message.GroupId.HasValue ? "group-text" : "text";
         string? receipt = await ExchangeReceipt(item.Contact, new Frame(1, kind, message.Id, message.Text, message.GroupId), token)
             .ConfigureAwait(false);
-        if (receipt is null)
+        if (receipt is null or RateLimited)
         {
             if (Listening && !token.IsCancellationRequested)
             {

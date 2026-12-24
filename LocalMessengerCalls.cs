@@ -172,14 +172,15 @@ sealed partial class LocalMessenger
         CancellationToken token, Guid? group = null, int revision = 0, Guid? member = null, Guid? target = null)
     {
         if (session == Guid.Empty || !ValidCall(action, description, group, revision) || !ValidCallMembers(group, member, target) ||
-            !CanCall(peer, group, allowLeft: action == ChatCallAction.End) || Contact(peer) is not { } contact)
+            !CanCall(peer, group, allowLeft: action == ChatCallAction.End) ||
+            Contact(peer, includeBlocked: action == ChatCallAction.End) is not { } contact)
             return false;
         var frame = new Frame(1, RepeatableCall, Guid.NewGuid(), Text: description, GroupId: group, CallId: session,
             CallAction: action, CallRevision: revision, CallMember: member, CallTarget: target);
         if (await Exchange(contact, frame, token).ConfigureAwait(false)) return true;
 
         // Older receivers ignore call-v2. Their fallback goes over one route and keeps the original frame ID.
-        return !token.IsCancellationRequested && Contact(peer) is { } current &&
+        return !token.IsCancellationRequested && Contact(peer, includeBlocked: action == ChatCallAction.End) is { } current &&
             await Exchange(current, frame with { Kind = "call" }, token).ConfigureAwait(false);
     }
 
@@ -191,8 +192,12 @@ sealed partial class LocalMessenger
             CallSignalReceived is not { } received) return false;
         lock (receivedCalls)
         {
+            if (IsBlocked(peer)) return false;
             var key = (peer, frame.Id);
-            if (!receivedCalls.Add(key)) return true;
+            if (receivedCalls.Contains(key)) return true;
+            if (action is ChatCallAction.Invite or ChatCallAction.AssistRequest && !LimitsFor(peer).CallPrompts.TryTake())
+                return false;
+            receivedCalls.Add(key);
             recentCallOrder.Enqueue(key);
             if (recentCallOrder.Count > RecentCallLimit) receivedCalls.Remove(recentCallOrder.Dequeue());
             received(new ChatCallSignal(peer, session, action, frame.Text, frame.GroupId, frame.CallRevision,

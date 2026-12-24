@@ -29,7 +29,7 @@ sealed partial class OrbitSession
             var target = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == conversation);
             var room = service.Profile.Groups.FirstOrDefault(group => group.Conversation == conversation &&
                 group.State == ChatGroupState.Joined);
-            if (target is null && room is null) return;
+            if (target is null && room is null || target is not null && service.IsBlocked(target.Id)) return;
             if (localCall is { } current)
             {
                 if (target is not null && current.Ringing && current.Conversation == target.Id) await current.Answer();
@@ -91,7 +91,7 @@ sealed partial class OrbitSession
         if (launcher.Dispatcher.HasShutdownStarted) return;
         _ = launcher.Dispatcher.InvokeAsync(() =>
         {
-            if (exiting || localChat is not { Listening: true } service) return;
+            if (exiting || localChat is not { Listening: true } service || service.IsBlocked(signal.Peer)) return;
             var direct = (signal.Peer, signal.Session);
             if (signal.Group is null && signal.Action == ChatCallAction.End && endedDirectCalls.Add(direct))
             {
@@ -553,7 +553,8 @@ sealed partial class LocalCall
     {
         if (ended) return;
         var profile = messenger.Profile;
-        if (!profile.Enabled || (room is null && profile.Contacts.All(contact => contact.Id != caller!.Id)) ||
+        if (!profile.Enabled || (room is null && (messenger.IsBlocked(caller!.Id) ||
+            profile.Contacts.All(contact => contact.Id != caller!.Id))) ||
             (room is not null && !profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)))
         {
             Fail("Звонок отключён.");
@@ -564,7 +565,8 @@ sealed partial class LocalCall
         foreach (var link in links.Values.ToArray())
         {
             if (ended) return;
-            if (link.Deadline <= now || profile.Contacts.All(contact => contact.Id != link.Peer.Id)) LinkFailed(link);
+            if (link.Deadline <= now || messenger.IsBlocked(link.Peer.Id) ||
+                profile.Contacts.All(contact => contact.Id != link.Peer.Id)) LinkFailed(link);
             else TickRecovery(link, now);
         }
         if (!ended && links.Count == 0 && now >= idleDeadline)

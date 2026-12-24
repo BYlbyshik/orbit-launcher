@@ -1,0 +1,79 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Orbit;
+
+sealed partial class LocalMessenger
+{
+    const string RateLimited = "rate-limited";
+    const int BlockLimit = 256;
+    readonly ConcurrentDictionary<string, IncomingLimits> incomingLimits = new(StringComparer.Ordinal);
+
+    sealed class IncomingLimits
+    {
+        internal readonly ChatRequestBudget Messages = new(12, 10000);
+        internal readonly ChatRequestBudget CallPrompts = new(4, 30000);
+        internal readonly ChatRequestBudget GroupInvites = new(3, 60000);
+    }
+
+    IncomingLimits LimitsFor(string peer) => incomingLimits.GetOrAdd(peer, _ => new IncomingLimits());
+
+    static bool IsBlocked(ChatProfile value, string peer) => value.BlockedContacts.Any(contact => contact.Id == peer);
+
+    internal bool IsBlocked(string peer) => IsBlocked(Profile, peer);
+
+    internal void SetContactBlocked(string peer, bool blocked)
+    {
+        Change(value =>
+        {
+            if (IsBlocked(value, peer) == blocked) return value;
+            if (!blocked)
+                return value with { BlockedContacts = value.BlockedContacts.Where(contact => contact.Id != peer).ToArray() };
+            if (value.Contacts.FirstOrDefault(contact => contact.Id == peer) is not { } contact)
+                throw new InvalidOperationException("Контакт больше недоступен.");
+            if (value.BlockedContacts.Length >= BlockLimit)
+                throw new InvalidOperationException("Список заблокированных заполнен.");
+
+            return value with
+            {
+                BlockedContacts = value.BlockedContacts.Append(new BlockedChatContact(peer, contact.Name)).ToArray(),
+                Groups = value.Groups.Select(group => group.Owner == peer && group.State == ChatGroupState.Invited
+                    ? group with { State = ChatGroupState.Left } : group).ToArray(),
+                Messages = TrimHistory(value.Messages.Select(row =>
+                {
+                    if (WaitsFor(row, peer))
+                        return row.GroupId.HasValue ? SettleRecipient(row, peer, declined: true) : Cancel(row);
+                    return row.Unread && row.Peer == peer ? row with { Unread = false } : row;
+                }))
+            };
+        });
+        if (blocked)
+        {
+            seen.TryRemove(peer, out _);
+            reachableRoutes.TryRemove(peer, out _);
+            routeHints.TryRemove(peer, out _);
+            System.Threading.Volatile.Read(ref discovery)?.CancelPair(peer);
+        }
+        incomingLimits.TryRemove(peer, out _);
+        WakeOutbox();
+    }
+}
+
+sealed class ChatRequestBudget(int limit, int period)
+{
+    readonly Queue<long> admitted = new();
+
+    internal bool TryTake()
+    {
+        lock (admitted)
+        {
+            long now = Environment.TickCount64;
+            while (admitted.TryPeek(out long oldest) && now - oldest >= period) admitted.Dequeue();
+            if (admitted.Count >= limit) return false;
+            admitted.Enqueue(now);
+            return true;
+        }
+    }
+}

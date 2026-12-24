@@ -22,8 +22,8 @@ sealed partial class LocalMessenger
         Change(value =>
         {
             if (value.Groups.Length >= GroupLimit) throw new InvalidOperationException("Достигнут лимит групп.");
-            if (ids.Any(id => value.Contacts.All(contact => contact.Id != id)))
-                throw new InvalidOperationException("Сначала добавьте всех выбранных людей в контакты.");
+            if (ids.Any(id => IsBlocked(value, id) || value.Contacts.All(contact => contact.Id != id)))
+                throw new InvalidOperationException("Выберите доступные контакты.");
             return value with { Groups = value.Groups.Append(group).ToArray() };
         });
         return group;
@@ -62,7 +62,7 @@ sealed partial class LocalMessenger
 
     ChatGroup? Group(Guid id) => Profile.Groups.FirstOrDefault(group => group.Id == id);
 
-    string? ReceiveFrame(string peer, Frame frame) => frame.Kind switch
+    string? ReceiveFrame(string peer, Frame frame) => Contact(peer) is null ? null : frame.Kind switch
     {
         "ping" => "ack",
         "text" when frame.GroupId is null => ReceiveText(peer, frame),
@@ -79,7 +79,7 @@ sealed partial class LocalMessenger
         string? receiptKind = null;
         Change(value =>
         {
-            if (value.Contacts.All(contact => contact.Id != peer)) return value;
+            if (IsBlocked(value, peer) || value.Contacts.All(contact => contact.Id != peer)) return value;
             var receipt = new ChatReceipt(frame.Id, peer, frame.GroupId);
             if (value.Receipts.Contains(receipt) || value.Messages.Any(row =>
                 !row.Outgoing && row.Peer == peer && row.Id == frame.Id && row.GroupId == frame.GroupId))
@@ -95,6 +95,11 @@ sealed partial class LocalMessenger
                     if (group?.State == ChatGroupState.Left) receiptKind = "group-declined";
                     return value;
                 }
+            }
+            if (!LimitsFor(peer).Messages.TryTake())
+            {
+                receiptKind = RateLimited;
+                return value;
             }
             receiptKind = "ack";
             var message = new ChatMessage(frame.Id, peer, text, DateTimeOffset.UtcNow, false, true) { GroupId = frame.GroupId, Unread = true };
@@ -114,13 +119,13 @@ sealed partial class LocalMessenger
         bool known = false;
         Change(value =>
         {
-            if (value.Contacts.All(contact => contact.Id != peer)) return value;
+            if (IsBlocked(value, peer) || value.Contacts.All(contact => contact.Id != peer)) return value;
             if (value.Groups.FirstOrDefault(group => group.Id == id) is { } existing)
             {
                 known = existing.Owner == peer && existing.Name == frame.Text && existing.Members.SequenceEqual(members);
                 return value;
             }
-            if (value.Groups.Length >= GroupLimit) return value;
+            if (value.Groups.Length >= GroupLimit || !LimitsFor(peer).GroupInvites.TryTake()) return value;
             known = true;
             return value with { Groups = value.Groups.Append(new ChatGroup(id, frame.Text!, peer, members, ChatGroupState.Invited)).ToArray() };
         });

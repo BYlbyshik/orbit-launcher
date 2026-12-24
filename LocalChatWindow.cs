@@ -258,6 +258,18 @@ sealed partial class OrbitSession
             catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
         };
         shortcuts.Items.Add(name);
+        var blockedMenu = new MenuItem { Header = "Заблокированные контакты" };
+        blockedMenu.SubmenuOpened += (_, _) =>
+        {
+            blockedMenu.Items.Clear();
+            foreach (var blocked in service.Profile.BlockedContacts.OrderBy(contact => contact.Name))
+            {
+                var item = new MenuItem { Header = "Разблокировать " + blocked.Name };
+                item.Click += async (_, _) => await ChangeBlock(blocked.Id, blocked.Name, false);
+                blockedMenu.Items.Add(item);
+            }
+        };
+        shortcuts.Items.Add(blockedMenu);
         if (networkPreview)
         {
             var samples = new MenuItem { Header = "Проверка демонстрации" };
@@ -317,6 +329,9 @@ sealed partial class OrbitSession
         top.Children.Add(title);
         var invitation = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
         footer.Children.Add(invitation);
+        var blockedNotice = Label("Контакт заблокирован", 12, Muted);
+        blockedNotice.Margin = new Thickness(2, 0, 0, 6);
+        footer.Children.Add(blockedNotice);
         var composer = new DockPanel();
         footer.Children.Add(composer);
         var send = Button(Glyph("\uE724", 15, Dark), null, Accent, new Thickness(11, 7, 11, 7));
@@ -390,7 +405,7 @@ sealed partial class OrbitSession
 
         ChatGroup? SelectedGroup() => service.Profile.Groups.FirstOrDefault(group => group.Conversation == active);
         bool CanCompose() => active is not null && (SelectedGroup() is { State: ChatGroupState.Joined } ||
-            service.Profile.Contacts.Any(contact => contact.Id == active));
+            !service.IsBlocked(active) && service.Profile.Contacts.Any(contact => contact.Id == active));
 
         void UpdateSend() => send.IsEnabled = CanCompose() &&
             !sending && !string.IsNullOrWhiteSpace(input.Text);
@@ -463,6 +478,17 @@ sealed partial class OrbitSession
             row.Children.Add(badge);
         }
 
+        async Task ChangeBlock(string peer, string name, bool blocked)
+        {
+            try
+            {
+                await Task.Run(() => service.SetContactBlocked(peer, blocked), token);
+                if (!token.IsCancellationRequested)
+                    status.Text = blocked ? name + " заблокирован." : name + " разблокирован.";
+            }
+            catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
+        }
+
         void Render()
         {
             var profile = service.Profile;
@@ -477,9 +503,12 @@ sealed partial class OrbitSession
             toggle.IsEnabled = !changingNetwork;
             copy.IsEnabled = service.Listening;
             findNearby.IsEnabled = service.Listening;
+            blockedMenu.IsEnabled = profile.BlockedContacts.Length != 0;
+            bool blocked = contact is not null && service.IsBlocked(contact.Id);
+            blockedNotice.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
             call.Visibility = contact is not null || group is { State: ChatGroupState.Joined }
                 ? Visibility.Visible : Visibility.Collapsed;
-            call.IsEnabled = service.Listening;
+            call.IsEnabled = service.Listening && !blocked;
             string callLabel = group is null ? "Начать голосовой звонок" : "Начать групповой звонок или присоединиться";
             call.ToolTip = callLabel;
             System.Windows.Automation.AutomationProperties.SetName(call, callLabel);
@@ -516,11 +545,15 @@ sealed partial class OrbitSession
                     friend.Id == active ? Chrome(ThemeTone.Selected, "#8059758C") : Brushes.Transparent,
                     new Thickness(8, 7, 8, 7));
                 contactButton.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                string presence = service.Online(friend.Id) ? "На связи" : "Связь не подтверждена";
+                bool friendBlocked = service.IsBlocked(friend.Id);
+                string presence = friendBlocked ? "Заблокирован" : service.Online(friend.Id) ? "На связи" : "Связь не подтверждена";
                 contactButton.ToolTip = presence;
                 System.Windows.Automation.AutomationProperties.SetName(contactButton,
-                    unread == 0 ? friend.Name : friend.Name + " · непрочитанных: " + unread);
+                    friendBlocked ? friend.Name + " · заблокирован" :
+                        unread == 0 ? friend.Name : friend.Name + " · непрочитанных: " + unread);
                 var options = new ContextMenu();
+                AddMenu(options, friendBlocked ? "Разблокировать контакт" : "Заблокировать контакт",
+                    async () => await ChangeBlock(friend.Id, friend.Name, !friendBlocked));
                 AddMenu(options, "Убрать контакт", async () =>
                 {
                     try { await Task.Run(() => service.RemoveContact(friend.Id)); }
@@ -713,7 +746,7 @@ sealed partial class OrbitSession
         {
             try
             {
-                if (ChooseNewChatGroup(service.Profile.Contacts) is not { } chosen) return;
+                if (ChooseNewChatGroup(service.Profile.Contacts.Where(item => !service.IsBlocked(item.Id)).ToArray()) is not { } chosen) return;
                 var group = await Task.Run(() => service.CreateGroup(chosen.Name, chosen.Members));
                 if (token.IsCancellationRequested) return;
                 Select(group.Conversation);

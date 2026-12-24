@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([string]$RuntimeVersion = '8.0.34')
+param(
+    [string]$RuntimeVersion = '8.0.34',
+    [string]$OutputPath
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -26,8 +29,9 @@ try {
     & dotnet publish Orbit.csproj -r win-x64 --no-restore -o $payload @properties
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать тестовую версию Orbit.' }
 
-    New-Item -ItemType Directory -Force -Path $dist | Out-Null
-    $output = Join-Path $dist 'Orbit-2.1-Network-Test-x64.exe'
+    $output = if ($OutputPath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) }
+        else { Join-Path $dist 'Orbit-2.1-Network-Test-x64.exe' }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) | Out-Null
     Copy-Item -LiteralPath (Join-Path $payload 'Orbit.exe') -Destination $output
     Get-Item -LiteralPath $output
 }

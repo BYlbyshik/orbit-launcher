@@ -70,10 +70,12 @@ sealed record ChatMessage(Guid Id, string Peer, string Text, DateTimeOffset Stam
     internal string Conversation => GroupId is Guid group ? "group:" + group.ToString("N") : Peer;
 }
 sealed record ChatReceipt(Guid Id, string Peer, Guid? GroupId);
+sealed record BlockedChatContact(string Id, string Name);
 sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, ChatMessage[] Messages)
 {
     public ChatGroup[] Groups { get; init; } = Array.Empty<ChatGroup>();
     public ChatReceipt[] Receipts { get; init; } = Array.Empty<ChatReceipt>();
+    public BlockedChatContact[] BlockedContacts { get; init; } = Array.Empty<BlockedChatContact>();
     internal static ChatProfile Empty => new("Orbit", false, Array.Empty<ChatContact>(), Array.Empty<ChatMessage>());
 }
 

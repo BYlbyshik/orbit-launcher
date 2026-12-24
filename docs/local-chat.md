@@ -14,6 +14,12 @@ Resize the chat window to switch between two panes and one pane. Use the back ar
 
 ![Orbit chat showing an unread count beside a fictional contact](screenshots/chat-unread.png)
 
+## Spam protection
+
+Right-click a contact and choose **Block contact** to stop incoming messages, invitations and calls from that person, including in shared groups. The block follows their contact ID and stays in place after restarts or after removing the contact. Open **⋯ → Blocked contacts** or right-click the contact to unblock them. Existing chat history stays available.
+
+Orbit limits bursts of new messages, call and assistance requests, group invitations, and nearby pairing prompts. Already delivered message IDs can still be acknowledged, and messages held by the rate limit stay queued for retry.
+
 ## Nearby contacts
 
 In **Chats**, open **⋯** and choose **Nearby contacts** and turn on search on both PCs. Orbit advertises the chosen profile name and a rotating nearby code on the local IPv4 segment. The permanent contact code is exchanged directly over an authenticated connection after both people confirm the same pairing code. Compare the pairing code in person or over a channel where you already know the other person. When both people send a request at the same time, compatible clients keep one request and both people confirm its code.

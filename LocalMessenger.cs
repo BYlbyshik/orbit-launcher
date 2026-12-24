@@ -53,7 +53,8 @@ sealed partial class LocalMessenger : IDisposable
             if (new FileInfo(profilePath).Length > 8 * 1024 * 1024)
                 throw new InvalidDataException("Профиль чатов превышает допустимый размер.");
             profile = JsonSerializer.Deserialize<ChatProfile>(File.ReadAllBytes(profilePath))
-                is { Name: not null, Contacts: not null, Messages: not null, Groups: not null, Receipts: not null } loaded
+                is { Name: not null, Contacts: not null, Messages: not null, Groups: not null, Receipts: not null,
+                    BlockedContacts: not null } loaded
                 ? loaded : throw new InvalidDataException("Профиль чатов повреждён.");
         }
         Id = ChatIdentity.Fingerprint(certificate);
@@ -109,6 +110,7 @@ sealed partial class LocalMessenger : IDisposable
         if (contact.Id == Id) throw new FormatException("Это ваш собственный код.");
         Change(value =>
         {
+            if (IsBlocked(value, contact.Id)) throw new InvalidOperationException("Сначала разблокируйте контакт.");
             var others = value.Contacts.Where(item => item.Id != contact.Id).ToArray();
             if (others.Length >= ContactLimit) throw new InvalidOperationException("Достигнут лимит контактов.");
             return value with { Contacts = others.Append(contact).ToArray() };
@@ -130,10 +132,11 @@ sealed partial class LocalMessenger : IDisposable
         seen.TryRemove(peer, out _);
         reachableRoutes.TryRemove(peer, out _);
         routeHints.TryRemove(peer, out _);
+        incomingLimits.TryRemove(peer, out _);
     }
 
     internal bool Online(string id) =>
-        Listening && seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000;
+        Listening && !IsBlocked(id) && seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000;
 
     internal void MarkRead(string conversation, IReadOnlySet<(Guid Id, string Peer)> displayed)
     {
@@ -148,7 +151,7 @@ sealed partial class LocalMessenger : IDisposable
     }
 
     internal bool PresenceNeedsRefresh(string id) =>
-        !seen.TryGetValue(id, out long stamp) || Environment.TickCount64 - stamp >= 12000;
+        !IsBlocked(id) && (!seen.TryGetValue(id, out long stamp) || Environment.TickCount64 - stamp >= 12000);
 
     internal void Resume() => RefreshNetwork();
 
@@ -313,7 +316,12 @@ sealed partial class LocalMessenger : IDisposable
     internal Task<bool> Ping(string peer, CancellationToken token) => Contact(peer) is { } contact
         ? Exchange(contact, new Frame(1, "ping", Guid.NewGuid()), token) : Task.FromResult(false);
 
-    ChatContact? Contact(string id) => Profile.Contacts.FirstOrDefault(contact => contact.Id == id);
+    ChatContact? Contact(string id, bool includeBlocked = false)
+    {
+        var current = Profile;
+        return includeBlocked || !IsBlocked(current, id)
+            ? current.Contacts.FirstOrDefault(contact => contact.Id == id) : null;
+    }
 
     async Task<bool> Exchange(ChatContact contact, Frame request, CancellationToken token) =>
         await ExchangeReceipt(contact, request, token).ConfigureAwait(false) == "ack";
@@ -323,6 +331,7 @@ sealed partial class LocalMessenger : IDisposable
 
     async Task<Frame?> ExchangeReply(ChatContact contact, Frame request, CancellationToken token)
     {
+        if (request.CallAction != ChatCallAction.End && IsBlocked(contact.Id)) return null;
         using var budget = NetworkBudget(token, 4000);
         if (budget is null) return null;
         try
@@ -393,7 +402,8 @@ sealed partial class LocalMessenger : IDisposable
     static bool RepliesTo(Frame request, Frame reply) => request.Kind switch
     {
         "group-call-state" => reply.Kind == request.Kind && reply.GroupId == request.GroupId && reply.CallId != Guid.Empty,
-        "group-text" => reply.Kind is "ack" or "group-declined",
+        "text" => reply.Kind is "ack" or RateLimited,
+        "group-text" => reply.Kind is "ack" or "group-declined" or RateLimited,
         _ => reply.Kind == "ack"
     };
 
