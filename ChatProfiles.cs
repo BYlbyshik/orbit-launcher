@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -76,9 +77,11 @@ sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, Cha
 
 sealed record ChatLanInterface(IPAddress Address, int PrefixLength)
 {
-    internal bool Contains(IPAddress other)
+    internal bool Contains(IPAddress other) => IsPrivate(other) && ContainsAddress(other);
+
+    internal bool ContainsAddress(IPAddress other)
     {
-        if (other.AddressFamily != AddressFamily.InterNetwork || !IsPrivate(other)) return false;
+        if (other.AddressFamily != AddressFamily.InterNetwork) return false;
         uint mask = uint.MaxValue << (32 - PrefixLength);
         uint local = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(Address.GetAddressBytes());
         uint remote = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(other.GetAddressBytes());
@@ -178,6 +181,15 @@ static class ChatIdentity
         return VpnNames.FirstOrDefault(name => label.Contains(name == "Radmin VPN" ? "Radmin" : name,
             StringComparison.OrdinalIgnoreCase));
     }
+
+    internal static int? WindowsInterfaceIndex(IPAddress address)
+    {
+        var destination = new IPEndPoint(address, 0).Serialize();
+        return GetBestInterfaceEx(destination.Buffer.Span[..destination.Size].ToArray(), out int index) == 0 ? index : null;
+    }
+
+    [DllImport("iphlpapi.dll", ExactSpelling = true)]
+    static extern uint GetBestInterfaceEx([In] byte[] destinationAddress, out int bestInterfaceIndex);
 
     internal static IPAddress[] LocalAddresses()
     {

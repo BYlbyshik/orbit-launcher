@@ -128,6 +128,7 @@ sealed partial class LocalMessenger : IDisposable
         WakeOutbox();
         seen.TryRemove(peer, out _);
         reachableRoutes.TryRemove(peer, out _);
+        routeHints.TryRemove(peer, out _);
     }
 
     internal bool Online(string id) =>
@@ -144,6 +145,7 @@ sealed partial class LocalMessenger : IDisposable
             if (value)
             {
                 UpdateListeners(AddressSet());
+                RefreshRouteHintScope();
                 RefreshDiscovery();
             }
             else
@@ -174,6 +176,7 @@ sealed partial class LocalMessenger : IDisposable
             {
                 if (disposed || !Profile.Enabled) return;
                 changed = UpdateListeners(AddressSet());
+                RefreshRouteHintScope();
                 changed |= RefreshDiscovery();
             }
             if (!changed) return;
@@ -280,8 +283,10 @@ sealed partial class LocalMessenger : IDisposable
                 Frame? reply = frame.Kind == "group-call-state" ? GroupCallReply(peer, frame)
                     : ReceiveFrame(peer, frame) is { } result ? new Frame(1, result, frame.Id) : null;
                 if (reply is null || Contact(peer) is null || token.IsCancellationRequested) return;
+                RememberRouteHints(peer, frame);
                 seen[peer] = Environment.TickCount64;
-                await Write(stream, reply, budget.Token).ConfigureAwait(false);
+                int localPort = (client.Client.LocalEndPoint as IPEndPoint)?.Port ?? 0;
+                await Write(stream, WithRouteHints(reply, localPort), budget.Token).ConfigureAwait(false);
                 Changed?.Invoke();
             }
             catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { }
@@ -308,11 +313,12 @@ sealed partial class LocalMessenger : IDisposable
         {
             using var connection = await Fastest(contact, budget.Token).ConfigureAwait(false);
             if (connection is null) return null;
-            await Write(connection.Stream, request with { ListenPort = connection.LocalListenPort }, budget.Token).ConfigureAwait(false);
+            await Write(connection.Stream, WithRouteHints(request, connection.LocalListenPort), budget.Token).ConfigureAwait(false);
             var ack = await Read(connection.Stream, budget.Token).ConfigureAwait(false);
             if (ack.Version != 1 || ack.Id != request.Id || !RepliesTo(request, ack)) return null;
             seen[contact.Id] = Environment.TickCount64;
             RememberRoute(contact.Id, connection.Route);
+            if (ack.ListenPort == connection.Route.Port) RememberRouteHints(contact.Id, ack);
             Changed?.Invoke();
             return ack;
         }
@@ -357,7 +363,7 @@ sealed partial class LocalMessenger : IDisposable
 
     IEnumerable<ChatRoute> CandidateRoutes(ChatContact contact)
     {
-        var candidates = VerifiedRoutes(contact.Id, 30 * 60 * 1000).Concat(contact.Routes);
+        var candidates = VerifiedRoutes(contact.Id, 30 * 60 * 1000).Concat(AdvertisedRoutes(contact.Id)).Concat(contact.Routes);
         if (Volatile.Read(ref discovery) is { } nearby)
             candidates = candidates.Concat(nearby.CandidateRoutes(contact.Id));
         return candidates.Distinct();
@@ -475,7 +481,9 @@ sealed partial class LocalMessenger : IDisposable
         OperationCanceledException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException;
 
     sealed record Frame(int Version, string Kind, Guid Id, string? Text = null, Guid? GroupId = null,
-        string[]? Members = null, int ListenPort = 0, Guid? CallId = null, ChatCallAction? CallAction = null, int CallRevision = 0);
+        string[]? Members = null, int ListenPort = 0, Guid? CallId = null, ChatCallAction? CallAction = null, int CallRevision = 0,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string[]? Addresses = null);
 
     sealed class ListeningEndpoint(TcpListener listener, ChatRoute route) : IDisposable
     {

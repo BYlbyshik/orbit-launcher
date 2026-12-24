@@ -2,7 +2,6 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 
 namespace Orbit;
 
@@ -31,9 +30,7 @@ sealed record CallMediaRoute(string Adapter, bool WindowsRoute)
 
             // Report the Windows route separately when WebRTC hides the local candidate address.
             if (remoteAddress is null) return null;
-            var destination = new IPEndPoint(remoteAddress, 0).Serialize();
-            if (GetBestInterfaceEx(destination.Buffer.Span[..destination.Size].ToArray(), out int index) != 0)
-                return null;
+            if (ChatIdentity.WindowsInterfaceIndex(remoteAddress) is not int index) return null;
 
             bool ipv4 = remoteAddress.AddressFamily == AddressFamily.InterNetwork;
             var family = ipv4 ? NetworkInterfaceComponent.IPv4 : NetworkInterfaceComponent.IPv6;
@@ -55,6 +52,4 @@ sealed record CallMediaRoute(string Adapter, bool WindowsRoute)
         _ => "Сетевой адаптер"
     };
 
-    [DllImport("iphlpapi.dll", ExactSpelling = true)]
-    static extern uint GetBestInterfaceEx([In] byte[] destinationAddress, out int bestInterfaceIndex);
 }
