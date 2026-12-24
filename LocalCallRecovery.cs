@@ -72,9 +72,16 @@ sealed partial class LocalCall
         if (!messenger.Listening)
         {
             BeginRecovery(link);
+            link.WaitingForNetwork = true;
             return;
         }
+        if (link.WaitingForNetwork)
+        {
+            link.WaitingForNetwork = false;
+            RetryRepairSoon(link, now);
+        }
         if (link.Phase != Phase.Reconnecting || link.RetryAt > now) return;
+        link.LastRepairAttempt = now;
         link.RetryAt = now.AddSeconds(13);
         if (!OffersRepair(link))
         {
@@ -86,14 +93,25 @@ sealed partial class LocalCall
         browser?.Post(new { type = "repair-offer", peer = link.Peer.Id, revision = link.Revision, generation = link.Generation });
     }
 
+    static void RetryRepairSoon(Link link, DateTime now)
+    {
+        // Leave time for the previous signaling attempt and avoid retry bursts on a flapping route.
+        var earliest = link.LastRepairAttempt.AddSeconds(5);
+        var retry = earliest > now ? earliest : now;
+        if (retry < link.RetryAt) link.RetryAt = retry;
+    }
+
     void ReceiveRepair(Link link, ChatCallSignal signal)
     {
         if (!link.Established) return;
         bool offerer = OffersRepair(link);
         switch (signal.Action)
         {
-            case ChatCallAction.RepairRequest when offerer && signal.Revision == link.Revision:
-                BeginRecovery(link);
+            case ChatCallAction.RepairRequest when offerer && (signal.Revision == link.Revision ||
+                link.Phase == Phase.Reconnecting && signal.Revision < link.Revision):
+                if (link.Phase != Phase.Reconnecting) BeginRecovery(link);
+                // The peer may have missed our last offer while it had no route.
+                else if (link.WaitingForRepairAnswer) RetryRepairSoon(link, DateTime.UtcNow);
                 break;
             case ChatCallAction.RepairOffer when !offerer && signal.Revision > link.Revision:
                 BeginRecovery(link);

@@ -162,6 +162,8 @@ sealed partial class LocalCall
         internal Phase Phase { get; set; } = phase;
         internal DateTime Deadline { get; set; } = DateTime.UtcNow.AddSeconds(35);
         internal DateTime RetryAt { get; set; }
+        internal DateTime LastRepairAttempt { get; set; }
+        internal bool WaitingForNetwork { get; set; }
         internal bool Established { get; set; }
         internal int Revision { get; set; }
         internal Guid? Member { get; init; }
