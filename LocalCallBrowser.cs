@@ -34,7 +34,8 @@ sealed class LocalCallBrowser : IDisposable
         [Origin + "/call.css"] = ("call.css", "text/css"),
         [Origin + "/call.js"] = ("call.js", "text/javascript"),
         [Origin + "/call-quality.js"] = ("call-quality.js", "text/javascript"),
-        [Origin + "/voice-filter.js"] = ("voice-filter.js", "text/javascript")
+        [Origin + "/voice-filter.js"] = ("voice-filter.js", "text/javascript"),
+        [Origin + "/voice-test.js"] = ("voice-test.js", "text/javascript")
     };
 
     static Task<CoreWebView2Environment>? environment;
@@ -50,6 +51,8 @@ sealed class LocalCallBrowser : IDisposable
     readonly bool settingsOnly;
     readonly DispatcherTimer keys;
     readonly CallShortcutInput shortcutInput = new();
+    int microphoneTestRequest;
+    long microphoneTestExpires;
     bool ready, disposed;
 
     internal WebView2CompositionControl View { get; } = new() { DefaultBackgroundColor = System.Drawing.Color.Transparent };
@@ -96,9 +99,13 @@ sealed class LocalCallBrowser : IDisposable
             browser.PermissionRequested += (_, args) =>
             {
                 args.SavesInProfile = false;
-                args.State = ready && !settingsOnly && (args.Uri is Page or Origin) &&
-                    (args.PermissionKind is CoreWebView2PermissionKind.Microphone or CoreWebView2PermissionKind.Camera)
-                    ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+                bool allowed = ready && (args.Uri is Page or Origin) && (args.PermissionKind switch
+                {
+                    CoreWebView2PermissionKind.Microphone => !settingsOnly || ConsumeMicrophoneTestPermission(),
+                    CoreWebView2PermissionKind.Camera => !settingsOnly,
+                    _ => false
+                });
+                args.State = allowed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             };
             browser.ScreenCaptureStarting += (_, args) => args.Cancel = !ready || settingsOnly || args.OriginalSourceFrameInfo.Source != Page;
             browser.WebMessageReceived += (_, args) =>
@@ -148,6 +155,21 @@ sealed class LocalCallBrowser : IDisposable
         else pending.Enqueue(json);
     }
 
+    internal void StopVoiceTest()
+    {
+        microphoneTestRequest = 0;
+        Post(new { type = "stop-voice-test" });
+    }
+
+    bool VoiceSettingsVisible() => View.IsVisible && Window.GetWindow(View) is { WindowState: not WindowState.Minimized };
+
+    bool ConsumeMicrophoneTestPermission()
+    {
+        bool allowed = microphoneTestRequest != 0 && Environment.TickCount64 < microphoneTestExpires && VoiceSettingsVisible();
+        microphoneTestRequest = 0;
+        return allowed;
+    }
+
     void OnMessage(string json)
     {
         if (json.Length > LocalMessenger.CallDescriptionLimit * 2) return;
@@ -173,6 +195,19 @@ sealed class LocalCallBrowser : IDisposable
                 Post(new { type = "init", localName, remoteName, personal, settingsOnly, light = OrbitPalette.IsLight, palette, settings = settingsSnapshot ?? LoadSettings() });
                 Ready?.Invoke();
                 while (pending.TryDequeue(out var command)) View.CoreWebView2.PostWebMessageAsJson(command);
+            }
+            else if (ready && settingsOnly && (type is "voice-test-start" or "voice-test-stop") &&
+                data.TryGetProperty("request", out var request) && request.ValueKind == JsonValueKind.Number &&
+                request.TryGetInt32(out int requestId) && requestId > 0)
+            {
+                if (type == "voice-test-start")
+                {
+                    bool allowed = VoiceSettingsVisible();
+                    microphoneTestRequest = allowed ? requestId : 0;
+                    microphoneTestExpires = Environment.TickCount64 + 3000;
+                    Post(new { type = "voice-test-permission", request = requestId, allowed });
+                }
+                else if (microphoneTestRequest == requestId) microphoneTestRequest = 0;
             }
             else if (ready && !settingsOnly && type == "keys")
             {

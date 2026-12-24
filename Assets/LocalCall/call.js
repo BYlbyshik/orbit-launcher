@@ -17,6 +17,7 @@ let screenUpdate = Promise.resolve();
 const screenModes = { '720': { width: 1280, height: 720, fps: 30, bitrate: 3000000 },
   '1080': { width: 1920, height: 1080, fps: 60, bitrate: 7000000 } };
 let personal = false, settingsOnly = false, reportedMute = false;
+let voiceTest;
 let helpState = 'idle', helpNativeOpen = false, helpStarting = false;
 let editingShortcut = null;
 const shortcutFields = ['talkKey', 'muteKey'];
@@ -84,6 +85,7 @@ function configurePreferences(message) {
     byId('qualityToggle').hidden = true;
     byId('callControls').hidden = true;
     description('Эти настройки применяются при следующем звонке.');
+    voiceTest ??= new VoiceTest(() => prefs);
     showOptions(true);
   }
   for (const id of controls) {
@@ -195,10 +197,7 @@ async function setupAudio() {
   micMeter.fftSize = 512;
 
   try {
-    await context.audioWorklet.addModule('/voice-filter.js');
-    micFilter = new AudioWorkletNode(context, 'orbit-voice-filter', {
-      channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 1, outputChannelCount: [1]
-    });
+    micFilter = await createVoiceFilter(context);
     const destination = context.createMediaStreamDestination();
     destination.stream.getAudioTracks()[0].enabled = false;
     micFilter.connect(micMeter);
@@ -210,11 +209,30 @@ async function setupAudio() {
   }
 }
 
-function applyFilter() {
-  if (!micFilter) return;
+async function createVoiceFilter(audioContext) {
+  await audioContext.audioWorklet.addModule('/voice-filter.js');
+  return new AudioWorkletNode(audioContext, 'orbit-voice-filter', {
+    channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 1, outputChannelCount: [1]
+  });
+}
+
+function applyVoiceFilter(filter, values) {
+  if (!filter) return;
   for (const [name, value] of Object.entries({
-    pitch: prefs.pitch, wet: prefs.wet / 100, gain: prefs.gain / 100, gate: prefs.noise === '2' ? 1 : 0
-  })) micFilter.parameters.get(name).value = value;
+    pitch: values.pitch, wet: values.wet / 100, gain: values.gain / 100, gate: values.noise === '2' ? 1 : 0
+  })) filter.parameters.get(name).value = value;
+}
+
+function applyFilter() {
+  applyVoiceFilter(micFilter, prefs);
+  voiceTest?.updateFilter();
+}
+
+function microphoneConstraints(values) {
+  const constraints = {
+    echoCancellation: values.echo, noiseSuppression: values.noise !== '0', autoGainControl: false, channelCount: 1
+  };
+  return values.input ? { ...constraints, deviceId: { exact: values.input } } : constraints;
 }
 
 async function refreshDevices() {
@@ -263,12 +281,7 @@ async function openMicrophone() {
   capturingMic = true;
   updateMicRetry();
   try {
-    const constraints = {
-      echoCancellation: prefs.echo, noiseSuppression: prefs.noise !== '0', autoGainControl: false, channelCount: 1
-    };
-    next = await navigator.mediaDevices.getUserMedia({
-      audio: prefs.input ? { ...constraints, deviceId: { exact: prefs.input } } : constraints
-    });
+    next = await navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(prefs) });
     if (disposed || !peers.size) { stop(next); return; }
     const input = liveTrack(next, 'audio');
     if (!input) throw new Error('No live microphone track');
@@ -855,7 +868,11 @@ setInterval(() => {
 
 for (const id of controls) {
   const field = byId(id);
-  if (field.type === 'range') field.addEventListener('input', () => updateRange(field));
+  if (field.type === 'range') field.addEventListener('input', () => {
+    updateRange(field);
+    prefs[id] = Number(field.value);
+    applyFilter();
+  });
   field.addEventListener('change', () => {
     prefs[id] = field.type === 'checkbox' ? field.checked
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
@@ -864,6 +881,8 @@ for (const id of controls) {
     if (id === 'output') for (const peer of peers.values()) void useOutput(peer.audio);
     if (id === 'quality') screenUpdate = screenUpdate.then(changeScreenMode);
     if (peers.size && ['echo', 'noise', 'input'].includes(id)) void queueMicrophone();
+    if (id === 'output') voiceTest?.selectOutput();
+    if (['echo', 'noise', 'input'].includes(id)) voiceTest?.changeCapture();
     if (id === 'videoInput' && localCam) void openVideo('camera', localCam);
     send('settings', { value: prefs });
   });
@@ -931,6 +950,7 @@ document.addEventListener('click', () => {
 });
 window.addEventListener('pagehide', () => {
   disposed = true;
+  voiceTest?.stop();
   stop(localCam);
   stop(localDisplay);
   stop(microphone);
@@ -943,6 +963,8 @@ host.addEventListener('message', event => {
   const command = event.data;
   if (command?.type === 'init') configurePreferences(command);
   else if (command?.type === 'open-settings') showOptions(true, true);
+  else if (command?.type === 'voice-test-permission') voiceTest?.receivePermission(command);
+  else if (command?.type === 'stop-voice-test') voiceTest?.stop();
   else if (command?.type === 'toggle-mute' && !settingsOnly) toggleMute();
   else if (command?.type === 'assistance' && personal) assistanceStatus(command);
   else if (command?.type === 'key-state') {

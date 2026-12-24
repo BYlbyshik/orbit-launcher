@@ -81,7 +81,7 @@ sealed partial class OrbitSession
         const string title = "Настройки голоса";
         var window = new Window
         {
-            Title = title + " · Orbit", Width = 525, Height = 500, MinWidth = 390, MinHeight = 335,
+            Title = title + " · Orbit", Width = 548, Height = 610, MinWidth = 390, MinHeight = 335,
             WindowStartupLocation = WindowStartupLocation.CenterScreen, FontFamily = launcher.FontFamily,
             Background = Chrome(ThemeTone.Window, "#182137"), Foreground = Text
         };
@@ -100,6 +100,10 @@ sealed partial class OrbitSession
         content.Children.Add(browser.View);
         content.Children.Add(loading);
         browser.Ready += () => content.Children.Remove(loading);
+        window.StateChanged += (_, _) =>
+        {
+            if (window.WindowState == WindowState.Minimized) browser.StopVoiceTest();
+        };
         window.Closed += (_, _) =>
         {
             voiceSettingsWindow = null;

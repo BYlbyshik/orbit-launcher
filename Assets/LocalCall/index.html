@@ -6,6 +6,7 @@
   <title>Звонок Orbit</title>
   <link rel="stylesheet" href="/call.css">
   <script defer src="/call-quality.js"></script>
+  <script defer src="/voice-test.js"></script>
   <script defer src="/call.js"></script>
 </head>
 <body>
@@ -110,6 +111,24 @@
             <label><input id="echo" type="checkbox" checked> Эхоподавление</label>
             <label><input id="overlay" type="checkbox"> Голосовой оверлей</label>
           </div>
+        </section>
+        <section id="voiceTest" class="details-panel" aria-labelledby="voiceTestTitle" hidden>
+          <div class="voice-test-heading">
+            <h2 id="voiceTestTitle">Проверка микрофона</h2>
+            <button id="voiceTestToggle" type="button" aria-pressed="false">Проверить</button>
+          </div>
+          <p id="voiceTestStatus" role="status">Проверьте уровень и звучание голоса перед звонком.</p>
+          <div id="voiceTestMeters" class="voice-test-meters" hidden>
+            <label>Вход <meter id="voiceTestInput" min="0" max="1" value="0" aria-label="Уровень микрофона до эффектов"></meter></label>
+            <label>После эффектов <meter id="voiceTestOutput" min="0" max="1" value="0" aria-label="Уровень микрофона после эффектов"></meter></label>
+          </div>
+          <p id="voiceTestClip" role="status" hidden>Сигнал слишком громкий. Уменьшите усиление микрофона.</p>
+          <div id="voiceTestMonitor" class="controls voice-test-monitor" hidden>
+            <button id="voiceTestListen" class="quiet" type="button" aria-pressed="false">Прослушать себя</button>
+            <span>Используйте наушники для прослушивания.</span>
+          </div>
+          <p id="voiceTestOutputStatus" role="status" hidden>Выбранные динамики недоступны. Выберите другой выход.</p>
+          <audio id="voiceTestAudio" muted hidden></audio>
         </section>
         <section class="details-panel" aria-labelledby="keysTitle">
           <h2 id="keysTitle">Сочетания клавиш</h2>
