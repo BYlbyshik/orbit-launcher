@@ -26,6 +26,8 @@ Open **Voice settings** in Chats or in the dock button’s context menu to set v
 
 Use **Share screen** and select a screen or window in the capture picker. The 720p at 30 fps and 1080p at 60 fps presets set capture and sending limits. You can change presets while sharing the same display. Actual quality depends on the selected source, bandwidth, and hardware. Screen sharing does not send system audio. The WebRTC media connection is direct. A working text connection alone does not establish a media route.
 
+Open **Connection quality** in a call to check transport, round-trip delay, packet loss and the actual frame size, frame rate and bitrate for each participant’s camera and screen. The panel samples stats while it is visible. Values come from WebRTC, stay on the local PC and update over the recent sample interval. Check the receiving participant’s panel while the shared screen is moving to compare 720p30 and 1080p60. In group calls, Orbit shares the outgoing screen bitrate budget among active links and adjusts the limits when people join or leave.
+
 When a call link drops, compatible Orbit clients try to reconnect for up to 50 seconds. Camera and screen sharing remain selected within the call. In a group, reconnecting one participant leaves other links open.
 
 ## Remote assistance

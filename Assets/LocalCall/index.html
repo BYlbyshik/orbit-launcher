@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Звонок Orbit</title>
   <link rel="stylesheet" href="/call.css">
+  <script defer src="/call-quality.js"></script>
   <script defer src="/call.js"></script>
 </head>
 <body>
@@ -33,9 +34,15 @@
       <button id="mute" type="button" aria-pressed="false">Микрофон</button>
       <button id="camera" type="button" aria-pressed="false">Камера</button>
       <button id="screen" type="button" aria-pressed="false">Показ экрана</button>
+      <button id="qualityToggle" class="quiet" type="button" aria-expanded="false" aria-controls="callQuality">Качество связи</button>
       <button id="askHelp" type="button" hidden>Попросить помощь</button>
       <button id="hangup" type="button" class="danger">Завершить</button>
     </div>
+    <section id="callQuality" aria-label="Качество связи" hidden>
+      <p id="qualityCapture" hidden></p>
+      <p id="qualityEmpty">Показатели появятся после подключения.</p>
+      <ul id="qualityMembers"></ul>
+    </section>
     <section id="assistance" aria-label="Удалённая помощь Windows" hidden>
       <p id="assistanceStatus" role="status"></p>
       <p id="assistanceNotice" hidden>Доступ к экрану и управление подтверждаются отдельно в окне Windows. Там же можно закончить сеанс.</p>

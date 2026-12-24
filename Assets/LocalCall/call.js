@@ -251,6 +251,7 @@ class CallPeer {
     this.revision = 0;
     this.recovering = false;
     this.repairDescriptionReady = true;
+    this.connected = false;
     this.reportedOnline = false;
     this.connection = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
     this.connection.onconnectionstatechange = () => this.connectionChanged();
@@ -288,6 +289,7 @@ class CallPeer {
   }
 
   connectionChanged() {
+    const wasSending = this.connected && !this.recovering;
     const transport = this.connection.connectionState;
     const ice = this.connection.iceConnectionState;
     this.connected = transport === 'connected' && (ice === 'connected' || ice === 'completed') &&
@@ -306,12 +308,15 @@ class CallPeer {
       if (transport === 'failed' || ice === 'failed') send('failed', { peer: this.id, revision: this.revision });
       else if (transport === 'disconnected' || ice === 'disconnected') send('disconnected', { peer: this.id, revision: this.revision });
     }
+    if (wasSending !== (this.connected && !this.recovering)) scheduleScreenTuning();
     refreshStage();
   }
 
   markRecovering() {
+    const wasSending = this.connected && !this.recovering;
     this.recovering = true;
     this.reportedOnline = false;
+    if (wasSending) scheduleScreenTuning();
     refreshStage();
   }
 
@@ -361,18 +366,17 @@ class CallPeer {
 
   async attachVideo(kind, track) {
     const sender = kind === 'screen' ? this.screenSender : this.cameraSender;
-    if (!sender) return;
-    if (sender.track !== track) await sender.replaceTrack(track);
-    if (kind === 'screen' && track) await this.configureScreen(screenModes[prefs.quality]);
+    if (sender && sender.track !== track) await sender.replaceTrack(track);
   }
 
-  async configureScreen(mode) {
+  async configureScreen(mode, recipients) {
     const sender = this.screenSender;
     if (!sender?.track) return;
     const parameters = sender.getParameters();
     if (!parameters.encodings?.length) return;
     const resolution = sender.track.getSettings();
-    parameters.encodings[0].maxBitrate = peers.size > 2 ? Math.min(mode.bitrate, 2000000) : mode.bitrate;
+    // Direct group calls send a separate stream per participant.
+    parameters.encodings[0].maxBitrate = Math.floor(mode.bitrate * 2 / Math.max(2, recipients));
     parameters.encodings[0].maxFramerate = mode.fps;
     parameters.encodings[0].scaleResolutionDownBy = Math.max(1,
       (resolution.width || 0) / mode.width, (resolution.height || 0) / mode.height);
@@ -526,6 +530,7 @@ function dropPeer(id) {
   if (!peer) return;
   peers.delete(id);
   peer.close();
+  scheduleScreenTuning();
   refreshStage();
 }
 
@@ -557,8 +562,17 @@ async function changeScreenMode() {
   if (!track || track.readyState !== 'live') return;
   const mode = screenModes[prefs.quality];
   await applyScreenMode(track, mode);
-  if (!disposed && localDisplay?.getVideoTracks()[0] === track)
-    await Promise.allSettled(Array.from(peers.values(), peer => peer.configureScreen(mode)));
+  if (!disposed && localDisplay?.getVideoTracks()[0] === track) await configureScreenSenders(mode);
+}
+
+async function configureScreenSenders(mode) {
+  if (disposed || !localDisplay) return;
+  const recipients = Array.from(peers.values()).filter(peer => peer.connected && !peer.recovering && peer.screenSender?.track);
+  await Promise.allSettled(recipients.map(peer => peer.configureScreen(mode, recipients.length)));
+}
+
+function scheduleScreenTuning() {
+  if (localDisplay) screenUpdate = screenUpdate.then(() => configureScreenSenders(screenModes[prefs.quality]));
 }
 
 async function setVideo(kind) {
@@ -592,6 +606,7 @@ async function setVideo(kind) {
       localDisplay = stream;
     } else localCam = stream;
     await Promise.allSettled(Array.from(peers.values(), peer => peer.attachVideo(kind, track)));
+    if (isScreen) scheduleScreenTuning();
     track.addEventListener('ended', () => void clearVideo(kind, stream), { once: true });
     byId(isScreen ? 'localScreen' : 'localCamera').srcObject = stream;
     button.setAttribute('aria-pressed', 'true');
@@ -684,6 +699,8 @@ for (const id of shortcutFields) {
   button.addEventListener('blur', () => { if (editingShortcut === id) editShortcut(null); });
 }
 byId('options').addEventListener('click', () => showOptions(byId('settings').hidden));
+bindCallQuality(byId('qualityToggle'), byId('callQuality'), byId('qualityMembers'), byId('qualityCapture'),
+  byId('qualityEmpty'), () => peers.values(), () => localDisplay?.getVideoTracks()[0]);
 byId('mute').addEventListener('click', toggleMute);
 byId('camera').addEventListener('click', () => void setVideo('camera'));
 byId('screen').addEventListener('click', () => void setVideo('screen'));
