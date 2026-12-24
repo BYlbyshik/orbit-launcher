@@ -43,9 +43,22 @@ sealed record ChatContact(string Id, string Name, ChatRoute[] Routes)
     }
 }
 
-sealed record ChatMessage(Guid Id, string Peer, string Text, DateTimeOffset Stamp, bool Outgoing, bool Delivered);
+enum ChatGroupState { Invited, Joined, Left }
+
+sealed record ChatGroup(Guid Id, string Name, string Owner, string[] Members, ChatGroupState State)
+{
+    internal string Conversation => "group:" + Id.ToString("N");
+}
+
+sealed record ChatMessage(Guid Id, string Peer, string Text, DateTimeOffset Stamp, bool Outgoing, bool Delivered)
+{
+    public Guid? GroupId { get; init; }
+    public string[] PendingRecipients { get; init; } = Array.Empty<string>();
+    internal string Conversation => GroupId is Guid group ? "group:" + group.ToString("N") : Peer;
+}
 sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, ChatMessage[] Messages)
 {
+    public ChatGroup[] Groups { get; init; } = Array.Empty<ChatGroup>();
     internal static ChatProfile Empty => new("Orbit", false, Array.Empty<ChatContact>(), Array.Empty<ChatMessage>());
 }
 

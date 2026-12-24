@@ -42,6 +42,7 @@ sealed class MenuWidget
     public bool InAppGrid { get; set; }
     public GitHubView GitHubView { get; set; } = GitHubView.Repository;
     public bool GitHubSignedIn { get; set; }
+    public bool ChatQuickCall { get; set; }
     public bool MusicArtwork { get; set; } = true;
     public bool MusicSpectrum { get; set; } = true;
     public bool MusicSeek { get; set; } = true;

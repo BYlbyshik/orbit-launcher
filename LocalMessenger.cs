@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -15,11 +16,11 @@ using System.Threading.Tasks;
 
 namespace Orbit;
 
-sealed class LocalMessenger : IDisposable
+sealed partial class LocalMessenger : IDisposable
 {
     internal const int Port = 32718;
     internal const int MessageLimit = 2000;
-    const int FrameLimit = 16 * 1024;
+    const int FrameLimit = 64 * 1024;
     const int HistoryLimit = 500;
     const int ContactLimit = 64;
     static readonly SslProtocols Protocols = SslProtocols.Tls12 | SslProtocols.Tls13;
@@ -30,11 +31,14 @@ sealed class LocalMessenger : IDisposable
     readonly object profileLock = new();
     readonly object networkLock = new();
     readonly ConcurrentDictionary<string, long> seen = new(StringComparer.Ordinal);
+    readonly ConcurrentDictionary<string, (ChatRoute Route, long Observed)> reachableRoutes = new(StringComparer.Ordinal);
     readonly SemaphoreSlim clients = new(8);
     readonly List<TcpListener> listeners = new();
     ChatProfile profile;
     ChatRoute[] routes = Array.Empty<ChatRoute>();
     CancellationTokenSource? listening;
+    Timer? networkRefresh;
+    IPAddress[] lastAddressSet = Array.Empty<IPAddress>();
     bool disposed;
 
     internal LocalMessenger(string folder, X509Certificate2 certificate, Func<IPAddress[]>? addresses = null, int port = Port)
@@ -50,7 +54,7 @@ sealed class LocalMessenger : IDisposable
             if (new FileInfo(profilePath).Length > 8 * 1024 * 1024)
                 throw new InvalidDataException("Профиль чатов превышает допустимый размер.");
             profile = JsonSerializer.Deserialize<ChatProfile>(File.ReadAllBytes(profilePath))
-                is { Name: not null, Contacts: not null, Messages: not null } loaded
+                is { Name: not null, Contacts: not null, Messages: not null, Groups: not null } loaded
                 ? loaded : throw new InvalidDataException("Профиль чатов повреждён.");
         }
         Id = ChatIdentity.Fingerprint(certificate);
@@ -64,7 +68,13 @@ sealed class LocalMessenger : IDisposable
     internal static LocalMessenger Open(string folder)
     {
         var certificate = ChatIdentity.Open(folder);
-        try { return new LocalMessenger(folder, certificate); }
+        try
+        {
+            var service = new LocalMessenger(folder, certificate);
+            service.networkRefresh = new Timer(_ => service.RefreshNetwork());
+            NetworkChange.NetworkAddressChanged += service.OnAddressesChanged;
+            return service;
+        }
         catch { certificate.Dispose(); throw; }
     }
 
@@ -100,6 +110,7 @@ sealed class LocalMessenger : IDisposable
     {
         Change(value => value with { Contacts = value.Contacts.Where(contact => contact.Id != peer).ToArray() });
         seen.TryRemove(peer, out _);
+        reachableRoutes.TryRemove(peer, out _);
     }
 
     internal bool Online(string id) =>
@@ -122,7 +133,8 @@ sealed class LocalMessenger : IDisposable
                 var bound = new List<ChatRoute>();
                 try
                 {
-                    foreach (var address in addresses().Distinct().Take(8))
+                    lastAddressSet = AddressSet();
+                    foreach (var address in lastAddressSet)
                     {
                         var listener = new TcpListener(address, listenPort);
                         try { listener.Start(12); }
@@ -144,6 +156,34 @@ sealed class LocalMessenger : IDisposable
             else Change(state => state.Enabled ? state with { Enabled = false } : state);
         }
         Changed?.Invoke();
+    }
+
+    IPAddress[] AddressSet() => addresses().Distinct().Take(8).ToArray();
+
+    void OnAddressesChanged(object? sender, EventArgs args)
+    {
+        lock (networkLock)
+            if (!disposed && Profile.Enabled) networkRefresh?.Change(650, Timeout.Infinite);
+    }
+
+    void RefreshNetwork()
+    {
+        try
+        {
+            lock (networkLock)
+            {
+                if (disposed || !Profile.Enabled) return;
+                var available = AddressSet();
+                if (Listening && lastAddressSet.Length == available.Length && lastAddressSet.All(available.Contains)) return;
+                if (available.Length == 0) StopListeners();
+                else Enable(true);
+            }
+            Changed?.Invoke();
+        }
+        catch (Exception ex) when (NetworkError(ex) || ex is NetworkInformationException)
+        {
+            Changed?.Invoke();
+        }
     }
 
     void StopListeners()
@@ -194,18 +234,11 @@ sealed class LocalMessenger : IDisposable
                 if (Contact(peer) is null) return;
 
                 var frame = await Read(stream, budget.Token).ConfigureAwait(false);
-                if (frame.Version != 1 || frame.Id == Guid.Empty || frame.Kind is not ("ping" or "text"))
-                    return;
-                if (frame.Kind == "text")
-                {
-                    if (frame.Text is not { Length: > 0 and <= MessageLimit } text || string.IsNullOrWhiteSpace(text))
-                        return;
-                    Change(value => value.Contacts.All(contact => contact.Id != peer) ||
-                        value.Messages.Any(message => message.Peer == peer && message.Id == frame.Id)
-                        ? value : Append(value, new(frame.Id, peer, text, DateTimeOffset.UtcNow, false, true)));
-                }
+                if (frame.Version != 1 || frame.Id == Guid.Empty || !ReceiveFrame(peer, frame)) return;
                 if (Contact(peer) is null || token.IsCancellationRequested) return;
                 seen[peer] = Environment.TickCount64;
+                if (frame.ListenPort is >= 1024 and <= 65535 && client.Client.RemoteEndPoint is IPEndPoint source)
+                    RememberRoute(peer, new ChatRoute(source.Address.ToString(), frame.ListenPort));
                 await Write(stream, new Frame(1, "ack", frame.Id), budget.Token).ConfigureAwait(false);
                 Changed?.Invoke();
             }
@@ -229,7 +262,9 @@ sealed class LocalMessenger : IDisposable
     internal async Task<bool> Retry(Guid id, CancellationToken token)
     {
         var message = Profile.Messages.FirstOrDefault(row => row.Id == id && row.Outgoing && !row.Delivered);
-        if (message is null || Contact(message.Peer) is not { } contact) return false;
+        if (message is null) return false;
+        if (message.GroupId.HasValue) return await DeliverGroup(message, token).ConfigureAwait(false);
+        if (Contact(message.Peer) is not { } contact) return false;
         if (!await Exchange(contact, new Frame(1, "text", id, message.Text), token).ConfigureAwait(false)) return false;
         MarkDelivered(id);
         return true;
@@ -257,22 +292,33 @@ sealed class LocalMessenger : IDisposable
         budget.CancelAfter(4000);
         try
         {
-            using var stream = await Fastest(contact, budget.Token).ConfigureAwait(false);
-            if (stream is null) return false;
-            await Write(stream, request, budget.Token).ConfigureAwait(false);
-            var ack = await Read(stream, budget.Token).ConfigureAwait(false);
+            using var connection = await Fastest(contact, budget.Token).ConfigureAwait(false);
+            if (connection is null) return false;
+            await Write(connection.Stream, request with { ListenPort = connection.LocalListenPort }, budget.Token).ConfigureAwait(false);
+            var ack = await Read(connection.Stream, budget.Token).ConfigureAwait(false);
             if (ack.Version != 1 || ack.Kind != "ack" || ack.Id != request.Id) return false;
             seen[contact.Id] = Environment.TickCount64;
+            RememberRoute(contact.Id, connection.Route);
             Changed?.Invoke();
             return true;
         }
         catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return false; }
     }
 
-    async Task<SslStream?> Fastest(ChatContact contact, CancellationToken token)
+    void RememberRoute(string peer, ChatRoute route)
+    {
+        if (route.IsValid && Contact(peer) is not null)
+            reachableRoutes[peer] = (route, Environment.TickCount64);
+    }
+
+    async Task<RouteConnection?> Fastest(ChatContact contact, CancellationToken token)
     {
         using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var pending = contact.Routes.Select(route => Connect(route, contact.Id, race.Token)).ToList();
+        var candidates = reachableRoutes.TryGetValue(contact.Id, out var hint) &&
+            Environment.TickCount64 - hint.Observed < 30 * 60 * 1000
+            ? contact.Routes.Prepend(hint.Route).Distinct()
+            : contact.Routes;
+        var pending = candidates.Select(route => Connect(route, contact.Id, race.Token)).ToList();
         while (pending.Count > 0)
         {
             var completed = await Task.WhenAny(pending).ConfigureAwait(false);
@@ -285,7 +331,7 @@ sealed class LocalMessenger : IDisposable
         return null;
     }
 
-    async Task<SslStream?> Connect(ChatRoute route, string expected, CancellationToken token)
+    async Task<RouteConnection?> Connect(ChatRoute route, string expected, CancellationToken token)
     {
         if (route.Ip is not { } address) return null;
         var client = new TcpClient(AddressFamily.InterNetwork);
@@ -303,7 +349,9 @@ sealed class LocalMessenger : IDisposable
                 CertificateChainPolicy = ChatIdentity.ChainPolicy()
             }, token).ConfigureAwait(false);
             if (!stream.IsMutuallyAuthenticated) throw new AuthenticationException();
-            return stream;
+            string? local = (client.Client.LocalEndPoint as IPEndPoint)?.Address.ToString();
+            int localPort = Volatile.Read(ref routes).FirstOrDefault(candidate => candidate.Address == local)?.Port ?? 0;
+            return new RouteConnection(stream, route, localPort);
         }
         catch (Exception ex) when (NetworkError(ex))
         {
@@ -313,7 +361,7 @@ sealed class LocalMessenger : IDisposable
         }
     }
 
-    static async Task Discard(Task<SslStream?> connection)
+    static async Task Discard(Task<RouteConnection?> connection)
     {
         using var ignored = await connection.ConfigureAwait(false);
     }
@@ -361,7 +409,13 @@ sealed class LocalMessenger : IDisposable
     static bool NetworkError(Exception ex) => ex is IOException or SocketException or AuthenticationException or
         OperationCanceledException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException;
 
-    sealed record Frame(int Version, string Kind, Guid Id, string? Text = null);
+    sealed record Frame(int Version, string Kind, Guid Id, string? Text = null, Guid? GroupId = null,
+        string[]? Members = null, int ListenPort = 0, Guid? CallId = null, ChatCallAction? CallAction = null);
+
+    sealed record RouteConnection(SslStream Stream, ChatRoute Route, int LocalListenPort) : IDisposable
+    {
+        public void Dispose() => Stream.Dispose();
+    }
 
     public void Dispose()
     {
@@ -369,6 +423,12 @@ sealed class LocalMessenger : IDisposable
         {
             if (disposed) return;
             disposed = true;
+            if (networkRefresh is not null)
+            {
+                NetworkChange.NetworkAddressChanged -= OnAddressesChanged;
+                networkRefresh.Dispose();
+                networkRefresh = null;
+            }
             StopListeners();
             certificate.Dispose();
         }

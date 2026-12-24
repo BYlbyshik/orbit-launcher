@@ -325,7 +325,7 @@ sealed partial class OrbitSession
         if (widget.Kind == MenuWidgetKind.ImLauncher)
             AddMenu(menu, "Выбрать сборку или сервер…", () => { if (EditImLauncherWidget(widget)) RefreshWidget(); });
         if (widget.Kind == MenuWidgetKind.LocalChat)
-            AddMenu(menu, "Выбрать контакт…", () => ChooseChatContact(widget, RefreshWidget));
+            AddMenu(menu, "Настроить чат…", () => ChooseChatContact(widget, RefreshWidget));
         if (widget.Kind == MenuWidgetKind.GitHub)
             AddMenu(menu, "Настроить GitHub…", () => { if (EditGitHubWidget(widget)) RefreshWidget(); });
         if (widget.Kind == MenuWidgetKind.Html)

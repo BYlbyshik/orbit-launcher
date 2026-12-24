@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Звонок Orbit</title>
+  <link rel="stylesheet" href="/call.css">
+  <script defer src="/call.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="avatar" id="avatar" aria-hidden="true">●</span>
+      <div>
+        <h1 id="peer">Голосовой звонок</h1>
+        <p id="status" role="status">Подключаем звонок…</p>
+      </div>
+      <button id="options" class="quiet" type="button" aria-expanded="false" aria-controls="settings">Настройки</button>
+    </header>
+    <section class="stage" aria-label="Видео">
+      <video id="remoteScreen" playsinline autoplay muted hidden aria-label="Экран собеседника"></video>
+      <video id="remoteCamera" playsinline autoplay muted hidden aria-label="Камера собеседника"></video>
+      <video id="localCamera" playsinline autoplay muted hidden aria-label="Моя камера"></video>
+      <video id="localScreen" playsinline autoplay muted hidden aria-label="Мой экран"></video>
+      <div id="voiceOnly" class="voice">
+        <div class="orb" aria-hidden="true"><div></div></div>
+        <meter id="voiceMeter" min="0" max="1" value="0" aria-label="Уровень микрофона"></meter>
+      </div>
+    </section>
+    <audio id="audio" autoplay></audio>
+    <p id="problem" role="status" hidden></p>
+    <div class="controls" aria-label="Управление звонком">
+      <button id="enableAudio" type="button" hidden>Включить звук</button>
+      <button id="mute" type="button" aria-pressed="false">Микрофон</button>
+      <button id="camera" type="button" aria-pressed="false">Камера</button>
+      <button id="screen" type="button" aria-pressed="false">Показ экрана</button>
+      <button id="hangup" type="button" class="danger">Завершить</button>
+    </div>
+    <section id="settings" aria-label="Настройки звонка" hidden>
+      <div class="settings-grid">
+        <label>Микрофон<select id="input"></select></label>
+        <label>Динамики<select id="output"></select></label>
+        <label>Шумоподавление
+          <select id="noise"><option value="0">Выкл.</option><option value="1">Обычное</option><option value="2">Усиленное</option></select>
+        </label>
+        <label>Громкость микрофона<input id="gain" type="range" min="0" max="200" value="100" step="5"></label>
+        <label>Тон голоса, полутонов<input id="pitch" type="range" min="-8" max="8" value="0"></label>
+        <label>Сила эффекта<input id="wet" type="range" min="0" max="100" value="65" step="5"></label>
+        <label>Говорить по кнопке<select id="talkKey"></select></label>
+        <label>Кнопка отключения микрофона<select id="muteKey"></select></label>
+        <label>Показ экрана
+          <select id="quality">
+            <option value="720">720p · 30 кадр/с</option>
+            <option value="1080">1080p · 60 кадр/с</option>
+          </select>
+        </label>
+        <label>Камера<select id="videoInput"></select></label>
+      </div>
+      <div class="checks">
+        <label><input id="echo" type="checkbox" checked> Эхоподавление</label>
+        <label><input id="overlay" type="checkbox"> Голосовой оверлей</label>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

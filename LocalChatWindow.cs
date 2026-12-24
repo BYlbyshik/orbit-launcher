@@ -35,6 +35,7 @@ sealed partial class OrbitSession
                 service.Dispose();
                 throw new OperationCanceledException();
             }
+            if (localChat is null) service.CallSignalReceived += OnCallSignal;
             return localChat = service;
         }
         catch
@@ -136,7 +137,8 @@ sealed partial class OrbitSession
         var status = Label("", 11, Muted);
         var lifetime = new CancellationTokenSource();
         var token = lifetime.Token;
-        string? active = initialPeer ?? service.Profile.Contacts.FirstOrDefault()?.Id;
+        string? active = initialPeer ?? service.Profile.Contacts.FirstOrDefault()?.Id
+            ?? service.Profile.Groups.FirstOrDefault(group => group.State != ChatGroupState.Left)?.Conversation;
         bool sending = false, probing = false, changingNetwork = false;
         int refreshQueued = 0;
         var grid = new Grid { Margin = new Thickness(14) };
@@ -196,9 +198,13 @@ sealed partial class OrbitSession
         var add = Button(Label("＋ Контакт", 12, Accent, true), null, Chrome(ThemeTone.Control, "#50476285"));
         DockPanel.SetDock(add, Dock.Right);
         top.Children.Add(add);
+        var groupButton = Button(Label("＋ Группа", 12, Accent, true), null, Chrome(ThemeTone.Control, "#50476285"));
+        groupButton.Margin = new Thickness(0, 0, 4, 0);
+        DockPanel.SetDock(groupButton, Dock.Right);
+        top.Children.Add(groupButton);
         var title = Label("Локальная переписка", 18, Text, true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
-        top.Children.Add(title);
+
 
         var footer = new StackPanel();
         DockPanel.SetDock(footer, Dock.Bottom);
@@ -206,6 +212,22 @@ sealed partial class OrbitSession
         status.TextWrapping = TextWrapping.Wrap;
         status.Margin = new Thickness(2, 0, 0, 5);
         footer.Children.Add(status);
+        var groupActions = new ContextMenu();
+        var groupOptions = Button(Glyph("\uE712", 13, Accent), () => groupActions.IsOpen = true);
+        groupActions.PlacementTarget = groupOptions;
+        groupOptions.Visibility = Visibility.Collapsed;
+        DockPanel.SetDock(groupOptions, Dock.Right);
+        top.Children.Add(groupOptions);
+        var call = Button(Glyph("\uE717", 14, Accent), () => CallContact(active),
+            Chrome(ThemeTone.Control, "#50476285"));
+        call.Margin = new Thickness(0, 0, 4, 0);
+        call.ToolTip = "Позвонить";
+        System.Windows.Automation.AutomationProperties.SetName(call, "Позвонить контакту");
+        DockPanel.SetDock(call, Dock.Right);
+        top.Children.Add(call);
+        top.Children.Add(title);
+        var invitation = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        footer.Children.Add(invitation);
         var composer = new DockPanel();
         footer.Children.Add(composer);
         var send = Button(Glyph("\uE724", 15, Dark), null, Accent, new Thickness(11, 7, 11, 7));
@@ -224,12 +246,15 @@ sealed partial class OrbitSession
         ChatMessage[]? drawn = null;
         string? drawnPeer = null;
 
-        void UpdateSend() => send.IsEnabled = service.Listening && active is not null &&
+        ChatGroup? SelectedGroup() => service.Profile.Groups.FirstOrDefault(group => group.Conversation == active);
+        bool CanCompose() => service.Listening && active is not null && SelectedGroup()?.State != ChatGroupState.Invited;
+
+        void UpdateSend() => send.IsEnabled = CanCompose() &&
             !sending && !string.IsNullOrWhiteSpace(input.Text);
 
         async Task Deliver(Guid? retry = null)
         {
-            if (active is not { } id || sending || !service.Listening) return;
+            if (active is not { } id || sending || !CanCompose()) return;
             string message = input.Text.Trim();
             if (retry is null && message.Length == 0) return;
             sending = true;
@@ -237,9 +262,10 @@ sealed partial class OrbitSession
             UpdateSend();
             try
             {
+                var group = SelectedGroup();
                 var delivered = await Task.Run(() => retry is Guid prior
                     ? service.Retry(prior, token)
-                    : service.Send(id, message, token));
+                    : group is not null ? service.SendGroup(group.Id, message, token) : service.Send(id, message, token));
                 status.Text = delivered ? "" : "Подтверждение доставки пока не получено.";
             }
             catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
@@ -250,12 +276,30 @@ sealed partial class OrbitSession
         {
             var profile = service.Profile;
             var contact = profile.Contacts.FirstOrDefault(item => item.Id == active);
-            active = contact?.Id;
+            var group = profile.Groups.FirstOrDefault(item => item.Conversation == active && item.State != ChatGroupState.Left);
+            active = contact?.Id ?? group?.Conversation;
             station.Text = service.Listening ? $"{profile.Name} · LAN / VPN" : $"{profile.Name} · сеть выключена";
             toggle.Content = Label(service.Listening ? "Отключить сеть" : "Включить сеть", 12, Accent, true);
             toggle.IsEnabled = !changingNetwork;
             copy.IsEnabled = service.Listening;
-            title.Text = contact?.Name ?? "Локальная переписка";
+            call.Visibility = contact is null ? Visibility.Collapsed : Visibility.Visible;
+            call.IsEnabled = service.Listening;
+            title.Text = contact?.Name ?? group?.Name ?? "Локальная переписка";
+            groupOptions.Visibility = group is { State: ChatGroupState.Joined } ? Visibility.Visible : Visibility.Collapsed;
+            groupActions.Items.Clear();
+            invitation.Children.Clear();
+            if (group is { State: ChatGroupState.Joined })
+            {
+                if (group.Owner == service.Id)
+                    AddMenu(groupActions, "Повторить приглашения", async () => await Invite(group));
+                AddMenu(groupActions, "Покинуть группу", () => Decide(group, false));
+            }
+            if (group is { State: ChatGroupState.Invited })
+            {
+                invitation.Children.Add(Button(Label("Принять приглашение", 12, Dark, true),
+                    () => Decide(group, true), Accent));
+                invitation.Children.Add(Button(Label("Отклонить", 12, Muted), () => Decide(group, false)));
+            }
             contactRows.Children.Clear();
             foreach (var friend in profile.Contacts.OrderBy(friend => friend.Name))
             {
@@ -282,13 +326,26 @@ sealed partial class OrbitSession
                 contactRows.Children.Add(contactButton);
             }
 
-            var conversationRows = profile.Messages.Where(message => message.Peer == active).TakeLast(100).ToArray();
+            foreach (var room in profile.Groups.Where(room => room.State != ChatGroupState.Left).OrderBy(room => room.Name))
+            {
+                var groupCaption = Label(room.State == ChatGroupState.Invited ? "Приглашение · " + room.Name : "Группа · " + room.Name,
+                    12, room.State == ChatGroupState.Invited ? Accent : Text, room.Conversation == active);
+                groupCaption.TextTrimming = TextTrimming.CharacterEllipsis;
+                var groupRow = Button(groupCaption, () => Select(room.Conversation),
+                    room.Conversation == active ? Chrome(ThemeTone.Selected, "#8059758C") : Brushes.Transparent,
+                    new Thickness(8, 7, 8, 7));
+                groupRow.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                groupRow.ToolTip = $"{room.Members.Length} участников";
+                contactRows.Children.Add(groupRow);
+            }
+
+            var conversationRows = profile.Messages.Where(message => message.Conversation == active).TakeLast(100).ToArray();
             if (drawn is null || drawnPeer != active || !drawn.SequenceEqual(conversationRows))
             {
                 drawn = conversationRows;
                 drawnPeer = active;
                 messages.Children.Clear();
-                if (contact is null)
+                if (contact is null && group is null)
                 {
                     messages.Children.Add(Label("Добавьте код друга, чтобы начать переписку.", 13, Muted));
                 }
@@ -300,6 +357,9 @@ sealed partial class OrbitSession
                     bubble.MaxWidth = 385;
                     bubble.Margin = new Thickness(0, 0, 0, 5);
                     var lines = new StackPanel();
+                    if (message.GroupId.HasValue && !message.Outgoing)
+                        lines.Children.Add(Label(profile.Contacts.FirstOrDefault(peer => peer.Id == message.Peer)?.Name
+                            ?? message.Peer[..Math.Min(8, message.Peer.Length)], 10.5, Accent, true));
                     var paragraph = Label(message.Text, 13, Text);
                     paragraph.TextWrapping = TextWrapping.Wrap;
                     lines.Children.Add(paragraph);
@@ -308,7 +368,9 @@ sealed partial class OrbitSession
                     lines.Children.Add(time);
                     if (message.Outgoing && !message.Delivered)
                     {
-                        var again = Button(Label("Повторить отправку", 10.5, Accent), async () => await Deliver(message.Id),
+                        string retryLabel = message.GroupId.HasValue
+                            ? $"Повторить · ждут {message.PendingRecipients.Length}" : "Повторить отправку";
+                        var again = Button(Label(retryLabel, 10.5, Accent), async () => await Deliver(message.Id),
                             padding: new Thickness(0, 2, 0, 0));
                         again.HorizontalAlignment = HorizontalAlignment.Right;
                         lines.Children.Add(again);
@@ -318,15 +380,39 @@ sealed partial class OrbitSession
                 }
                 transcript.ScrollToBottom();
             }
-            input.IsEnabled = service.Listening && active is not null;
+            input.IsEnabled = CanCompose();
             UpdateSend();
+        }
+
+        async Task Invite(ChatGroup group)
+        {
+            if (!service.Listening) { status.Text = "Включите локальную сеть, чтобы отправить приглашения."; return; }
+            int count = await service.InviteGroup(group.Id, token);
+            if (!token.IsCancellationRequested)
+                status.Text = $"Приглашения получены на {count} из {group.Members.Length - 1} устройств.";
+        }
+
+        async void Decide(ChatGroup group, bool join)
+        {
+            try
+            {
+                await Task.Run(() => service.DecideGroup(group.Id, join));
+                if (!join && active == group.Conversation) active = null;
+                if (!token.IsCancellationRequested) Render();
+            }
+            catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
         }
 
         async void Probe()
         {
             if (probing || !service.Listening || active is not { } id) return;
             probing = true;
-            try { await service.Ping(id, token); }
+            try
+            {
+                if (SelectedGroup() is { State: ChatGroupState.Joined } group)
+                    await Task.WhenAll(group.Members.Where(member => member != service.Id).Select(member => service.Ping(member, token)));
+                else await service.Ping(id, token);
+            }
             finally { probing = false; if (!token.IsCancellationRequested) Render(); }
         }
 
@@ -373,6 +459,18 @@ sealed partial class OrbitSession
             }
             catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
             finally { changingNetwork = false; Render(); }
+        };
+        groupButton.Click += async (_, _) =>
+        {
+            try
+            {
+                if (ChooseNewChatGroup(service.Profile.Contacts) is not { } chosen) return;
+                var group = await Task.Run(() => service.CreateGroup(chosen.Name, chosen.Members));
+                if (token.IsCancellationRequested) return;
+                Select(group.Conversation);
+                await Invite(group);
+            }
+            catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
         };
         add.Click += async (_, _) =>
         {
