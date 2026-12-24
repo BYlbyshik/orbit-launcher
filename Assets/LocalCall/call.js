@@ -671,6 +671,7 @@ function refreshStage() {
     : recovering ? 'Восстанавливаем связь…' : 'Ожидаем подключения…');
   byId('askHelp').hidden = !personal || !connected || helpState !== 'idle' || helpNativeOpen || helpStarting;
   callActions.updateDeviceNotice();
+  syncVoiceMeter();
 }
 
 function waitForCandidates(pc) {
@@ -998,19 +999,31 @@ function measure(analyser, buffer) {
   return Math.sqrt(squares / buffer.length);
 }
 const samples = new Float32Array(512);
-let lastOverlay = '', overlaySent = 0, localSpeakingUntil = 0;
+let lastOverlay = '', localSpeakingUntil = 0, voiceTimer;
 
 function speakingUntil(level, silent, until, now) {
   if (silent) return 0;
   return level > .025 ? now + 420 : until;
 }
 
-setInterval(() => {
-  if (!peers.size || disposed) {
-    lastOverlay = '';
-    localSpeakingUntil = 0;
+function hideVoiceOverlay() {
+  if (!lastOverlay) return;
+  lastOverlay = '';
+  send('overlay', { show: false });
+}
+
+function syncVoiceMeter() {
+  if (!disposed && peers.size && (!document.hidden || prefs.overlay)) {
+    if (voiceTimer === undefined) voiceTimer = setInterval(sampleVoice, 140);
     return;
   }
+  clearInterval(voiceTimer);
+  voiceTimer = undefined;
+  localSpeakingUntil = 0;
+  hideVoiceOverlay();
+}
+
+function sampleVoice() {
   const now = performance.now();
   const localMuted = !liveTrack(microphone, 'audio') || !localTrack()?.enabled;
   const local = localMuted ? 0 : measure(micMeter, samples);
@@ -1023,22 +1036,26 @@ setInterval(() => {
     const level = silent ? 0 : measure(peer.meter, samples);
     peer.speakingUntil = speakingUntil(level, silent, peer.speakingUntil ?? 0, now);
     const speaking = peer.speakingUntil > now;
-    peer.badge.classList.toggle('speaking', speaking);
+    if (!document.hidden) peer.badge.classList.toggle('speaking', speaking);
     if (online) statuses.push({ id: peer.id, muted: peer.remote.muted, speaking });
   }
-  byId('voiceMeter').value = Math.min(1, local * 4);
-  byId('voiceOnly').classList.toggle('speaking', localSpeaking || statuses.some(peer => peer.speaking));
-  const state = prefs.overlay ? {
+  if (!document.hidden) {
+    byId('voiceMeter').value = Math.min(1, local * 4);
+    byId('voiceOnly').classList.toggle('speaking', localSpeaking || statuses.some(peer => peer.speaking));
+  }
+  if (!prefs.overlay || !statuses.length) { hideVoiceOverlay(); return; }
+  const state = {
     show: true, localSpeaking, localMuted, peers: statuses, corner: prefs.overlayCorner,
     monitor: prefs.overlayMonitor, mode: prefs.overlayMode, scale: prefs.overlayScale, opacity: prefs.overlayOpacity
-  } : { show: false };
+  };
   const encoded = JSON.stringify(state);
-  if (lastOverlay !== encoded || prefs.overlay && now - overlaySent > 1000) {
+  if (lastOverlay !== encoded) {
     send('overlay', state);
     lastOverlay = encoded;
-    overlaySent = now;
   }
-}, 140);
+}
+
+document.addEventListener('visibilitychange', syncVoiceMeter);
 
 for (const id of controls) {
   const field = byId(id);
@@ -1052,8 +1069,11 @@ for (const id of controls) {
     prefs[id] = field.type === 'checkbox' ? field.checked
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
 
-    if (overlayControls.includes(id)) byId('overlayOptions').disabled = !prefs.overlay;
-    else applyFilter();
+    if (overlayControls.includes(id)) {
+      byId('overlayOptions').disabled = !prefs.overlay;
+      syncVoiceMeter();
+      if (voiceTimer !== undefined) sampleVoice();
+    } else applyFilter();
     if (layoutControls.includes(id)) callActions.apply(prefs, settingsOnly);
     if (id === 'output') for (const peer of peers.values()) selectCallOutput(peer);
     if (id === 'quality' || id === 'screenPriority') scheduleScreenTuning();
@@ -1133,6 +1153,7 @@ document.addEventListener('click', () => {
 });
 window.addEventListener('pagehide', () => {
   disposed = true;
+  clearInterval(voiceTimer);
   clearTimeout(deviceChangeTimer);
   voiceTransmission?.update(undefined, undefined, false);
   voiceTest?.stop();

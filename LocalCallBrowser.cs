@@ -473,12 +473,8 @@ sealed class LocalCallOverlay
         var current = visible.ToArray();
         if (current.Length == 0) { Hide(); return; }
 
-        while (participants.Count > current.Length)
-        {
-            int last = participants.Count - 1;
-            participants.RemoveAt(last);
-            rows.Children.RemoveAt(last);
-        }
+        for (int i = current.Length; i < participants.Count; i++)
+            participants[i].Plate.Visibility = Visibility.Collapsed;
         for (int i = 0; i < current.Length; i++)
         {
             if (i == participants.Count)
@@ -488,6 +484,7 @@ sealed class LocalCallOverlay
                 rows.Children.Add(participant.Plate);
             }
             participants[i].Update(current[i]);
+            participants[i].Plate.Visibility = Visibility.Visible;
         }
 
         bool changed = next != options;
