@@ -134,6 +134,9 @@ sealed class Preferences
     public uint Modifiers { get; set; } = 3;
     public string ChatHotkey { get; set; } = "M";
     public uint ChatHotkeyModifiers { get; set; } = 3;
+    public double ChatWindowWidth { get; set; } = 800;
+    public double ChatWindowHeight { get; set; } = 535;
+    public bool ChatSinglePane { get; set; }
     public bool CallNotifications { get; set; } = true;
     public bool CallNotificationsInFullscreen { get; set; }
     public double Opacity { get; set; } = 0.92;
