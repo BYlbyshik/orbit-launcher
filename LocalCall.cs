@@ -202,7 +202,8 @@ sealed partial class LocalCall
         }
 
         if (ringing) return;
-        if (signal.Action is ChatCallAction.AssistRequest or ChatCallAction.AssistAccept or ChatCallAction.AssistCancel)
+        if (signal.Action is ChatCallAction.AssistRequest or ChatCallAction.AssistAccept or ChatCallAction.AssistCancel or
+            ChatCallAction.AssistInvitation or ChatCallAction.AssistInvitationReceived)
         {
             ReceiveAssistance(signal);
             return;
@@ -299,7 +300,7 @@ sealed partial class LocalCall
             }
             return;
         }
-        if (message.Type is "ask-help" or "accept-help" or "close-help" or "launch-help")
+        if (message.Type is "ask-help" or "accept-help" or "close-help" or "launch-help" or "send-help-invitation")
         {
             await AssistanceCommand(message.Type);
             return;
@@ -426,6 +427,7 @@ sealed partial class LocalCall
         ended = true;
         timer.Stop();
         overlay?.Close();
+        ClearAssistance();
         browser?.Dispose();
         lifetime.Cancel();
         lifetime.Dispose();

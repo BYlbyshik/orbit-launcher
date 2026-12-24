@@ -189,7 +189,7 @@ sealed class LocalCallBrowser : IDisposable
             }
             else if (ready && type is "offer" or "answer" or "repair-offer" or "repair-answer" or "connected" or "disconnected" or
                 "failed" or "end" or "overlay" or "mute-state" or
-                "ask-help" or "accept-help" or "launch-help" or "close-help")
+                "ask-help" or "accept-help" or "launch-help" or "close-help" or "send-help-invitation")
             {
                 string? sdp = data.TryGetProperty("sdp", out var field) && field.ValueKind == JsonValueKind.String
                     ? field.GetString() : null;

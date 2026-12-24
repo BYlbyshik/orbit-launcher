@@ -8,7 +8,7 @@ namespace Orbit;
 enum ChatCallAction
 {
     Invite, Accept, Offer, Answer, End, Join, Ready, AssistRequest, AssistAccept, AssistCancel,
-    RepairRequest, RepairOffer, RepairAnswer
+    RepairRequest, RepairOffer, RepairAnswer, AssistInvitation, AssistInvitationReceived
 }
 
 sealed record ChatCallSignal(string Peer, Guid Session, ChatCallAction Action, string? Description,
@@ -55,6 +55,8 @@ sealed partial class LocalMessenger
             ChatCallAction.Join or ChatCallAction.Ready => group is not null && description is null,
             ChatCallAction.AssistRequest or ChatCallAction.AssistAccept or ChatCallAction.AssistCancel =>
                 group is null && Guid.TryParseExact(description, "N", out var request) && request != Guid.Empty,
+            ChatCallAction.AssistInvitation or ChatCallAction.AssistInvitationReceived =>
+                group is null && WindowsAssistanceInvitation.ValidWire(description, action == ChatCallAction.AssistInvitation),
             _ => false
         };
     }

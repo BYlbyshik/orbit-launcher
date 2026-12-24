@@ -537,6 +537,8 @@ function assistanceStatus(message) {
   byId('assistanceNotice').hidden = !launch;
   byId('acceptHelp').hidden = helpState !== 'invited';
   byId('launchHelp').hidden = !launch;
+  byId('launchHelp').textContent = message.canOpenInvitation ? 'Открыть полученное приглашение' : 'Открыть помощь Windows';
+  byId('sendHelpInvitation').hidden = helpState !== 'host' || !message.canSend;
   byId('closeHelp').textContent = helpState === 'idle' ? 'Готово' : 'Отозвать запрос';
   refreshStage();
 }
@@ -689,6 +691,7 @@ byId('hangup').addEventListener('click', () => send('end'));
 byId('askHelp').addEventListener('click', () => send('ask-help'));
 byId('acceptHelp').addEventListener('click', () => send('accept-help'));
 byId('launchHelp').addEventListener('click', () => send('launch-help'));
+byId('sendHelpInvitation').addEventListener('click', () => send('send-help-invitation'));
 byId('closeHelp').addEventListener('click', () => {
   if (helpState === 'idle') byId('assistance').hidden = true;
   else send('close-help');

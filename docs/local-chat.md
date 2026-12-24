@@ -30,6 +30,8 @@ When a call link drops, compatible Orbit clients try to reconnect for up to 50 s
 
 ## Remote assistance
 
-In a personal call, select **Ask for help**. The other participant can agree. Both can then open Windows Remote Assistance and finish setting up the session. Either person can revoke the Orbit request before opening Windows Remote Assistance. Breaking the call connection also revokes the Orbit request. Windows handles access to the screen, a separate grant for control, and ending the session. Windows Remote Assistance must be available and enabled on the PC being helped.
+In a personal call, select **Ask for help** and wait for the other person to accept. On the PC being helped, open Windows Remote Assistance and save a password-protected invitation as a file. Use **Send invitation** in Orbit to pass the file directly to the helper. The helper opens it from the call and enters the password shown by Windows. The invitation is exchanged separately from the chat history.
+
+Either person can revoke the Orbit request. Losing the call closes the request and removes any pending invitation from Orbit. Windows Remote Assistance still asks for permission to see the screen and a separate grant for control. Use its own controls to stop control or end a session already opened there. Windows Remote Assistance must be available and enabled on the PC being helped.
 
 This is a development preview. Physical microphone, camera, screen capture, and remote assistance tests still need separate Windows PCs. A direct media route must also be verified for each intended VPN.
