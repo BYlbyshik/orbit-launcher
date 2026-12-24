@@ -14,6 +14,9 @@ namespace Orbit;
 sealed partial class OrbitSession
 {
     LocalCall? localCall;
+    const int RecentDirectEndsLimit = 128;
+    readonly HashSet<(string Peer, Guid Session)> endedDirectCalls = new();
+    readonly Queue<(string Peer, Guid Session)> recentDirectEnds = new();
     bool findingGroupCall;
 
     async void CallContact(string? conversation)
@@ -29,7 +32,8 @@ sealed partial class OrbitSession
             if (target is null && room is null) return;
             if (localCall is { } current)
             {
-                OpenTrackedCall(current);
+                if (target is not null && current.Ringing && current.Conversation == target.Id) await current.Answer();
+                else OpenTrackedCall(current);
                 return;
             }
             var proposed = Guid.NewGuid();
@@ -77,7 +81,9 @@ sealed partial class OrbitSession
         var call = new LocalCall(service, target, room, session, incoming: false, CallClosed, joiningGroup);
         TrackCall(call);
         call.Show();
-        if (!await call.Start() && ReferenceEquals(localCall, call)) call.Fail("Не удалось связаться с участниками.");
+        if (!await call.Start() && ReferenceEquals(localCall, call) && call.SessionId == session &&
+            (room is not null || !call.HasMedia))
+            call.Fail("Не удалось связаться с участниками.");
     }
 
     void OnCallSignal(ChatCallSignal signal)
@@ -86,13 +92,20 @@ sealed partial class OrbitSession
         _ = launcher.Dispatcher.InvokeAsync(() =>
         {
             if (exiting || localChat is not { Listening: true } service) return;
+            var direct = (signal.Peer, signal.Session);
+            if (signal.Group is null && signal.Action == ChatCallAction.End && endedDirectCalls.Add(direct))
+            {
+                recentDirectEnds.Enqueue(direct);
+                if (recentDirectEnds.Count > RecentDirectEndsLimit) endedDirectCalls.Remove(recentDirectEnds.Dequeue());
+            }
             if (localCall is { } call && call.Matches(signal))
             {
                 call.Receive(signal);
                 return;
             }
-            if (signal.Action != ChatCallAction.Invite ||
+            if (signal.Action != ChatCallAction.Invite || signal.Group is null && endedDirectCalls.Contains(direct) ||
                 service.Profile.Contacts.FirstOrDefault(contact => contact.Id == signal.Peer) is not { } contact) return;
+            if (localCall?.HandleCrossedInvite(signal) == true) return;
             var room = signal.Group is Guid id
                 ? service.Profile.Groups.FirstOrDefault(group => group.Id == id && group.State == ChatGroupState.Joined)
                 : null;
@@ -138,7 +151,7 @@ sealed partial class LocalCall
     readonly LocalMessenger messenger;
     readonly ChatContact? caller;
     readonly ChatGroup? room;
-    readonly Guid session;
+    Guid session;
     readonly Action<LocalCall> closed;
     readonly Window window;
     readonly Grid content;
@@ -261,9 +274,23 @@ sealed partial class LocalCall
         return Broadcast(ChatCallAction.Join);
     }
 
-    internal async Task Answer()
+    internal bool HandleCrossedInvite(ChatCallSignal signal)
     {
-        if (ended || !ringing) return;
+        if (ended || incoming || joined || room is not null || signal.Group is not null || signal.Peer != caller?.Id)
+            return false;
+        // Both callers initiated the same conversation, so keep the same session on each end.
+        if (signal.Session.CompareTo(session) < 0)
+        {
+            session = signal.Session;
+            _ = AcceptInvitation();
+        }
+        return true;
+    }
+
+    internal Task Answer() => ended || !ringing ? Task.CompletedTask : AcceptInvitation();
+
+    async Task AcceptInvitation()
+    {
         ringing = false;
         joined = true;
         idleDeadline = DateTime.UtcNow.AddSeconds(43);
