@@ -52,4 +52,14 @@ Either person can revoke a pending request or select **End assistance** after op
 
 The Windows consent prompts grant screen viewing and control separately. Use the Windows controls to withdraw control while continuing to share the screen. Windows Remote Assistance must be available and enabled on the PC being helped.
 
-This is a development preview. Physical microphone, camera, screen capture, and remote assistance tests still need separate Windows PCs. A direct media route must also be verified for each intended VPN.
+## Windows verification
+
+Use two Windows PCs with paired test contacts and add a third client for the group checks. Record the Orbit build, Windows and WebView2 versions, and the connection shown in **Connection quality**. Use test windows and accounts for captured media.
+
+| Check | Expected result |
+| --- | --- |
+| LAN, Tailscale, and Radmin VPN | Verify each route on separate PCs. A private message arrives, the other client receives and answers a call, and the selected media pair carries the call. Use the adapter label when available. Change an address while another route is still working and verify that the same contact ID and conversation continue to work. |
+| Physical microphone, speakers, and camera | Test mute, push-to-talk while a game has focus, and voice effects on a recorded test phrase or live loopback. During a call, disconnect and reconnect the selected microphone and output. Confirm that the selected output goes quiet until it returns or another one is chosen. Switch cameras and confirm that the peer sees the new feed. |
+| Real window sharing | Share a moving test window at 720p30, then select 1080p60 and check the receiver's measured resolution and frame rate. Switch to a visibly different test window, cancel one picker and confirm the current feed continues, then stop a share with a switch pending. |
+| Group continuity | With three clients, start a screen share and reconnect one member. The remaining members keep their links, and the returning member sees the current share. Verify the voice overlay in a windowed game and on two monitors if available. |
+| Windows Remote Assistance | With a consenting test partner, confirm the Orbit request, Windows viewing prompt, and separate Windows control prompt. Revoke assistance and confirm the Windows session has ended. Repeat with the call closed or the connection interrupted. |
