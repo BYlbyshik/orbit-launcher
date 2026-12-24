@@ -433,17 +433,17 @@ sealed partial class OrbitSession
         bool CanCompose() => active is not null && (SelectedGroup() is { State: ChatGroupState.Joined } ||
             !service.IsBlocked(active) && service.Profile.Contacts.Any(contact => contact.Id == active));
 
-        bool CanAttach() => !attaching && active is not null && SelectedGroup() is null && CanCompose();
+        bool CanAttach() => !attaching && CanCompose();
 
         async Task AttachFile(string path)
         {
-            if (active is not { } peer || !CanAttach()) return;
+            if (active is not { } conversationId || !CanAttach()) return;
             attaching = true;
             attach.IsEnabled = false;
             status.Text = "Готовим файл…";
             try
             {
-                await service.OfferFile(peer, path, token);
+                await service.OfferFile(conversationId, path, token);
                 if (!token.IsCancellationRequested) status.Text = service.Listening
                     ? "Предложение готово. Ждём согласия."
                     : "Предложение отправится, когда будет связь.";
@@ -492,11 +492,12 @@ sealed partial class OrbitSession
             _ => size + " Б"
         };
 
-        FrameworkElement FileCard(ChatAttachment file)
+        FrameworkElement FileCard(ChatAttachment[] transfers)
         {
-            var card = Panel(Chrome(file.Outgoing ? ThemeTone.Selected : ThemeTone.Inset,
-                file.Outgoing ? "#85495D84" : "#6F273650"), 13, new Thickness(12, 9, 12, 8));
-            card.HorizontalAlignment = file.Outgoing ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            var first = transfers[0];
+            var card = Panel(Chrome(first.Outgoing ? ThemeTone.Selected : ThemeTone.Inset,
+                first.Outgoing ? "#85495D84" : "#6F273650"), 13, new Thickness(12, 9, 12, 8));
+            card.HorizontalAlignment = first.Outgoing ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             card.MaxWidth = 390;
             card.MinWidth = 190;
             card.Margin = new Thickness(0, 0, 0, 6);
@@ -511,10 +512,28 @@ sealed partial class OrbitSession
             var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             summary.Children.Add(details);
             contents.Children.Add(summary);
-            var name = Label(file.Name, 13, Text, true);
+            var name = Label(first.Name, 13, Text, true);
             name.TextTrimming = TextTrimming.CharacterEllipsis;
-            name.ToolTip = file.Name;
+            name.ToolTip = first.Name;
             details.Children.Add(name);
+            if (first.GroupId.HasValue)
+                foreach (var transfer in transfers) AddTransferStatus(contents, transfer);
+            else AddTransferStatus(details, first);
+            card.Child = contents;
+            return card;
+        }
+
+        void AddTransferStatus(StackPanel contents, ChatAttachment file)
+        {
+            if (file.GroupId.HasValue)
+            {
+                string peer = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == file.Peer)?.Name
+                    ?? file.Peer[..Math.Min(8, file.Peer.Length)];
+                var person = Label((file.Outgoing ? "Кому · " : "От · ") + peer, 11, Accent, true);
+                person.Margin = new Thickness(0, 7, 0, 0);
+                person.TextTrimming = TextTrimming.CharacterEllipsis;
+                contents.Children.Add(person);
+            }
             var caption = Label("", 11, Muted);
             caption.TextWrapping = TextWrapping.Wrap;
             caption.Text = FileSize(file.Length) + " · " + (file.State switch
@@ -526,7 +545,7 @@ sealed partial class OrbitSession
                 ChatFileState.Cancelled => "Передача отменена",
                 _ => "Передача не завершена"
             });
-            details.Children.Add(caption);
+            contents.Children.Add(caption);
             if (file.State == ChatFileState.Accepted)
             {
                 var bar = new ProgressBar { Height = 4, Margin = new Thickness(0, 6, 0, 0),
@@ -565,8 +584,6 @@ sealed partial class OrbitSession
                 saved.TextTrimming = TextTrimming.CharacterEllipsis;
                 contents.Children.Add(saved);
             }
-            card.Child = contents;
-            return card;
         }
 
         void UpdateSend() => send.IsEnabled = CanCompose() &&
@@ -754,9 +771,11 @@ sealed partial class OrbitSession
             var history = profile.Messages.Where(message => message.Conversation == active).ToArray();
             drawnUnread = history.Where(message => message.Unread).ToArray();
             var conversationRows = history.TakeLast(100).ToArray();
-            var files = profile.Attachments.Where(file => file.Peer == active).ToArray();
+            var files = profile.Attachments.Where(file => file.Conversation == active).ToArray();
             var earlier = drawn;
             bool fileChanged = !files.SequenceEqual(drawnFiles);
+            bool newOutgoingFile = files.LastOrDefault() is { Outgoing: true } lastFile &&
+                drawnFiles.All(file => file.Id != lastFile.Id);
             drawnFiles = files;
             bool peerChanged = drawnPeer != active;
             drawn = conversationRows;
@@ -767,15 +786,16 @@ sealed partial class OrbitSession
             {
                 bool newOutgoing = conversationRows.LastOrDefault()?.Outgoing == true &&
                     earlier?.LastOrDefault()?.Id != conversationRows.LastOrDefault()?.Id;
-                bool followLatest = peerChanged || earlier is null || AtLatest() || newOutgoing;
+                bool followLatest = peerChanged || earlier is null || AtLatest() || newOutgoing || newOutgoingFile;
                 double offset = transcript.VerticalOffset;
                 messages.Children.Clear();
                 transferMeters.Clear();
+                var fileCards = files.GroupBy(file => file.BatchId ?? file.Id).Select(batch => batch.ToArray()).ToArray();
                 int nextFile = 0;
                 void AddFiles(DateTimeOffset through)
                 {
-                    while (nextFile < files.Length && files[nextFile].Stamp <= through)
-                        messages.Children.Add(FileCard(files[nextFile++]));
+                    while (nextFile < fileCards.Length && fileCards[nextFile][0].Stamp <= through)
+                        messages.Children.Add(FileCard(fileCards[nextFile++]));
                 }
                 if (contact is null && group is null)
                 {

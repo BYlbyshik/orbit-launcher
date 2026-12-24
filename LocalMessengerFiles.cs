@@ -15,6 +15,9 @@ enum ChatFileState { Offered, Accepted, Complete, Declined, Cancelled, Failed }
 sealed record ChatAttachment(Guid Id, string Peer, string Name, long Length, string Digest, DateTimeOffset Stamp, bool Outgoing,
     ChatFileState State = ChatFileState.Offered, string? Path = null, long SourceWriteTime = 0, bool NotifyCancel = false)
 {
+    public Guid? GroupId { get; init; }
+    public Guid? BatchId { get; init; }
+    internal string Conversation => GroupId is Guid group ? "group:" + group.ToString("N") : Peer;
     internal bool Pending => State is ChatFileState.Offered or ChatFileState.Accepted;
 }
 
@@ -39,9 +42,9 @@ sealed partial class LocalMessenger
 
     internal long FileProgress(Guid id) => fileProgress.GetValueOrDefault(id);
 
-    internal async Task OfferFile(string peer, string file, CancellationToken token)
+    internal async Task OfferFile(string conversation, string file, CancellationToken token)
     {
-        if (Contact(peer) is null) throw new InvalidOperationException("Этот контакт недоступен.");
+        ResolveFileRecipients(Profile, conversation);
         var info = new FileInfo(file);
         if (!ValidFileName(info.Name)) throw new InvalidDataException("Выберите файл с допустимым именем.");
         long length;
@@ -56,14 +59,42 @@ sealed partial class LocalMessenger
         token.ThrowIfCancellationRequested();
         Change(profile =>
         {
-            if (IsBlocked(profile, peer) || profile.Contacts.All(contact => contact.Id != peer))
-                throw new InvalidOperationException("Этот контакт недоступен.");
-            if (!HasFileSpace(profile, peer)) throw new InvalidOperationException("Слишком много незавершённых передач.");
-            return AddAttachment(profile, new ChatAttachment(Guid.NewGuid(), peer, info.Name, length, digest,
-                DateTimeOffset.UtcNow, true, Path: info.FullName, SourceWriteTime: sourceWriteTime));
+            var (group, recipients) = ResolveFileRecipients(profile, conversation);
+            int pending = profile.Attachments.Count(row => row.Pending || row.NotifyCancel);
+            if (pending + recipients.Length > PendingFileLimit || recipients.Any(peer => !HasFileSpace(profile, peer)))
+                throw new InvalidOperationException("Слишком много незавершённых передач.");
+            var stamp = DateTimeOffset.UtcNow;
+            Guid? batch = group.HasValue ? Guid.NewGuid() : null;
+            var offers = recipients.Select(peer => new ChatAttachment(Guid.NewGuid(), peer, info.Name, length, digest,
+                stamp, true, Path: info.FullName, SourceWriteTime: sourceWriteTime) { GroupId = group, BatchId = batch });
+            return AppendAttachments(profile, offers);
         });
         WakeFiles();
     }
+
+    (Guid? Group, string[] Recipients) ResolveFileRecipients(ChatProfile profile, string conversation)
+    {
+        var room = profile.Groups.FirstOrDefault(group => group.Conversation == conversation);
+        if (room is not null)
+        {
+            if (room.State != ChatGroupState.Joined) throw new InvalidOperationException("Эта группа недоступна.");
+            var recipients = room.Members.Where(peer => peer != Id && FileContactAvailable(profile, peer)).ToArray();
+            if (recipients.Length == 0) throw new InvalidOperationException("В группе нет доступных получателей.");
+            return (room.Id, recipients);
+        }
+        if (!FileContactAvailable(profile, conversation)) throw new InvalidOperationException("Этот контакт недоступен.");
+        return (null, new[] { conversation });
+    }
+
+    static bool FileContactAvailable(ChatProfile profile, string peer) =>
+        !IsBlocked(profile, peer) && profile.Contacts.Any(contact => contact.Id == peer);
+
+    static ChatGroup? FileGroup(ChatProfile profile, Guid id, string peer) =>
+        profile.Groups.FirstOrDefault(group => group.Id == id && group.Members.Contains(peer));
+
+    static bool CanTransferFile(ChatProfile profile, ChatAttachment file) =>
+        FileContactAvailable(profile, file.Peer) &&
+        (file.GroupId is not Guid group || FileGroup(profile, group, file.Peer)?.State == ChatGroupState.Joined);
 
     internal void AcceptFile(Guid id, string destination)
     {
@@ -74,7 +105,7 @@ sealed partial class LocalMessenger
             Change(profile =>
             {
                 var item = profile.Attachments.FirstOrDefault(row => row.Id == id && !row.Outgoing && row.State == ChatFileState.Offered);
-                if (item is null || IsBlocked(profile, item.Peer)) throw new InvalidOperationException("Предложение уже недоступно.");
+                if (item is null || !CanTransferFile(profile, item)) throw new InvalidOperationException("Предложение уже недоступно.");
                 if (File.Exists(path) || profile.Attachments.Any(row => !row.Outgoing && row.Pending &&
                     string.Equals(row.Path, path, StringComparison.OrdinalIgnoreCase)))
                     throw new IOException("Этот файл уже существует. Выберите другое имя.");
@@ -100,25 +131,28 @@ sealed partial class LocalMessenger
             var item = profile.Attachments.FirstOrDefault(row => row.Id == id && row.Pending);
             if (item is null) return profile;
             cancelled = item;
-            return ReplaceAttachment(profile, item with
-            {
-                State = !item.Outgoing && item.State == ChatFileState.Offered ? ChatFileState.Declined : ChatFileState.Cancelled,
-                NotifyCancel = item.Outgoing && !IsBlocked(profile, item.Peer) &&
-                    profile.Contacts.Any(contact => contact.Id == item.Peer)
-            });
+            return ReplaceAttachment(profile, CancelledAttachment(profile, item));
         });
-        if (cancelled is not null)
-        {
-            fileProgress.TryRemove(id, out _);
-            var active = cancelled.Outgoing ? sendingFiles : receivingFiles;
-            if (active.TryGetValue(id, out var transfer))
-            {
-                try { transfer.Cancel(); }
-                catch (ObjectDisposedException) { }
-            }
-        }
-        if (cancelled is { Outgoing: false, Path: not null } item) DeletePart(PartPath(item));
+        if (cancelled is not null) StopCancelledTransfer(cancelled);
         WakeFiles();
+    }
+
+    static ChatAttachment CancelledAttachment(ChatProfile profile, ChatAttachment item) => item with
+    {
+        State = !item.Outgoing && item.State == ChatFileState.Offered ? ChatFileState.Declined : ChatFileState.Cancelled,
+        NotifyCancel = item.Outgoing && FileContactAvailable(profile, item.Peer)
+    };
+
+    void StopCancelledTransfer(ChatAttachment item)
+    {
+        fileProgress.TryRemove(item.Id, out _);
+        var active = item.Outgoing ? sendingFiles : receivingFiles;
+        if (active.TryGetValue(item.Id, out var transfer))
+        {
+            try { transfer.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+        if (!item.Outgoing && item.Path is not null) DeletePart(PartPath(item));
     }
 
     void CancelPeerFiles(string peer)
@@ -138,12 +172,12 @@ sealed partial class LocalMessenger
         profile.Attachments.Count(row => row.Pending || row.NotifyCancel) < PendingFileLimit &&
         profile.Attachments.Count(row => (row.Pending || row.NotifyCancel) && row.Peer == peer) < 3;
 
-    static ChatProfile AddAttachment(ChatProfile profile, ChatAttachment item) =>
+    static ChatProfile AppendAttachments(ChatProfile profile, IEnumerable<ChatAttachment> items) =>
         profile with
         {
             Attachments = profile.Attachments.Where(row => row.Pending || row.NotifyCancel)
                 .Concat(profile.Attachments.Where(row => !row.Pending && !row.NotifyCancel).TakeLast(FileHistoryLimit - PendingFileLimit))
-                .Append(item).OrderBy(row => row.Stamp).ToArray()
+                .Concat(items).OrderBy(row => row.Stamp).ToArray()
         };
 
     static ChatProfile ReplaceAttachment(ChatProfile profile, ChatAttachment item) =>
@@ -165,33 +199,75 @@ sealed partial class LocalMessenger
     }
 
     static Frame FileResult(Frame request, ChatFileState state, long offset = 0) =>
-        new(1, "file-result", request.Id, File: new FilePacket(request.File!.Id, State: state, Offset: offset));
+        new(1, "file-result", request.Id, GroupId: request.GroupId,
+            File: new FilePacket(request.File!.Id, State: state, Offset: offset));
 
     Frame? ReceiveFileControl(string peer, Frame request)
     {
-        if (request.File is not { Id: var id } packet || id == Guid.Empty || request.GroupId.HasValue || IsBlocked(peer)) return null;
+        if (request.File is not { Id: var id } packet || id == Guid.Empty || IsBlocked(peer)) return null;
+        var receipt = new ChatReceipt(id, peer, request.GroupId);
         if (request.Kind == "file-cancel")
-        {
-            if (FindAttachment(id, peer, outgoing: false) is { } known && known.Pending) CancelFile(known.Id);
-            return FileResult(request, FindAttachment(id, peer, outgoing: false)?.State ?? ChatFileState.Cancelled);
-        }
+            return ReceiveFileCancellation(peer, request, receipt);
         if (!ValidFileName(packet.Name) || packet.Length is < 0 or > MaxAttachmentSize ||
             packet.Digest is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit)) return null;
-        var state = ChatFileState.Declined;
+        ChatFileState? state = ChatFileState.Declined;
         Change(profile =>
         {
-            if (IsBlocked(profile, peer) || profile.Contacts.All(contact => contact.Id != peer)) return profile;
+            if (!FileContactAvailable(profile, peer)) return profile;
             if (profile.Attachments.FirstOrDefault(row => row.Id == id) is { } known)
             {
-                if (!known.Outgoing && known.Peer == peer && known.Name == packet.Name && known.Length == packet.Length &&
-                    known.Digest.Equals(digest, StringComparison.OrdinalIgnoreCase)) state = known.State;
+                if (!known.Outgoing && known.Peer == peer && known.GroupId == request.GroupId &&
+                    known.Name == packet.Name && known.Length == packet.Length && known.Digest.Equals(digest, StringComparison.OrdinalIgnoreCase))
+                    state = known.State;
                 return profile;
+            }
+            if (profile.FileCancellations.Contains(receipt))
+            {
+                state = ChatFileState.Cancelled;
+                return profile;
+            }
+            if (request.GroupId is Guid group)
+            {
+                var membership = FileGroup(profile, group, peer)?.State;
+                if (membership != ChatGroupState.Joined)
+                {
+                    if (membership != ChatGroupState.Left) state = null;
+                    return profile;
+                }
             }
             if (!HasFileSpace(profile, peer) || !LimitsFor(peer).FileOffers.TryTake()) return profile;
             state = ChatFileState.Offered;
-            return AddAttachment(profile, new ChatAttachment(id, peer, packet.Name!, packet.Length, digest.ToUpperInvariant(),
-                DateTimeOffset.UtcNow, false));
+            var offer = new ChatAttachment(id, peer, packet.Name!, packet.Length, digest.ToUpperInvariant(),
+                DateTimeOffset.UtcNow, false) { GroupId = request.GroupId };
+            return AppendAttachments(profile, new[] { offer });
         });
+        return state is ChatFileState result ? FileResult(request, result) : null;
+    }
+
+    Frame ReceiveFileCancellation(string peer, Frame request, ChatReceipt receipt)
+    {
+        ChatAttachment? cancelled = null;
+        var state = ChatFileState.Cancelled;
+        Change(profile =>
+        {
+            if (!FileContactAvailable(profile, peer)) return profile;
+            var known = profile.Attachments.FirstOrDefault(row => row.Id == receipt.Id && row.Peer == peer &&
+                !row.Outgoing && row.GroupId == receipt.GroupId);
+            if (known is null)
+            {
+                // A control retry can arrive before the first offer on a recovered route.
+                if (profile.FileCancellations.Contains(receipt) || !LimitsFor(peer).FileOffers.TryTake()) return profile;
+                return profile with { FileCancellations = profile.FileCancellations.Append(receipt).TakeLast(256).ToArray() };
+            }
+            if (!known.Pending)
+            {
+                state = known.State;
+                return profile;
+            }
+            cancelled = known;
+            return ReplaceAttachment(profile, known with { State = ChatFileState.Cancelled });
+        });
+        if (cancelled is not null) StopCancelledTransfer(cancelled);
         return FileResult(request, state);
     }
 
@@ -225,8 +301,9 @@ sealed partial class LocalMessenger
     {
         if (Contact(item.Peer) is not { } contact) return;
         var frame = item.NotifyCancel
-            ? new Frame(1, "file-cancel", Guid.NewGuid(), File: new FilePacket(item.Id))
-            : new Frame(1, "file-offer", Guid.NewGuid(), File: new FilePacket(item.Id, item.Name, item.Length, item.Digest));
+            ? new Frame(1, "file-cancel", Guid.NewGuid(), GroupId: item.GroupId, File: new FilePacket(item.Id))
+            : new Frame(1, "file-offer", Guid.NewGuid(), GroupId: item.GroupId,
+                File: new FilePacket(item.Id, item.Name, item.Length, item.Digest));
         var reply = await ExchangeReply(contact, frame, CancellationToken.None).ConfigureAwait(false);
         if (reply?.File is not { } remote) return;
         if (item.NotifyCancel)
@@ -274,7 +351,7 @@ sealed partial class LocalMessenger
         {
             var current = profile.Attachments.FirstOrDefault(row => row.Id == item.Id && row.Peer == item.Peer &&
                 row.Outgoing == item.Outgoing && row.Pending);
-            if (current is null || IsBlocked(profile, item.Peer)) return profile;
+            if (current is null || !CanTransferFile(profile, current)) return profile;
             updated = true;
             return current.State == state ? profile : ReplaceAttachment(profile, current with { State = state, NotifyCancel = notifyCancel });
         });
@@ -288,7 +365,8 @@ sealed partial class LocalMessenger
         if (budget is null) return;
         try
         {
-            if (FindAttachment(item.Id, item.Peer, true) is not { State: ChatFileState.Accepted }) return;
+            if (FindAttachment(item.Id, item.Peer, true) is not { State: ChatFileState.Accepted } ||
+                !CanTransferFile(Profile, item)) return;
             var info = new FileInfo(item.Path!);
             if (!info.Exists || info.Length != item.Length || info.LastWriteTimeUtc.Ticks != item.SourceWriteTime)
             {
@@ -299,7 +377,7 @@ sealed partial class LocalMessenger
             using var link = await Fastest(peer, budget.Token).ConfigureAwait(false);
             if (link is null) return;
             budget.CancelAfter(TransferTimeout);
-            var request = new Frame(1, "file-upload", Guid.NewGuid(), File: new FilePacket(item.Id));
+            var request = new Frame(1, "file-upload", Guid.NewGuid(), GroupId: item.GroupId, File: new FilePacket(item.Id));
             await Write(link.Stream, WithRouteHints(request, link.LocalListenPort), budget.Token).ConfigureAwait(false);
             var start = await Read(link.Stream, budget.Token).ConfigureAwait(false);
             if (!FileReplyMatches(request, start)) return;
@@ -319,18 +397,21 @@ sealed partial class LocalMessenger
 
     async Task ReceiveUpload(string peer, Frame request, SslStream stream, CancellationTokenSource budget)
     {
-        if (request.File is not { } packet || packet.Id == Guid.Empty || request.GroupId.HasValue) return;
+        if (request.File is not { } packet || packet.Id == Guid.Empty) return;
         var incoming = FindAttachment(packet.Id, peer, outgoing: false);
-        if (incoming is not { State: ChatFileState.Accepted, Path: not null } || IsBlocked(peer))
+        if (incoming is not { State: ChatFileState.Accepted, Path: not null } || incoming.GroupId != request.GroupId ||
+            !CanTransferFile(Profile, incoming))
         {
-            await Write(stream, FileResult(request, incoming?.State ?? ChatFileState.Declined), budget.Token).ConfigureAwait(false);
+            var state = incoming is not null && incoming.GroupId == request.GroupId && incoming.State != ChatFileState.Accepted
+                ? incoming.State : ChatFileState.Declined;
+            await Write(stream, FileResult(request, state), budget.Token).ConfigureAwait(false);
             return;
         }
         if (!receivingFiles.TryAdd(incoming.Id, budget)) return;
         string part = PartPath(incoming);
         try
         {
-            if (FindAttachment(incoming.Id, peer, false) != incoming || IsBlocked(peer)) return;
+            if (FindAttachment(incoming.Id, peer, false) != incoming || !CanTransferFile(Profile, incoming)) return;
             budget.CancelAfter(TransferTimeout);
             if (!File.Exists(part))
             {
@@ -367,7 +448,7 @@ sealed partial class LocalMessenger
             var result = ChatFileState.Complete;
             Change(profile =>
             {
-                if (IsBlocked(profile, peer) || !profile.Attachments.Contains(incoming)) throw new OperationCanceledException();
+                if (!CanTransferFile(profile, incoming) || !profile.Attachments.Contains(incoming)) throw new OperationCanceledException();
                 try { File.Move(part, incoming.Path); }
                 catch (IOException) when (File.Exists(incoming.Path)) { result = ChatFileState.Failed; }
                 return ReplaceAttachment(profile, incoming with { State = result });
@@ -417,5 +498,6 @@ sealed partial class LocalMessenger
     }
 
     static bool FileReplyMatches(Frame request, Frame reply) => reply.Version == 1 && reply.Kind == "file-result" &&
-        reply.Id == request.Id && reply.File is { } result && result.Id == request.File?.Id && Enum.IsDefined(result.State);
+        reply.Id == request.Id && reply.GroupId == request.GroupId &&
+        reply.File is { } result && result.Id == request.File?.Id && Enum.IsDefined(result.State);
 }

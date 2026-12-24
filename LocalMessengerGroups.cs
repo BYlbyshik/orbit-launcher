@@ -41,20 +41,26 @@ sealed partial class LocalMessenger
 
     internal void DecideGroup(Guid groupId, bool join)
     {
+        ChatAttachment[] cancelled = Array.Empty<ChatAttachment>();
         Change(value =>
         {
             var group = value.Groups.FirstOrDefault(item => item.Id == groupId);
             if (group is null || join && group.State != ChatGroupState.Invited || group.State == ChatGroupState.Left)
                 return value;
             var next = group with { State = join ? ChatGroupState.Joined : ChatGroupState.Left };
+            if (!join) cancelled = value.Attachments.Where(file => file.GroupId == groupId && file.Pending).ToArray();
             return value with
             {
                 Groups = value.Groups.Select(item => item.Id == groupId ? next : item).ToArray(),
+                Attachments = cancelled.Length == 0 ? value.Attachments : value.Attachments.Select(file =>
+                    file.GroupId == groupId && file.Pending ? CancelledAttachment(value, file) : file).ToArray(),
                 Messages = join ? value.Messages :
                     TrimHistory(value.Messages.Select(row => row.GroupId != groupId ? row :
                         row.Waiting ? Cancel(row) : row.Unread ? row with { Unread = false } : row))
             };
         });
+        foreach (var file in cancelled) StopCancelledTransfer(file);
+        if (cancelled.Length > 0) WakeFiles();
     }
 
     async Task<string?> DeliverTo(string member, Frame frame, CancellationToken token) =>

@@ -55,7 +55,7 @@ sealed partial class LocalMessenger : IDisposable
                 throw new InvalidDataException("Профиль чатов превышает допустимый размер.");
             profile = JsonSerializer.Deserialize<ChatProfile>(File.ReadAllBytes(profilePath))
                 is { Name: not null, Contacts: not null, Messages: not null, Groups: not null, Receipts: not null,
-                    BlockedContacts: not null, Attachments: not null } loaded
+                    BlockedContacts: not null, Attachments: not null, FileCancellations: not null } loaded
                 ? loaded : throw new InvalidDataException("Профиль чатов повреждён.");
         }
         Id = ChatIdentity.Fingerprint(certificate);
