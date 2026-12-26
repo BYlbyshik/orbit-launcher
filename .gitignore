@@ -12,3 +12,12 @@ artifacts/
 *.aab
 *.idsig
 local.properties
+
+# Local-only Transport distribution, build inputs and private field reports
+/OrbitNetworkLab/
+/Transport/*.zip
+/Transport/**/*.dll
+/Transport/**/*.exe
+/Transport/**/*.so
+/Transport/__pycache__/
+/tests/__pycache__/

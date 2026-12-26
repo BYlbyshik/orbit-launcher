@@ -4,19 +4,22 @@ param(
     [string]$OutputPath,
     [switch]$Mobile,
     [switch]$Game,
-    [switch]$Desktop
+    [switch]$Desktop,
+    [switch]$WithTransport,
+    [switch]$SkipTransportBuild
 )
 
 $ErrorActionPreference = 'Stop'
 if (($Mobile -and $Game) -or ($Desktop -and ($Mobile -or $Game))) { throw 'Выберите один режим тестовой сборки.' }
 
+if (($WithTransport -or $SkipTransportBuild) -and !$Desktop) { throw 'Transport доступен только с -Desktop.' }
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $payloadName = if ($Game) { 'game-preview-payload' } elseif ($Mobile) { 'mobile-preview-payload' } else { 'network-preview-payload' }
     $payload = Join-Path (Join-Path $PSScriptRoot 'artifacts') $payloadName
     $configuration = if ($Game) { 'GamePreview' } elseif ($Mobile) { 'MobilePreview' } else { 'NetworkPreview' }
     $entryPoint = if ($Game) { 'ORBIT_GAME_PREVIEW' } elseif ($Mobile) { 'ORBIT_MOBILE_PREVIEW' } else { 'ORBIT_NETWORK_PREVIEW' }
-    $gamePreview = if ($Desktop) { 34 } else { 18 }
+    $gamePreview = if ($Desktop) { 35 } else { 18 }
     $baseVersion = if ($Desktop) { '3.0.3' } else { '3.0.0' }
     $filename = if ($Game) { "Orbit-Game-Mode-Preview.$gamePreview-x64.exe" } elseif ($Mobile) { 'Orbit-Mobile-Assistant-Windows-x64.exe' } else { 'Orbit-2.1-Network-Test-x64.exe' }
     if ($Desktop) {
@@ -42,6 +45,16 @@ try {
 
     if ($Game -or $Desktop) {
         if ($Desktop) {
+            if ($WithTransport -or $SkipTransportBuild) {
+                if (!$SkipTransportBuild) {
+                    & (Join-Path $PSScriptRoot 'Transport/Build-Core.ps1') -Desktop | Out-Host
+                    if (!$?) { throw 'Не удалось собрать модуль прямой связи.' }
+                }
+                if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'artifacts/transport/OrbitTransport.exe') -PathType Leaf)) {
+                    throw 'Сначала соберите Windows-модуль прямой связи через Transport/Build-Core.ps1 -Desktop.'
+                }
+                $properties += '-p:OrbitTransport=true'
+            }
             $properties += '-p:StartupObject=Orbit.DesktopPreview'
             $properties += "-p:Version=$baseVersion-desktop-preview.$gamePreview"
         } else {

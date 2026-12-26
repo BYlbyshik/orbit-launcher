@@ -25,6 +25,8 @@
     <EmbeddedResource Include="Assets\Satin.png" LogicalName="Orbit.Satin.png" />
     <EmbeddedResource Include="Assets\Gateway.png" LogicalName="Orbit.Gateway.png" />
     <EmbeddedResource Include="Assets\LocalCall\*" LogicalName="Orbit.Call.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="artifacts/transport/OrbitTransport.exe" LogicalName="Orbit.Transport.Host"
+                      Condition="'$(OrbitTransport)' == 'true'" />
     <Compile Include="*.cs;Installer\LoginStartup.cs" />
     <Page Include="GameConsoleWindow.xaml" />
     <Page Include="GameIsland.xaml" />

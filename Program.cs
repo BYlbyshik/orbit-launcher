@@ -1105,7 +1105,7 @@ sealed partial class OrbitSession : IDisposable
             tabLabel.Children.Add(caption);
             var button = Button(tabLabel, () =>
             {
-                if (id == LocalChatPage) { ChatFromMenu(); return; }
+                if (id == LocalChatPage) { OpenMessenger(); return; }
                 if (page == id && query.Length == 0) { search?.Focus(); return; }
                 page = id;
                 query = "";
@@ -1983,6 +1983,7 @@ sealed partial class OrbitSession : IDisposable
             if (hotkeyRegistered) Native.UnregisterHotKey(source.Handle, 1);
             if (desktopGameShortcut is not null) Native.UnregisterHotKey(source.Handle, DesktopGames);
         }
+        transportWindow?.Close();
         StopChatPresence();
         WatchMobileNetwork(false);
         mobileHost?.Dispose();

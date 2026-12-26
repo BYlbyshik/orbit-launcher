@@ -125,9 +125,11 @@ public final class MainActivity extends Activity {
     private java.util.function.BiConsumer<Uri, Runnable> photoResult;
     private Uri captureUri;
     private MobileUpdates updates;
+    boolean directAvailable;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        directAvailable = TransportActivity.available(this);
         appearance = new PhoneAppearance(this);
         updates = new MobileUpdates(this);
         store = new LinkStore(this);
@@ -621,7 +623,8 @@ public final class MainActivity extends Activity {
     private void drawPairForm(ScrollView scroll) {
         var card = card();
         scroll.addView(card);
-        add(card, label("Подключить телефон к ПК", 22, PAPER, true), 0);
+        if (directAvailable) add(card, button("Прямая связь", true, view -> openDirect()), 0);
+        add(card, label("Подключить телефон к ПК", 22, PAPER, true), directAvailable ? 16 : 0);
         add(card, label("В меню Orbit на ПК нажмите «Телефон» и создайте код. После подключения сверьте цифры на двух экранах.", 14, MUTED, false), 7);
         var name = field("Имя этого телефона", nameDraft, 48, false);
         add(card, name, 15);
@@ -1638,6 +1641,7 @@ public final class MainActivity extends Activity {
         menu.getMenu().add(0, 2, 1, "Изменить адрес ПК").setEnabled(!busy);
         menu.getMenu().add(0, 3, 2, "Забыть ПК на телефоне");
         menu.getMenu().add(0, 4, 3, "Локальные чаты").setEnabled(!busy);
+        if (directAvailable) menu.getMenu().add(0, 10, 4, "Прямая связь");
         menu.getMenu().add(0, 6, 4, "Оформление");
         menu.getMenu().add(0, 9, 8, "Обновления");
         if (canControlMusic()) menu.getMenu().add(0, 7, 6, "Музыка на ПК");
@@ -1650,6 +1654,7 @@ public final class MainActivity extends Activity {
             else if (item.getItemId() == 2) changeAddress();
             else if (item.getItemId() == 3) forget();
             else if (item.getItemId() == 4) openLocalChats();
+            else if (item.getItemId() == 10) openDirect();
             else if (item.getItemId() == 6) showAppearance();
             else if (item.getItemId() == 9) showUpdates();
             else if (item.getItemId() == 7) openMusicRemote();
@@ -1661,6 +1666,12 @@ public final class MainActivity extends Activity {
             return true;
         });
         menu.show();
+    }
+
+    void openDirect() {
+        if (closing || !foreground || !directAvailable) return;
+        try { startActivity(new Intent(this, TransportActivity.class)); }
+        catch (RuntimeException unavailable) { localCallNotice("Не удалось открыть прямую связь."); }
     }
 
     void showUpdates() { updates.show(); }

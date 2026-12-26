@@ -51,7 +51,8 @@ sealed partial class OrbitSession
                 AddMenu(menu, displayed.Ringing ? "Отклонить звонок" : "Завершить звонок", () => Current()?.Shutdown());
                 menu.Items.Add(new Separator());
             }
-            AddMenu(menu, "Открыть чаты", ChatFromMenu);
+            if (TransportWindow.Available) AddMenu(menu, "Прямая связь", OpenMessenger);
+            AddMenu(menu, TransportWindow.Available ? "Локальные чаты" : "Открыть чаты", ChatFromMenu);
             AddMenu(menu, "Настройки голоса", OpenVoiceSettings);
         };
         RefreshChatEntry();
@@ -110,7 +111,8 @@ sealed partial class OrbitSession
         caption.Text = call is null ? Ui("Чаты", "Chats") : Ui("Звонок", "Call");
         badge.Text = call?.Ringing == true ? "●" : dockUnread > 99 ? "99+" : dockUnread > 0 ? dockUnread.ToString() : "";
         badge.Visibility = badge.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        string info = call is null ? (chatHotkey ? "Чаты · " + ChatHotkeyLabel() : "Чаты") :
+        string destination = TransportWindow.Available && dockUnread == 0 ? "Прямая связь" : "Чаты";
+        string info = call is null ? (chatHotkey ? destination + " · " + ChatHotkeyLabel() : destination) :
             call.DockStatus + " · " + call.DockTitle + (call.MicMuted ? " · микрофон выключен" : "");
         if (dockUnread > 0) info += " · непрочитанных: " + dockUnread;
         button.ToolTip = info;
@@ -119,7 +121,12 @@ sealed partial class OrbitSession
 
     void OpenChatsOrCall()
     {
-        if (localCall is not { } call) { ChatFromMenu(); return; }
+        if (localCall is not { } call)
+        {
+            if (dockUnread > 0) ChatFromMenu();
+            else OpenMessenger();
+            return;
+        }
         HideLauncher();
         OpenTrackedCall(call);
     }
@@ -133,7 +140,7 @@ sealed partial class OrbitSession
     void ChatHotkeyPressed()
     {
         if (localCall is { Ringing: true } call) OpenTrackedCall(call);
-        else ChatFromMenu();
+        else OpenMessenger();
     }
 
     void OpenVoiceSettings()

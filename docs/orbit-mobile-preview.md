@@ -4,6 +4,10 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 35 with Android Preview 32
+
+The [direct session guide](../Transport/README.md) covers the optional Transport build, consent flow and local tests. Use **Прямая связь** for a new direct session. Use **Локальные чаты** for existing contacts. The assistant still acts through the PC. The direct panel has its own device identity and asks for a fresh verification code. The optional IP link is limited to the two participants.
+
 ## Desktop Preview 34 with Android Preview 31
 
 ### Camera and delivery

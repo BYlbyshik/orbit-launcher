@@ -5,6 +5,7 @@ param(
     [string] $QrLibrary,
     [switch] $Release,
     [switch] $Isolated,
+    [switch] $WithTransport,
     [switch] $CheckState,
     [string] $SigningKey,
     [string] $SigningAlias = 'orbit-mobile',
@@ -13,9 +14,20 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($WithTransport -and !$Isolated) { throw 'Private Transport is available only in an isolated Orbit Preview. Add -Isolated.' }
 if ($Isolated -and $Release) { throw 'Isolated previews cannot be published as release updates.' }
 if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
-    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.3-Preview.31.apk'
+    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.3-Preview.32.apk'
+}
+if ($WithTransport) {
+    $transportRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\artifacts\transport'))
+    $transportLibs = @('lib/arm64-v8a/liborbit.so', 'lib/x86_64/liborbit.so')
+    foreach ($lib in $transportLibs) {
+        $library = Join-Path $transportRoot $lib
+        if (!(Test-Path -LiteralPath $library -PathType Leaf) -or !(Get-Item -LiteralPath $library).Length) {
+            throw "Build the private Android Transport core before -WithTransport. Missing $lib."
+        }
+    }
 }
 if (!$Sdk) { $Sdk = $env:ANDROID_HOME }
 if (!$Sdk -and $env:LOCALAPPDATA) { $Sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
@@ -79,6 +91,19 @@ if ((Get-FileHash -LiteralPath $QrLibrary -Algorithm SHA256).Hash -ne $qrDigest)
 $QrLibrary = (Resolve-Path -LiteralPath $QrLibrary).Path
 $sourceRoot = Join-Path $PSScriptRoot 'src'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml') -Destination $manifest
+if (!$WithTransport) {
+    # Keep ordinary builds free of the VPN component and the loopback HTTP exception.
+    $androidNs = 'http://schemas.android.com/apk/res/android'
+    $appXml = [xml][IO.File]::ReadAllText($manifest)
+    $appNode = $appXml.SelectSingleNode('/manifest/application')
+    $appNode.RemoveAttribute('networkSecurityConfig', $androidNs)
+    foreach ($node in @($appNode.SelectNodes('activity|service'))) {
+        if ($node.GetAttribute('name', $androidNs) -in '.TransportActivity','.TransportVpnService') {
+            $null = $appNode.RemoveChild($node)
+        }
+    }
+    $appXml.Save($manifest)
+}
 if ($Isolated) {
     # Keep provider authorities, app actions, class names and package ID in the same private namespace.
     # Only the disposable build tree is changed. The installed release keeps its data and update channel.
@@ -112,12 +137,15 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
-$versionCode = if ($Release) { '30041' } elseif ($Isolated) { '30053' } else { '30037' }
-$versionName = if ($Release) { '3.0.2' } elseif ($Isolated) { '3.0.3-preview.31' } else { '3.0-mobile-preview.37' }
+$versionCode = if ($Release) { '30041' } elseif ($Isolated) { '30054' } else { '30037' }
+$versionName = if ($Release) { '3.0.2' } elseif ($Isolated) { '3.0.3-preview.32' } else { '3.0-mobile-preview.37' }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, '-R', $resources,
     '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)
 Invoke-BuildTool 'jar' @('uf', $unsigned, '-C', $dex, 'classes.dex')
+if ($WithTransport) {
+    Invoke-BuildTool 'jar' @('uf', $unsigned, '-C', $transportRoot, $transportLibs[0], '-C', $transportRoot, $transportLibs[1])
+}
 Invoke-BuildTool (Join-Path $androidTools.FullName 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
 $sign = @('sign')
 if ($Release) {

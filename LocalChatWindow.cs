@@ -104,7 +104,7 @@ sealed partial class OrbitSession
             var workArea = SystemParameters.WorkArea;
             var window = new Window
             {
-                Title = desktopPreview ? "Чаты Orbit 3.0" : mobilePreviewActive ? "Чаты Orbit · профиль Mobile" :
+                Title = TransportWindow.Available ? "Локальные чаты · Orbit" : desktopPreview ? "Чаты Orbit 3.0" : mobilePreviewActive ? "Чаты Orbit · профиль Mobile" :
                     networkPreview ? "Чаты Orbit · тест 2.1" : "Чаты Orbit",
                 Width = Math.Clamp(settings.ChatWindowWidth, 380, Math.Max(380, workArea.Width)),
                 Height = Math.Clamp(settings.ChatWindowHeight, 390, Math.Max(390, workArea.Height)),
@@ -254,6 +254,13 @@ sealed partial class OrbitSession
         station.TextTrimming = TextTrimming.CharacterEllipsis;
         station.Margin = new Thickness(0, 4, 0, 0);
         heading.Children.Add(station);
+        if (TransportWindow.Available && !preview)
+        {
+            var direct = Button(Label("Прямая связь", 12, Accent, true), OpenMessenger, Chrome(ThemeTone.Selected, "#634B6084"));
+            direct.ToolTip = "Открыть прямую связь Orbit";
+            direct.Margin = new Thickness(0, 9, 0, 0);
+            heading.Children.Add(direct);
+        }
         DockPanel.SetDock(heading, Dock.Top);
         nav.Children.Add(heading);
 

@@ -1,0 +1,921 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Прямая связь · Orbit</title>
+<style>
+/*inline:bridge.css*/
+/*inline:files.css*/
+/*inline:call.css*/
+
+:root {
+  --bg:#100e15; --text:#fff8fa; --muted:#c0b9c9; --ruby:#ff5579; --pink:#ffafbe;
+  --line:#ffedf021; --panel:#ffeff606; --a:#82e7c9; --amber:#ffd298;
+  font:15px/1.45 "Segoe UI Variable Text","Segoe UI",Roboto,system-ui,sans-serif;
+  color:var(--text); background:var(--bg); color-scheme:dark;
+}
+* { box-sizing:border-box; min-width:0 }
+[hidden],.hide { display:none!important }
+body {
+  margin:0; min-height:100vh; min-height:100dvh;
+  background:radial-gradient(ellipse at 9% 12%,#83163647,transparent 58%),
+             radial-gradient(ellipse at 95% 100%,#63246132,transparent 54%),
+             linear-gradient(125deg,#151118,#100e15 60%,#15101b);
+  overflow-wrap:anywhere; -webkit-tap-highlight-color:transparent;
+}
+main { width:min(1060px,100%); margin:auto; padding:clamp(14px,3vw,34px); padding-bottom:max(18px,env(safe-area-inset-bottom)) }
+header,.row,.pill,button,.pick,.check,.brand { display:flex; align-items:center; gap:9px }
+header,.spread { justify-content:space-between }
+header { min-height:42px; margin-bottom:clamp(16px,4vh,36px); flex-wrap:wrap }
+.brand { font-weight:650; letter-spacing:-.03em; font-size:20px }
+.brand svg { width:32px; height:32px; color:var(--ruby) }
+.brand small { color:var(--muted); font-weight:500; letter-spacing:0; font-size:14px; padding-left:11px; border-left:1px solid var(--line) }
+.wrap { flex-wrap:wrap }
+svg { flex:none; width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round }
+h1,h2,h3,p { margin:0 }
+h1,h2,h3 { font-weight:620; line-height:1.16; letter-spacing:-.03em }
+h1 { font-size:clamp(31px,3.8vw,46px) }
+h2 { font-size:clamp(22px,2.4vw,27px) }
+h3 { font-size:17px }
+p,.note { color:var(--muted); font-size:14px; line-height:1.52 }
+small,.minor { font-size:13px; color:var(--muted) }
+.pill { border-radius:99px; padding:7px 12px; font-size:13px; background:#fff1f708; border:1px solid var(--line); font-weight:550; color:var(--muted) }
+.pill::before { content:""; flex:none; background:currentColor; width:7px; height:7px; border-radius:50%; box-shadow:0 0 12px currentColor }
+.good { color:var(--a) }
+.wait { color:var(--amber) }
+.warn { color:var(--pink) }
+.glass {
+  background:linear-gradient(135deg,#fff2f70c,transparent 70%),#201b25c4;
+  border:1px solid var(--line); box-shadow:0 18px 56px #05020830,inset 0 1px #fff1f609;
+  border-radius:26px;
+}
+button,input,textarea,.pick { font:inherit; border-radius:14px; color:inherit; border:1px solid var(--line) }
+button,.pick,summary { cursor:pointer; touch-action:manipulation; user-select:none; -webkit-user-select:none }
+button,.pick {
+  justify-content:center; text-align:center; font-size:14px; font-weight:600; min-height:43px; padding:9px 15px;
+  background:#fff7ff0c; transition:background-color .17s,border-color .17s,transform .15s,box-shadow .17s;
+}
+button:disabled,.pick:has(input:disabled) { opacity:.48; cursor:default; box-shadow:none }
+button:active:not(:disabled),.pick:active { transform:scale(.975) }
+.primary {
+  background:linear-gradient(165deg,#ff849c,#ff5679 46%,#f9476e);
+  color:#250811; border-color:#ffb1c154; box-shadow:inset 0 1px #ffffff38,0 6px 24px #e32d5c21;
+}
+.danger { color:var(--pink); background:#fa406414; border-color:#ff65862e }
+.link,.pick { padding:5px 7px; background:transparent; color:var(--pink); border:none; min-height:36px; font-size:13px }
+.wide { width:100%; min-height:50px; font-size:15px }
+button svg,.pick svg { width:18px; height:18px }
+@media(hover:hover) {
+  button:hover:not(:disabled),.pick:hover { background-color:#fff8fc17; border-color:#ffdce842 }
+  button.primary:hover:not(:disabled) { box-shadow:0 5px 28px #ff41634d,inset 0 0 0 48px #ffffff14 }
+  summary:hover { color:var(--text) }
+}
+:focus-visible,.pick:focus-within { outline:2px solid #ffafbf; outline-offset:3px }
+input,textarea { outline:none; background:#0b08115e; padding:12px; width:100%; font-size:15px; line-height:1.45; resize:vertical; display:block; transition:border-color .15s,box-shadow .15s }
+input:focus,textarea:focus { outline:none; border-color:#ff7f9abb; box-shadow:0 0 0 3px #ff55791a }
+input::placeholder,textarea::placeholder { color:#aaa0af }
+input[type=checkbox] { appearance:none; padding:0; margin:0; width:19px; height:19px; flex:none; cursor:pointer; display:grid; place-content:center;
+  border:1px solid #ffffff47; border-radius:6px; background:#0b091233; transition:background .16s ease,border-color .16s ease }
+input[type=checkbox]::before { content:""; width:9px; height:5px; border-left:2px solid #270711; border-bottom:2px solid #270711;
+  transform:translateY(-1px) rotate(-45deg) scale(0); transition:transform .16s ease }
+input[type=checkbox]:checked { background:#ff7692; border-color:#ffa5b7 }
+input[type=checkbox]:checked::before { transform:translateY(-1px) rotate(-45deg) scale(1) }
+input[type=checkbox]:focus-visible { outline:2px solid #ffb1c1; outline-offset:3px }
+@media(forced-colors:active) { input[type=checkbox] { appearance:auto } input[type=checkbox]::before { display:none } }
+@media(min-width:791px) and (min-height:640px) { #home { min-height:min(710px,calc(100dvh - 220px)) } }
+.check { font-size:14px; cursor:pointer; min-height:33px }
+.pick { position:relative }
+.pick input { position:absolute; width:1px; height:1px; opacity:0; padding:0; border:0 }
+.stack { display:grid; align-content:start; gap:16px }
+.split { display:grid; grid-template-columns:minmax(0, .92fr) minmax(0,1.08fr); gap:clamp(22px,4.7vw,58px); align-items:center }
+.hero { position:relative; padding:0 0 10px 12px }
+.hero p { font-size:16px; max-width:42ch; margin-top:12px }
+.art { width:100%; display:block; height:clamp(162px,32vh,308px); margin-bottom:6px; overflow:visible; stroke:none }
+.hero .beam { transform-origin:200px 125px; animation:arrive 1.15s cubic-bezier(.15,.7,.25,1) both }
+@keyframes arrive { from { opacity:.04; transform:rotate(-30deg) scale(.8) } to { opacity:1; transform:none } }
+.card { padding:clamp(18px,3.1vw,32px) }
+.tabs { display:grid; grid-template-columns:1fr 1fr; gap:4px; background:#09081061; border:1px solid #ffffff0f; border-radius:18px; padding:5px }
+.tabs button { background:transparent; color:var(--muted); border-color:transparent; font-size:15px }
+.tabs button[aria-pressed=true] { border-color:#fff5fb1d; color:var(--text); background:#fff8ff15; box-shadow:0 3px 8px #08061142 }
+.modes { display:grid; grid-template-columns:1fr 1fr; gap:10px }
+.modes button { flex-flow:column; text-align:left; align-items:flex-start; line-height:1.3; border-radius:17px; position:relative; padding:15px }
+.modes svg { width:24px; height:24px }
+.modes button[aria-pressed=true] { border-color:#ff7d9a95; background:linear-gradient(125deg,#fb446733,#fa406411) }
+.modes button[aria-pressed=true] svg { color:var(--pink) }
+.modes button::after { content:""; width:12px; height:12px; border:1px solid #ddd6e15c; border-radius:50%; position:absolute; top:14px; right:14px }
+.modes button[aria-pressed=true]::after { width:8px; height:8px; border:3px solid #581932; background:#ff8ca4; box-shadow:0 0 0 1px var(--ruby) }
+.summary { font-weight:550; font-size:14px }
+details { border-top:1px solid var(--line); padding-top:12px }
+summary { color:var(--muted); font-size:14px; font-weight:550 }
+details .stack { gap:8px; padding-top:8px }
+#exchange { max-width:620px; margin:auto }
+#exchange .heading { align-items:flex-start }
+#limit { font:600 16px/1.3 ui-monospace,monospace; flex:none; border-radius:10px; padding:6px 9px; background:#fff4fb0c }
+.code { font:14px/1.5 ui-monospace,Consolas,monospace; overflow-wrap:anywhere; min-height:78px; direction:ltr; unicode-bidi:plaintext }
+#outCode { color:#fcd3df; resize:none; min-height:68px; max-height:26vh; background:#170b16a3 }
+#copyCode { flex:none }
+#pending { margin:8vh auto 0; max-width:500px; text-align:center; justify-items:center }
+.loader { width:42px; height:42px; border:3px solid #ff557922; border-top-color:var(--ruby); border-radius:50%; animation:spin 1s linear infinite }
+@keyframes spin { to { transform:rotate(1turn) } }
+#summaryLine { margin-top:18px; justify-content:center }
+#diagnostics { max-width:790px; margin:18px auto 0 }
+#diagnostics summary { text-align:center; min-height:36px; padding:6px }
+#diagnostics .row { font-size:14px; font-variant-numeric:tabular-nums }
+#diagnostics b { font-weight:550; text-align:right }
+#diagnostics .stack { gap:8px; padding:14px }
+#diagnostics button { justify-self:start }
+#licenses { border:0; max-width:790px; margin:6px auto 0 }
+#licenses summary { font-size:13px; font-weight:450; text-align:center; min-height:36px; padding:8px }
+#licenseText { max-height:50vh; padding:15px; margin:8px 0; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.5 ui-monospace,Consolas,monospace; color:var(--muted); background:#06040b4a; border-radius:14px }
+#toast { position:fixed; z-index:12; left:50%; bottom:max(14px,env(safe-area-inset-bottom)); width:max-content; max-width:92vw; transform:translateX(-50%); background:#38232f; border:1px solid #ff879965; box-shadow:0 8px 28px #09060baa; border-radius:16px; padding:13px 18px; font-size:14px; pointer-events:none }
+#offline { margin:0 0 16px; color:var(--amber); text-align:center }
+/* Keep the conversation in reach while a call or transfer is active. */
+#live { display:grid; gap:16px; align-items:start }
+#live.active { grid-template-columns: minmax(0,1.08fr) minmax(0,1fr) }
+#live.active #chatPanel { grid-column:1; grid-row:1; position:sticky; top:12px }
+#orbitTools { margin:0; border:none; background:none; padding:0; display:grid; gap:14px }
+#verifyCard { width:min(550px,100%); margin:4vh auto 0; justify-items:center; text-align:center }
+#verifyCard h2 { margin-top:4px }
+#groups { display:flex; gap:9px; justify-content:center; width:100% }
+#groups span { font:600 clamp(17px,5.1vw,28px)/1.4 ui-monospace,Consolas,monospace; padding:10px 12px; background:#fe53751a; border:1px solid #ff729144; border-radius:14px; color:#ffb6c8; letter-spacing:.08em }
+#marks span { border:1px solid var(--line); padding:6px 12px; font-size:13px; border-radius:14px }
+#trustLabel { color:var(--muted); font-size:14px }
+#pause,#heldArea { margin:0; background:#efae4012; border:1px solid #facc8e38; color:var(--amber); border-radius:16px; font-size:14px; padding:14px }
+#heldArea .row { margin-top:8px }
+#orbitCall,#orbitFiles,#network { background:linear-gradient(130deg,#fff3f70a,transparent),#211b25da; border:1px solid var(--line); border-radius:20px; margin:0; padding:16px; color:var(--text); box-shadow:inset 0 1px #fff1f605 }
+#orbitCall[data-state=ringing],#network.incoming,#orbitFiles:has(#ofAccept:not([hidden])) { border-color:#ff7798aa; background:linear-gradient(120deg,#521f36,#2e1b28); box-shadow:0 6px 34px #ff417519 }
+#orbitCall[data-state=connected],#orbitFiles.ofReady { border-color:#82e7c952 }
+#orbitCall #callStats { display:none }
+#orbitCall video,#orbitCall #callStage { background:#0b0910 }
+#orbitCall .ocTitle i { background:var(--pink) }
+#orbitFiles { grid-template-columns:1fr; gap:6px }
+#orbitFiles .ofActions { grid-column:1; grid-row:auto; margin-top:4px; justify-content:start }
+#orbitCall button,#orbitFiles .ofActions button { min-height:42px; border-radius:12px }
+#ofProgress::-webkit-progress-bar { background:#fff4fb14 }
+#ofCheck summary { color:var(--muted) }
+#network { gap:10px }
+#network .titleIcon { color:var(--pink) }
+#netData { gap:5px; background:#110e1566; padding:12px; border-radius:12px; font-variant-numeric:tabular-nums; font-size:13px }
+#netData bdi { font:14px ui-monospace,Consolas,monospace; user-select:text }
+#chatPanel { overflow:hidden; padding:18px; gap:12px }
+#chatPanel h2 { font-size:20px }
+#messages { display:flex; flex-direction:column; gap:10px; height:clamp(196px,100vh - 327px,640px); height:clamp(196px,100dvh - 327px,640px); overflow:auto; overscroll-behavior:contain; padding:6px 3px; scrollbar-width:thin }
+#messages:empty { display:none }
+#messages:empty + #empty { display:grid }
+#empty { display:none; align-content:center; justify-items:center; padding:16px; text-align:center; gap:10px; min-height:clamp(180px,45vh,380px) }
+#empty svg { color:var(--pink); width:36px; height:36px }
+.message { background:#ffffff0b; border:1px solid #ffffff0a; padding:10px 13px 7px; border-radius:18px 18px 18px 5px; align-self:flex-start; max-width:90% }
+.message.mine { align-self:flex-end; background:linear-gradient(125deg,#802641,#702038); border-radius:18px 18px 5px 18px }
+.message bdi { display:block; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text }
+.message small { display:block; font-size:12px; margin-top:4px; text-align:right }
+.mine small { color:#ffd7e1 }
+#compose { display:flex; gap:8px; align-items:flex-end }
+#msg { min-height:46px; max-height:130px; resize:none; padding:11px 13px; border-radius:17px }
+#send { flex:none; width:46px; height:46px; border-radius:16px }
+#messages,#msg { scrollbar-color:#80738255 transparent }
+#send svg { width:21px; height:21px }
+#chatFoot { gap:8px; font-size:12px; color:var(--muted) }
+#charCount { flex:none; font-variant-numeric:tabular-nums }
+#charCount.over { color:var(--pink) }
+#hangup { font-size:13px; min-height:36px; padding:7px 12px }
+#recheck { font-family:ui-monospace,Consolas,monospace; letter-spacing:.06em }
+@media(max-width:790px) {
+  main { width:min(590px,100%) }
+  header { margin-bottom:15px }
+  .split { grid-template-columns:1fr; gap:18px }
+  .hero { display:grid; grid-template-columns:minmax(0,1fr) 116px; padding:2px 6px 0 4px; align-items:center }
+  .hero h1 { font-size:clamp(24px,6.8vw,33px) }
+  .hero p { font-size:14px; margin:7px 0 0 }
+  .art { grid-column:2; grid-row:1; height:auto; margin:0; transform:scale(1.13) }
+  #live.active { grid-template-columns:1fr }
+  #live.active #chatPanel { grid-row:auto; position:static }
+  #messages { height:clamp(142px,39vh,390px); height:clamp(142px,39dvh,390px) }
+  #empty { min-height:120px }
+  #chatPanel { padding:14px }
+  #orbitCall,#orbitFiles,#network { padding:13px }
+  #orbitCall button,#orbitFiles .ofActions button { min-height:44px }
+  #verifyCard { margin:0 }
+  button,.pick { min-height:44px }
+}
+@media(max-width:500px) {
+  .brand { font-size:18px }
+  .brand svg { width:28px; height:28px }
+  .brand small { display:none }
+  .hero { grid-template-columns:minmax(0,1fr) 90px }
+  .pill { font-size:12px; padding:6px 10px }
+  .card { padding:16px }
+  .stack,#live,#orbitTools { gap:12px }
+  .modes button { font-size:14px; padding:13px }
+  .tabs button { font-size:14px }
+  #groups { gap:6px }
+  #groups span { padding:8px }
+  #chatFoot { flex-wrap:wrap }
+  #verifyCard { padding:19px 14px }
+  #copyCode { width:100% }
+  #hangup { padding:7px 10px }
+}
+@media(max-height:520px) and (min-width:540px) {
+  main { padding:12px; width:min(100%,980px) }
+  .split { grid-template-columns: minmax(0,.8fr) minmax(0,1.35fr); gap:18px }
+  header { margin-bottom:10px }
+  .hero { display:block }
+  .art { height:115px; transform:none }
+  .hero h1 { font-size:24px }
+  .hero p { font-size:14px }
+  .card { padding:14px }
+  .stack { gap:10px }
+  .modes button { padding:10px; flex-direction:row; align-items:center }
+  .modes button::after { display:none }
+  .modes svg { width:20px; height:20px }
+  #live.active { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
+  #live.active #chatPanel { grid-row:1 }
+  #messages { height:45vh }
+}
+@media(prefers-reduced-motion:reduce) {
+  *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0">
+  <symbol id="chat" viewBox="0 0 24 24"><path d="M5 18a8 8 0 0 1-3-6.5C2 6.5 6.5 3 12 3s10 3.5 10 8.5S17.5 20 12 20a12 12 0 0 1-3.5-.5L3 22Z"/><path d="M8 11.5h.2m3.7 0h.2m3.7 0h.2" stroke-width="2.6"/></symbol>
+  <symbol id="mesh" viewBox="0 0 24 24"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="m10.5 8-4 7m7-7 4 7M8 18h8"/></symbol>
+  <symbol id="sendIcon" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8-8-3Zm8 3L21 3"/></symbol>
+  <symbol id="txt" viewBox="0 0 24 24"><path d="M6 2h8l5 5v15H5V2ZM14 2v6h5M9 12h6m-6 4h4"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2"/></symbol>
+</svg>
+<main>
+<header>
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="11"/><ellipse cx="18" cy="18" rx="18" ry="6" transform="rotate(-35 18 18)"/><circle cx="28" cy="7" r="2" fill="currentColor"/></svg>Orbit<small>Прямая связь</small></div>
+  <div class="row wrap"><span id="status" role="status" class="pill">Подготовка</span><button id="hangup" class="danger hide">Отменить</button></div>
+</header>
+<div id="offline" role="alert" class="hide">Нет ответа от Orbit. Повторяем подключение…</div>
+<section id="home" class="split hide">
+  <div class="hero">
+    <svg class="art" viewBox="0 0 400 250" aria-hidden="true">
+      <defs>
+        <radialGradient id="halo"><stop stop-color="#ff2e67" stop-opacity=".48"/><stop offset="1" stop-color="#ff0d59" stop-opacity="0"/></radialGradient>
+        <radialGradient id="gem" cx=".28" cy=".2" r=".83"><stop stop-color="#ffeae6"/><stop offset=".18" stop-color="#ffb5b4"/><stop offset=".4" stop-color="#ff5772"/><stop offset=".72" stop-color="#c21045"/><stop offset=".94" stop-color="#490d31"/><stop offset="1" stop-color="#a42c54"/></radialGradient>
+        <linearGradient id="silk" x1="0" y1="0" x2="1" y2=".6"><stop stop-color="#ff245a" stop-opacity=".4"/><stop offset=".47" stop-color="#ffb4bc"/><stop offset=".74" stop-color="#ff5983"/><stop offset="1" stop-color="#f8a7bd" stop-opacity=".12"/></linearGradient>
+      </defs>
+      <ellipse cx="200" cy="125" rx="205" ry="155" fill="url(#halo)"/>
+      <g transform="rotate(-24 200 125)" stroke="url(#silk)" stroke-width="1">
+        <ellipse cx="200" cy="125" rx="192" ry="64" opacity=".45"/>
+        <ellipse cx="200" cy="125" rx="149" ry="82" opacity=".38"/>
+        <ellipse cx="200" cy="125" rx="166" ry="42" stroke-width="2"/>
+      </g>
+      <circle cx="200" cy="125" r="75" fill="url(#gem)" stroke="#ff98ad" stroke-opacity=".35"/>
+      <path d="M34 125a166 42 0 0 0 332 0" transform="rotate(-24 200 125)" stroke="url(#silk)" stroke-width="2.5"/>
+      <g class="beam">
+        <circle cx="52" cy="203" r="18" fill="url(#halo)"/><circle cx="52" cy="203" r="9" fill="url(#gem)"/>
+        <circle cx="351" cy="54" r="36" fill="url(#halo)"/><circle cx="351" cy="54" r="15" fill="url(#gem)"/>
+        <circle cx="87" cy="64" r="2" fill="#ffb5cd"/><circle cx="312" cy="204" r="2" fill="#ffb5cd"/>
+      </g>
+    </svg>
+    <div><h1 id="heroTitle">Связь напрямую</h1><p id="heroText">Обменяйтесь кодами с другом, чтобы переписываться, звонить и делиться файлами.</p></div>
+  </div>
+  <div class="glass card stack">
+    <div class="tabs" role="group" aria-label="Приглашение">
+      <button id="create" aria-pressed="true">Создать</button>
+      <button id="accept" aria-pressed="false">Принять</button>
+    </div>
+    <div class="modes" role="group" aria-label="Что подключить">
+      <button id="chatMode" aria-pressed="true"><svg aria-hidden="true"><use href="#chat"/></svg>Чат и звонки</button>
+      <button id="networkMode" aria-pressed="false"><svg aria-hidden="true"><use href="#mesh"/></svg>Общая сеть</button>
+    </div>
+    <div id="inviteBox" class="hide">
+      <div class="row spread wrap">
+        <label class="summary" for="invite">Приглашение друга</label>
+        <label class="pick"><svg aria-hidden="true"><use href="#txt"/></svg>Из TXT<input id="readInvite" type="file" accept=".txt,text/plain"></label>
+      </div>
+      <textarea class="code" id="invite" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Вставьте код ORB3. или ORB2."></textarea>
+    </div>
+    <div><label class="check"><input id="useStun" type="checkbox">Использовать свою службу STUN</label>
+      <div id="stunBox" class="stack hide"><input id="stun" aria-label="Адрес службы STUN" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="stun:имя:порт"></div>
+      <p class="minor" id="routeHint"></p>
+    </div>
+    <label class="check" id="legacyOption"><input type="checkbox" id="legacy">Совместимость с Orbit 2.3 · только чат</label>
+    <button id="begin" class="primary wide" disabled><span id="beginText">Создать приглашение</span><svg aria-hidden="true"><use href="#next"/></svg></button>
+  </div>
+</section>
+<section id="exchange" class="glass card stack hide">
+  <div class="row heading spread"><h2 id="shareTitle"></h2><span id="limit"></span></div>
+  <p id="shareHint"></p>
+  <textarea class="code" id="outCode" aria-label="Код для отправки" readonly rows="3" spellcheck="false" autocomplete="off"></textarea>
+  <div class="row spread wrap">
+    <span class="minor" id="codeInfo"></span>
+    <button id="copyCode" class="primary"><svg aria-hidden="true"><use href="#copy"/></svg><span id="copyCaption">Копировать код</span></button>
+  </div>
+  <p class="minor">Код содержит адреса подключения. Передайте его только другу по личному каналу и оставьте окно открытым.</p>
+  <div class="stack hide" id="finishBox">
+    <div><div class="row spread wrap">
+      <label class="summary" for="back">Ответ друга</label>
+      <label class="pick"><svg aria-hidden="true"><use href="#txt"/></svg>Из TXT<input id="readAnswer" type="file" accept=".txt,text/plain"></label>
+    </div>
+    <textarea id="back" class="code" rows="2" placeholder="Вставьте ответ ANS3. или ANS2." autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></div>
+    <button class="primary wide" id="finish">Подключиться<svg aria-hidden="true"><use href="#next"/></svg></button>
+  </div>
+</section>
+<section id="pending" class="glass card stack hide" role="status"><div class="loader"></div><h2 id="stage"></h2><p id="stageHint"></p></section>
+<div id="live">
+  <section id="orbitTools" class="hide">
+    <aside id="pause" class="hide" role="status"></aside>
+    <div id="verifyCard" class="glass stack card hide">
+      <h2>Сверьте код с другом</h2>
+      <p>Попросите друга прочитать три группы по знакомому каналу. Если хоть один знак отличается, завершите сеанс.</p>
+      <div id="groups" role="group" aria-label="Код сверки" dir="ltr"><span></span><span></span><span></span></div>
+      <div class="row hide" id="marks"><span id="mine"></span><span id="theirs"></span></div>
+      <p role="status" id="trustLabel"></p>
+      <button id="trustPair" class="primary wide hide">Все три группы совпадают</button>
+      <button id="trustLegacy" class="primary wide hide">Сверил лично · открыть чат</button>
+      <button id="mismatch" class="link">Код отличается · отключиться</button>
+    </div>
+    <section id="heldArea" class="hide">
+      <strong id="heldText"></strong>
+      <div>Часть сообщений могла дойти. При повторной отправке возможны дубли.</div>
+      <div class="row wrap"><button id="restoreQueue">Отправить снова</button><button class="link" id="forgetQueue">Забыть</button></div>
+    </section>
+    <section id="network" class="stack hide">
+      <div class="row"><svg class="titleIcon" aria-hidden="true"><use href="#mesh"/></svg><h3 id="netTitle">Общая сеть</h3></div>
+      <p id="netHint"></p>
+      <p class="minor" id="netWarning">Друг сможет обращаться к службам вашего устройства по виртуальному IP. Подключайте только тех, кому доверяете.</p>
+      <div class="stack hide" id="netData">
+        <div class="row spread"><span>Ваш IP</span><bdi id="localIP"></bdi></div>
+        <div class="row spread"><span>IP друга</span><bdi id="peerIP"></bdi></div>
+        <span class="minor" id="traffic"></span>
+      </div>
+      <div class="row wrap">
+        <button id="netRequest" class="primary">Предложить общую сеть</button>
+        <button id="netStart" class="primary hide">Подключить устройство</button>
+        <button id="netStop" class="danger hide">Отключить</button>
+        <button id="netClose" class="link hide">Оставить только чат</button>
+      </div>
+    </section>
+    <section id="orbitCall" class="hide"></section>
+    <p id="retained" class="minor hide">Файл сохранён в памяти. Скачайте его или удалите перед новой передачей.</p>
+    <section id="orbitFiles" class="hide"></section>
+  </section>
+  <section class="glass stack hide" id="chatPanel">
+    <div class="row spread wrap">
+      <h2>Чат</h2>
+      <span class="minor" id="pairStatus"></span>
+      <button id="openNetwork" class="link hide"><svg aria-hidden="true"><use href="#mesh"/></svg>Общая сеть</button>
+    </div>
+    <div id="messages" role="log" aria-label="Сообщения" aria-relevant="additions"></div>
+    <div id="empty"><svg aria-hidden="true"><use href="#chat"/></svg><h3>Вы на связи</h3><p>Напишите первое сообщение</p></div>
+    <div id="compose">
+      <textarea id="msg" placeholder="Сообщение" rows="1" autocomplete="off" aria-label="Сообщение"></textarea>
+      <button id="send" class="primary" aria-label="Отправить" title="Отправить" disabled><svg aria-hidden="true"><use href="#sendIcon"/></svg></button>
+    </div>
+    <div class="row spread" id="chatFoot"><span id="delivery">Доставка по подтверждению</span><span id="charCount">0 / 720 Б</span></div>
+    <details><summary>Сведения о связи</summary><div class="stack">
+      <span class="minor">Код сверки <bdi id="recheck"></bdi></span>
+      <p class="minor">Статус «Доставлено» означает, что устройство друга подтвердило получение сообщения. История остаётся в памяти до следующего подключения или очистки.</p>
+    </div></details>
+  </section>
+</div>
+<details id="diagnostics" class="hide">
+  <summary>О соединении</summary>
+  <div class="stack glass">
+    <div class="row spread"><span>Режим</span><b id="diagMode"></b></div>
+    <div class="row spread"><span>Подключение</span><b id="diagSetup"></b></div>
+    <div class="row spread"><span>Время на связи</span><b id="diagTime"></b></div>
+    <div class="row spread"><span>Подтверждения / отправлено</span><b id="diagAck"></b></div>
+    <div class="row spread"><span>Принято / истёк срок</span><b id="diagRx"></b></div>
+    <div class="row spread"><span>Паузы / восстановления</span><b id="diagRecover"></b></div>
+    <div class="row spread"><span>Передано / получено</span><b id="diagData"></b></div>
+    <p class="minor">В отчёте только режим, роль, длительность и счётчики. Адреса, коды и переписка в него не входят.</p>
+    <button id="saveReport" class="hide">Сохранить отчёт JSON</button>
+  </div>
+</details>
+<div class="row wrap hide" id="summaryLine"><span class="minor" id="reason"></span><button class="link" id="clear">Очистить историю</button></div>
+<details id="licenses" class="hide">
+  <summary>Лицензии компонентов</summary>
+  <pre id="licenseText" dir="ltr" tabindex="0" aria-label="Лицензии компонентов"></pre>
+</details>
+</main>
+<div id="toast" role="alert" class="hide"></div>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+function show(id,on) { byId(id).classList.toggle('hide',!on) }
+let updatingBridge=false;
+function put(id,value) {
+  // The host owns these localized, accessible labels. Avoid alternately
+  // announcing both host and library wording on every refresh.
+  if(updatingBridge && (id==='trustLabel'||id==='heldText')) return;
+  const node=byId(id), text=String(value??'');
+  if (node.textContent!==text) node.textContent=text;
+}
+let toastTimer;
+function err(message) {
+  put('toast',message);
+  show('toast',true);
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>show('toast',false),4600);
+}
+</script>
+<script>/*inline:bridge.js*/</script>
+<script>/*inline:files.js*/</script>
+<script>/*inline:call.js*/</script>
+<script>
+(() => {
+'use strict';
+const encoder = new TextEncoder();
+const bytes = s => encoder.encode(s).length;
+const checked = id => byId(id).checked;
+const value = id => byId(id).value.trim();
+const pressed = (id,on) => byId(id).setAttribute('aria-pressed',String(!!on));
+const write = (id,s='') => { byId(id).value=s };
+const hint = (id,s,kind='') => {
+  put(id,s);
+  const el=byId(id);
+  if(el.className!==kind) el.className=kind;
+};
+const visible = id => !byId(id).classList.contains('hide');
+let receiving=false, shareNetwork=false, revision=0, inFlight=false, suspended=false, dirty=false, timer;
+let view={}, session='', currentCode='', previous='', startWait=0, canChat=false, onlineV3=false;
+let net=null, nextNetwork=0, lost=true, busy='', shownChat=[], readTicket=0, missed=false, lastNet='';
+const timerText = secs => Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
+function setup() {
+  const stun=checked('useStun');
+  pressed('create',!receiving);
+  pressed('accept',receiving);
+  pressed('chatMode',!shareNetwork);
+  pressed('networkMode',shareNetwork);
+  show('inviteBox',receiving);
+  show('legacyOption',!receiving&&!shareNetwork);
+  show('stunBox',stun);
+  put('heroTitle',shareNetwork?'Общая сеть':'Связь напрямую');
+  put('heroText',shareNetwork
+    ? 'Объедините два устройства для игры или работы. После сверки каждый отдельно разрешит доступ и подключит устройство.'
+    : 'Обменяйтесь кодами с другом, чтобы переписываться, звонить и делиться файлами.');
+  put('beginText',receiving?'Подготовить ответ':'Создать приглашение');
+  put('routeHint',(stun
+    ? 'Служба увидит ваш внешний IP. Адреса подключения получит и друг.'
+    : 'Без внешней службы. Адреса подключения получит только друг.')+
+    (receiving?' Выберите тот же режим, что и создатель.':''));
+  lock();
+}
+function chooseRole(answer) { receiving=answer; readTicket++; setup() }
+function selectMode(network) {
+  shareNetwork=network;
+  if (network) byId('legacy').checked=false;
+  setup();
+}
+byId('create').onclick=()=>chooseRole(false);
+byId('accept').onclick=()=>chooseRole(true);
+byId('chatMode').onclick=()=>selectMode(false);
+byId('networkMode').onclick=()=>selectMode(true);
+byId('useStun').onchange=setup;
+let licenseBusy=false, licenseLoaded=false;
+byId('licenses').ontoggle=async()=>{
+  if(!byId('licenses').open||licenseLoaded||licenseBusy) return;
+  licenseBusy=true;
+  put('licenseText','Загружаем лицензии…');
+  try {
+    const response=await fetch('licenses',{cache:'no-store'});
+    if(!response.ok) throw new Error();
+    put('licenseText',await response.text());
+    licenseLoaded=true;
+  } catch {
+    put('licenseText','Не удалось получить лицензии. Закройте и снова раскройте раздел.');
+  } finally { licenseBusy=false }
+};
+function config(action) {
+  const stun=checked('useStun');
+  return {
+    Mode:stun?'direct-rtc-stun':'direct-rtc',
+    Stun:stun?value('stun'):'', Count:1,
+    Compact:action==='offer'&&!checked('legacy'),
+    ExtendedICE:stun&&action==='answer'
+  };
+}
+function readCode(raw,invitation) {
+  const text=raw.replace(/\s+/g,'');
+  if (bytes(text)>15000 || !(invitation?/^ORB[23]\.\S+$/:/^ANS[23]\.\S+$/).test(text))
+    throw new Error(invitation?'Нужно целое приглашение ORB3. или ORB2.':'Нужен целый ответ ANS3. или ANS2.');
+  return text;
+}
+function picker(id,target) {
+  byId(id).onchange=async e=>{
+    const f=e.target.files[0], ticket=++readTicket;
+    e.target.value='';
+    if(!f) return;
+    try {
+      if(f.size>16384) throw new Error('Выберите небольшой TXT с одним кодом Orbit.');
+      const text=await f.text();
+      if(ticket!==readTicket||lost||busy) return;
+      write(target,readCode(text,target==='invite'));
+      lock();
+    } catch (error) {
+      if(ticket===readTicket) err(error.name==='Error'?error.message:'Не удалось прочитать TXT.');
+    }
+  };
+  byId(target).oninput=()=>{readTicket++;lock()};
+}
+picker('readInvite','invite');
+picker('readAnswer','back');
+byId('copyCode').onclick=async()=>{
+  const text=currentCode;
+  if (!text||lost||busy) return;
+  try {
+    if (window.OrbitExport?.copyCode) { window.OrbitExport.copyCode(text); return }
+    await navigator.clipboard.writeText(text);
+    if(currentCode===text) put('copyCaption','Скопировано');
+  } catch {
+    if(currentCode!==text) return;
+    byId('outCode').select();
+    err('Скопируйте выделенный код вручную.');
+  }
+};
+function resetCode(text='') {
+  if(text===currentCode) return;
+  readTicket++;
+  currentCode=text;
+  write('outCode',text);
+  write('back');
+  put('copyCaption','Копировать код');
+  put('codeInfo',text?(text[3]==='3'?'Orbit 3':'Совместимый код')+' · '+text.length+' симв.':'');
+}
+function draft() {
+  const text=byId('msg').value, count=bytes(text);
+  put('charCount',count+' / 720 Б');
+  byId('charCount').classList.toggle('over',count>720);
+  byId('send').disabled=!canChat||!!busy||lost||!text.trim()||count>720||(view.Queued||0)>=16;
+}
+function fit() {
+  const m=byId('msg');
+  m.style.height='auto';
+  m.style.height=Math.min(130,m.scrollHeight+2)+'px';
+  draft();
+}
+byId('msg').oninput=fit;
+byId('msg').onkeydown=ev=>{
+  if(ev.key==='Enter'&&!ev.isComposing&&!ev.shiftKey&&!ev.repeat) {
+    ev.preventDefault(); byId('send').click();
+  }
+};
+function lock() {
+  const block=lost||!!busy;
+  byId('begin').disabled=block||!!view.Running||(receiving&&!value('invite'));
+  byId('finish').disabled=block||!currentCode||!value('back');
+  byId('hangup').disabled=byId('clear').disabled=byId('mismatch').disabled=block;
+  byId('copyCode').disabled=block||!currentCode;
+  byId('home').inert=!!busy;
+  for(const id of ['netStart','netRequest','trustLegacy','trustPair']) byId(id).disabled=block||!!view.Paused;
+  byId('netStop').disabled=block;
+  draft();
+}
+async function json(path) {
+  const headers={};
+  if(path==='state'&&view.ChatRevision&&view.Chat?.length) headers['X-Orbit-Chat']=view.ChatRevision;
+  const res=await fetch(path,{cache:'no-store',headers});
+  if(!res.ok) throw new Error();
+  const data=await res.json();
+  if(path==='state'&&data.ChatRevision&&data.ChatRevision===view.ChatRevision&&!data.Chat) data.Chat=view.Chat;
+  return data;
+}
+async function post(path,payload,token) {
+  const body=JSON.stringify(payload);
+  if(bytes(body)>16384) throw new Error('Слишком много данных. Проверьте код и адрес службы.');
+  const headers={'Content-Type':'application/json'};
+  if(token) headers['X-Orbit-Session']=token;
+  const response=await fetch(path,{method:'POST',headers,body});
+  if(!response.ok) throw new Error(path==='network'
+    ? 'Состояние пары изменилось или устройство не готово. Проверьте подключение.'
+    : payload.Action==='send'?'Не удалось поставить текст в очередь. Проверьте соединение.'
+    : ['offer','answer','finish'].includes(payload.Action)?'Проверьте код, срок действия и одинаковый режим подключения у обоих.'
+    : 'Не удалось выполнить действие. Повторите ещё раз.');
+}
+async function action(name,work) {
+  if(busy||lost) return;
+  busy=name; revision++; readTicket++; lock();
+  try { await work() }
+  catch(e) { err(e.name==='Error'&&e.message?e.message:'Orbit не отвечает. Проверьте состояние соединения.') }
+  finally {
+    busy='';
+    lost=true; lock();
+    refresh();
+  }
+}
+function command(name,message='') {
+  return action(name,async()=>{
+    const creating=name==='offer'||name==='answer';
+    const cfg=config(name);
+    if(creating&&cfg.Stun!==''&&!/^stun:[^\s/?@#]+:\d{1,5}$/i.test(cfg.Stun))
+      throw new Error('Укажите адрес службы в формате stun:имя:порт.');
+    if(creating&&cfg.Mode==='direct-rtc-stun'&&!cfg.Stun)
+      throw new Error('Укажите свою службу STUN или отключите её.');
+    if(creating&&view.Running) return;
+    if(name==='answer'||name==='finish') message=readCode(message,name==='answer');
+    if(name==='send'&&(!canChat||!session||!message.trim()||bytes(message)>720)) return;
+    await post('command',{Action:name,Message:message,Config:cfg},name==='send'?session:'');
+    if(name==='send') {
+      if(byId('msg').value===message) { write('msg'); fit() }
+      return;
+    }
+    write('invite'); resetCode(); write('back');
+    if(name==='stop'||name==='clear') {
+      window.orbitBridge({},{});
+      clearPair('');
+      missed=false;
+      previous='';
+      if(name==='clear') { write('stun'); byId('useStun').checked=false; setup() }
+    }
+  });
+}
+byId('begin').onclick=()=>receiving?command('answer',value('invite')):command('offer');
+byId('finish').onclick=()=>command('finish',value('back'));
+byId('send').onclick=()=>command('send',byId('msg').value);
+byId('clear').onclick=()=>{
+  if(confirm('Удалить историю и все тексты без подтверждения из памяти Orbit? Файлы, уже сохранённые на устройстве, останутся.')) command('clear');
+};
+byId('hangup').onclick=()=>{
+  if(!session||confirm('Завершить сеанс на этом устройстве? Звонок, передача файлов и общая сеть будут отключены.')) command('stop');
+};
+byId('mismatch').onclick=()=>command('stop');
+function networkCommand(name) {
+  const token=session;
+  if(!token||net?.Session!==token||(!onlineV3&&name!=='trust2')||
+    (view.Paused&&name!=='stop')) return;
+  if(name==='trust2'&&(!net.LegacyAvailable||canChat||!visible('trustLegacy'))) return;
+  if(name==='request'&&(!net.Supported||net.Local||!visible('netRequest'))) return;
+  if(name==='start'&&(!net.Ready||net.Active||net.Starting||!net.Local||!net.Remote)) return;
+  return action(name,async()=>{
+    if(name==='start'&&window.OrbitExport?.connectNetwork) window.OrbitExport.connectNetwork(token);
+    else await post('network',{Action:name},token);
+    if(name==='request') shareNetwork=true;
+    if(name==='stop') { shareNetwork=false; setup() }
+    nextNetwork=0;
+  });
+}
+byId('trustLegacy').onclick=()=>networkCommand('trust2');
+byId('netRequest').onclick=()=>networkCommand('request');
+byId('netStart').onclick=()=>networkCommand('start');
+byId('netStop').onclick=()=>networkCommand('stop');
+byId('openNetwork').onclick=()=>{ shareNetwork=true; renderNetwork(); byId('network').scrollIntoView({block:'nearest'}) };
+byId('netClose').onclick=()=>{ shareNetwork=false; renderNetwork() };
+function formatSize(bytes) {
+  const n=Math.max(0,Number(bytes)||0);
+  return n>=1048576?(n/1048576).toFixed(1)+' МиБ':n>=1024?(n/1024).toFixed(1)+' КиБ':n+' Б';
+}
+// Build a new report from an allowlist. Never serialize the raw snapshot or identifiers.
+function counters(row) {
+  const report={};
+  if(['direct-rtc','direct-rtc-stun'].includes(row.Mode)) report.Mode=row.Mode;
+  if(['lead','peer'].includes(row.Role)) report.Role=row.Role;
+  for(const name of ['ConnectMS','UpMS','ManualWaitMS','Sent','Received','Ack','Expired','Pauses','Recoveries','Tx','Rx','ExtTx','ExtRx']) {
+    if(Number.isFinite(row[name])&&row[name]>=0) report[name]=Math.round(row[name]);
+  }
+  return report;
+}
+function diagnostics() {
+  const row=view.Rows?.[0], detail=byId('diagnostics');
+  show('diagnostics',!!row&&!lost);
+  if(!row||lost) { detail.open=false; return }
+  if(!detail.open) return;
+  const r=counters(row);
+  const duration=ms=>ms>0?ms<1000?ms+' мс':timerText(Math.round(ms/1000)):'—';
+  const pair=(a,b)=>(a??'—')+' / '+(b??'—');
+  put('diagMode',r.Mode==='direct-rtc-stun'?'Напрямую со STUN':'Напрямую');
+  put('diagSetup',duration(r.ConnectMS));
+  put('diagTime',duration(r.UpMS));
+  put('diagAck',pair(r.Ack,r.Sent));
+  put('diagRx',pair(r.Received,r.Expired));
+  put('diagRecover',pair(r.Pauses,r.Recoveries));
+  put('diagData',pair(formatSize(r.Tx),formatSize(r.Rx)));
+  show('saveReport',typeof window.orbitSaveFile==='function');
+}
+byId('diagnostics').ontoggle=diagnostics;
+byId('saveReport').onclick=async()=>{
+  const row=view.Rows?.[0];
+  if(!row||lost||busy||typeof window.orbitSaveFile!=='function') return;
+  byId('saveReport').disabled=true;
+  try {
+    const data=new Blob([JSON.stringify(counters(row),null,2)],{type:'application/json'});
+    await window.orbitSaveFile(data,'Orbit-connection.json');
+  } catch { err('Не удалось подготовить отчёт. Повторите после сохранения других файлов.') }
+  finally { byId('saveReport').disabled=false }
+};
+function renderNetwork() {
+  const n=net?.Session===session?net:null;
+  const engaged=n&&(n.Local||n.Remote||n.Active);
+  const expanded=onlineV3&&(shareNetwork||engaged);
+  const incoming=!!(n?.Remote&&!n.Local);
+  show('openNetwork',onlineV3&&!expanded&&(!n||n.Supported));
+  show('network',expanded);
+  if(!expanded) { lastNet=''; return }
+  byId('network').classList.toggle('incoming',incoming);
+  const title=incoming?'Друг предлагает общую сеть':n?.Active?'Сеть подключена':'Общая сеть';
+  put('netTitle',title);
+  const ready=n&&n.Local&&n.Remote&&n.Ready;
+  let info;
+  if(!n) info='Проверяем доступность сети…';
+  else if(!n.Supported) info='На этом устройстве общая сеть недоступна. Чат и звонки продолжат работать.';
+  else if(n.Active) info=n.RemoteActive?'Оба устройства в сети.':'Ждём подключения второго устройства.';
+  else if(n.Starting) info='Подключаем сетевой адаптер…';
+  else if(ready) info='Вы оба согласились. Подключите устройство, чтобы начать обмен данными.';
+  else if(n.Local) info=n.Remote?'Проверяем готовность устройств…':'Предложение отправлено. Ждём согласия друга.';
+  else if(n.Remote) info='Разрешить общее подключение? После согласия вы сами решите, когда его включить.';
+  else info='Отправьте предложение другу. Для подключения нужно согласие обоих.';
+  if(n?.Error) info='Не удалось изменить состояние сетевого адаптера. Проверьте системное разрешение и повторите.';
+  put('netHint',info);
+  show('netWarning',!!n?.Supported&&!n.Active);
+  show('netRequest',!!n?.Supported&&!n.Local&&!n.Active);
+  put('netRequest',incoming?'Разрешить общую сеть':'Предложить общую сеть');
+  show('netStart',!!ready&&!n.Active&&!n.Starting);
+  show('netStop',engaged);
+  put('netStop',incoming?'Отклонить':n?.Active?'Отключить сеть':n?.Remote?'Отозвать согласие':'Отменить запрос');
+  show('netClose',!engaged);
+  show('netData',!!ready||!!n?.Active);
+  put('localIP',n?.LocalIP||'—'); put('peerIP',n?.PeerIP||'—');
+  put('traffic','Отправлено '+formatSize(n?.Tx)+' · Получено '+formatSize(n?.Rx));
+  if(incoming&&lastNet!=='request') byId('network').scrollIntoView({block:'nearest'});
+  lastNet=incoming?'request':'open';
+}
+function messageState(state) {
+  if(state?.startsWith('✓')) return 'Доставлено';
+  if(state==='поздний ACK') return 'Доставлено с задержкой';
+  if(state==='без ACK') return 'Нет подтверждения';
+  if(state==='ошибка отправки') return 'Ошибка отправки';
+  return 'Отправляем…';
+}
+function chat(rows) {
+  if(rows===shownChat) return;
+  const list=byId('messages');
+  const atBottom=list.scrollHeight-list.scrollTop-list.clientHeight<35;
+  let added=false;
+  for(let i=0;i<rows.length;i++) {
+    const m=rows[i], old=shownChat[i], mine=m.From===view.Device;
+    let item=list.children[i];
+    if(!item) {
+      item=document.createElement('div');
+      item.append(document.createElement('bdi'),document.createElement('small'));
+      list.appendChild(item);
+      added=true;
+    }
+    if(!old||old.ID!==m.ID||old.Body!==m.Body||old.From!==m.From||old.State!==m.State||old.Time!==m.Time) {
+      item.className=mine?'message mine':'message';
+      item.firstChild.textContent=m.Body;
+      item.lastChild.textContent=m.Time+(mine?' · '+messageState(m.State):'');
+    }
+  }
+  while(list.children.length>rows.length) list.lastChild.remove();
+  if((atBottom||!shownChat.length)&&(added||rows.at(-1)?.ID!==shownChat.at(-1)?.ID)) list.scrollTop=list.scrollHeight;
+  shownChat=rows;
+}
+function clearPair(token) {
+  session=token; net=null; nextNetwork=0; lastNet=''; startWait=0;
+  canChat=onlineV3=false;
+  write('msg'); chat([]);
+  put('recheck',''); put('localIP',''); put('peerIP',''); put('traffic','');
+  byId('groups').setAttribute('aria-label','Код сверки');
+  for(const node of byId('groups').children) node.textContent='';
+  byId('chatPanel').querySelector('details').open=false;
+}
+function share(stage,seconds,code) {
+  const offer=stage==='offer';
+  resetCode(code);
+  put('shareTitle',offer?'Отправьте приглашение':'Передайте ответ другу');
+  put('shareHint',offer?'Скопируйте код и отправьте его другу. В ответ вы получите второй код.':'Другу нужно вставить этот код в поле ответа, пока таймеры на обоих устройствах идут.');
+  hint('limit',timerText(seconds),seconds<=30?'wait':'');
+  show('finishBox',offer);
+}
+function verify(t,v3,legacy) {
+  show('verifyCard',!!session&&!canChat);
+  show('marks',!!t?.Capable&&!canChat);
+  show('trustLegacy',legacy&&!!net?.LegacyAvailable&&!canChat&&!view.Paused);
+  if(!session) return;
+  if (byId('recheck').textContent!==t.Verify) {
+    byId('groups').setAttribute('aria-label','Код сверки '+t.Verify);
+    put('recheck',t.Verify);
+  }
+  const parts=t.Verify.split(' ');
+  for(let i=0;i<3;i++) {
+    const node=byId('groups').children[i];
+    if(node.textContent!==parts[i]) node.textContent=parts[i];
+  }
+  hint('mine',t.LocalOK?'Вы ✓':'Вы · ожидаем',t.LocalOK?'good':'');
+  hint('theirs',t.RemoteOK?'Друг ✓':'Друг · ожидаем',t.RemoteOK?'good':'');
+  put('trustLabel',view.Paused?'Сверка продолжится после восстановления связи.'
+    : v3?'Код подтверждён обоими.'
+    : t.Capable?t.LocalOK?'Ждём подтверждения друга.':'После сверки на обоих устройствах откроется чат.'
+    : legacy&&net?.LegacyAvailable?'В Orbit 2.3 доступен только чат. Подтвердите совпадение лично.'
+    : legacy?'Ждём поддержки сверки на втором устройстве. Проверьте версию Orbit у друга.'
+    : 'Проверяем возможности устройства друга…');
+}
+function render(v,x,t,legacy) {
+  view=v; lost=false;
+  diagnostics();
+  show('offline',false);
+  byId('live').inert=false;
+  const on=!!session, stopped=!v.Running;
+  const handing=!stopped&&!v.Online&&!!x.Code&&(x.Stage==='offer'||x.Stage==='answer');
+  if(stopped&&previous) { missed=true; setup() }
+  previous=on?'pair':v.Running?'running':'';
+  show('home',stopped);
+  show('licenses',stopped);
+  if(!stopped) byId('licenses').open=false;
+  show('summaryLine',stopped&&(missed||!!v.Chat?.length||!!v.Held));
+  put('reason',v.State==='Нет соединения'?'Соединиться не удалось. Проверьте режим у друга.':v.State==='Связь прервана'?'Связь прервана. Обменяйтесь новыми кодами.':'');
+  show('hangup',!stopped);
+  put('hangup',on?'Завершить':'Отменить');
+  show('exchange',handing);
+  if(handing) share(x.Stage,Math.max(0,x.RemainingSeconds||0),x.Code);
+  else resetCode();
+  show('pending',!stopped&&!on&&!handing);
+  put('stage',x.Stage==='preparing'?'Готовим код…':'Устанавливаем связь…');
+  put('stageHint','Оставьте Orbit открытым на обоих устройствах.');
+  onlineV3=!!(on&&t.Capable&&t.LocalOK&&t.RemoteOK);
+  canChat=onlineV3||!!(on&&legacy&&net?.LegacyOK);
+  hint('status',stopped?'Нет сеанса':!on?'Подключение':v.Paused?'Пауза':!canChat?'Сверка кода':'На связи',
+    'pill'+(v.Paused?' wait':canChat?' good':''));
+  updatingBridge=true;
+  try { window.orbitBridge(v,on?x:{}) } finally { updatingBridge=false }
+  verify(t,onlineV3,legacy);
+  show('pause',on&&v.Paused);
+  put('pause','Нет входящих данных. Ждём до 30 секунд с последнего ответа. В очереди '+(v.Queued||0)+' из 16.');
+  show('heldArea',onlineV3&&!!v.Held);
+  if(v.Held) put('heldText','Сообщений без подтверждения · '+v.Held);
+  show('orbitCall',onlineV3);
+  const retained=byId('ofSave')?.dataset.retain==='yes';
+  show('retained',retained&&!onlineV3);
+  show('orbitFiles',onlineV3||retained);
+  show('chatPanel',canChat);
+  byId('live').classList.toggle('active',onlineV3);
+  put('pairStatus',onlineV3?'Код подтверждён':'Orbit 2.3 · только текст');
+  renderNetwork();
+  if(canChat) chat(v.Chat||[]);
+  else if(shownChat.length) chat([]);
+  put('delivery',v.Paused?'Отправка после восстановления':v.Queued?'В очереди '+v.Queued+' из 16':'Доставка по подтверждению');
+  lock();
+}
+async function refresh() {
+  clearTimeout(timer);
+  if(suspended) return;
+  if(inFlight||busy) { dirty=true; return }
+  dirty=false; inFlight=true;
+  const tick=revision;
+  try {
+    const v=await json('state');
+    const x=v.Running?await json('exchange'):{};
+    if(tick!==revision) return;
+    const t=x.Ext;
+    const token=v.Running&&v.Online&&t?.Session&&t.Verify===v.Verify&&/^\S{4} \S{4} \S{4}$/.test(t.Verify)?t.Session:'';
+    if(session!==token) clearPair(token);
+    if(!token||t.Capable) startWait=0;
+    else if(!startWait) startWait=Date.now();
+    const legacy=!!(token&&!t.Capable&&Date.now()-startWait>=3000);
+    if(token&&((t.Capable&&t.LocalOK&&t.RemoteOK)||legacy)) {
+      if(Date.now()>=nextNetwork) {
+        let n;
+        try { n=await json('network') } catch { n=null }
+        if(tick!==revision) return;
+        net=n?.Session===token?n:null;
+        nextNetwork=Date.now()+(net?.Active||net?.Local?700:1200);
+      }
+    } else { net=null; nextNetwork=0 }
+    render(v,x,t,legacy);
+  } catch {
+    if(tick!==revision) return;
+    lost=true; nextNetwork=0;
+    diagnostics();
+    window.orbitLocalLost();
+    resetCode();
+    byId('live').inert=true;
+    for(const id of ['verifyCard','exchange','network','chatPanel','pending']) show(id,false);
+    hint('status','Нет ответа','pill wait');
+    show('offline',true);
+    lock();
+  } finally {
+    inFlight=false;
+    if(!busy&&!suspended) timer=setTimeout(refresh,dirty?0:view.Running||lost?450:1800);
+  }
+}
+let incoming='';
+new MutationObserver(()=>{
+  const next=byId('orbitCall').dataset.state==='ringing'?'orbitCall':byId('ofAccept')?.hidden===false?'orbitFiles':'';
+  if(next&&incoming!==next) byId(next).scrollIntoView({block:'nearest'});
+  incoming=next;
+}).observe(byId('orbitTools'),{subtree:true,attributes:true,attributeFilter:['data-state','hidden']});
+window.OrbitTransport={
+  background() { window.OrbitCall?.background() },
+  refresh
+};
+window.addEventListener('pagehide',()=>{
+  suspended=true;
+  revision++; clearTimeout(timer); readTicket++;
+  clearPair(''); resetCode(); write('invite'); write('back');
+});
+window.addEventListener('pageshow',e=>{ if(e.persisted) { suspended=false; refresh() } });
+chooseRole(!!window.OrbitExport);
+refresh();
+})();
+</script>
+</body>
+</html>

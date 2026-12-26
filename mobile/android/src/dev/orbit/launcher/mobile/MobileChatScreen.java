@@ -258,6 +258,8 @@ final class MobileChatScreen {
         header.addView(reload, new LinearLayout.LayoutParams(dp(48), dp(44)));
 
         if (standalone != null && conversation == null) {
+            if (activity.directAvailable)
+                activity.add(root, activity.button("Прямая связь", true, view -> activity.openDirect()), 8);
             var actions = new LinearLayout(activity);
             for (TextView button : new TextView[] {activity.button("Добавить", true, view -> localOptions.add()),
                     activity.button("Мой код", false, view -> localOptions.code()),

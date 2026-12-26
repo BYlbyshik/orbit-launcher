@@ -1,6 +1,8 @@
 # Orbit network integration map
 
-This map describes Orbit's current v1 implementation. A replacement transport has not been enabled. A standalone phone is a peer with its own contacts and history. A paired assistant acts through the PC's identity and permissions. Keep those trust boundaries separate.
+The [direct session integration](../Transport/README.md) runs in Desktop Preview 35 and Android Preview 32 when built with the private Transport 3.0 distribution. It handles a verified pair, consent-based file transfers, voice and video, and an optional IP link between the two participants. A failed direct session never redirects messages into the older messenger.
+
+The map below covers the existing v1 paths. Standalone phones have their own contacts and history. The paired assistant uses the PC's identity and permissions. Groups, contact history and the PC assistant retain these paths during migration.
 
 Windows paths start at the repository root. Android class names refer to [the mobile Java package](../mobile/android/src/dev/orbit/launcher/mobile). Android scripts live in [mobile assets](../mobile/android/assets).
 

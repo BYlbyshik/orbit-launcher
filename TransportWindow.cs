@@ -1,0 +1,473 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Microsoft.Win32;
+using static Orbit.Visuals;
+
+namespace Orbit;
+
+// Never send a token to the shell, an external browser or diagnostics.
+sealed class TransportAddress
+{
+    internal string Root { get; }
+    readonly string origin;
+    TransportAddress(string root, string host) { Root = root; origin = host; }
+
+    internal static TransportAddress? Parse(string? line)
+    {
+        if (line is not { Length: <= 96 } || !Uri.TryCreate(line, UriKind.Absolute, out var address) ||
+            address.Port is < 1 or > 65535) return null;
+        string host = $"http://127.0.0.1:{address.Port}";
+        if (!line.StartsWith(host + "/", StringComparison.Ordinal) || !line.EndsWith('/') ||
+            line.Length != host.Length + 50 || !line[(host.Length + 1)..^1].All(Uri.IsHexDigit)) return null;
+        return new(line, host);
+    }
+
+    internal bool OwnsOrigin(string source) => source == Root || source == origin || source == origin + "/";
+    internal bool OwnsBlob(string address)
+    {
+        string prefix = "blob:" + origin + "/";
+        return address.Length == prefix.Length + 36 && address.StartsWith(prefix, StringComparison.Ordinal) &&
+            Guid.TryParseExact(address.AsSpan(prefix.Length), "D", out _);
+    }
+
+    internal bool Allows(string method, string address)
+    {
+        if (!address.StartsWith(Root, StringComparison.Ordinal)) return method == "GET" && OwnsBlob(address);
+        return (method, address[Root.Length..]) switch
+        {
+            ("GET", "" or "state" or "exchange" or "extensions" or "network" or "licenses") => true,
+            ("POST", "command" or "extensions" or "network") => true,
+            _ => false
+        };
+    }
+}
+
+sealed class TransportSession
+{
+    internal const string Resource = "Orbit.Transport.Host";
+    // A close and immediate reopen must never have two writers in the same profile.
+    static readonly SemaphoreSlim writer = new(1, 1);
+    readonly CancellationTokenSource stop = new();
+    readonly TaskCompletionSource<TransportAddress?> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task<TransportAddress?> Ready => ready.Task;
+    internal Task Ended { get; }
+    internal TransportSession() => Ended = Task.Run(Run);
+    internal void Stop() => stop.Cancel();
+
+    internal static FileStream OpenVerified(string cache, Stream source)
+    {
+        byte[] expected = SHA256.HashData(source);
+        string directory = Path.Combine(cache, Convert.ToHexString(expected));
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "OrbitTransport.exe");
+        FileStream? Verify()
+        {
+            if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
+            var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
+            {
+                if (file.Length == source.Length && SHA256.HashData(file).AsSpan().SequenceEqual(expected))
+                    return file;
+            }
+            catch { file.Dispose(); throw; }
+            file.Dispose();
+            return null;
+        }
+        if (Verify() is { } cached) return cached;
+        string temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            source.Position = 0;
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                source.CopyTo(output);
+            File.Move(temp, path, overwrite: true);
+        }
+        finally { File.Delete(temp); }
+        return Verify() ?? throw new InvalidDataException();
+    }
+
+    static Process Launch(CancellationToken token)
+    {
+        string folder = Path.Combine(Catalog.Data, "Transport");
+        Directory.CreateDirectory(folder);
+        using var source = typeof(TransportSession).Assembly.GetManifestResourceStream(Resource) ?? throw new FileNotFoundException();
+        using var binary = OpenVerified(Path.Combine(Catalog.Data, "Cache", "Transport"), source);
+        token.ThrowIfCancellationRequested();
+        // Keep the verified image open without write/delete sharing through CreateProcess.
+        return Process.Start(new ProcessStartInfo(binary.Name)
+        {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = folder,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        }) ?? throw new InvalidOperationException();
+    }
+
+    async Task Run()
+    {
+        bool held = false;
+        try
+        {
+            await writer.WaitAsync(stop.Token).ConfigureAwait(false);
+            held = true;
+            using var process = Launch(stop.Token);
+            try
+            {
+                _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+                var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15), stop.Token).ConfigureAwait(false);
+                var address = TransportAddress.Parse(line);
+                if (address == null || stop.IsCancellationRequested) return;
+                _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+                ready.TrySetResult(address);
+                await process.WaitForExitAsync(stop.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                // EOF is the host's normal shutdown. Only end our own unresponsive child.
+                try { process.StandardInput.Close(); } catch (IOException) { }
+                if (!process.HasExited)
+                {
+                    try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+                    catch (TimeoutException)
+                    {
+                        if (!process.HasExited) process.Kill();
+                        await process.WaitForExitAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+            System.ComponentModel.Win32Exception or OperationCanceledException or TimeoutException or CryptographicException or InvalidDataException) { }
+        finally
+        {
+            ready.TrySetResult(null);
+            if (held) writer.Release();
+        }
+    }
+}
+
+sealed partial class OrbitSession
+{
+    TransportWindow? transportWindow;
+
+    void OpenMessenger()
+    {
+        if (!TransportWindow.Available) { ChatFromMenu(); return; }
+        if (preview || exiting) return;
+        HideLauncherImmediately();
+        if (transportWindow is null)
+        {
+            transportWindow = new TransportWindow(launcher.FontFamily, ChatFromMenu);
+            transportWindow.Closed += (_, _) => transportWindow = null;
+        }
+        transportWindow.Present();
+    }
+}
+
+sealed class TransportWindow : Window
+{
+    internal static readonly bool Available =
+        typeof(TransportSession).Assembly.GetManifestResourceInfo(TransportSession.Resource) != null;
+
+    readonly Grid stage = new();
+    readonly StackPanel prompt = new() { VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(24), MaxWidth = 350 };
+    readonly TextBlock message = Label("", 15, Text, true);
+    readonly Button retry;
+    readonly Queue<Action> requests = new();
+    TransportSession? session;
+    WebView2CompositionControl? view;
+    bool closed, ready, prompting, suspended;
+
+    internal TransportWindow(FontFamily font, Action local)
+    {
+        Title = "Прямая связь · Orbit";
+        FontFamily = font;
+        Background = Chrome(ThemeTone.Window, "#161421");
+        Foreground = Text;
+        var work = SystemParameters.WorkArea;
+        MinWidth = 374;
+        MinHeight = 394;
+        Width = Math.Clamp(work.Width * .78, Math.Min(904, work.Width), 1230);
+        Height = Math.Clamp(work.Height * .84, Math.Min(644, work.Height), 884);
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        SourceInitialized += (_, _) => Native.SetDarkTitle(this, !OrbitPalette.IsLight);
+
+        var root = new DockPanel();
+        var bar = new DockPanel { Height = 44, Margin = new Thickness(12, 0, 10, 0) };
+        DockPanel.SetDock(bar, Dock.Top);
+        root.Children.Add(bar);
+        var collapse = Button(Glyph("\uE70D", 14, Muted), Hide, Brushes.Transparent, new Thickness(10, 6, 10, 6));
+        collapse.VerticalAlignment = VerticalAlignment.Center;
+        collapse.ToolTip = "Скрыть, сохранив связь. Вернуться можно из меню Orbit.";
+        AutomationProperties.SetName(collapse, "Скрыть прямую связь");
+        DockPanel.SetDock(collapse, Dock.Right);
+        bar.Children.Add(collapse);
+        var back = Button(Label("Локальные чаты", 12, Text, true), () => { Hide(); local(); },
+            Chrome(ThemeTone.Control, "#372D425F"));
+        back.VerticalAlignment = VerticalAlignment.Center;
+        back.Margin = new Thickness(8, 0, 5, 0);
+        AutomationProperties.SetName(back, "Локальные чаты");
+        DockPanel.SetDock(back, Dock.Right);
+        bar.Children.Add(back);
+        var link = Glyph("\uE968", 16, OrbitPalette.Accent);
+        link.Margin = new Thickness(3, 0, 10, 0);
+        bar.Children.Add(link);
+        var name = Label("Прямая связь", 14, Text, true);
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        bar.Children.Add(name);
+
+        stage.Background = Brush("#100E15");
+        root.Children.Add(stage);
+        Content = root;
+        prompt.Children.Add(Glyph("\uE968", 31, OrbitPalette.Accent));
+        message.Margin = new Thickness(0, 14, 0, 0);
+        message.TextWrapping = TextWrapping.Wrap;
+        message.TextAlignment = TextAlignment.Center;
+        prompt.Children.Add(message);
+        retry = Button(Label("Повторить", 13, Dark, true), Open, OrbitPalette.Accent);
+        retry.HorizontalAlignment = HorizontalAlignment.Center;
+        retry.Margin = new Thickness(0, 16, 0, 0);
+        prompt.Children.Add(retry);
+        stage.Children.Add(prompt);
+        Loaded += (_, _) => { if (!closed && session is null) Open(); };
+        IsVisibleChanged += (_, _) => UpdateVisibility();
+        StateChanged += (_, _) => UpdateVisibility();
+        Closed += (_, _) => { closed = true; Stop(); };
+    }
+
+    internal void Present()
+    {
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        if (ready) view?.Focus();
+    }
+
+    bool Showing => !closed && IsVisible && WindowState != WindowState.Minimized;
+
+    async void UpdateVisibility()
+    {
+        if (!Showing) { suspended = true; return; }
+        if (!suspended) return;
+        suspended = false;
+        // OrbitCall.background is mobile-only and terminates the call. Keep
+        // the same WebView and the same media tracks alive on desktop.
+        if (ready && view is { } page)
+        {
+            try { await page.CoreWebView2.ExecuteScriptAsync("window.OrbitTransport?.refresh()"); }
+            catch (Exception ex) when (ex is InvalidOperationException or COMException) { }
+        }
+    }
+
+    void Stop()
+    {
+        ready = false;
+        session?.Stop();
+        session = null;
+        if (view is not { } page) return;
+        view = null;
+        stage.Children.Remove(page);
+        page.Dispose();
+    }
+
+    void Fail(TransportSession active, string reason)
+    {
+        if (closed || session != active) return;
+        Stop();
+        stage.Background = Background;
+        message.Text = reason;
+        prompt.Visibility = retry.Visibility = Visibility.Visible;
+    }
+
+    async void Open()
+    {
+        if (closed || session != null) return;
+        message.Text = "Открываем прямую связь…";
+        stage.Background = Background;
+        retry.Visibility = Visibility.Collapsed;
+        var active = session = new TransportSession();
+        try
+        {
+            var endpoint = await active.Ready;
+            if (session != active) return;
+            if (endpoint == null)
+            {
+                Fail(active, "Не удалось запустить прямую связь. Локальные чаты по-прежнему доступны.");
+                return;
+            }
+            _ = ObserveExit(active);
+            var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(Catalog.Data, "TransportRuntime"));
+            if (session != active) return;
+            var options = environment.CreateCoreWebView2ControllerOptions();
+            options.IsInPrivateModeEnabled = true;
+            var page = view = new WebView2CompositionControl
+            {
+                DefaultBackgroundColor = System.Drawing.Color.FromArgb(16, 14, 21),
+                AllowExternalDrop = false, IsHitTestVisible = false
+            };
+            stage.Children.Insert(0, page);
+            await page.EnsureCoreWebView2Async(environment, options);
+            if (session != active) return;
+            Navigate(active, page, environment, endpoint);
+        }
+        catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or DllNotFoundException or
+            InvalidOperationException or COMException or UnauthorizedAccessException or IOException or
+            ArgumentException or NotSupportedException or OperationCanceledException)
+        {
+            Fail(active, ex is WebView2RuntimeNotFoundException
+                ? "Для прямой связи требуется Microsoft Edge WebView2 Runtime."
+                : "Не удалось открыть интерфейс прямой связи.");
+        }
+    }
+
+    async Task ObserveExit(TransportSession active)
+    {
+        await active.Ended;
+        Fail(active, "Модуль прямой связи остановлен. Открыть заново?");
+    }
+
+    void Navigate(TransportSession active, WebView2CompositionControl page, CoreWebView2Environment environment, TransportAddress endpoint)
+    {
+        var browser = page.CoreWebView2;
+        var settings = browser.Settings;
+        settings.AreHostObjectsAllowed = false;
+        settings.IsWebMessageEnabled = false;
+        settings.AreDefaultContextMenusEnabled = false;
+        settings.AreDevToolsEnabled = false;
+        settings.AreDefaultScriptDialogsEnabled = false;
+        settings.AreBrowserAcceleratorKeysEnabled = false;
+        settings.IsGeneralAutofillEnabled = false;
+        settings.IsPasswordAutosaveEnabled = false;
+        settings.IsStatusBarEnabled = false;
+        settings.IsBuiltInErrorPageEnabled = false;
+        settings.IsSwipeNavigationEnabled = false;
+
+        bool Live() => session == active && !active.Ended.IsCompleted && ready && browser.Source == endpoint.Root;
+        bool UserHere() => Showing && IsActive && Live();
+        bool loading = false;
+        browser.NavigationStarting += (_, args) =>
+        {
+            if (loading || session != active || args.Uri != endpoint.Root) args.Cancel = true;
+            else loading = true;
+        };
+        browser.NavigationCompleted += (_, args) =>
+        {
+            if (session != active || ready || !loading) return;
+            if (!args.IsSuccess || browser.Source != endpoint.Root)
+            {
+                Dispatcher.InvokeAsync(() => Fail(active, "Страница прямой связи не открылась."));
+                return;
+            }
+            ready = true;
+            prompt.Visibility = Visibility.Collapsed;
+            stage.Background = Brush("#100E15");
+            page.IsHitTestVisible = true;
+            if (UserHere()) page.Focus();
+        };
+        browser.FrameNavigationStarting += (_, args) => args.Cancel = true;
+        browser.NewWindowRequested += (_, args) => args.Handled = true;
+        browser.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
+        browser.ProcessFailed += (_, args) =>
+        {
+            if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)
+                Dispatcher.InvokeAsync(() => Fail(active, "Окно связи завершило работу."));
+        };
+        browser.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
+            CoreWebView2WebResourceRequestSourceKinds.All);
+        browser.WebResourceRequested += (_, args) =>
+        {
+            if (session != active || active.Ended.IsCompleted || !endpoint.Allows(args.Request.Method, args.Request.Uri))
+                args.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Blocked", "");
+        };
+        browser.ScreenCaptureStarting += (_, args) =>
+            args.Cancel = !UserHere() || args.OriginalSourceFrameInfo?.Source != endpoint.Root;
+        browser.PermissionRequested += (_, args) =>
+        {
+            args.SavesInProfile = false;
+            args.State = CoreWebView2PermissionState.Deny;
+            if (!Live() || !endpoint.OwnsOrigin(args.Uri)) return;
+            if (args.PermissionKind == CoreWebView2PermissionKind.Autoplay)
+            {
+                args.State = CoreWebView2PermissionState.Allow;
+                return;
+            }
+            string? input = args.PermissionKind switch
+            {
+                CoreWebView2PermissionKind.Microphone => "микрофон",
+                CoreWebView2PermissionKind.Camera => "камеру",
+                _ => null
+            };
+            if (input == null || !UserHere()) return;
+            Ask(args.GetDeferral(), () =>
+            {
+                if (UserHere() && Confirm($"Разрешить прямой связи использовать {input} на этом компьютере?\n\n" +
+                    "При сворачивании звонок продолжится. Закрой окно, чтобы завершить сеанс.") && Showing && Live())
+                    args.State = CoreWebView2PermissionState.Allow;
+            });
+        };
+        browser.ScriptDialogOpening += (_, args) =>
+        {
+            if (args.Kind != CoreWebView2ScriptDialogKind.Confirm || !UserHere() ||
+                args.Uri != endpoint.Root || args.Message.Length > 720) return;
+            Ask(args.GetDeferral(), () =>
+            {
+                if (UserHere() && Confirm(args.Message) && Showing && Live()) args.Accept();
+            });
+        };
+        browser.DownloadStarting += (_, args) =>
+        {
+            args.Handled = true;
+            args.Cancel = true;
+            if (!UserHere() || !endpoint.OwnsBlob(args.DownloadOperation.Uri)) return;
+            Ask(args.GetDeferral(), () =>
+            {
+                if (!UserHere()) return;
+                var picker = new SaveFileDialog { Title = "Сохранить из прямой связи", AddExtension = false,
+                    OverwritePrompt = true, CheckPathExists = true, FileName = Path.GetFileName(args.ResultFilePath) };
+                if (picker.ShowDialog(this) != true || !Showing || !Live()) return;
+                args.ResultFilePath = picker.FileName;
+                args.Cancel = false;
+            });
+        };
+        browser.Navigate(endpoint.Root);
+    }
+
+    bool Confirm(string message) => MessageBox.Show(this, message, Title, MessageBoxButton.YesNo,
+        MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+
+    // Leave the WebView2 callback before entering a native dialog. A combined
+    // audio/video request can enqueue two independent permissions.
+    void Ask(CoreWebView2Deferral deferral, Action decide)
+    {
+        requests.Enqueue(() =>
+        {
+            try { decide(); }
+            catch (Exception ex) when (ex is InvalidOperationException or COMException or ArgumentException or
+                IOException or UnauthorizedAccessException) { }
+            finally
+            {
+                try { deferral.Complete(); }
+                catch (Exception ex) when (ex is InvalidOperationException or COMException) { }
+            }
+        });
+        if (prompting) return;
+        prompting = true;
+        Dispatcher.InvokeAsync(() =>
+        {
+            try { while (requests.TryDequeue(out var next)) next(); }
+            finally { prompting = false; }
+        });
+    }
+}
