@@ -286,6 +286,26 @@ static class Catalog
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam"))
         .Replace('/', Path.DirectorySeparatorChar);
 
+    // Pins saved in preferences contain a public launch URI, not a local install
+    // path. Publish a complete snapshot after each scan. Dock painting only reads it.
+    static volatile Dictionary<string, string?>? steamFolders;
+
+    internal static string? SteamFolder(Item item, bool resolvePin = false)
+    {
+        const string prefix = "steam://rungameid/";
+        if (!item.Target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !uint.TryParse(item.Target.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            return null;
+        var folders = steamFolders;
+        if (folders == null && resolvePin && item.SteamInstallDirectory == null)
+        {
+            // An explicit launch may precede the first background scan.
+            SteamGames();
+            folders = steamFolders;
+        }
+        return folders != null && folders.TryGetValue(item.Target, out string? folder) ? folder : item.SteamInstallDirectory;
+    }
+
     public static IReadOnlyList<Item> SteamGames()
     {
         string root = SteamRoot();
@@ -335,6 +355,7 @@ static class Catalog
             }
         }
 
+        steamFolders = games.Values.ToDictionary(g => g.Target, g => g.SteamInstallDirectory, StringComparer.OrdinalIgnoreCase);
         return games.Values.OrderByDescending(g => g.LastPlayed).ThenBy(g => g.Name).ToArray();
     }
 

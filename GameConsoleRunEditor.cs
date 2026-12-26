@@ -21,7 +21,12 @@ sealed partial class GameConsoleWindow
 
     internal void MinimizeForGame() => MinimizeConsole();
 
-    internal void SetGameRun(GameConsoleEntry? playable, bool waiting, bool chartsPaused, GameConsoleEntry? monitoring = null)
+    string? openingGame;
+    bool LaunchPending(GameConsoleEntry? entry) =>
+        waitingForLaunch || openingGame != null && openingGame == entry?.Key;
+
+    internal void SetGameRun(GameConsoleEntry? playable, bool waiting, bool chartsPaused, GameConsoleEntry? monitoring = null,
+        string? openingKey = null)
     {
         if (closed) return;
         monitoringEntry = monitoring ?? playable;
@@ -31,7 +36,8 @@ sealed partial class GameConsoleWindow
             chartsPausedForRun = chartsPaused;
             UpdateMeterActivity();
         }
-        if (ReferenceEquals(trackedEntry, playable) && waiting == waitingForLaunch) return;
+        if (ReferenceEquals(trackedEntry, playable) && waiting == waitingForLaunch && openingGame == openingKey) return;
+        openingGame = openingKey;
         trackedEntry = playable;
         waitingForLaunch = waiting;
         UpdateLaunchButtons();
@@ -42,9 +48,10 @@ sealed partial class GameConsoleWindow
     {
         var selected = Library.SelectedItem as GameConsoleEntry;
         bool same = trackedEntry is not null && trackedEntry.Key == selected?.Key;
-        PlayButton.Content = same ? "Продолжить" : selected?.Target?.Button ??
+        bool opening = LaunchPending(selected);
+        PlayButton.Content = opening ? "Запуск…" : same ? "Продолжить" : selected?.Target?.Button ??
             (selected?.Kind == GameConsoleKind.Steam ? "Играть" : "Открыть");
-        PlayButton.IsEnabled = !runEditorOpen && !meterEditorOpen && !resumingGame && !waitingForLaunch;
+        PlayButton.IsEnabled = !runEditorOpen && !meterEditorOpen && !resumingGame && !opening;
         HeroPin.IsEnabled = !runEditorOpen && !meterEditorOpen && !appearanceOpen;
         RunProfileButton.Visibility = selected is null || selected.Target?.Action == "host"
             ? Visibility.Collapsed : Visibility.Visible;
@@ -59,8 +66,9 @@ sealed partial class GameConsoleWindow
         }
         PlayButton.ToolTip = same ? ResumeGameButton.ToolTip : null;
         RunLaunchStatus.MaxWidth = Math.Clamp(ActualWidth * .28, 140, 450);
-        RunLaunchStatus.Text = waitingForLaunch ? "Запуск…" : trackedEntry is null ? "" : $"Открыто · {trackedEntry.Name}";
-        RunLaunchStatus.ToolTip = trackedEntry?.Name;
+        RunLaunchStatus.Text = openingGame != null ? $"Запуск · {monitoringEntry?.Name}" :
+            waitingForLaunch ? "Запуск…" : trackedEntry is null ? "" : $"Открыто · {trackedEntry.Name}";
+        RunLaunchStatus.ToolTip = openingGame != null ? monitoringEntry?.Name : trackedEntry?.Name;
     }
 
     void ResumeGame(object sender, RoutedEventArgs e) => RequestGameResume();

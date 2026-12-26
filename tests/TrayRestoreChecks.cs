@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -130,6 +130,23 @@ static partial class TrayRestoreChecks
     internal static int? Fixture(string[] args)
     {
         if (ProviderFixture(args) is int provider) return provider;
+        if (args is ["--tray-neighbor"])
+        {
+            PrivateDesktop();
+            var other = new Application();
+            var helper = new Window { Title = "Helper", Width = 96, Height = 96, ShowActivated = false,
+                Opacity = 0, ShowInTaskbar = true };
+            helper.Show();
+            File.WriteAllText("helper-ready", "");
+            var wait = Stopwatch.StartNew();
+            var close = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(70) };
+            close.Tick += (_, _) =>
+            {
+                if (wait.Elapsed.TotalSeconds > 8 || File.Exists("helper-close")) { close.Stop(); helper.Close(); }
+            };
+            close.Start();
+            return other.Run();
+        }
         if (args is not ["--tray-fixture"]) return null;
         PrivateDesktop();
         Check(Path.GetFileName(Environment.ProcessPath) == "TrayStar.exe", "wrong fixture executable");
@@ -309,6 +326,30 @@ static partial class TrayRestoreChecks
         int initialAttempts = attempts;
         var original = Snapshot();
         var first = original.Windows.Single();
+        var steam = new Item("A different title · DX12", "steam://rungameid/90124")
+            { SteamInstallDirectory = AppContext.BaseDirectory };
+        int beforeSteam = focus;
+        Check(await RunningApps.ActivateExisting(steam, () => true, Array.Empty<RunningApp>()) is
+            WindowActivation.Foreground or WindowActivation.AttentionRequired &&
+            focus > beforeSteam && starts == 0 && clicks == 1, "empty Steam snapshot should restore the running process");
+        Check(await RunningApps.ActivateExisting(steam, () => false, new[] { original }) ==
+            WindowActivation.Unavailable, "withdrawn Steam launch was accepted");
+        using (var neighbor = Start(Environment.ProcessPath!, "--tray-neighbor", PrivateDesktop()))
+        {
+            await GameConsoleChecks.Until(() => File.Exists("helper-ready"));
+            int priorFocus = focus;
+            try
+            {
+                Check(await RunningApps.ActivateExisting(steam, () => true, new[] { original }) ==
+                    WindowActivation.Ambiguous && priorFocus == focus && starts == 0,
+                    "ambiguous Steam snapshot focused a helper or launched a second copy");
+            }
+            finally
+            {
+                File.WriteAllText("helper-close", "");
+                await neighbor.WaitForExitAsync();
+            }
+        }
         var hidden = Background(original, false);
         var seen = hidden.Windows.Single();
         foreach (var stale in new[] { seen with { ProcessStarted = seen.ProcessStarted + 1 },

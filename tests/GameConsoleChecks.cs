@@ -380,9 +380,17 @@ sealed partial class OrbitSession
         // old asynchronous error arrives. Keep the confirmed game, not a chain
         // of abandoned launches or permission to steal focus from the desktop.
         ConsoleRunProfileChanged(entry, new(true, true, true));
-        var otherGame = entry with { Key = "steam://rungameid/9999918" };
+        const string otherTarget = "steam://rungameid/9999918";
+        var otherGame = entry with { Key = otherTarget, App = game with { Target = otherTarget } };
         BeginConsoleRun(otherGame);
         var firstAttempt = gameRun!;
+        firstAttempt.InHandoff = false;
+        UpdateConsoleRun();
+        // Admit the request, but deny any further action should this guard regress.
+        int admissions = 0;
+        Check(firstAttempt.Waiting && !firstAttempt.Quiet && await ActivateApp(otherGame.App!,
+            allowed: () => System.Threading.Interlocked.Increment(ref admissions) == 1) == WindowActivation.Busy,
+            "a desktop pin repeated the pending launch or kept the quiet profile active");
         BeginConsoleRun(otherGame);
         gameRunWatch.Stop();
         var nextAttempt = gameRun!;
@@ -426,6 +434,27 @@ sealed partial class OrbitSession
         var secondPack = choices.Single(row => row.Target!.Id == b.Id);
         var join = choices.Single(row => row.Target!.Action == "join");
         var host = choices.Single(row => row.Target!.Action == "host");
+
+        GameConsoleRun DesktopRoundTrip(GameConsoleRun active)
+        {
+            Check(!desktopReady && desktopGame is null && gameRun == active && active.Foreground &&
+                active.Window == found, "Expected only the isolated test window");
+            // Only exercise the synchronous capture. Never enable desktop effects
+            // or dispatch messages while the fixture pretends the desktop is ready.
+            desktopReady = true;
+            try { KeepGameOnDesktop(); }
+            finally { desktopReady = false; }
+            EndConsoleRun();
+            Check(gameRun is null && desktopGame?.Window == found, "Lost the pack window on exit");
+            ReattachDesktopGame();
+            var restored = gameRun ?? throw new InvalidOperationException("Lost the desktop game on return");
+            Check(restored != active && desktopGame is null && restored.Entry == active.Entry &&
+                restored.Window == found && !restored.Foreground && !restored.Waiting && restored.LastActive == 0 &&
+                !restored.Quiet && !restored.PauseCharts && restored.Previous is null && restored.ImLauncher is null,
+                "Returning from Windows carried over launch or focus state");
+            return restored;
+        }
+
         BeginConsoleRun(firstPack);
         gameRunWatch.Stop();
         var playing = gameRun!;
@@ -439,6 +468,23 @@ sealed partial class OrbitSession
         joining.ExpectImLauncher(catalog, join.Target!);
         Check(joining.Matches(java, found, null, exe) && CancelConsoleLaunch(joining) &&
             gameRun == playing, "Joining a linked server rejected its existing pack or forgot it on failure");
+        playing.Match(found, Environment.TickCount64);
+        playing = DesktopRoundTrip(playing);
+        BeginConsoleRun(join);
+        gameRunWatch.Stop();
+        joining = gameRun!;
+        joining.ExpectImLauncher(catalog, join.Target!);
+        Check(joining.Matches(java, found, null, exe) &&
+            !joining.Matches(java, found with { ProcessStarted = found.ProcessStarted + 1 }, null, exe),
+            "Joining after a desktop round trip lost the pack or accepted a reused PID");
+        joining.Match(found, Environment.TickCount64);
+        playing = DesktopRoundTrip(joining);
+        BeginConsoleRun(firstPack);
+        gameRunWatch.Stop();
+        var samePack = gameRun!;
+        samePack.ExpectImLauncher(catalog, firstPack.Target!);
+        Check(samePack.Matches(java, found, null, exe) && CancelConsoleLaunch(samePack) && gameRun == playing,
+            "Restored server entry did not retain the linked pack identity");
         BeginConsoleRun(secondPack);
         gameRunWatch.Stop();
         var launchingPack = gameRun!;
@@ -462,7 +508,7 @@ sealed partial class OrbitSession
             "A confirmed pack changed process or rolled back after success");
         gameRun = run;
         ObserveConsoleGame(handle);
-        Console.WriteLine("Failed replacement, timeout, late callbacks, same-launcher Java isolation and server reuse passed.");
+        Console.WriteLine("Failed replacement, timeout, late callbacks, same-launcher Java isolation and server reuse across Windows round trips passed.");
         Check(RunningApps.ClosePreview(found), "Closing the test window");
         await child.WaitForExitAsync();
         Check(!RunningApps.CanPreview(found) && !RunningApps.ClosePreview(found) &&

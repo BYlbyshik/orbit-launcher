@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using WidgetButton = System.Windows.Controls.Button;
 
 namespace Orbit;
 
@@ -300,6 +301,28 @@ sealed partial class OrbitSession
                 Check(State(await Request("launch", attempt)) == "duplicate", "ImLauncher retry");
             }
             Check(requests.SequenceEqual(actions), "unexpected extra ImLauncher action");
+
+            // Drive the real widget without showing a window. All three tiles are
+            // loaded before the run starts and before the synthetic catalog changes.
+            async Task<WidgetButton> LoadWidget(ImLauncherTarget action)
+            {
+                var body = ImLauncherBody(new MenuWidget
+                {
+                    Kind = MenuWidgetKind.ImLauncher, Source = action.Action, Content = action.Id.ToString("D")
+                }, () => { });
+                var play = CallTree<WidgetButton>(body).Single(button => button.Name == "ActivateImLauncher");
+                body.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+                await GameConsoleChecks.Until(() => play.Visibility == Visibility.Visible);
+                return play;
+            }
+            static async Task PressWidget(WidgetButton button)
+            {
+                button.RaiseEvent(new RoutedEventArgs(WidgetButton.ClickEvent));
+                await GameConsoleChecks.Until(() => button.IsEnabled);
+            }
+            var packWidget = await LoadWidget(actions[0]);
+            var joinWidget = await LoadWidget(actions[1]);
+            var hostWidget = await LoadWidget(actions[2]);
             var active = MobileImLauncher.Entry(actions[1]);
             shortcut = pins[1];
             gameRun = new GameConsoleRun(active, new(true, false, false), Environment.TickCount64);
@@ -314,6 +337,12 @@ sealed partial class OrbitSession
             await Task.Delay(710, token);
             Check(State(await Request("launch", Guid.NewGuid(), gameRevision: liveJoin)) == "accepted" &&
                 resumed == 2 && requests.Count == 3, "resume joined game");
+            WritePhoneTestCatalog(catalog with { Servers = Array.Empty<ImLauncherServer>() });
+            await PressWidget(joinWidget);
+            await PressWidget(hostWidget);
+            Check(resumed == 3 && requests.Count == 3 && !File.Exists("im-join.txt") && !File.Exists("im-host.txt"),
+                "widget must resume only the exact active action after server removal");
+            WritePhoneTestCatalog(catalog);
             // Keep the published action stable at the console -> desktop boundary. Simulate the
             // window disappearing between the last heartbeat and the handset tapping Resume.
             gameConsole = null;
@@ -324,8 +353,18 @@ sealed partial class OrbitSession
             Check(State(await Request("launch", Guid.NewGuid(), gameRevision: liveJoin)) == "unavailable" &&
                 desktopGame == null && !File.Exists("im-join.txt") && requests.Count == 3, "missing window became relaunch");
             Check(State(await Request("launch", Guid.NewGuid(), gameRevision: liveJoin)) == "changed", "stale join");
-            gameConsole = console;
+            desktopGame = new DesktopGame(active, new RunningWindow(0, "vanished widget session"));
+            await PressWidget(joinWidget);
+            Check(desktopGame == null && !File.Exists("im-join.txt"), "widget relaunched a vanished desktop session");
             WritePhoneTestCatalog(catalog with { Servers = new[] { catalog.Servers[0] with { Pack = null } } });
+            await PressWidget(joinWidget);
+            await PressWidget(packWidget);
+            await GameConsoleChecks.Until(() => File.Exists("im-launch.txt") && new FileInfo("im-launch.txt").Length > 0);
+            Check(!File.Exists("im-join.txt") && !File.Exists("im-host.txt") &&
+                File.ReadAllText("im-launch.txt").Trim() == actions[0].Id.ToString("D"),
+                "widget used a stale server binding or failed to start the current pack");
+            Console.WriteLine("ImLauncher widget: exact console resume, missing desktop window, changed catalog and pack launch passed.");
+            gameConsole = console;
             await Task.Delay(710, token);
             Check(State(await Request("launch", Guid.NewGuid())) == "unavailable" && requests.Count == 3, "unlinked server");
             gameConsole = null;
@@ -336,7 +375,7 @@ sealed partial class OrbitSession
             Check(File.ReadAllText("im-host.txt").Trim() == catalog.Servers[0].Id.ToString("D"), "local server command");
             Console.WriteLine("ImLauncher: independent pack/join/host tiles, published icons, privacy, resume, stale target and desktop command passed.");
             host.Revoke(device);
-            Check(State(await Request("launch", Guid.NewGuid())) == "denied" && launched == 1 && resumed == 2,
+            Check(State(await Request("launch", Guid.NewGuid())) == "denied" && launched == 1 && resumed == 3,
                 "revocation");
             Console.WriteLine("Mobile TLS loopback: both boards, permissions, launch, compact updates, privacy, resume, exit and revocation passed.");
         }

@@ -209,6 +209,7 @@ try {
     $work = $Matches[1]
     if ($ChatOutbox) { Write-Output "Android chat outbox: $work" }
     if ($PanelSizing) { Write-Output "Android sizing: $work" }
+    if ($ImLauncher) { Write-Output "Android controller: $work" }
     if ($PhoneViewer) { Write-Output "Android viewer: $work" }
     Wait-OrbitMarker 'invite-code'
     $code = Get-Content -LiteralPath (Join-Path $work 'invite-code') -Raw
@@ -371,6 +372,19 @@ try {
         $null = Find-OrbitControl 'Запустить сервер Плато'
         Save-OrbitRemote 'im-phone'
         Tap-OrbitControl (Find-OrbitControl 'Запустить сборку Плато')
+        Wait-OrbitMarker 'launch-held'
+        $other = Find-OrbitControl 'Перигей · ожидаем ответ ПК' 'false' 5
+        Tap-OrbitControl $other
+        Set-OrbitMarker 'tap-disabled'
+        Wait-OrbitMarker 'launch-denied'
+        $null = Find-OrbitControl 'Перигей · запуск отключён на ПК' 'false'
+        Set-OrbitMarker 'grant-again'
+        Write-Output 'Other tiles stayed disabled, metrics arrived during launch and revocation cancelled the request.'
+        Tap-OrbitControl (Find-OrbitControl 'Запустить сборку Плато')
+        Wait-OrbitMarker 'slow-game'
+        $null = Find-OrbitControl 'Запускается Плато' 'false'
+        $null = Find-OrbitControl 'Войти на сервер Плато'
+        Set-OrbitMarker 'observe-done'
         Wait-OrbitMarker 'launch-checked'
         Invoke-OrbitEmulator shell settings put system user_rotation 1
         Start-Sleep -Seconds 1
@@ -393,7 +407,7 @@ try {
     Write-Output 'Offline state, automatic reconnect, permissions, exit and revocation passed.'
 }
 finally {
-    if (($ChatOutbox -or $PanelSizing) -and $work -and !(Test-Path -LiteralPath (Join-Path $work 'passed'))) { Set-OrbitMarker 'cancel' }
+    if (($ChatOutbox -or $PanelSizing -or $ImLauncher) -and $work -and !(Test-Path -LiteralPath (Join-Path $work 'passed'))) { Set-OrbitMarker 'cancel' }
     Invoke-OrbitEmulator shell settings put system user_rotation 0
     Invoke-OrbitEmulator shell rm -f $remote
 }

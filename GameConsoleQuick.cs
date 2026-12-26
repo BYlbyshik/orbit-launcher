@@ -289,9 +289,10 @@ sealed partial class GameConsoleWindow
         {
             GameConsoleKind.Steam => "\uE7FC", GameConsoleKind.Packs => "\uE7B8", _ => "\uECAA"
         };
-        QuickAction.Content = waitingForLaunch ? "Запуск…" : resume ? "Продолжить" : entry.Target?.Button ??
+        bool opening = LaunchPending(entry);
+        QuickAction.Content = opening ? "Запуск…" : resume ? "Продолжить" : entry.Target?.Button ??
             (entry.Kind == GameConsoleKind.Steam ? "Играть" : "Открыть");
-        QuickAction.IsEnabled = !waitingForLaunch && !launching && !resumingGame;
+        QuickAction.IsEnabled = !opening && !launching && !resumingGame;
         if (changed && QuickLens.IsVisible && ConsoleMotion && IsConsoleForeground)
             transitions.Fade(QuickLensText, .48, 142);
     }
@@ -417,7 +418,7 @@ sealed partial class GameConsoleWindow
 
     void OpenQuickEntry(GameConsoleEntry entry)
     {
-        if (closed || libraryPaused || !QuickOpen || launching || waitingForLaunch || resumingGame || quickQuery is not null ||
+        if (closed || libraryPaused || !QuickOpen || launching || LaunchPending(entry) || resumingGame || quickQuery is not null ||
             !entries.Contains(entry) || !quickMatches.Contains(entry)) return;
         CloseQuick(false);
         SelectQuickInLibrary(entry);

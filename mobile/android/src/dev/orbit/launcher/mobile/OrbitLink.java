@@ -179,8 +179,8 @@ final class OrbitLink implements ChatBackend {
                     .put("gameRevision", gameRevision), null, null, connection, 26000).status;
     }
 
-    JSONObject metrics(boolean landscape) throws Exception {
-        return request("metrics", new JSONObject().put("landscape", landscape));
+    JSONObject metrics(boolean landscape, Socket connection) throws Exception {
+        return exchange("metrics", new JSONObject().put("landscape", landscape), null, null, connection, 4200).status;
     }
 
     JSONObject callStatus(String call, String audioRevision) throws Exception {
@@ -451,8 +451,8 @@ final class OrbitLink implements ChatBackend {
     private MediaReply exchange(String kind, JSONObject data, byte[] upload, String download, Socket connection, int timeout,
                                 FileExchange file) throws Exception {
         if (!chatGrant.isEmpty() && kind.startsWith("chat-")) data.put("chatGrant", chatGrant);
-        byte[] message = data.put("version", 1).put("kind", kind).put("device", device)
-                .put("key", key).toString().getBytes(StandardCharsets.UTF_8);
+        String message = data.put("version", 1).put("kind", kind).put("device", device)
+                .put("key", key).toString();
         var context = SSLContext.getInstance("TLS");
         final byte[] fingerprint = hexBytes(pin);
         context.init(null, new TrustManager[] { new X509TrustManager() {
@@ -483,9 +483,7 @@ final class OrbitLink implements ChatBackend {
                 tls.setSoTimeout(timeout);
                 tls.startHandshake();
                 var out = new DataOutputStream(tls.getOutputStream());
-                out.writeInt(message.length);
-                out.write(message);
-                out.flush();
+                OrbitFrames.ASSISTANT_REQUEST.write(out, message);
 
                 var in = new DataInputStream(tls.getInputStream());
                 JSONObject response = readReply(in);
@@ -511,11 +509,7 @@ final class OrbitLink implements ChatBackend {
     }
 
     private static JSONObject readReply(DataInputStream in) throws Exception {
-        int length = in.readInt();
-        if (length < 1 || length > 262144) throw new IOException("Неверный ответ ПК.");
-        byte[] bytes = new byte[length];
-        in.readFully(bytes);
-        return new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+        return new JSONObject(OrbitFrames.ASSISTANT_REPLY.read(in));
     }
 
     private static String address(String text) throws IOException {

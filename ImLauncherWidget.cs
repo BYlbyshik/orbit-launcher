@@ -196,18 +196,56 @@ sealed partial class OrbitSession
         var detail = Label("Быстрый запуск из ImLauncher", 11.5, Muted);
         detail.TextTrimming = TextTrimming.CharacterEllipsis;
         labels.Children.Add(detail);
-        ImLauncherCatalog? catalog = null;
         ImLauncherTarget? target = null;
+        bool Selected(ImLauncherTarget candidate) => candidate.Action == widget.Source &&
+            Guid.TryParseExact(widget.Content, "D", out var id) && candidate.Id == id;
+
+        ImLauncherTarget? ActiveTarget()
+        {
+            var entry = gameConsole is null ? desktopGame?.Entry :
+                gameRun is { Waiting: true } or { Window: not null } ? gameRun.Entry : null;
+            return entry?.Target is { } live && Selected(live) ? live : null;
+        }
+
         var play = Button(Label("Открыть", 12, Dark, true), null, Accent, new Thickness(10, 4, 10, 4));
+        play.Name = "ActivateImLauncher";
         play.Visibility = Visibility.Collapsed;
         actions.Children.Add(play);
         play.Click += async (_, _) =>
         {
-            if (preview || catalog is null || target is null) return;
+            if (preview || exiting || !play.IsEnabled || target is null || !Selected(target)) return;
             play.IsEnabled = false;
             try
             {
-                var command = ImLauncherIntegration.Command(catalog, target);
+                // A confirmed session survives catalog changes. Recheck it after the read
+                // in case the game appeared while this widget was already on screen.
+                var tile = MobileImLauncher.Tile(target);
+                var catalog = ActiveTarget() is null ? await Task.Run(ImLauncherIntegration.Read) : null;
+                if (exiting || !Selected(target)) return;
+                if (ActiveTarget() is { } live)
+                {
+                    var resume = gameConsole is { } console
+                        ? console.TryPhoneLaunch(tile, resumeOnly: true, verifiedTarget: live)
+                        : ResumeDesktopGame(desktopGame!);
+                    var result = resume is null ? MobileLaunchOutcome.Unavailable : await resume;
+                    if (result == MobileLaunchOutcome.Accepted) HideLauncherImmediately();
+                    detail.Text = result switch
+                    {
+                        MobileLaunchOutcome.Accepted => live.Detail,
+                        MobileLaunchOutcome.Busy => "Игра уже открывается",
+                        _ => "Окно игры пока недоступно"
+                    };
+                    return;
+                }
+
+                // Never use the executable or the server binding cached by Loaded.
+                if (catalog is null || MobileImLauncher.Resolve(tile, catalog) is not { } current)
+                {
+                    detail.Text = catalog is null ? "Откройте ImLauncher для подключения" : "Действие исчезло из библиотеки";
+                    return;
+                }
+                name.Text = current.Name;
+                var command = ImLauncherIntegration.Command(catalog, current);
                 using var process = await Task.Run(() => Process.Start(command));
                 if (process is null) throw new InvalidOperationException();
                 await Task.Delay(500);
@@ -230,9 +268,8 @@ sealed partial class OrbitSession
         {
             if (read) return;
             read = true;
-            catalog = await Task.Run(ImLauncherIntegration.Read);
-            target = catalog is null || !Guid.TryParseExact(widget.Content, "D", out var id) ? null
-                : ImLauncherIntegration.Targets(catalog).FirstOrDefault(candidate => candidate.Id == id && candidate.Action == widget.Source);
+            var catalog = await Task.Run(ImLauncherIntegration.Read);
+            target = ActiveTarget() ?? (catalog is null ? null : ImLauncherIntegration.Targets(catalog).FirstOrDefault(Selected));
             if (target is not null)
             {
                 name.Text = target.Name;

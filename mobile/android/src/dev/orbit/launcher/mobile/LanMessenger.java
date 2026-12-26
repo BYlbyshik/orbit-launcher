@@ -22,7 +22,6 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
-import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -49,7 +48,7 @@ import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 
 final class LanMessenger implements ChatBackend, AutoCloseable {
-    private static final int PORT = 32718, FRAME_LIMIT = 65536, MESSAGE_LIMIT = 2000;
+    private static final int PORT = 32718, MESSAGE_LIMIT = 2000;
     private static final long DELIVERY_RETRY = 13000, NAME_RETRY = 60000;
     private final LanChatStore store;
     private final LanIdentity identity;
@@ -1329,21 +1328,11 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     }
 
     private static JSONObject read(SSLSocket socket) throws Exception {
-        var input = new DataInputStream(socket.getInputStream());
-        int count = input.readInt();
-        if (count < 1 || count > FRAME_LIMIT) throw new IOException("Неверный размер сообщения.");
-        byte[] bytes = new byte[count];
-        input.readFully(bytes);
-        return new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+        return new JSONObject(OrbitFrames.PEER.read(new DataInputStream(socket.getInputStream())));
     }
 
     private static void write(SSLSocket socket, JSONObject value) throws Exception {
-        byte[] bytes = value.toString().getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > FRAME_LIMIT) throw new IOException("Сообщение слишком большое.");
-        var output = new DataOutputStream(socket.getOutputStream());
-        output.writeInt(bytes.length);
-        output.write(bytes);
-        output.flush();
+        OrbitFrames.PEER.write(new DataOutputStream(socket.getOutputStream()), value.toString());
     }
 
     private static void closeSocket(java.io.Closeable socket) {

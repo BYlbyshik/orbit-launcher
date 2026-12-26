@@ -66,7 +66,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService telemetryIo = Executors.newSingleThreadExecutor();
     private final ExecutorService presenceIo = Executors.newSingleThreadExecutor();
-    private Socket presenceSocket;
+    private Socket presenceSocket, metricsSocket;
     private final ExecutorService recoveryIo = Executors.newSingleThreadExecutor();
     private MobilePcDiscovery recovery;
     private LinkStore store;
@@ -95,12 +95,11 @@ public final class MainActivity extends Activity {
     private String gameRevision, gameShortcut;
     private boolean gameStarting;
     private String pendingLaunch;
-    private int launchGeneration;
+    private boolean showLaunchWait;
     private int panelDraw;
     private final int[] boardScrollY = new int[2];
     private OrbitLink.PanelSize panelSize = new OrbitLink.PanelSize();
     private String lastBoard = "";
-    private boolean readingMetrics;
     private MobileChatScreen assistantChat, localChatScreen;
     private LanMessenger localMessenger;
     private LanCalls localCalls;
@@ -168,6 +167,10 @@ public final class MainActivity extends Activity {
         } else if (chatVisible && assistantChat != null) assistantChat.active(true);
         else if (pending != null) schedulePairCheck(0);
         else if (link != null && !busy) refresh();
+        else if (pendingLaunch != null) {
+            scheduleMetrics(0);
+            schedulePresence(0);
+        }
     }
 
     @Override protected void onStop() {
@@ -178,7 +181,7 @@ public final class MainActivity extends Activity {
         musicRemote.dismiss();
         syncCallControls();
         ui.removeCallbacks(checkPair);
-        ui.removeCallbacks(checkMetrics);
+        stopMetrics();
         if (assistantChat != null) assistantChat.active(false);
         if (localChatScreen != null) localChatScreen.active(false);
         if (localCalls != null) localCalls.foreground(false);
@@ -192,6 +195,7 @@ public final class MainActivity extends Activity {
         ui.removeCallbacksAndMessages(null);
         io.shutdownNow();
         telemetryIo.shutdownNow();
+        stopMetrics();
         stopPresence();
         presenceIo.shutdownNow();
         stopRecovery();
@@ -522,7 +526,8 @@ public final class MainActivity extends Activity {
         void paint() {
             boolean compact = mode > 0;
             title.setText(compact ? computer : "Orbit Mobile");
-            String status = pcOnline == null ? "Подключение…" : pcOnline ? "На связи" : "Нет связи";
+            String status = pcOnline == null ? "Подключение…" : !pcOnline ? "Нет связи" :
+                    !busy ? "На связи" : pendingLaunch == null ? "Обновляем…" : "Ждём ПК…";
             String full = linked ? computer + " · " + status : "Ассистент";
             state.setText(compact ? status : full);
             state.setContentDescription(full);
@@ -556,6 +561,7 @@ public final class MainActivity extends Activity {
     }
 
     private void draw() {
+        stopMetrics();
         syncBars();
         boardHeader = null;
         syncCallControls();
@@ -852,18 +858,21 @@ public final class MainActivity extends Activity {
         Runnable paint = () -> {
             boolean online = Boolean.TRUE.equals(pcOnline);
             boolean active = online && enabled && id.equals(gameShortcut);
-            boolean waiting = enabled && online && launchGeneration == generation && id.equals(pendingLaunch);
+            boolean waiting = enabled && online && id.equals(pendingLaunch);
             boolean pending = active && gameStarting;
-            boolean actionable = online && enabled && !pending && !waiting;
+            boolean blocked = busy && !waiting && !pending;
+            boolean actionable = online && enabled && !pending && !busy;
+            if (square.isEnabled() && !actionable) square.cancelPendingInputEvents();
             square.setEnabled(actionable);
             square.setFocusable(actionable);
-            square.setAlpha(enabled && online ? 1f : .52f);
+            square.setAlpha(enabled && online && !blocked ? 1f : .52f);
             square.setBackground(touch(SURFACE, 19, active ? appearance.style().accentOn(appearance.style().surface) : STROKE));
             square.setContentDescription(!online ? title + " · нет связи с ПК" :
                     !enabled ? title + " · запуск отключён на ПК" :
+                    blocked ? title + (pendingLaunch == null ? " · обновляем панель" : " · ожидаем ответ ПК") :
                     (pending ? "Запускается " : waiting ? "Ожидаем ответ ПК, " : active ? "Продолжить " : verb) + title);
-            boolean marked = pending || waiting || active || !badge.isEmpty();
-            state.setText(pending ? "Запуск…" : waiting ? "Ждём ПК…" : active ? "Продолжить" : badge);
+            boolean marked = pending || waiting && showLaunchWait || active || !badge.isEmpty();
+            state.setText(pending ? "Запуск…" : waiting && showLaunchWait ? "Ждём ПК…" : active ? "Продолжить" : badge);
             state.setVisibility(marked ? View.VISIBLE : View.GONE);
             state.setTextColor(active ? appearance.style().accentText() : appearance.style().accentOn(appearance.style().surface));
             state.setBackground(active ? shape(MINT, 8, 0) : null);
@@ -878,7 +887,9 @@ public final class MainActivity extends Activity {
         gameTiles.put(id, paint);
         paint.run();
         if (enabled) {
-            square.setOnClickListener(view -> launch(id, title, action));
+            square.setOnClickListener(view -> {
+                if (view.isEnabled() && gameTiles.get(id) == paint) launch(id, title, action);
+            });
             if (motionEnabled()) square.setOnTouchListener((view, event) -> {
                 int touchAction = event.getActionMasked();
                 boolean press = touchAction == android.view.MotionEvent.ACTION_DOWN;
@@ -906,28 +917,46 @@ public final class MainActivity extends Activity {
     }
 
 
+    private boolean metricsVisible() {
+        return foreground && !closing && !chatVisible && !localVisible && Boolean.TRUE.equals(pcOnline) &&
+                link != null && panel != null && panel.optBoolean("canReadMetrics") && !readingViews.isEmpty();
+    }
+
+    private void stopMetrics() {
+        ui.removeCallbacks(checkMetrics);
+        var socket = metricsSocket;
+        metricsSocket = null;
+        if (socket != null) try { socket.close(); } catch (IOException ignored) { }
+    }
+
     private void scheduleMetrics(long delay) {
         ui.removeCallbacks(checkMetrics);
-        if (foreground && !chatVisible && link != null && panel != null && panel.optBoolean("canReadMetrics") &&
-                !readingViews.isEmpty()) ui.postDelayed(checkMetrics, delay);
+        if (metricsSocket == null && metricsVisible()) ui.postDelayed(checkMetrics, delay);
     }
 
     private final Runnable checkMetrics = () -> readMetrics();
 
     private void readMetrics() {
+        if (!metricsVisible() || metricsSocket != null) return;
         OrbitLink computer = link;
-        if (!foreground || chatVisible || computer == null || readingViews.isEmpty()) return;
-        if (busy || readingMetrics) { scheduleMetrics(900); return; }
-        readingMetrics = true;
+        var socket = new Socket();
+        metricsSocket = socket;
         int view = panelDraw;
         boolean horizontal = landscape();
-        run(telemetryIo, () -> computer.metrics(horizontal), response -> {
-            readingMetrics = false;
-            if (view == panelDraw && foreground) {
+        // A slow launch or tray restore must not pause the widgets. The socket
+        // also identifies this board even after reconnecting to the same PC.
+        run(telemetryIo, () -> {
+            try (socket) { return computer.metrics(horizontal, socket); }
+        }, response -> {
+            if (metricsSocket != socket) return;
+            metricsSocket = null;
+            if (computer == link && view == panelDraw && metricsVisible()) {
                 String state = response.optString("state");
                 if ("denied".equals(state) || "changed".equals(state)) {
-                    if (panelRevision() == null) refresh();
+                    readingViews.values().forEach(MobileWidgetCard::clear);
+                    if (panelRevision() == null && !busy) refresh();
                     else if (presenceSocket == null) schedulePresence(0);
+                    scheduleMetrics(3200);
                     return;
                 }
                 JSONArray readings = response.optJSONArray("readings");
@@ -948,8 +977,9 @@ public final class MainActivity extends Activity {
             }
             scheduleMetrics(view == panelDraw ? 3200 : 0);
         }, error -> {
-            readingMetrics = false;
-            if (view == panelDraw) readingViews.values().forEach(MobileWidgetCard::clear);
+            if (metricsSocket != socket) return;
+            metricsSocket = null;
+            if (computer == link && view == panelDraw) readingViews.values().forEach(MobileWidgetCard::clear);
             scheduleMetrics(4200);
         });
     }
@@ -1062,6 +1092,11 @@ public final class MainActivity extends Activity {
         if (boardHeader != null) boardHeader.paint();
     }
 
+    private void paintBoardState() {
+        paintConnection();
+        for (var paint : gameTiles.values()) paint.run();
+    }
+
     private void schedulePresence(long delay) {
         ui.removeCallbacks(checkPresence);
         if (foreground && !localVisible && link != null && !accessRevoked) ui.postDelayed(checkPresence, delay);
@@ -1088,7 +1123,11 @@ public final class MainActivity extends Activity {
         OrbitLink target = link;
         if (!foreground || localVisible || localOpening || target == null) return;
         if (presenceSocket != null) return;
-        if (busy || recovery != null) { schedulePresence(3500); return; }
+        // Keep listening for permission changes while the launch has its own request in flight.
+        if (busy && (pendingLaunch == null || !Boolean.TRUE.equals(pcOnline)) || recovery != null) {
+            schedulePresence(1200);
+            return;
+        }
         if (Boolean.FALSE.equals(pcOnline) && panel != null && !chatVisible) { refresh(); return; }
         String revision = panelRevision();
         String knownGame = revision == null ? null : gameRevision;
@@ -1116,7 +1155,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             if ("panel".equals(state)) {
-                if (!busy && !chatVisible && revision != null && revision.equals(panelRevision())) useAddress(target, reply);
+                if ((!busy || pendingLaunch != null) && !chatVisible && revision != null && revision.equals(panelRevision())) useAddress(target, reply);
                 else schedulePresence(800);
                 return;
             }
@@ -1138,8 +1177,9 @@ public final class MainActivity extends Activity {
         }, error -> {
             if (!receivePresence(target, socket)) return;
             pcOnline = false;
-            paintConnection();
-            for (var paint : gameTiles.values()) paint.run();
+            stopMetrics();
+            readingViews.values().forEach(MobileWidgetCard::clear);
+            paintBoardState();
             schedulePresence(9000);
             recoverAddress(target);
         });
@@ -1188,6 +1228,7 @@ public final class MainActivity extends Activity {
         if (selected == null || busy) return;
         stopPresence();
         busy = true;
+        paintBoardState();
         update("Получаем панель с компьютера…");
         var size = panelSize;
         run(() -> selected.panel(size), response -> {
@@ -1197,7 +1238,9 @@ public final class MainActivity extends Activity {
                 case "panel": useAddress(selected, response); break;
                 case "denied": panelDenied(); break;
                 default:
+                    paintBoardState();
                     update("Компьютер ещё обрабатывает запрос. Пробуем снова…");
+                    scheduleMetrics(0);
                     schedulePresence(1400);
             }
         }, error -> {
@@ -1219,26 +1262,32 @@ public final class MainActivity extends Activity {
 
     private void launch(String id, String title, String action) {
         OrbitLink selected = link;
-        if (selected == null || busy || !Boolean.TRUE.equals(pcOnline)) return;
-        boolean resume = id.equals(gameShortcut) && !gameStarting;
+        if (selected == null || busy || !foreground || chatVisible || localVisible || !Boolean.TRUE.equals(pcOnline) ||
+                panel == null || !panel.optBoolean("canLaunch") || id.equals(gameShortcut) && gameStarting) return;
+        boolean resume = id.equals(gameShortcut);
         String resumeRevision = resume ? gameRevision : null;
         busy = true;
         pendingLaunch = id;
-        launchGeneration = generation;
+        update("");
+        paintBoardState();
         // Don't resize the artwork for fast local acknowledgements.
         Runnable waiting = () -> {
-            if (link == selected && id.equals(pendingLaunch) && launchGeneration == generation) repaintGame(id);
+            if (link == selected && id.equals(pendingLaunch)) {
+                showLaunchWait = true;
+                repaintGame(id);
+            }
         };
         ui.postDelayed(waiting, 180);
         Runnable finish = () -> {
             ui.removeCallbacks(waiting);
             busy = false;
             pendingLaunch = null;
-            repaintGame(id);
+            showLaunchWait = false;
+            paintBoardState();
         };
         run(() -> selected.launch(id, resumeRevision), response -> {
             finish.run();
-            if (link != selected) return;
+            if (link != selected || panel == null || !panel.optBoolean("canLaunch")) return;
             switch (response.optString("state")) {
                 case "accepted":
                     update("");
@@ -1267,7 +1316,7 @@ public final class MainActivity extends Activity {
             }
         }, error -> {
             finish.run();
-            if (link != selected) return;
+            if (link != selected || panel == null || !panel.optBoolean("canLaunch")) return;
             networkFailure(error);
             stopPresence();
             schedulePresence(6000);
@@ -1546,10 +1595,10 @@ public final class MainActivity extends Activity {
 
     private void options(View anchor) {
         var menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 1, 0, "Обновить панель");
-        menu.getMenu().add(0, 2, 1, "Изменить адрес ПК");
+        menu.getMenu().add(0, 1, 0, "Обновить панель").setEnabled(!busy);
+        menu.getMenu().add(0, 2, 1, "Изменить адрес ПК").setEnabled(!busy);
         menu.getMenu().add(0, 3, 2, "Забыть ПК на телефоне");
-        menu.getMenu().add(0, 4, 3, "Локальные чаты");
+        menu.getMenu().add(0, 4, 3, "Локальные чаты").setEnabled(!busy);
         menu.getMenu().add(0, 6, 4, "Оформление");
         menu.getMenu().add(0, 9, 8, "Обновления");
         if (canControlMusic()) menu.getMenu().add(0, 7, 6, "Музыка на ПК");
@@ -1629,6 +1678,7 @@ public final class MainActivity extends Activity {
                     stopRecovery();
                     stopPresence();
                     busy = true;
+                    paintBoardState();
                     update("Проверяем новый адрес…");
                     var size = panelSize;
                     run(() -> {
@@ -1638,6 +1688,7 @@ public final class MainActivity extends Activity {
                     }, result -> {
                         busy = false;
                         if (!"panel".equals(result.optString("state"))) {
+                            paintBoardState();
                             update("На новом адресе доступ недоступен.");
                             schedulePresence(0);
                             return;
@@ -1657,9 +1708,10 @@ public final class MainActivity extends Activity {
                     stopRecovery();
                     stopPresence();
                     generation++;
-                    readingMetrics = false;
+                    pendingLaunch = null;
+                    showLaunchWait = false;
                     readingViews.clear();
-                    ui.removeCallbacks(checkMetrics);
+                    stopMetrics();
                     io.execute(store::forget);
                     discardAssistantChat();
                     link = null;

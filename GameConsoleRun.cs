@@ -33,13 +33,18 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
     internal GameConsoleRun? Previous { get; private set; } = previous?.Window is not null ? previous : previous?.Previous;
     internal string? ImLauncher { get; private set; }
     Guid? imPack;
+    internal Guid? ConfirmedPack => Entry.Kind == GameConsoleKind.Packs && Window is not null ? imPack : null;
     long imLaunchTime;
     internal long NextInspection { get; private set; }
     int retries;
     long firstMatch, replacementUntil;
     bool replacementUsed;
     internal bool ChangingWindows => replacementUntil != 0;
-    internal bool Waiting => InHandoff || ChangingWindows;
+    // The short shell handoff controls the quiet profile. A slow native or
+    // Java game can still be launching long after focus has returned to Orbit.
+    internal bool Handoff => InHandoff || ChangingWindows;
+    internal bool Waiting => Handoff || Window is null && Environment.TickCount64 < ObserveUntil &&
+        (Entry.Kind == GameConsoleKind.Packs || Entry is { Kind: GameConsoleKind.Steam, App.SteamInstallDirectory.Length: > 0 });
 
     // Keep the user's performance profile across a short bootstrap-to-game
     // window gap, but release it as soon as another application takes focus.
@@ -60,6 +65,14 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
         LastActive = now;
         replacementUntil = NextInspection = 0;
     }
+
+    // A server entry names the server, so its pack can only be recovered from
+    // the catalog resolved at launch. Never infer it from the entry key.
+    internal static GameConsoleRun Reattach(GameConsoleEntry entry, GameLaunchProfile profile,
+        RunningWindow window, Guid? confirmedPack) => new(entry, profile, Environment.TickCount64)
+    {
+        InHandoff = false, Window = window, imPack = confirmedPack
+    };
 
     internal void ExpectImLauncher(ImLauncherCatalog catalog, ImLauncherTarget target)
     {
@@ -205,7 +218,7 @@ sealed partial class OrbitSession
         var profile = GameLaunchProfile.For(settings, entry);
         if (entry.Kind == GameConsoleKind.Apps && !profile.QuietDesktop && !profile.PauseCharts &&
             !profile.ReturnToConsole && !profile.ControllerShortcut &&
-            gameRun is { Window: not null, Entry.Kind: not GameConsoleKind.Apps }) return;
+            gameRun is { Entry.Kind: not GameConsoleKind.Apps } active && (active.Window != null || active.Waiting)) return;
         gameRun = new GameConsoleRun(entry, profile, Environment.TickCount64, gameRun);
         if (!monitor.IsEnabled) gameRunWatch.Start();
         ApplyDesktopFocus();
@@ -315,7 +328,8 @@ sealed partial class OrbitSession
         gameConsole?.UpdateIslandTarget(gameRun is { Foreground: true } ? gameRun.Window : null);
         gameConsole?.WatchGameController(gameRun is { Foreground: true, Profile.ControllerShortcut: true } ? gameRun.Window : null);
         gameConsole?.SetGameRun(gameRun?.Window is not null ? gameRun.Entry : null,
-            waiting: gameRun?.Waiting == true, chartsPaused: GamePausesCharts, monitoring: gameRun?.Entry);
+            waiting: gameRun?.Handoff == true, chartsPaused: GamePausesCharts, monitoring: gameRun?.Entry,
+            openingKey: gameRun is { Waiting: true } pending ? pending.Entry.Key : null);
         PublishMobileGame();
     }
 

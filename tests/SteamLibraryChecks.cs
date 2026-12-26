@@ -116,6 +116,19 @@ sealed partial class OrbitSession
             var shortcut = saved.MobileShortcuts.Single();
             SteamLibraryChecks.Check(saved.MobilePortrait?.Single().Id == shortcut.Id && saved.MobileLandscape?.Single().Id == shortcut.Id &&
                 shortcut.App.Target == moved.Target, "saved tile for both orientations");
+            // The folder is not persisted in the profile. A localized or changing
+            // title cannot identify a game, nor can a similar directory prefix.
+            var outside = new RunningApp("other", new Item(moved.Name, "other.exe"),
+                SteamLibraryChecks.Current + "-old\\game.exe", "", new[] { new RunningWindow(0, moved.Name) });
+            var inside = outside with { Executable = Path.Combine(SteamLibraryChecks.Current, "bin", "game.exe"),
+                Windows = new[] { new RunningWindow(0, "Level 4 • DX12") } };
+            SteamLibraryChecks.Check(shortcut.App.SteamInstallDirectory == null &&
+                RunningApps.Matches(shortcut.App, inside) && !RunningApps.Matches(moved, outside) &&
+                !RunningApps.Matches(games[2], outside with { Windows = new[] { new RunningWindow(0, games[2].Name) } }),
+                "stored shortcut, changed caption, same-name foreign window or invalid installation");
+            var helper = inside with { Key = "helper", Executable = Path.Combine(SteamLibraryChecks.Current, "helper.exe") };
+            SteamLibraryChecks.Check(RunningApps.DockGroup(shortcut.App, new[] { outside, inside }) == inside &&
+                RunningApps.DockGroup(shortcut.App, new[] { inside, helper }) == null, "ambiguous process on a pin");
             SteamLibraryChecks.Check(console.TryPhoneLaunch(shortcut.App) is { } operation &&
                 await operation == MobileLaunchOutcome.Accepted && launched == found[0],
                 "phone activation resolved the wrong target");

@@ -25,7 +25,11 @@ sealed partial class OrbitSession
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         async Task Until(Func<bool> ready)
         {
-            while (!ready()) await Task.Delay(80, limit.Token);
+            while (!ready())
+            {
+                if (File.Exists("cancel")) throw new OperationCanceledException("Android remote fixture cancelled");
+                await Task.Delay(80, limit.Token);
+            }
         }
         Task Marker(string name) => Until(() => File.Exists(name));
         static void Mark(string name, string text = "ok") => File.WriteAllText(name, text);
@@ -74,10 +78,30 @@ sealed partial class OrbitSession
         };
         console.SetEntries(new[] { entry });
 
+        int delayLaunch = 0, metricCount = 0;
+        async Task<MobileLaunchOutcome> TestLaunch(MobileHost current, MobileLaunchRequest command, CancellationToken token)
+        {
+            if (Interlocked.Exchange(ref delayLaunch, 0) != 0)
+            {
+                // Hold a real admitted request while the Android panel is busy.
+                // A separate metrics connection and a live permission change must still work.
+                int samples = Volatile.Read(ref metricCount);
+                Mark("launch-held");
+                while (Volatile.Read(ref metricCount) <= samples || !File.Exists("tap-disabled"))
+                    await Task.Delay(35, token);
+                current.SetLaunchPermission(command.Device, false);
+                var denied = await DispatchMobileLaunch(current, command, token);
+                Require(denied == MobileLaunchOutcome.Forbidden, "pending request survived revocation");
+                Mark("launch-denied");
+                return denied;
+            }
+            return await DispatchMobileLaunch(current, command, token);
+        }
+
         MobileHost Start(int port)
         {
-            var host = mobileHost = new MobileHost("host", IPAddress.Loopback, DispatchMobileLaunch,
-                port: port, readStatus: _ => "Свободен",
+            var host = mobileHost = new MobileHost("host", IPAddress.Loopback, TestLaunch,
+                port: port, readStatus: _ => { Interlocked.Increment(ref metricCount); return "Свободен"; },
                 dispatchCall: (_, _, _, _) => Task.FromResult(new MobileCallResult("call", new MobileCallInfo(null, "idle", ""))));
             host.UpdateShortcuts(new[] { shortcut }, portraitLayout: new[] { small, status },
                 landscapeLayout: new[] { large, status });
@@ -153,13 +177,29 @@ sealed partial class OrbitSession
                 settings.MobilePortrait = new() { small, status };
                 settings.MobileLandscape = new() { large, status };
                 foreach (var target in targets) Require(PinToPhone(MobileImLauncher.Tile(target)), "pin " + target.Action);
+                Interlocked.Exchange(ref delayLaunch, 1);
                 Mark("im-published");
+                await Marker("grant-again");
+                Require(!File.Exists("im-launch.txt") && launches == 1, "delayed or disabled launch executed");
+                host.SetLaunchPermission(pending.Id, true);
                 foreach (var target in targets)
                 {
                     string path = "im-" + target.Action + ".txt";
                     await Marker(path);
                     await Until(() => new FileInfo(path).Length > 0);
                     Require(File.ReadAllText(path).Trim() == target.Id.ToString("D"), "wrong " + target.Action);
+                    if (target.Action == "launch")
+                    {
+                        // Model an unrelated foreground event after the 1.4s shell handoff.
+                        await Task.Delay(2200, limit.Token);
+                        ObserveConsoleGame(0);
+                        UpdateConsoleRun();
+                        Require(gameRun is { InHandoff: false, Waiting: true, Quiet: false, Window: null } &&
+                            console.TryPhoneLaunch(MobileImLauncher.Tile(target), verifiedTarget: target) is { } retry &&
+                            await retry == MobileLaunchOutcome.Busy, "duplicate while waiting for the game window");
+                        Mark("slow-game");
+                        await Marker("observe-done");
+                    }
                     EndConsoleRun();
                     UpdateConsoleRun();
                     Mark(target.Action + "-checked");
@@ -167,6 +207,7 @@ sealed partial class OrbitSession
                 WritePhoneTestCatalog(catalog with { Servers = Array.Empty<ImLauncherServer>() });
                 Mark("im-removed");
                 await Marker("revoke");
+                Require(launches == 1, "disabled app tap was replayed after permission change");
                 foreach (var target in targets)
                     Require(File.ReadAllLines("im-" + target.Action + ".txt").Length == 1, "duplicate " + target.Action);
             }

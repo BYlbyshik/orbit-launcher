@@ -644,6 +644,14 @@ sealed partial class GameConsoleWindow
             await Settle();
             Check(window.quickMatches.SequenceEqual(new[] { server }), "search by linked server");
             Check(Equals(window.QuickAction.Content, "Войти"), "linked server action");
+            window.SetGameRun(null, false, false, server, openingKey: server.Key);
+            await Settle();
+            window.OpenQuickEntry(server);
+            Check(window.QuickOpen && !window.QuickAction.IsEnabled && Equals(window.QuickAction.Content, "Запуск…") &&
+                launches == 0 && !window.LaunchPending(app), "late launch allowed a duplicate or blocked an unrelated app");
+            window.SetGameRun(null, false, false);
+            await Settle();
+            Check(window.QuickAction.IsEnabled && Equals(window.QuickAction.Content, "Войти"), "late launch lock leaked");
             window.SetEntries(new[] { app, server, pack });
             await Settle();
             window.OpenQuickEntry(game);

@@ -550,8 +550,8 @@ sealed partial class GameConsoleWindow : Window
 
     void LaunchSelected()
     {
-        if (libraryPaused || launching || waitingForLaunch || resumingGame || appearanceOpen || meterEditorOpen ||
-            runEditorOpen || Library.SelectedItem is not GameConsoleEntry selected) return;
+        if (libraryPaused || launching || resumingGame || appearanceOpen || meterEditorOpen ||
+            runEditorOpen || Library.SelectedItem is not GameConsoleEntry selected || LaunchPending(selected)) return;
         if (trackedEntry?.Key == selected.Key) { RequestGameResume(); return; }
         StartEntry(selected);
     }
@@ -561,6 +561,7 @@ sealed partial class GameConsoleWindow : Window
     async Task<MobileLaunchOutcome> StartEntryAsync(GameConsoleEntry selected, Func<bool>? allowed)
     {
         if (closed || allowed?.Invoke() == false) return MobileLaunchOutcome.Forbidden;
+        if (launching || resumingGame || LaunchPending(selected)) return MobileLaunchOutcome.Busy;
         StatusLine.Text = "";
         StatusLine.ToolTip = null;
         launching = true;

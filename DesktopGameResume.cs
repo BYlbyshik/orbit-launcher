@@ -10,12 +10,13 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    // Leaving the console ends its performance profile immediately. Retain only the
-    // confirmed game window for the launcher and the already paired phone.
-    sealed class DesktopGame(GameConsoleEntry entry, RunningWindow window)
+    // Keep the confirmed process and pack identity across a trip to Windows.
+    // Focus, performance settings and in-flight launches belong to the old run.
+    sealed class DesktopGame(GameConsoleEntry entry, RunningWindow window, Guid? confirmedPack = null)
     {
         internal GameConsoleEntry Entry { get; } = entry;
         internal RunningWindow Window { get; set; } = window;
+        internal Guid? ConfirmedPack { get; } = confirmedPack;
     }
     DesktopGame? desktopGame;
     Button? desktopResume;
@@ -25,7 +26,7 @@ sealed partial class OrbitSession
     {
         if (exiting || !desktopReady || gameRun is not { Window: { } window } run ||
             !RunningApps.GameProcessStillRunning(window)) return;
-        desktopGame = new(run.Entry, window);
+        desktopGame = new(run.Entry, window, run.ConfirmedPack);
         PaintDesktopResume();
     }
 
@@ -49,10 +50,8 @@ sealed partial class OrbitSession
         CheckDesktopGame();
         if (desktopGame is not { } target) return;
         desktopGame = null;
-        gameRun = new GameConsoleRun(target.Entry, GameLaunchProfile.For(settings, target.Entry), Environment.TickCount64)
-        {
-            InHandoff = false, Window = target.Window
-        };
+        gameRun = GameConsoleRun.Reattach(target.Entry, GameLaunchProfile.For(settings, target.Entry),
+            target.Window, target.ConfirmedPack);
         PaintDesktopResume();
         UpdateConsoleRun();
     }

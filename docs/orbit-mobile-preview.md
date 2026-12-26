@@ -4,6 +4,17 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 32 with Android Preview 29
+
+- **Game launch.** While Steam or ImLauncher opens a game, the PC library, quick menu and assistant show its pending state. Repeated taps on that game stay blocked until Orbit recognizes its window or reaches the existing two-minute observation limit. Other tiles become available after the short Windows handoff. The quiet desktop profile follows actual focus.
+- **Steam.** Dock pins resolve their installation folder from the local catalog even after restarting Orbit. Launching checks current windows in that folder. If several processes have matching windows, select one yourself. A matching title alone cannot select an unrelated application.
+- **ImLauncher.** Leaving Game Mode and returning retains a confirmed pack identity. An exact widget action can resume an existing game. A new launch checks the current catalog again, so a detached server is no longer started from a stale widget.
+- **Android.** While a request is awaiting a PC response, other launch tiles show a disabled state. The phone continues reading widgets and permission changes on separate connections. A disabled tap is never queued for later.
+
+Use `./tests/Check-GameConsole.ps1 -IsolatedInput` on its own and then separately with `-Steam` and `-Tray`. The latter creates a private desktop with a second executable in the same folder and checks that Orbit leaves both alone. For Android, run `./tests/Check-GameMobile.ps1 -Isolated -Serial $guest -AdbPort $port -ImLauncher` on a disposable emulator using the setup below. The fixture holds an admitted command, verifies another metric sample arrives, revokes permission, and checks that neither the denied action nor a tap on a disabled tile is replayed. A later command waits past the initial shell handoff before checking for duplicate starts.
+
+See the [network integration map](network-integration.md) for v1 framing, protocol boundaries and migration checks. The protocol under development is not included in this build.
+
 ## Desktop Preview 31 with Android Preview 28
 
 ### Calls with a group

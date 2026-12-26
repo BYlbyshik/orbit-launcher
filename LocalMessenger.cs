@@ -1,5 +1,4 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -20,7 +19,6 @@ sealed partial class LocalMessenger : IDisposable
 {
     internal const int Port = 32718;
     internal const int MessageLimit = 2000;
-    const int FrameLimit = 64 * 1024;
     const int HistoryLimit = 500;
     const int ContactLimit = 64;
     static readonly SslProtocols Protocols = SslProtocols.Tls12 | SslProtocols.Tls13;
@@ -583,26 +581,17 @@ sealed partial class LocalMessenger : IDisposable
 
     static async Task<Frame> Read(Stream stream, CancellationToken token)
     {
-        var prefix = new byte[4];
-        await stream.ReadExactlyAsync(prefix, token).ConfigureAwait(false);
-        int size = BinaryPrimitives.ReadInt32BigEndian(prefix);
-        if (size is < 1 or > FrameLimit) throw new InvalidDataException("Недопустимый размер сообщения.");
-        var body = new byte[size];
-        await stream.ReadExactlyAsync(body, token).ConfigureAwait(false);
+        var body = await OrbitFrames.ReadAsync(stream, OrbitFrames.Peer, token).ConfigureAwait(false);
         return JsonSerializer.Deserialize<Frame>(body) ?? throw new InvalidDataException("Пустое сообщение.");
     }
 
     static async Task Write(Stream stream, Frame frame, CancellationToken token)
     {
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(frame);
-        if (body.Length > FrameLimit) throw new InvalidDataException("Сообщение слишком большое.");
-        var prefix = new byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(prefix, body.Length);
-        await stream.WriteAsync(prefix, token).ConfigureAwait(false);
-        await stream.WriteAsync(body, token).ConfigureAwait(false);
+        await OrbitFrames.WriteAsync(stream, body, OrbitFrames.Peer, token).ConfigureAwait(false);
     }
 
-    static bool NetworkError(Exception ex) => ex is IOException or SocketException or AuthenticationException or
+    static bool NetworkError(Exception ex) => ex is IOException or InvalidDataException or SocketException or AuthenticationException or
         OperationCanceledException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException;
 
     sealed record Frame(int Version, string Kind, Guid Id, string? Text = null, Guid? GroupId = null,

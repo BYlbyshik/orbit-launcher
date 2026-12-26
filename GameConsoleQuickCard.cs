@@ -37,6 +37,7 @@ sealed partial class GameConsoleWindow
     void AddQuickCard(GameConsoleEntry entry, int index, double height, double width)
     {
         bool resume = trackedEntry?.Key == entry.Key;
+        bool opening = openingGame == entry.Key;
         bool cover = entry.Kind == GameConsoleKind.Steam && entry.App?.IconPath is not null;
         bool compact = height < 154;
         double inset = compact ? 12 : 18;
@@ -50,7 +51,7 @@ sealed partial class GameConsoleWindow
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
             ToolTip = entry.Name + " · " + entry.Detail
         };
-        AutomationProperties.SetName(button, (resume ? "Продолжить " : (entry.Target?.Button ?? "Открыть") + " ") + entry.Name);
+        AutomationProperties.SetName(button, (opening ? "Запускается " : resume ? "Продолжить " : (entry.Target?.Button ?? "Открыть") + " ") + entry.Name);
         button.GotKeyboardFocus += (_, _) => { pendingQuickHover.Stop(); SelectQuickCard(index); };
         button.MouseMove += (_, _) => SetQuickHover(index);
         button.MouseLeave += (_, _) => pendingQuickHover.Stop();
@@ -150,7 +151,7 @@ sealed partial class GameConsoleWindow
             };
             var label = new TextBlock
             {
-                Text = resume ? "▶  Продолжить" : sourceName, Foreground = Brushes.White,
+                Text = opening ? "Запуск…" : resume ? "▶  Продолжить" : sourceName, Foreground = Brushes.White,
                 FontSize = compact ? 11 : 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis
             };
             if (resume)

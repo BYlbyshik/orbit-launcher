@@ -54,6 +54,26 @@ static partial class RunningApps
         if (!current()) return WindowActivation.Unavailable;
         if (item.Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) ShortcutPaths.TryRemove(item.Target, out _);
         if (selected is not null && !OwnsWindow(selected)) return WindowActivation.Unavailable;
+        if (selected is null && group is null && item.Target.StartsWith("steam:", StringComparison.OrdinalIgnoreCase) &&
+            Catalog.SteamFolder(item, resolvePin: true) is { Length: > 0 })
+        {
+            // A game's caption can change with locale, map or renderer. A dock
+            // snapshot may predate the game or include a launcher from the same
+            // folder. Inspect only on a user action, never on a background tick.
+            if (!current()) return WindowActivation.Unavailable;
+            var fresh = Snapshot(item);
+            var windows = fresh.SelectMany(candidate => candidate.Windows)
+                .Where(row => row.ProcessStarted > 0 && OwnsWindow(row)).ToArray();
+            if (windows.Any(row => !row.InBackground))
+                windows = windows.Where(row => !row.InBackground).ToArray();
+            if (windows.Select(row => row.AppProcessId).Distinct().Skip(1).Any())
+                return WindowActivation.Ambiguous;
+            if (windows.Length > 0)
+            {
+                var foreground = GetForegroundWindow();
+                selected = windows.FirstOrDefault(row => row.Handle == foreground) ?? windows[0];
+            }
+        }
         group ??= groups?.FirstOrDefault(candidate => Matches(item, candidate));
         var target = selected ?? PickWindow(group);
         var known = target;

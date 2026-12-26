@@ -142,7 +142,7 @@ sealed partial class OrbitSession
         if (!Current()) return Cancelled();
         if (entry.App is { } item)
         {
-            var result = await ActivateApp(item, launchError: ShowFailure, allowed: Current);
+            var result = await ActivateApp(item, launchError: ShowFailure, allowed: Current, fromConsole: true);
             if (result == WindowActivation.Foreground) return MobileLaunchOutcome.Accepted;
             if (run != null) CancelConsoleLaunch(run);
             if (allowed?.Invoke() == false) return MobileLaunchOutcome.Forbidden;

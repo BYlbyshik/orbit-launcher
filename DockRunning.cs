@@ -26,17 +26,19 @@ sealed partial class OrbitSession
         var pins = settings.Pins.Where(item => !Hidden(item)).Take(10).ToArray();
         foreach (var pin in pins) yield return new DockEntry(pin);
         if (!settings.ShowRunningApps) yield break;
+        var pinned = pins.Select(pin => RunningApps.DockGroup(pin, runningApps)).OfType<RunningApp>()
+            .Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var running in runningApps)
         {
-            if (pins.Any(pin => RunningApps.Matches(pin, running))) continue;
+            if (pinned.Contains(running.Key)) continue;
             if (settings.HiddenItems.Any(hidden => RunningApps.Matches(hidden, running))) continue;
             yield return new DockEntry(running.Item, running.Key);
         }
     }
 
-    RunningApp? WindowGroupFor(DockEntry entry) => runningApps.FirstOrDefault(app => entry.WindowGroup is not null
-        ? string.Equals(entry.WindowGroup, app.Key, StringComparison.OrdinalIgnoreCase)
-        : RunningApps.Matches(entry.Item, app));
+    RunningApp? WindowGroupFor(DockEntry entry) => entry.WindowGroup is { } key
+        ? runningApps.FirstOrDefault(app => string.Equals(key, app.Key, StringComparison.OrdinalIgnoreCase))
+        : RunningApps.DockGroup(entry.Item, runningApps);
 
     volatile bool scanningWindows;
     int appActivation;
@@ -95,9 +97,34 @@ sealed partial class OrbitSession
     }
 
     async Task<WindowActivation> ActivateApp(Item item, FrameworkElement? origin = null, RunningApp? group = null, RunningWindow? selected = null,
-        Action<string>? launchError = null, bool runningOnly = false, Func<bool>? allowed = null)
+        Action<string>? launchError = null, bool runningOnly = false, Func<bool>? allowed = null, bool fromConsole = false)
     {
         if (allowed?.Invoke() == false) return WindowActivation.Unavailable;
+        // A Steam URI can be pinned independently of the console. Prefer the
+        // confirmed process, including during a window recreation gap.
+        if (!fromConsole && group == null && selected == null && !runningOnly &&
+            item.Target.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+        {
+            MobileLaunchOutcome? resumed = null;
+            if (gameRun is { Entry.Kind: GameConsoleKind.Steam } run &&
+                item.Target.Equals(run.Entry.MobileKey, StringComparison.OrdinalIgnoreCase))
+            {
+                if (run.Waiting) return WindowActivation.Busy;
+                if (run.Window != null) resumed = await ResumeConsoleGame(allowed);
+            }
+            else if (desktopGame is { Entry.Kind: GameConsoleKind.Steam } saved &&
+                item.Target.Equals(saved.Entry.MobileKey, StringComparison.OrdinalIgnoreCase))
+                resumed = await ResumeDesktopGame(saved, allowed);
+            if (resumed.HasValue)
+            {
+                if (resumed == MobileLaunchOutcome.Accepted)
+                {
+                    HideLauncherImmediately();
+                    return WindowActivation.Foreground;
+                }
+                return resumed == MobileLaunchOutcome.Busy ? WindowActivation.Busy : WindowActivation.Unavailable;
+            }
+        }
         int request = Interlocked.Increment(ref appActivation);
         bool Current() => !Volatile.Read(ref exiting) && request == Volatile.Read(ref appActivation) &&
             (allowed == null || allowed());
@@ -163,6 +190,7 @@ sealed partial class OrbitSession
     {
         string message = result switch
         {
+            WindowActivation.Ambiguous => $"В папке «{item.Name}» открыто несколько программ. Выберите нужное окно через Alt+Tab.",
             WindowActivation.Background => $"«{item.Name}» работает в фоне. Не удалось вернуть окно. Проверьте значок в трее.",
             WindowActivation.Busy => $"«{item.Name}» пока не отвечает. Повторите, когда окно станет доступно.",
             WindowActivation.Unavailable => $"Окно «{item.Name}» изменилось. Нажмите на значок ещё раз.",

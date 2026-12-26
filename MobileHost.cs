@@ -1,5 +1,4 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -29,7 +28,6 @@ sealed partial class MobileHost : IDisposable
     internal const int ShortcutLimit = 48;
     const int DeviceLimit = 16;
     const int MaximumConnections = 8;
-    const int RequestLimit = 16384;
     internal const int MaximumIconBytes = 2600;
     static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
     {
@@ -550,12 +548,7 @@ sealed partial class MobileHost : IDisposable
                     ServerCertificate = certificate,
                     EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
                 }, budget.Token).ConfigureAwait(false);
-                var header = new byte[4];
-                await tls.ReadExactlyAsync(header, budget.Token).ConfigureAwait(false);
-                int length = BinaryPrimitives.ReadInt32BigEndian(header);
-                if (length is < 1 or > RequestLimit) return;
-                var body = new byte[length];
-                await tls.ReadExactlyAsync(body, budget.Token).ConfigureAwait(false);
+                var body = await OrbitFrames.ReadAsync(tls, OrbitFrames.AssistantRequest, budget.Token).ConfigureAwait(false);
                 if (JsonSerializer.Deserialize<Command>(body, Wire) is not { Version: 1 } command) return;
                 if (command.Kind is "call-watch" or "panel-watch")
                 {
@@ -582,17 +575,14 @@ sealed partial class MobileHost : IDisposable
                 finally { requestSlots.Release(); }
             }
             catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or
-                AuthenticationException or JsonException or InvalidOperationException) { }
+                AuthenticationException or JsonException or InvalidDataException or InvalidOperationException) { }
         }
     }
 
     static async Task WriteReply(Stream connection, Reply reply, CancellationToken token)
     {
         byte[] answer = JsonSerializer.SerializeToUtf8Bytes(reply, Wire);
-        var header = new byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(header, answer.Length);
-        await connection.WriteAsync(header, token).ConfigureAwait(false);
-        await connection.WriteAsync(answer, token).ConfigureAwait(false);
+        await OrbitFrames.WriteAsync(connection, answer, OrbitFrames.AssistantReply, token).ConfigureAwait(false);
     }
 
     async Task<Reply> Process(Command command, string? source, CancellationToken token)

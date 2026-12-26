@@ -88,7 +88,7 @@ sealed partial class GameConsoleWindow
         else entry = entries.FirstOrDefault(row => row.App is { } app &&
             string.Equals(app.Target, shortcut.Target, StringComparison.Ordinal));
         if (entry is null) return null;
-        if (launching || waitingForLaunch || resumingGame) return Task.FromResult(MobileLaunchOutcome.Busy);
+        if (launching || LaunchPending(entry) || resumingGame) return Task.FromResult(MobileLaunchOutcome.Busy);
         if (!resumeOnly || trackedEntry?.Key == entry.Key) CloseWindows(false);
         if (trackedEntry?.Key == entry.Key)
         {

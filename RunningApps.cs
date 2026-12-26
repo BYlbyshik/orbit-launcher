@@ -21,7 +21,7 @@ record RunningWindow(nint Handle, string Title)
 }
 record RunningApp(string Key, Item Item, string Executable, string ModelId, IReadOnlyList<RunningWindow> Windows);
 
-enum WindowActivation { Unavailable, Foreground, AttentionRequired, Background, Busy }
+enum WindowActivation { Unavailable, Foreground, AttentionRequired, Background, Busy, Ambiguous }
 
 static partial class RunningApps
 {
@@ -429,12 +429,28 @@ static partial class RunningApps
         return AppNames[path] = string.IsNullOrWhiteSpace(description) ? Path.GetFileNameWithoutExtension(path) : description;
     }
 
+    // Never attach close/terminate actions to an arbitrary helper in a game's folder.
+    // Separate process tiles remain visible when the pin cannot identify a single group.
+    internal static RunningApp? DockGroup(Item pin, IReadOnlyList<RunningApp> groups)
+    {
+        if (!pin.Target.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+            return groups.FirstOrDefault(group => Matches(pin, group));
+        RunningApp? match = null;
+        foreach (var group in groups)
+        {
+            if (!Matches(pin, group)) continue;
+            if (match != null || group.Windows.Select(w => w.AppProcessId).Distinct().Skip(1).Any()) return null;
+            match = group;
+        }
+        return match;
+    }
+
     public static bool Matches(Item pin, RunningApp app)
     {
         string target = pin.Target;
         if (string.Equals(target, app.Item.Target, StringComparison.OrdinalIgnoreCase)) return target.Length > 0;
         if (target.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
-            return app.Windows.Any(window => string.Equals(window.Title, pin.Name, StringComparison.CurrentCultureIgnoreCase));
+            return Catalog.SteamFolder(pin) is { Length: > 0 } directory && GameConsoleRun.IsBelow(app.Executable, directory);
         if (target.Equals("calculator:", StringComparison.OrdinalIgnoreCase))
             return app.ModelId.StartsWith("Microsoft.WindowsCalculator_", StringComparison.OrdinalIgnoreCase);
         if (target.Equals("ms-settings:", StringComparison.OrdinalIgnoreCase))
