@@ -31,7 +31,8 @@ final class LanCallMedia implements AutoCloseable {
     private final BiConsumer<String, JSONObject> event;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ArrayList<String> initial = new ArrayList<>();
-    private boolean ready, closed, camera, shown, monitoring;
+    private boolean ready, closed, microphone, camera, shown, monitoring;
+    private int microphoneRevision, cameraRevision;
     private Integer watching, focusCamera;
     private boolean grid;
     private volatile ScreenProjectionService.Share projection;
@@ -83,7 +84,7 @@ final class LanCallMedia implements AutoCloseable {
                     String origin = request.getOrigin().toString();
                     String[] resources = request.getResources();
                     boolean valid = !closed && (ORIGIN.equals(origin) || (ORIGIN + "/").equals(origin)) && resources.length == 1;
-                    if (valid && (permitted(resources[0], PermissionRequest.RESOURCE_AUDIO_CAPTURE, android.Manifest.permission.RECORD_AUDIO) ||
+                    if (valid && (microphone && permitted(resources[0], PermissionRequest.RESOURCE_AUDIO_CAPTURE, android.Manifest.permission.RECORD_AUDIO) ||
                         camera && permitted(resources[0], PermissionRequest.RESOURCE_VIDEO_CAPTURE, android.Manifest.permission.CAMERA)))
                         request.grant(resources);
                     else request.deny();
@@ -126,6 +127,11 @@ final class LanCallMedia implements AutoCloseable {
         run("monitor(" + enabled + ")");
     }
 
+    void connectMicrophone(boolean startMuted) {
+        microphone = true;
+        run("connectMicrophone(" + (++microphoneRevision) + "," + startMuted + ")");
+    }
+
     void mute(boolean value) { run("mute(" + value + ")"); }
     void level(int link, int value) { run("level(" + link + "," + value + ")"); }
     void drop(int link) { run("drop(" + link + ")"); }
@@ -134,7 +140,7 @@ final class LanCallMedia implements AutoCloseable {
 
     void camera(boolean value, boolean rear) {
         camera = value;
-        run("useCamera(" + value + "," + rear + ")");
+        run("useCamera(" + value + "," + rear + "," + (++cameraRevision) + ")");
     }
 
     void share(ScreenProjectionService.Share value) {
@@ -178,7 +184,18 @@ final class LanCallMedia implements AutoCloseable {
                     for (String script : initial) view.evaluateJavascript(script, null);
                     initial.clear();
                 } else {
-                    try { event.accept(kind, data.isEmpty() ? new JSONObject() : new JSONObject(data)); }
+                    try {
+                        var payload = data.isEmpty() ? new JSONObject() : new JSONObject(data);
+                        // A newer user action can precede delivery of a WebView callback to Android.
+                        if ("mic-ready".equals(kind) || "mic-lost".equals(kind)) {
+                            if (!microphone || payload.optInt("revision", -1) != microphoneRevision) return;
+                            if ("mic-lost".equals(kind)) microphone = false;
+                        } else if ("camera-error".equals(kind)) {
+                            if (!camera || payload.optInt("revision", -1) != cameraRevision) return;
+                            camera = false;
+                        }
+                        event.accept(kind, payload);
+                    }
                     catch (org.json.JSONException ignored) { }
                 }
             });

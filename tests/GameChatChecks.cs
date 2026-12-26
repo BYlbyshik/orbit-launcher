@@ -460,6 +460,8 @@ sealed partial class OrbitSession
         await Wait(() => a.Profile.Attachments.Any(x => x.Caption == "Дубликат" && x.State == ChatFileState.Declined &&
             x.Path == null), "refused voice");
         Console.WriteLine("Media: separate consent, photo render, exact bytes, explicit playback and refusal passed.");
+        await CheckGameAttachments(panel, a, b, c, room.Conversation, limit.Token);
+        await second.CheckDesktopAttachments(b, c, a.Id, voice.Wav, image, limit.Token);
         a.Enable(false);
         panel.ThreadInput.Text = "Сообщение без сети";
         GameConsoleWindow.PressChat(panel.SendThreadReply);

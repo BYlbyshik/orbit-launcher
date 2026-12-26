@@ -4,6 +4,18 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 27 and Android Preview 25
+
+On Windows, press **Ctrl+F** in Chats to search saved conversations, contact names, groups, messages, file names and captions. Each conversation shows its latest matching message. Press Enter to open the first result, or choose a conversation. Orbit can load older history around a match. Clear the query with Escape. Search runs locally, without sending queries to peers.
+
+Use the paperclip, drag a file or paste an image with **Ctrl+V** in the desktop or game chat. The draft keeps one attachment and its caption. Switch **Фото** to **Файл** for the original bytes, including any embedded metadata. Photo mode creates a JPEG up to 1,600 pixels on the longest side and 2 MiB. Larger or unsupported source files use regular transfer. Each recipient decides separately whether to accept. You can keep typing while Orbit prepares a file. Accepted short audio clips play on request.
+
+In standalone Android calls, declining microphone access lets you stay in the call and listen. Keep the app open in this mode. Tap **Подключить микрофон** to request access, then **Включить микрофон** to speak. A disconnected track stops transmitting. Camera preview stays private until you decide to share.
+
+### Reproducing the checks
+
+Build with `./Build-Network-Preview.ps1 -Desktop` and `./mobile/android/Build-Preview.ps1 -Isolated`. Run `./tests/Check-GameConsole.ps1 -GameChat -IsolatedInput` on Windows for the three-peer call, desktop and game chat, search, separate photo consent and original file checks. The paste tests supply synthetic data directly to the controls. Run `./tests/Check-MobileUpload.ps1` for retries and permission changes. Follow **Two standalone Android peers** below for the live call tests on virtual phones.
+
 ## Desktop Preview 26 and Android Preview 24
 
 The assistant saves outgoing chat messages before sending them. Reconnect to the paired PC and open **Chats** to resume after Android stops Orbit. The first successful chat read unlocks the queue. Closing Orbit does not start a background service. An unsent draft still belongs to the current session.
@@ -94,11 +106,13 @@ Use PowerShell 7.4 on Windows and two disposable Android 14 AVDs with shared vir
 adb connect 127.0.0.1:5691
 adb connect 127.0.0.1:5693
 foreach ($device in '127.0.0.1:5691','127.0.0.1:5693') {
-    adb -s $device install -g ./dist/Orbit-Mobile-3.0.3-Preview.23.apk
+    adb -s $device install -g ./dist/Orbit-Mobile-3.0.3-Preview.25.apk
     adb -s $device shell am start -n dev.orbit.launcher.mobile.preview/.MainActivity
 }
-./tests/Check-AndroidPeers.ps1 -AllowVirtualWifiLoss -CheckOutbox
+./tests/Check-AndroidPeers.ps1 -AllowVirtualWifiLoss -CheckOutbox -CheckListenOnly
 ```
+
+The optional `-CheckListenOnly` check revokes microphone permission on the first disposable emulator before the call. It verifies receive-only mode, grants permission again, then checks that enabling the microphone requires an explicit action. Use these switches only with the isolated preview on disposable virtual devices.
 
 On some test images the mobile network remains connected when the mobile data setting reads zero. On the two disposable emulators only, enable airplane mode and then enable Wi-Fi again. Check that Wi-Fi is the only connected network in `adb shell dumpsys connectivity`. On ATD images, set `debug.hwui.drawing_enabled` to `1` before starting the app to enable video frame checks. The outbox check takes the receiver offline, deletes the first queued message, restarts the sender and checks that only the second message arrives.
 

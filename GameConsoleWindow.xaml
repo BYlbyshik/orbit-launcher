@@ -691,7 +691,8 @@
           </ListBox>
           <TextBlock x:Name="EmptyConsoleChats" Grid.Row="3" TextWrapping="Wrap" Margin="5,8" IsHitTestVisible="False"
                      Foreground="{DynamicResource ConsoleMuted}" />
-          <Grid x:Name="ThreadPanel" Grid.Row="3" Visibility="Collapsed">
+          <Grid x:Name="ThreadPanel" Grid.Row="3" Visibility="Collapsed" Background="Transparent" AllowDrop="True"
+                PreviewDragEnter="ThreadDragOver" PreviewDragOver="ThreadDragOver" PreviewDrop="ThreadDrop">
             <Grid.RowDefinitions>
               <RowDefinition Height="*" />
               <RowDefinition Height="Auto" />
@@ -724,16 +725,57 @@
               <Button Content="В голос?" FontSize="12" Style="{StaticResource ConsoleButton}" Padding="9,4"
                       Margin="0,0,5,0" Click="InsertQuickReply" />
             </WrapPanel>
+            <Border x:Name="ThreadAttachmentTray" Grid.Row="2" Visibility="Collapsed" CornerRadius="14"
+                    Margin="0,4,0,3" Padding="6,4" Background="{DynamicResource ConsoleControl}"
+                    BorderBrush="{DynamicResource ConsoleEdge}" BorderThickness="1">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid Width="38" Height="38" ClipToBounds="True">
+                  <TextBlock x:Name="ThreadAttachmentIcon" Text="&#xE8A5;" Foreground="{DynamicResource ConsoleAccent}"
+                             FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="20"
+                             HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  <Image x:Name="ThreadAttachmentPreview" Stretch="UniformToFill" />
+                </Grid>
+                <StackPanel Grid.Column="1" Margin="8,0" VerticalAlignment="Center">
+                  <TextBlock x:Name="ThreadAttachmentName" FontSize="13" FontWeight="SemiBold"
+                             Foreground="{DynamicResource ConsoleText}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock x:Name="ThreadAttachmentDetail" FontSize="12"
+                             Foreground="{DynamicResource ConsoleMuted}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <Button x:Name="ThreadAttachmentMode" Grid.Column="2" Style="{StaticResource ConsoleButton}"
+                        FontSize="12" Width="65" Height="34" Padding="0" Visibility="Collapsed"
+                        Click="ToggleThreadAttachmentMode" />
+                <Button x:Name="ThreadAttachmentRetry" Grid.Column="2" Style="{StaticResource ConsoleButton}"
+                        FontSize="12" Padding="9,0" Height="34" Content="Повторить" Visibility="Collapsed"
+                        AutomationProperties.Name="Повторить отправку вложения" Click="RetryThreadAttachment" />
+                <Button x:Name="ThreadRemoveAttachment" Grid.Column="3" Style="{StaticResource ConsoleButton}"
+                        Width="34" Height="34" Padding="0" Margin="5,0,0,0" ToolTip="Убрать вложение"
+                        AutomationProperties.Name="Убрать вложение" Click="RemoveThreadAttachment">
+                  <TextBlock Text="&#xE711;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13"/>
+                </Button>
+              </Grid>
+            </Border>
             <Grid Grid.Row="3" Margin="0,3,0,0">
               <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <Border x:Name="ThreadField" CornerRadius="15" Background="{DynamicResource ConsoleControl}"
+              <Button x:Name="ThreadAttach" Style="{StaticResource ConsoleButton}" Width="43" Height="43"
+                      Margin="0,0,6,0" Padding="0" VerticalAlignment="Bottom" Click="ChooseThreadAttachment"
+                      AutomationProperties.Name="Прикрепить файл" ToolTip="Прикрепить файл · Можно перетащить или вставить через Ctrl+V">
+                <TextBlock Text="&#xE723;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18"/>
+              </Button>
+              <Border x:Name="ThreadField" Grid.Column="1" CornerRadius="15" Background="{DynamicResource ConsoleControl}"
                       BorderBrush="{DynamicResource ConsoleEdge}" BorderThickness="1" Padding="11,8">
                 <Grid>
-                  <TextBlock x:Name="ThreadHint" Text="Сообщение" Foreground="{DynamicResource ConsoleMuted}"
+                  <TextBlock x:Name="ThreadHint" Text="Сообщение" Foreground="{DynamicResource ConsoleMuted}" TextTrimming="CharacterEllipsis"
                              VerticalAlignment="Center" FontSize="14" IsHitTestVisible="False" />
                   <TextBox x:Name="ThreadInput" AutomationProperties.Name="Сообщение" MinLines="1" MaxLines="3"
                            TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
@@ -743,12 +785,12 @@
                            PreviewKeyDown="ReplyKeyDown" VerticalContentAlignment="Center" />
                 </Grid>
               </Border>
-              <Button x:Name="ReplyType" Grid.Column="1" Style="{StaticResource ConsoleButton}"
+              <Button x:Name="ReplyType" Grid.Column="2" Style="{StaticResource ConsoleButton}"
                       Width="43" Height="43" Margin="6,0,0,0" Padding="0" VerticalAlignment="Bottom"
                       AutomationProperties.Name="Экранная клавиатура" ToolTip="Клавиатура · Y" Click="ToggleReplyKeyboard">
                 <TextBlock Text="&#xE765;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18"/>
               </Button>
-              <Button x:Name="SendThreadReply" Grid.Column="2" Style="{StaticResource ConsoleButton}" Margin="7,0,0,0"
+              <Button x:Name="SendThreadReply" Grid.Column="3" Style="{StaticResource ConsoleButton}" Margin="7,0,0,0"
                       Background="{DynamicResource ConsoleAccent}" Foreground="{DynamicResource ConsoleInk}"
                       Width="43" Height="43" Padding="0" VerticalAlignment="Bottom" Click="SubmitThreadReply"
                       ToolTip="Отправить · Enter" AutomationProperties.Name="Отправить сообщение">

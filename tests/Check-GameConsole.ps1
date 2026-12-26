@@ -43,6 +43,8 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameMobileChecks.cs') -Destinat
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'QuickLaunchChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopWindowChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameChatChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameAttachmentChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopAttachmentChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneViewerChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DirectPhoneChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameIslandChecks.cs') -Destination $code
@@ -90,6 +92,7 @@ if ($Sampling) {
     Set-FixtureSource 'WidgetMonitor.cs' 'PdhCollectQueryData(query)' 'WidgetSamplingChecks.Collect(query, PdhCollectQueryData)'
 }
 if ($GameChat -or $FrameTiming) {
+    Set-FixtureSource 'LocalMessengerFiles.cs' 'string name = displayName ?? info.Name;' 'string name = displayName ?? info.Name; if (name == "fixture-slow.bin") { OrbitSession.HashStarted.TrySetResult(); await OrbitSession.AllowHash.Task.WaitAsync(token); }'
     if ($DesktopCycle) { throw 'Use one integration scenario at a time.' }
     # The fixture runs in its own project and profile. No device recording or speaker output.
     # Pace just the synthetic upload. This keeps a transfer in flight on loopback while a text and RTP arrive.

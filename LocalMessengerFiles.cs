@@ -125,6 +125,32 @@ sealed partial class LocalMessenger
         return queued;
     }
 
+    // A large draft can be sent from several conversations at once. Serialize only
+    // image decoding, leaving the chat, file transfers and calls free to proceed.
+    static readonly SemaphoreSlim PhotoPreparation = new(1, 1);
+
+    internal async Task OfferChatPhoto(string conversation, byte[] image, string caption, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        ResolveFileRecipients(Profile, conversation);
+        if (image.Length is 0 or > MaxClipboardImageSize)
+            throw new InvalidDataException("Выберите изображение до 16 МБ или отправьте оригинал файлом.");
+
+        byte[] jpeg;
+        await PhotoPreparation.WaitAsync(token).ConfigureAwait(false);
+        try { jpeg = await Task.Run(() => ChatPhoto.NormalizeDraft(image, token), token).ConfigureAwait(false); }
+        finally { PhotoPreparation.Release(); }
+
+        string path = await StageChatMedia(jpeg, ChatPhoto.Name, ChatCacheKind.Photo, token).ConfigureAwait(false);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            QueueChatMedia(conversation, path, ChatPhoto.Name, jpeg.Length, Convert.ToHexString(SHA256.HashData(jpeg)),
+                caption, ChatCacheKind.Photo, Guid.NewGuid());
+        }
+        finally { DiscardStagedMedia(path, ChatCacheKind.Photo); }
+    }
+
     internal async Task OfferClipboardImage(string conversation, byte[] png, CancellationToken token, string? caption)
     {
         if (png.Length is 0 or > MaxClipboardImageSize) throw new InvalidDataException("Изображение превышает 16 МБ.");

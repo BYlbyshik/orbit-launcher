@@ -27,6 +27,7 @@ sealed partial class GameConsoleWindow
     void ConfigureThread()
     {
         ThreadInput.MaxLength = LocalMessenger.MessageLimit;
+        ConfigureThreadAttachments();
         ThreadInput.GotKeyboardFocus += (_, _) => ThreadField.SetResourceReference(Border.BorderBrushProperty, "ConsoleAccent");
         ThreadInput.LostKeyboardFocus += (_, _) => ThreadField.SetResourceReference(Border.BorderBrushProperty, "ConsoleEdge");
         readDelay.Tick += (_, _) => MarkShownRead();
@@ -88,6 +89,7 @@ sealed partial class GameConsoleWindow
         ReleaseThreadMedia();
         if (ReplyKeyboardOpen) ShowReplyKeyboard(false, focus: false);
         threadId = null;
+        PaintThreadAttachment(null, false);
         settingDraft = true;
         ThreadInput.Clear();
         settingDraft = false;
@@ -133,10 +135,18 @@ sealed partial class GameConsoleWindow
         ThreadInput.IsReadOnly = !canSend;
         ReplyType.IsEnabled = canSend;
         if (!canSend && ReplyKeyboardOpen) ShowReplyKeyboard(false, focus: false);
-        ThreadHint.Text = !canSend ? "Отправка недоступна" : service.Listening ? "Сообщение" : "Сообщение в очередь";
+        var attachment = threadAttachments.GetValueOrDefault(id);
+        bool caption = attachment?.Ready == true;
+        ThreadHint.Text = !canSend ? "Отправка недоступна" :
+            caption ? (attachment?.Draft?.SendAsPhoto == true ? "Подпись к фото" : "Подпись к файлу") :
+            service.Listening ? "Сообщение" : "Сообщение в очередь";
         ThreadHint.Visibility = ThreadInput.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ThreadReplies.Visibility = !ReplyKeyboardOpen && !hasText && canSend ? Visibility.Visible : Visibility.Collapsed;
-        SendThreadReply.IsEnabled = hasText && canSend && !sendingReplies.Contains(id);
+        ThreadReplies.Visibility = !ReplyKeyboardOpen && !hasText && canSend && attachment is null
+            ? Visibility.Visible : Visibility.Collapsed;
+        bool free = canSend && !sendingReplies.Contains(id);
+        ThreadAttach.IsEnabled = free && attachment is null;
+        SendThreadReply.IsEnabled = free && attachment is not { Draft: null } && (caption || hasText);
+        PaintThreadAttachment(attachment, canSend);
     }
 
     void ReplyChanged(object sender, TextChangedEventArgs e)
@@ -157,6 +167,13 @@ sealed partial class GameConsoleWindow
 
     void ReplyKeyDown(object sender, KeyEventArgs e)
     {
+        // WPF can disable the text paste command for an image-only clipboard.
+        if ((e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control ||
+             e.Key == Key.Insert && Keyboard.Modifiers == ModifierKeys.Shift) && PasteThreadAttachment())
+        {
+            e.Handled = true;
+            return;
+        }
         if (e.Key != Key.Enter || Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) return;
         e.Handled = true;
         if (!e.IsRepeat) SubmitThreadReply(sender, e);
@@ -165,7 +182,13 @@ sealed partial class GameConsoleWindow
     async void SubmitThreadReply(object sender, RoutedEventArgs e)
     {
         if (!IsChatPanelActive || threadId is not { } id || threadService is not { } service ||
-            !SendThreadReply.IsEnabled || !sendingReplies.Add(id)) return;
+            !SendThreadReply.IsEnabled) return;
+        if (threadAttachments.GetValueOrDefault(id) is { Ready: true } item)
+        {
+            await SendThreadAttachment(service, id, item);
+            return;
+        }
+        if (!sendingReplies.Add(id)) return;
         string draft = ThreadInput.Text;
         ShowThreadStatus("");
         UpdateThreadActions();

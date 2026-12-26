@@ -157,6 +157,107 @@ test('direct camera publishing survives opt-out and resumes for the same viewer 
   assert.equal(app.eval('active.cameraSender.track'), null);
 });
 
+function capturePage() {
+  const app = page();
+  app.eval(`
+    const self = { style:{}, play:async()=>{} };
+    document.getElementById = () => self;
+    const grants = [], events = [];
+    window.OrbitLanCall.send = (name, data) => events.push(name + ':' + JSON.parse(data).revision);
+    const navigator = { mediaDevices:{ getUserMedia: () => new Promise((resolve, reject) => grants.push({resolve, reject})) } };
+    function grant(i) {
+      const track = {
+        readyState:'live', enabled:true, stop(){this.readyState='ended';},
+        addEventListener(name, callback){if(name==='ended') this.ended = callback;},
+        end(){this.stop(); this.ended();}
+      };
+      grants[i].resolve({getAudioTracks:()=>[track], getVideoTracks:()=>[track], getTracks:()=>[track]});
+      return track;
+    }
+    async function join(id) {
+      const tracks = [], control = { readyState:'open', send(data){ this.last = JSON.parse(data); } };
+      const link = Object.assign(Object.create(CallLink.prototype), {
+        id, remote:{}, transport:'connected', screen:{}, camera:{}, screenAudio:sound(id),
+        voiceChanges:Promise.resolve(), cameraChanges:Promise.resolve(), syncScreen(){},
+        connection: {
+          createDataChannel:()=>control, getTransceivers:()=>tracks,
+          addTransceiver(){tracks.push({sender:{track:null, async replaceTrack(track){this.track=track;}}});}
+        },
+        async describe(){ this.negotiated = true; this.publish(); }
+      });
+      links.set(id, link);
+      await link.setup({type:'offer',screenAudio:true});
+    }
+    const all = predicate => Array.from(links.values()).every(predicate);
+    const settled = () => Promise.all(Array.from(links.values(), link => Promise.all([link.voiceChanges, link.cameraChanges])));
+    const silent = () => all(link => link.negotiated && link.voiceSender.track === null && link.control.last.muted);
+  `);
+  return app;
+}
+
+test('listen-only negotiation and microphone loss keep all peers, retry starts muted and ignores old events', async () => {
+  const app = capturePage();
+  await app.eval('Promise.all([join(1),join(2)])');
+  assert.equal(app.eval('silent() && grants.length===0'), true);
+  await app.eval('const first=connectMicrophone(1,false), old=grant(0); first');
+  assert.equal(app.eval('all(link=>link.voiceSender.track===old && !link.control.last.muted)'), true);
+  await app.eval('old.end(); settled()');
+  assert.equal(app.eval('silent()'), true);
+  await app.eval('mute(false); join(3)');
+  assert.equal(app.eval('grants.length===1 && silent()'), true);
+  await app.eval('const retry=connectMicrophone(2,true), fresh=grant(1); retry');
+  await app.eval('old.ended(); settled()');
+  assert.equal(app.eval('!fresh.enabled && all(link=>link.voiceSender.track===fresh && link.control.last.muted)'), true);
+  app.eval('mute(false)');
+  assert.equal(app.eval('fresh.enabled && all(link=>!link.control.last.muted)'), true);
+  assert.equal(app.eval('events.join()'), 'mic-ready:1,mic-lost:1,mic-ready:2');
+});
+
+test('denied input, delayed grants and stale sender failures never enable or detach a replacement mic', async () => {
+  const app = capturePage();
+  await app.eval('const denied=connectMicrophone(1,false); grants[0].reject(new Error()); denied');
+  await app.eval('join(1)');
+  assert.equal(app.eval('silent() && grants.length===1'), true);
+  await app.eval('const late=connectMicrophone(2,true), retry=connectMicrophone(3,true), live=grant(2); retry');
+  await app.eval('const obsolete=grant(1); late');
+  assert.equal(app.eval("obsolete.readyState==='ended' && !live.enabled && microphone===live"), true);
+  app.eval(`
+    let rejectOld;
+    const sender=links.get(1).voiceSender;
+    sender.replaceTrack = function(track) {
+      if (track) return new Promise((_,reject)=>{rejectOld=reject;});
+      this.track=null;
+    };
+    live.end();
+    const pending=connectMicrophone(4,true), interrupted=grant(3);
+  `);
+  await new Promise(resolve => setImmediate(resolve));
+  await app.eval(`
+    interrupted.end();
+    sender.replaceTrack = async function(track){this.track=track;};
+    const replacement=connectMicrophone(5,true), current=grant(4);
+    rejectOld(new Error());
+    Promise.all([pending,replacement]);
+  `);
+  assert.equal(app.eval('!current.enabled && sender.track===current && microphone===current'), true);
+  assert.equal(app.eval('events.join()'), 'mic-lost:1,mic-ready:3,mic-lost:3,mic-lost:4,mic-ready:5');
+});
+
+test('camera ended clears preview and publication, no late event can disable a new camera or affect voice', async () => {
+  const app = capturePage();
+  await app.eval('join(1)');
+  await app.eval('const input=connectMicrophone(1,false), voice=grant(0); input');
+  await app.eval('const opening=useCamera(true,false,1), first=grant(1); opening');
+  assert.equal(app.eval('!!self.srcObject && all(link=>link.control.last.camera && link.cameraSender.track===first)'), true);
+  await app.eval('first.end(); settled()');
+  assert.equal(app.eval('self.srcObject===null && all(link=>!link.control.last.camera && link.cameraSender.track===null)'), true);
+  await app.eval('const reopening=useCamera(true,true,2), second=grant(2); reopening');
+  await app.eval('first.ended(); useCamera(false,false,1); settled()');
+  assert.equal(app.eval('!!self.srcObject && all(link=>link.control.last.camera && link.cameraSender.track===second)'), true);
+  assert.equal(app.eval('voice.enabled && links.get(1).voiceSender.track===voice'), true);
+  assert.equal(app.eval('events.join()'), 'mic-ready:1,camera-error:1');
+});
+
 function speakingPage() {
   const app = page();
   app.eval(`

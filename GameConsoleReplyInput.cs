@@ -105,6 +105,23 @@ sealed partial class GameConsoleWindow
                 if ((pressed & 0x100) != 0) ThreadScroll.PageUp(); else ThreadScroll.PageDown();
                 return true;
             }
+            // A short field can sit entirely left of the attachment actions,
+            // so spatial focus search alone can jump past the tray.
+            if ((buttons & 0xf) == 1 && ThreadInput.IsKeyboardFocusWithin && ThreadRemoveAttachment.IsVisible)
+            {
+                if (DirectionReady(pressed))
+                {
+                    if (ThreadAttachmentMode.IsVisible && ThreadAttachmentMode.IsEnabled) ThreadAttachmentMode.Focus();
+                    else if (ThreadAttachmentRetry.IsVisible && ThreadAttachmentRetry.IsEnabled) ThreadAttachmentRetry.Focus();
+                    else ThreadRemoveAttachment.Focus();
+                }
+                return true;
+            }
+            if ((buttons & 0xf) == 2 && ThreadAttachmentTray.IsKeyboardFocusWithin)
+            {
+                if (DirectionReady(pressed)) ThreadInput.Focus();
+                return true;
+            }
             if ((pressed & 0x1000) == 0 || !ThreadInput.IsKeyboardFocusWithin) return false;
             ShowReplyKeyboard(true);
             return true;

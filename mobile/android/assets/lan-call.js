@@ -3,8 +3,8 @@
 const byId = id => document.getElementById(id);
 const send = (kind, data = '') => window.OrbitLanCall.send(kind, typeof data === 'string' ? data : JSON.stringify(data));
 const links = new Map();
-let microphone, microphoneRequest, camera, cameraRevision = 0, audioContext;
-let panel = false, watching = null, muted = false, sharing = false, sharingAudio = false;
+let microphone = null, microphoneRevision = 0, camera, cameraRevision = 0, audioContext;
+let panel = false, watching = null, muted = true, sharing = false, sharingAudio = false;
 let screenTrack = null, screenAudioTrack = null;
 let focusCamera = null, grid = true;
 let monitorEnabled = false, meterTimer;
@@ -58,16 +58,49 @@ function element(type, className) {
   return media;
 }
 
-function microphoneTrack() {
-  microphoneRequest ??= navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1 }
-  }).then(stream => {
-    microphone = stream.getAudioTracks()[0];
-    microphone.enabled = !muted;
-    microphone.addEventListener('ended', () => send('capture-error'), { once:true });
-    return microphone;
-  }).catch(() => { send('capture-error'); return null; });
-  return microphoneRequest;
+function releaseMicrophone() {
+  const previous = microphone;
+  microphone = null;
+  muted = true;
+  previous?.stop();
+  for (const link of links.values()) {
+    link.publish();
+    void link.syncVoice();
+  }
+}
+
+function microphoneLost(revision, track) {
+  if (revision !== microphoneRevision || track !== microphone) return;
+  releaseMicrophone();
+  send('mic-lost', { revision });
+}
+
+// Only the Android call controls can open the input. Joining or repairing a link
+// must never prompt for permission or turn a listen-only call back into a live mic.
+async function connectMicrophone(revision, startMuted) {
+  if (revision <= microphoneRevision) return;
+  microphoneRevision = revision;
+  if (microphone) releaseMicrophone();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1 }
+    });
+    if (revision !== microphoneRevision) { stream.getTracks().forEach(track => track.stop()); return; }
+    const track = stream.getAudioTracks()[0];
+    if (!track || track.readyState !== 'live') throw new Error('No live microphone');
+    track.enabled = !startMuted;
+    track.addEventListener('ended', () => microphoneLost(revision, track), { once:true });
+    microphone = track;
+    muted = startMuted;
+    await Promise.all(Array.from(links.values(), link => link.syncVoice()));
+    if (revision !== microphoneRevision || microphone !== track) return;
+    send('mic-ready', { revision });
+    for (const link of links.values()) link.publish();
+  } catch {
+    stream?.getTracks().forEach(track => track.stop());
+    if (revision === microphoneRevision) microphoneLost(revision, microphone);
+  }
 }
 
 class CallLink {
@@ -91,6 +124,7 @@ class CallLink {
     this.readyDescription = false;
     this.queue = Promise.resolve();
     this.screenChanges = Promise.resolve();
+    this.voiceChanges = Promise.resolve();
     this.cameraChanges = Promise.resolve();
     this.closed = false;
   }
@@ -249,11 +283,21 @@ class CallLink {
     this.cameraSender = cam;
     this.screenSender = screen;
     this.screenAudioSender = demoAudio;
-    const voice = await microphoneTrack();
-    if (this.closed || !voice) return;
-    await voiceSender.replaceTrack(voice);
+    this.voiceSender = voiceSender;
+    await this.syncVoice();
     await this.syncCamera();
     await this.describe(offer ? 'offer' : 'answer', false);
+  }
+
+  syncVoice() {
+    if (this.closed || !this.voiceSender) return Promise.resolve();
+    this.voiceChanges = this.voiceChanges.then(async () => {
+      if (this.closed || this.voiceSender.track === microphone) return;
+      const track = microphone, revision = microphoneRevision;
+      try { await this.voiceSender.replaceTrack(track); }
+      catch { if (track && !this.closed) microphoneLost(revision, track); }
+    });
+    return this.voiceChanges;
   }
 
   async describe(type, repair) {
@@ -308,8 +352,11 @@ class CallLink {
     this.cameraChanges = this.cameraChanges.then(async () => {
       if (this.closed) return;
       const track = wanted();
-      if (this.cameraSender.track !== track) await this.cameraSender.replaceTrack(track);
-    }).catch(() => {});
+      if (this.cameraSender.track === track) return;
+      const stream = camera, revision = cameraRevision;
+      try { await this.cameraSender.replaceTrack(track); }
+      catch { if (track && !this.closed && wanted() === track) cameraLost(revision, stream); }
+    });
     return this.cameraChanges;
   }
 
@@ -401,7 +448,7 @@ function refresh() {
 document.addEventListener('visibilitychange', refresh);
 
 function mute(value) {
-  muted = value;
+  muted = !microphone || value;
   if (microphone) microphone.enabled = !value;
   for (const link of links.values()) link.publish();
 }
@@ -422,25 +469,41 @@ function shareScreen(on, audio) {
   refresh();
 }
 
-async function useCamera(on, rear = false) {
-  const attempt = ++cameraRevision;
-  if (!on) {
-    camera?.getTracks().forEach(track => track.stop());
-    camera = null;
-    byId('self').srcObject = null;
-  } else {
+function clearCamera() {
+  const previous = camera;
+  camera = null;
+  byId('self').srcObject = null;
+  previous?.getTracks().forEach(track => track.stop());
+}
+
+function cameraLost(revision, stream) {
+  if (revision !== cameraRevision || stream !== camera) return;
+  clearCamera();
+  for (const link of links.values()) void link.syncCamera();
+  refresh();
+  send('camera-error', { revision });
+}
+
+async function useCamera(on, rear = false, attempt = cameraRevision + 1) {
+  if (attempt <= cameraRevision) return;
+  cameraRevision = attempt;
+  clearCamera();
+  if (on) {
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio:false, video:{ facingMode:{ exact: rear ? 'environment' : 'user' },
         width:{ideal:960,max:1280}, height:{ideal:540,max:720}, frameRate:{ideal:24,max:30} } });
       if (attempt !== cameraRevision) { stream.getTracks().forEach(track => track.stop()); return; }
+      const track = stream.getVideoTracks()[0];
+      if (!track || track.readyState === 'ended') throw new Error('No live camera');
+      track.addEventListener('ended', () => cameraLost(attempt, stream), { once:true });
       camera = stream;
       byId('self').style.transform = rear ? 'none' : '';
       byId('self').srcObject = stream;
       void byId('self').play().catch(() => {});
     } catch {
-      stream?.getTracks().forEach(track => track.stop());
-      if (attempt === cameraRevision) send('camera-error');
+      if (stream !== camera) stream?.getTracks().forEach(track => track.stop());
+      if (attempt === cameraRevision) cameraLost(attempt, camera);
       return;
     }
   }

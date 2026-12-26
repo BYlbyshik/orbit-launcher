@@ -59,7 +59,7 @@ final class LanCalls implements AutoCloseable {
         State state;
         LanCallMedia media;
         int nextLink;
-        boolean permissionPending, everConnected, muted, camera, cameraPending, screenPrompt;
+        boolean permissionPending, micUnavailable, everConnected, muted, camera, cameraPending, screenPrompt;
         String watching;
         boolean videoHidden;
         ScreenProjectionService.Share projection;
@@ -197,7 +197,7 @@ final class LanCalls implements AutoCloseable {
     }
 
     private void startVoiceService(Session session) {
-        if (!foreground || session.triedVoiceService) return;
+        if (!foreground || session.triedVoiceService || session.micUnavailable) return;
         session.triedVoiceService = true;
         String label = session.room == null ? name(session.caller) : session.room.name;
         session.voiceService = CallAudioService.start(activity, CallAudioService.Mode.LOCAL, label, requested -> {
@@ -243,7 +243,7 @@ final class LanCalls implements AutoCloseable {
         feedback = "";
         show();
         schedule();
-        requestMic(session, () -> {
+        requestMic(session, false, () -> {
             if (session.state == State.RINGING) acceptReady(session);
             else if (session.room != null) coordinate(session);
             else send(session, session.caller, null, LanCallSignal.INVITE, null, 0, true);
@@ -320,7 +320,7 @@ final class LanCalls implements AutoCloseable {
 
     private void accept(Session session) {
         if (!foreground || session != current || session.state != State.RINGING || session.permissionPending) return;
-        requestMic(session, () -> acceptReady(session));
+        requestMic(session, false, () -> acceptReady(session));
     }
 
     private void acceptReady(Session session) {
@@ -335,14 +335,24 @@ final class LanCalls implements AutoCloseable {
     }
 
 
-    private void requestMic(Session session, Runnable granted) {
+    private void requestMic(Session session, boolean retry, Runnable proceed) {
+        if (!foreground || session.permissionPending) return;
         session.permissionPending = true;
         paint();
         activity.requestCallMedia(Manifest.permission.RECORD_AUDIO, allowed -> {
-            if (current != session || closed || !foreground) return;
+            if (current != session || closed) return;
             session.permissionPending = false;
-            if (allowed) granted.run();
-            else finish("Разрешите доступ к микрофону для звонка.", true);
+            if (!foreground) return;
+            if (retry) {
+                if (allowed && session.micUnavailable && session.media != null) {
+                    // A renewed permission must not make the user audible without unmuting.
+                    session.permissionPending = true;
+                    session.media.connectMicrophone(true);
+                }
+            } else {
+                session.micUnavailable = session.muted = !allowed;
+                proceed.run();
+            }
             paint();
         });
     }
@@ -474,8 +484,13 @@ final class LanCalls implements AutoCloseable {
 
     private void negotiate(Session session, Link link, String kind, LanCallSignal signal, int revision, boolean screenAudio) {
         try {
-            if (session.media == null)
+            if (session.media == null) {
                 session.media = new LanCallMedia(activity, (type, data) -> mediaEvent(session, type, data));
+                if (!session.micUnavailable) {
+                    session.permissionPending = true;
+                    session.media.connectMicrophone(session.muted);
+                }
+            }
             if (signal == null) {
                 session.media.negotiate(link.id, kind, null, Collections.emptyList(), revision, screenAudio, levels.levelFor(link.peer));
                 return;
@@ -512,14 +527,21 @@ final class LanCalls implements AutoCloseable {
         switch (kind) {
             case "camera-error":
                 session.camera = false;
-                session.media.camera(false);
                 feedback = "Камера недоступна.";
                 break;
             case "screen-error":
                 stopScreen(session);
                 feedback = "Не удалось передать экран.";
                 break;
-            case "capture-error":
+            case "mic-lost":
+                session.permissionPending = false;
+                session.micUnavailable = session.muted = true;
+                break;
+            case "mic-ready":
+                session.permissionPending = false;
+                session.micUnavailable = false;
+                if (session.everConnected) startVoiceService(session);
+                break;
             case "setup-error":
                 finish("Не удалось подключить звук звонка.", true);
                 return;
@@ -906,6 +928,7 @@ final class LanCalls implements AutoCloseable {
             var call = current;
             if (call == null) return;
             if (call.state == State.RINGING) accept(call);
+            else if (call.micUnavailable) requestMic(call, true, null);
             else if (call.media != null) {
                 call.muted = !call.muted;
                 call.media.mute(call.muted);
@@ -1010,11 +1033,18 @@ final class LanCalls implements AutoCloseable {
         sheet.elapsed(media ? (now() - call.connectedAt) / 1000 : -1);
         if (call != null && call.media != null) call.media.monitor(foreground && online > 0);
         paintSpeakers(call);
-        MobileCallSheet.setLabel(status, feedback);
-        status.setVisibility(feedback.isEmpty() ? View.GONE : View.VISIBLE);
+        String note = feedback;
+        if (media && call.micUnavailable) {
+            String mic = call.permissionPending ? "Подключаем микрофон…" :
+                    "Вы только слушаете. Проверьте микрофон и доступ к нему в Android.";
+            note = note.isEmpty() ? mic : mic + "\n" + note;
+        }
+        MobileCallSheet.setLabel(status, note);
+        status.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
         primary.setVisibility(ringing || media ? View.VISIBLE : View.GONE);
         primary.setEnabled(call != null && !call.permissionPending);
         MobileCallSheet.setLabel(primary, ringing ? group ? "Присоединиться" : "Ответить" :
+                media && call.micUnavailable ? "Подключить микрофон" :
                 media && call.muted ? "Включить микрофон" : "Выключить микрофон");
         camera.setVisibility(media ? View.VISIBLE : View.GONE);
         camera.setEnabled(media && !call.cameraPending);

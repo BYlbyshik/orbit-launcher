@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -43,6 +44,82 @@ static class ChatPhoto
         encoder.Save(output);
         if (!ValidSize(output.Length)) throw new InvalidDataException("Фото превышает допустимый размер.");
         return output.ToArray();
+    }
+
+    // Desktop drafts can be larger than a wire photo. Keep incoming JPEG checks
+    // strict and apply the larger input limits only to explicitly selected drafts.
+    internal static byte[] NormalizeDraft(byte[] bytes, CancellationToken token)
+    {
+        if (bytes.Length is < 24 or > LocalMessenger.MaxClipboardImageSize)
+            throw new InvalidDataException("Выберите изображение PNG или JPEG до 16 МБ.");
+        bool png = bytes[0] == 0x89 && bytes.AsSpan(1, 7).SequenceEqual("PNG\r\n\u001a\n"u8);
+        if (!png && !(bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff))
+            throw new InvalidDataException("Отправить как фото можно PNG или JPEG.");
+
+        try
+        {
+            using var source = new MemoryStream(bytes, writable: false);
+            const BitmapCreateOptions options = BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile;
+            BitmapDecoder decoder = png ? new PngBitmapDecoder(source, options, BitmapCacheOption.None) :
+                new JpegBitmapDecoder(source, options, BitmapCacheOption.None);
+            if (decoder.Frames.Count != 1) throw new InvalidDataException("Выберите одно изображение.");
+            var frame = decoder.Frames[0];
+            int width = frame.PixelWidth, height = frame.PixelHeight;
+            if (width is <= 0 or > 8192 || height is <= 0 or > 8192 || (long)width * height > 32_000_000)
+                throw new InvalidDataException("Изображение слишком большое. Уменьшите его или отправьте файлом.");
+            int orientation = png ? 1 : Orientation(frame);
+            token.ThrowIfCancellationRequested();
+
+            // Request a scaled decode before copying pixels. Never propagate the
+            // original metadata (which may include GPS coordinates) into the JPEG.
+            source.Position = 0;
+            double scale = Math.Min(1, (double)MaximumDimension / Math.Max(width, height));
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.StreamSource = source;
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+            image.DecodePixelWidth = Math.Max(1, (int)Math.Round(width * scale));
+            image.DecodePixelHeight = Math.Max(1, (int)Math.Round(height * scale));
+            image.Rotation = orientation switch
+            {
+                3 or 4 => Rotation.Rotate180,
+                5 or 6 => Rotation.Rotate90,
+                7 or 8 => Rotation.Rotate270,
+                _ => Rotation.Rotate0
+            };
+            image.EndInit();
+            BitmapSource oriented = orientation is 2 or 4 or 5 or 7
+                ? new TransformedBitmap(image, new ScaleTransform(-1, 1)) : image;
+            var pixels = new FormatConvertedBitmap(oriented, PixelFormats.Bgr24, null, 0);
+            using var output = new MemoryStream();
+            foreach (int quality in new[] { 88, 78, 64 })
+            {
+                token.ThrowIfCancellationRequested();
+                output.SetLength(0);
+                var encoder = new JpegBitmapEncoder { QualityLevel = quality };
+                encoder.Frames.Add(BitmapFrame.Create(pixels));
+                encoder.Save(output);
+                if (ValidSize(output.Length)) return output.ToArray();
+            }
+            throw new InvalidDataException("Фото не удалось сжать до 2 МБ. Отправьте оригинал файлом.");
+        }
+        catch (Exception ex) when (ex is NotSupportedException or FormatException or ArgumentException or
+            OverflowException or System.Runtime.InteropServices.ExternalException)
+        {
+            throw new InvalidDataException("Не удалось прочитать изображение. Выберите другой PNG или JPEG.", ex);
+        }
+    }
+
+    static int Orientation(BitmapFrame frame)
+    {
+        try
+        {
+            return frame.Metadata is BitmapMetadata metadata &&
+                metadata.GetQuery("/app1/ifd/{ushort=274}") is ushort value ? value : 1;
+        }
+        catch (Exception ex) when (ex is NotSupportedException or ArgumentException or
+            System.Runtime.InteropServices.COMException) { return 1; }
     }
 
     internal static BitmapSource Load(string path)

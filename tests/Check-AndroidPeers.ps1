@@ -8,7 +8,8 @@ param(
     [ValidateRange(5554, 65534)] [int] $FirstPort = 5690,
     [ValidateRange(5554, 65534)] [int] $SecondPort = 5692,
     [switch] $AllowVirtualWifiLoss,
-    [switch] $CheckOutbox
+    [switch] $CheckOutbox,
+    [switch] $CheckListenOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -224,6 +225,14 @@ Write-Output 'First call connected.'
 Select-DuoUi $a 'Завершить звонок'
 $null = Find-DuoUi $b 'Звонок завершён.'
 
+if ($CheckListenOnly) {
+    # The fixture verified this isolated virtual phone has a granted synthetic
+    # microphone. Make its next connection start with a denied permission.
+    Assert-OrbitDuo $a
+    Invoke-Duo $a shell am force-stop $pkg
+    Invoke-Duo $a shell pm revoke $pkg android.permission.RECORD_AUDIO
+    Invoke-Duo $a shell pm set-permission-flags $pkg android.permission.RECORD_AUDIO user-set user-fixed
+}
 foreach ($port in $a,$b) {
     Invoke-Duo $port shell "am force-stop $pkg; am start -n $pkg/.MainActivity" | Out-Null
 }
@@ -233,8 +242,24 @@ $null = Find-DuoUi $b 'HiPolaris'
 Select-DuoUi $b 'Позвонить · Aster'
 Select-DuoUi $a 'Ответить'
 $null = Find-DuoUi $a 'На связи' 34
-$null = Find-DuoUi $b 'На связи'
+$expectedPeer = if ($CheckListenOnly) { 'На связи · микрофон собеседника выключен' } else { 'На связи' }
+$null = Find-DuoUi $b $expectedPeer
 Write-Output 'Contact, history and reverse call after app restart passed.'
+if ($CheckListenOnly) {
+    $null = Find-DuoUi $a 'Подключить микрофон'
+    if (!(Get-DuoUi $a | Where-Object { $_.text -like '*Вы только слушаете*' })) {
+        throw 'No listening-only notice after microphone denial.'
+    }
+    Invoke-Duo $a shell pm clear-permission-flags $pkg android.permission.RECORD_AUDIO user-set user-fixed
+    Invoke-Duo $a shell pm grant $pkg android.permission.RECORD_AUDIO
+    Select-DuoUi $a 'Подключить микрофон'
+    $null = Find-DuoUi $a 'Включить микрофон'
+    $null = Find-DuoUi $b $expectedPeer
+    Select-DuoUi $a 'Включить микрофон'
+    $null = Find-DuoUi $a 'Выключить микрофон'
+    $null = Find-DuoUi $b 'На связи'
+    Write-Output 'Microphone denied, call connected listen-only, microphone reattached muted and enabled explicitly.'
+}
 Select-DuoUi $a 'Включить камеру'
 $null = Find-DuoUi $a 'Видно только вам'
 Select-DuoUi $a 'Сменить камеру'
