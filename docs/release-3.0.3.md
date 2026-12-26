@@ -7,6 +7,8 @@ Open **Прямая связь** on both devices, exchange an invitation and rep
 - Share a Windows screen or move an active PC call to a paired Android assistant. Direct screen sharing uses microphone audio. A video call can use the phone camera or screen at a time.
 - Both platforms support an optional two-device IP link with separate consent. Android requests VPN access only when you choose the IP link.
 
+Direct media needs a reachable path between the devices. On networks that block local address discovery or use restrictive NAT, text may work while a call cannot connect. Both peers can opt into a trusted STUN server. There is no automatic traffic relay.
+
 ## Orbit Network on Windows
 
 Create a multi-PC network, approve each pair and keep its addresses on restart. The virtual adapter is optional. Only grant network access to people you trust.
@@ -25,4 +27,4 @@ Install **Orbit-Setup-x64.exe** or **Orbit-Mobile.apk** over the previous offici
 
 [Connection and privacy guide](https://github.com/BYlbyshik/orbit-launcher/blob/v3.0.3/Transport/README.md) · [Report a problem](https://github.com/BYlbyshik/orbit-launcher/issues/new?template=bug.yml)
 
-The official packages include compiled Transport 3.0. The repository contains its integration. Do not post invitation codes, tokens, private addresses or personal chat details in issues.
+The [Transport 3.0 source](https://github.com/BYlbyshik/orbit-launcher/tree/v3.0.3/Transport/core) and [build instructions](https://github.com/BYlbyshik/orbit-launcher/blob/v3.0.3/Transport/README.md#local-build) are available in this release. Do not post invitation codes, tokens, private addresses or personal chat details in issues.

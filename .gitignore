@@ -13,7 +13,7 @@ artifacts/
 *.idsig
 local.properties
 
-# Local-only Transport distribution, build inputs and private field reports
+# Local lab copies, binary build inputs and private field reports
 /OrbitNetworkLab/
 /Transport/*.zip
 /Transport/**/*.dll

@@ -1,0 +1,7 @@
+# Stable module and embedded web assets across Windows and POSIX checkouts.
+* text=auto eol=lf
+core/bridge.js -text
+core/bridge.css -text
+core/THIRD_PARTY.txt -text
+*.dll -text
+*.zip -text

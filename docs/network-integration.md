@@ -2,7 +2,7 @@
 
 Orbit 3.0.3 ships compiled Transport modules in the official Windows installer and Android APK. The preview numbers below identify when each integration was introduced. See [the connection guide](../Transport/README.md) for user-facing instructions and the platform differences.
 
-The [direct session integration](../Transport/README.md) is available from Desktop Preview 35 and Android Preview 32 when built with the private Transport 3.0 distribution. It handles a verified pair, consent-based file transfers, voice and video, and an optional IP link between the two participants. A failed direct session never redirects messages into the older messenger.
+The [direct session integration](../Transport/README.md) is available from Desktop Preview 35 and Android Preview 32 when built with [Transport 3.0](../Transport/core). It handles a verified pair, consent-based file transfers, voice and video, and an optional IP link between the two participants. A failed direct session never redirects messages into the older messenger.
 
 Desktop Preview 37 and Android Preview 34 add streamed originals in the direct session. Windows also has screen sharing and an independent [multi-PC network with optional coordination](../Transport/README.md#orbit-network-on-windows). Each network pair has its own approvals and transport session. Group IP links and short private network chats do not migrate existing group calls, the local conversation database or mobile assistant credentials. Bot coordination and backup text are separate opt-ins. The integration does not install a server.
 

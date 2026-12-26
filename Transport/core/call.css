@@ -1,0 +1,36 @@
+/* Orbit calls share the palette of the main client. */
+#orbitCall { min-width:0; margin-top:12px; padding:13px 15px; border:1px solid var(--line,#253243); border-radius:14px; background:#101c29; color:#e7f2ff; overflow-wrap:anywhere }
+#orbitCall [hidden] { display:none !important }
+#orbitCall .ocHead, #orbitCall .ocTitle, #orbitCall .ocButtons { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+#orbitCall .ocHead { justify-content:space-between }
+#orbitCall .ocTitle { font-size:15px }
+#orbitCall .ocTitle i { width:8px; height:8px; background:#8093aa; border-radius:50% }
+#orbitCall[data-state="ringing"], #orbitCall[data-state="connected"] { border-color:#30605e }
+#orbitCall[data-state="ringing"] { background:#12292f }
+#orbitCall:not([data-state="idle"]) .ocTitle i { background:#f7c472 }
+#orbitCall[data-state="connected"] .ocTitle i { background:var(--a,#5fe3c0); box-shadow:0 0 11px #5fe3c088 }
+#orbitCall button { min-height:38px; padding:7px 13px; font-size:13px; line-height:1.35; touch-action:manipulation }
+#orbitCall button[aria-pressed="true"], #orbitCall #callPlay { color:#91edd5; background:#173736; border-color:#2c625b }
+#orbitCall button[aria-pressed="false"] { color:#fed697; background:#30281e; border-color:#675033 }
+#orbitCall button.danger { background:#35212b; border-color:#663546; color:#ffb5b4 }
+#orbitCall #callStatus { margin-top:5px; font-size:13px; line-height:1.45; color:var(--muted,#9aadc2) }
+#orbitCall[data-state="ringing"] #callStatus { color:#d5f8ee }
+#orbitCall #callTools, #orbitCall #callConsent { margin-top:10px }
+#orbitCall #callEnd { margin-left:auto }
+#orbitCall #callStage { position:relative; margin-top:11px; background:#070e17; border-radius:11px; overflow:hidden; isolation:isolate }
+#orbitCall video { display:block; object-fit:contain; background:#070e17 }
+#orbitCall #callRemote { width:100%; height:clamp(170px,42vh,480px) }
+#orbitCall #callLocal { position:absolute; bottom:9px; right:9px; width:clamp(62px,24%,160px); max-height:40%; object-fit:contain; border:1px solid #8a9eb2; border-radius:8px; transform:scaleX(-1) }
+#orbitCall #callStats { margin-top:12px; padding-top:9px; border-top:1px solid var(--line,#253243) }
+#orbitCall .ocReport { display:grid; grid-template-columns:auto repeat(3,minmax(0,1fr)); gap:5px 8px; text-align:right; font-size:13px; font-variant-numeric:tabular-nums }
+#orbitCall .ocReport > :nth-child(4n+1) { text-align:left }
+#orbitCall .ocReport > :nth-child(-n+4), #orbitCall #callStatNote { color:var(--muted,#9aadc2); font-size:12px }
+#orbitCall #callStatNote { display:block; margin-top:5px; line-height:1.35 }
+@media (max-width:740px) {
+  #orbitCall { margin-top:10px; padding:11px }
+  #orbitCall button { min-height:44px; padding:7px 10px }
+  #orbitCall #callTools button, #orbitCall #callConsent button { flex:1 1 98px }
+  #orbitCall .ocButtons { gap:6px }
+  #orbitCall .ocReport { font-size:12px; column-gap:5px }
+  #orbitCall #callRemote { height:clamp(164px,34vh,335px) }
+}

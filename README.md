@@ -57,7 +57,7 @@ Press **Ctrl+Alt+F9** or choose **Games** in the footer. Launch a Steam game, an
 
 ## Build from source
 
-The standard build includes LAN messaging, the mobile assistant and Game Mode. Official packages additionally include the compiled Transport 3.0 module. The [integration](Transport/README.md#local-build) is in this repository. The network engine source and build inputs are private.
+The standard build includes LAN messaging, the mobile assistant and Game Mode. To build the complete network features in the official packages, see the [Transport 3.0 source](Transport/core) and [build instructions](Transport/README.md#local-build) for Windows and Android.
 
 On Windows with the .NET 8 SDK installed:
 

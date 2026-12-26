@@ -1,0 +1,58 @@
+#orbitFiles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 16px;
+  align-items: center;
+  padding: 14px 16px;
+  margin: 12px 0;
+  min-width: 0;
+  border: 1px solid var(--line, #253243);
+  border-radius: 14px;
+  background: var(--panel, #111b28);
+  overflow-wrap: anywhere;
+}
+#orbitFiles:empty, #orbitFiles.hide, #orbitFiles[hidden], #orbitFiles [hidden] {display: none}
+#orbitFiles.ofReady {border-color: #347568}
+#orbitFiles .ofHead, #ofMeta, #ofTrack, #orbitFiles .ofActions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+#orbitFiles .ofHead, #ofStatus, #ofTrack, #ofCheck, #ofMeta {grid-column: 1}
+#orbitFiles .ofHead span, #ofStatus, #ofSize, #ofCheck, #ofPercent {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted, #9aadc2);
+}
+#orbitFiles .ofHead h3 {margin: 0; font-size: 15px}
+#ofName {font-weight: 600; min-width: 0; word-break: break-word}
+#ofSize, #ofPercent {flex: none; font-variant-numeric: tabular-nums}
+#ofPercent {width: 46px; text-align: right; color: var(--a, #5fe3c0)}
+#orbitFiles.ofReady #ofStatus {color: #93ebd4}
+#orbitFiles.ofWarn #ofStatus {color: #ffd39d}
+#ofTrack {margin-top: 2px}
+#ofProgress {
+  flex: 1 1 0; min-width: 0;
+  height: 7px;
+  overflow: hidden;
+  border: none;
+  border-radius: 8px;
+  background: #294054;
+  accent-color: var(--a, #5fe3c0);
+  appearance: none;
+  -webkit-appearance: none;
+}
+#ofProgress::-webkit-progress-bar {background: #294054}
+#ofProgress::-webkit-progress-value {background: var(--a, #5fe3c0)}
+#ofProgress::-moz-progress-bar {background: var(--a, #5fe3c0)}
+#ofCheck {margin: 2px 0 0}
+#ofCheck summary {margin: 0; color: #a6c1de; cursor: pointer}
+#ofDigest {display: block; margin-top: 5px; font-size: 12px; word-break: break-all}
+#orbitFiles .ofActions {grid-column: 2; grid-row: 1 / span 5; flex-wrap: wrap; justify-content: end}
+#orbitFiles .ofActions button {min-height: 40px; padding: 8px 12px; font-size: 14px}
+@media (max-width: 940px) {
+  #orbitFiles {grid-template-columns: minmax(0, 1fr); gap: 5px; padding: 12px}
+  #orbitFiles .ofActions {grid-column: 1; grid-row: auto; margin-top: 4px; gap: 7px}
+  #orbitFiles .ofActions button {flex: 1 1 auto; min-height: 44px; padding: 8px 10px}
+}

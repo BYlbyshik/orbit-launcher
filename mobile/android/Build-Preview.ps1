@@ -27,7 +27,7 @@ if ($WithTransport) {
     foreach ($lib in $transportLibs) {
         $library = Join-Path $transportRoot $lib
         if (!(Test-Path -LiteralPath $library -PathType Leaf) -or !(Get-Item -LiteralPath $library).Length) {
-            throw "Build the private Android Transport core before -WithTransport. Missing $lib."
+            throw "Build the Android Transport core before -WithTransport. Missing $lib."
         }
     }
 }

@@ -76,17 +76,32 @@ The separate **Локальные чаты** path still handles existing contact
 
 ## Local build
 
-This repository contains the integration only. The private Transport archive, reference clients, generated executables and mobile libraries are excluded. Normal public builds work without them. Never attach a private preview to a public release or upload a workspace build cache.
+The [network engine](core), protocol adapters, call and file panels, and mobile bridge are included in this repository. The build prepares a temporary directory, assembles the shared JavaScript used by the assistant and Direct, and compiles the modules with Go. No lab archive, private reference builds or test profiles are needed.
 
-Windows prerequisites include the Orbit .NET 8 build prerequisites, Python 3, Go 1.26.4 and an authorized local copy of the exact 3.0 source archive. For Windows supply the unmodified [Wintun distribution](https://www.wintun.net/) 0.14.1. For Android supply Android NDK r28c, SDK 34 and the usual Android preview dependencies. The assembly helper checks both input archives against pinned hashes. Only the local temporary build tree receives the private sources. The app exposes bundled notices under **Лицензии компонентов**.
+Use Windows x64, PowerShell 7, Python 3 and Go 1.26.4 on PATH. The desktop app uses the .NET 8 SDK. Download the original [Wintun 0.14.1 ZIP](https://www.wintun.net/) and keep it intact. The build verifies its SHA-256 and embeds the vendor DLL and notice. The first build also needs access to the Go modules in [go.mod](core/go.mod). The connection window displays bundled notices under **Лицензии компонентов**.
+
+### Windows with Direct and Orbit Network
 
 ```powershell
-./Transport/Build-Core.ps1 -Desktop -Android -Test -Archive $archive -WintunArchive $driver -Ndk $ndk
-./Build-Network-Preview.ps1 -Desktop -SkipTransportBuild
-./mobile/android/Build-Preview.ps1 -Isolated -WithTransport -CheckState -Sdk $sdk -QrLibrary $qr
+$driver = Read-Host "Path to wintun-0.14.1.zip"
+./Transport/Build-Core.ps1 -Desktop -Test -WintunArchive $driver
+./Build-Installer.ps1 -WithTransport
 ```
 
-With the default private paths, `./Build-Network-Preview.ps1 -Desktop -WithTransport` also builds the Windows host. Plain `-Desktop` and plain Android `-Isolated` omit the native modules. Official releases use `./Build-Installer.ps1 -WithTransport` and `./mobile/android/Build-Preview.ps1 -Release -WithTransport -CheckState` with the release signing configuration. Add `-AllAndroidAbis` to the core build for the universal APK. Signed upgrades use the original Android package ID and signing lineage. Never use a preview signing key as a replacement for the release identity.
+For an isolated launcher instead, run `./Build-Network-Preview.ps1 -Desktop -SkipTransportBuild` after building the host. A standard `./Build-Installer.ps1` build includes local chat without the native module.
+
+### Android with Direct
+
+Use Android SDK 34 with Build Tools, JDK 17 and NDK r28c. The Android script checks the pinned ZXing dependency. The following commands build an isolated, locally signed app with an independent identity.
+
+```powershell
+$sdk = Read-Host "Android SDK directory"
+$ndk = Read-Host "Android NDK r28c directory"
+./Transport/Build-Core.ps1 -Android -Ndk $ndk
+./mobile/android/Build-Preview.ps1 -Isolated -WithTransport -CheckState -Sdk $sdk
+```
+
+The test APK includes ARM64 and x86-64. Add `-AllAndroidAbis` to the core step for ARMv7 and x86. Official updates require all four ABIs, `-Release -WithTransport` and the established signing lineage. Keep signing keys and passwords outside the checkout. Local preview and release profiles are separate.
 
 ## Reproduction on a Windows test machine
 

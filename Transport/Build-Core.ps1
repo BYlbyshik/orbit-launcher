@@ -1,21 +1,17 @@
 [CmdletBinding()]
 param(
     [switch]$Desktop, [switch]$Android, [switch]$Test, [switch]$AllAndroidAbis,
-    [string]$Archive, [string]$WintunArchive, [string]$Ndk, [string]$GoPath
+    [string]$WintunArchive, [string]$Ndk = $env:ANDROID_NDK_ROOT, [string]$GoPath
 )
 $ErrorActionPreference = 'Stop'
 if (-not ($Desktop -or $Android)) { throw 'Choose -Desktop and/or -Android' }
 $root = Split-Path $PSScriptRoot
-$lab = Join-Path $root 'OrbitNetworkLab'
 $output = Join-Path $root 'artifacts/transport'
-if (-not $Archive) { $Archive = Join-Path $lab 'release/Transport-3.0/Orbit-3.0-source.zip' }
-if (-not $Ndk) { $Ndk = Join-Path $lab '.build/android-ndk-r28c' }
 if (-not $WintunArchive) { $WintunArchive = Join-Path $output 'wintun-0.14.1.zip' }
-if (-not $GoPath -and (Test-Path "$lab/.build/gp")) { $GoPath = "$lab/.build/gp" }
-$archivePath = (Resolve-Path -LiteralPath $Archive).Path
+if ($Android -and !$Ndk) { throw 'Set -Ndk or ANDROID_NDK_ROOT to Android NDK r28c.' }
 $work = Join-Path ([IO.Path]::GetTempPath()) ("orbit-net-"+[Guid]::NewGuid().ToString("N"))
 $entry = @{}
-foreach ($key in 'GOOS','GOARCH','GOPATH','CGO_ENABLED','GOWORK','GOTOOLCHAIN','CC','PATH') {
+foreach ($key in 'GOOS','GOARCH','GOPATH','CGO_ENABLED','GOWORK','GOTOOLCHAIN','CC') {
     $entry[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
 }
 function Invoke-OrbitGo {
@@ -23,7 +19,7 @@ function Invoke-OrbitGo {
     if ($LASTEXITCODE) { throw "Go failed on $($args[0])" }
 }
 try {
-    if (Test-Path "$lab/.build/go/bin/go.exe") { $env:PATH="$lab/.build/go/bin;$env:PATH" }
+    if (!(Get-Command go -ErrorAction SilentlyContinue)) { throw 'Install Go 1.26.4 and add it to PATH.' }
     $env:GOOS='windows'
     $env:GOARCH='amd64'
     $env:CGO_ENABLED='0'
@@ -35,8 +31,8 @@ try {
     if ($Android) {
         $cc = (Resolve-Path -LiteralPath "$Ndk/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe").Path
     }
-    python -X utf8 "$PSScriptRoot/prepare.py" $archivePath $work @options
-    if ($LASTEXITCODE) {throw "Local Transport 3.0 inputs missing or changed"}
+    python -X utf8 "$PSScriptRoot/prepare.py" $work @options
+    if ($LASTEXITCODE) {throw "Transport build inputs missing or changed"}
     New-Item -ItemType Directory -Force $output | Out-Null
     Push-Location -LiteralPath $work
     try {
