@@ -1,10 +1,17 @@
 package dev.orbit.launcher.mobile;
 
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.Window;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -12,21 +19,23 @@ import android.widget.SeekBar;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Locale;
+import java.util.Map;
 
 final class CallParticipantVolumes {
     private static final String KEY = "levels";
     private static final int DEFAULT_LEVEL = 100;
+    private static final int STEP = 5;
     private static final int MAX_SAVED = 32;
     private final MainActivity activity;
     private final SharedPreferences preferences;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Map<String, Integer> saved = new LinkedHashMap<>();
     private final Runnable save = () -> persist();
-    private Map<String, String> participants = new LinkedHashMap<>();
-    private AlertDialog dialog;
+    private Map<String, String> participants = Collections.emptyMap();
+    private Mixer dialog;
     private int revision;
 
     CallParticipantVolumes(MainActivity activity) { this(activity, "call-participant-volumes"); }
@@ -58,10 +67,18 @@ final class CallParticipantVolumes {
             if (valid(id)) next.put(id, member.optString("name", "Участник"));
         }
         if (!participants.equals(next)) {
-            participants = next;
+            var previous = participants;
+            participants = Collections.unmodifiableMap(next);
             revision++;
+            if (dialog != null) {
+                String peer = dialog.peer;
+                if (participants.isEmpty() || peer != null && !participants.containsKey(peer)) dismiss();
+                else if (peer == null || !participants.get(peer).equals(previous.get(peer))) dialog.refresh();
+            }
         }
     }
+
+    Map<String, String> members() { return participants; }
 
     int revision() { return revision; }
 
@@ -78,30 +95,99 @@ final class CallParticipantVolumes {
 
     boolean hasParticipants() { return !participants.isEmpty(); }
 
-    void show(Runnable changed) {
-        if (dialog != null || participants.isEmpty()) return;
-        var scroll = new ScrollView(activity);
-        var page = activity.column();
-        page.setPadding(activity.dp(21), activity.dp(8), activity.dp(21), activity.dp(8));
-        scroll.addView(page);
-        activity.add(page, activity.label("Уровни действуют на этом телефоне и сохраняются для следующих звонков.",
-                13, MainActivity.MUTED, false), 0);
-        for (var entry : participants.entrySet()) {
-            String id = entry.getKey();
-            String name = entry.getValue();
+    void show(Runnable changed) { open(null, changed); }
+
+    void showPeer(String id, Runnable changed) {
+        if (id != null && participants.containsKey(id)) open(id, changed);
+    }
+
+    private void open(String peer, Runnable changed) {
+        if (participants.isEmpty() || dialog != null && dialog.isShowing()) return;
+        dialog = new Mixer(peer, changed);
+        dialog.show();
+    }
+
+    void dismiss() { if (dialog != null) dialog.dismiss(); }
+
+    private final class Mixer extends Dialog {
+        final String peer;
+        final Runnable changed;
+        final LinearLayout rows = activity.column();
+        final int touch = Math.max(activity.rawDp(48), activity.dp(46));
+
+        Mixer(String peer, Runnable changed) {
+            super(CallParticipantVolumes.this.activity);
+            this.peer = peer;
+            this.changed = changed;
+            requestWindowFeature(Window.FEATURE_NO_TITLE);
+            var page = activity.column();
+            int pad = activity.dp(16);
+            page.setPadding(pad, pad, pad, pad);
+            page.setBackground(activity.shape(0xFF142C34, 24, MainActivity.STROKE));
+            page.addView(activity.label(peer == null ? "Громкость участников" : "Громкость", 21, MainActivity.PAPER, true));
+            var scroll = new ScrollView(activity);
+            var content = activity.column();
+            scroll.addView(content);
+            activity.add(content, activity.label("Сохраняется на этом телефоне для следующих звонков.",
+                    13, MainActivity.MUTED, false), 4);
+            activity.add(content, rows, 0);
+            page.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
+            var done = activity.button("Готово", true, view -> dismiss());
+            done.setMinHeight(touch);
+            activity.add(page, done, 12);
+            refresh();
+            setContentView(page);
+            Window window = getWindow();
+            if (window != null) {
+                window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                window.setLayout(activity.rawDp(Math.min(440, activity.getResources().getConfiguration().screenWidthDp - 24)), -2);
+            }
+            setOnDismissListener(ignored -> {
+                if (dialog == this) dialog = null;
+                persist();
+            });
+        }
+
+        void refresh() {
+            rows.removeAllViews();
+            if (peer == null) participants.forEach(this::addLevel);
+            else addLevel(peer, participants.get(peer));
+        }
+
+        private void addLevel(String id, String name) {
+            var card = activity.column();
+            int pad = activity.dp(12);
+            card.setPadding(pad, pad, pad, pad);
+            card.setBackground(activity.shape(0xFF1B363C, 16, 0));
+            var header = new LinearLayout(activity);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            var title = activity.label(name, 16, MainActivity.PAPER, true);
+            title.setMaxLines(2);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
             int level = levelFor(id);
-            var description = activity.label(name + "   " + level + "%", 14, MainActivity.PAPER, true);
-            activity.add(page, description, 10);
+            var value = activity.label(level + "%", 17, MainActivity.MINT, true);
+            value.setPadding(activity.dp(8), 0, 0, 0);
+            header.addView(value);
+            activity.add(card, header, 0);
+
             var slider = new SeekBar(activity);
-            slider.setMax(40);
-            slider.setProgress(Math.round(level / 5f));
+            slider.setMax(200 / STEP);
+            slider.setKeyProgressIncrement(1);
+            slider.setProgress(Math.round((float) level / STEP));
+            var tint = ColorStateList.valueOf(activity.themeColor(MainActivity.MINT));
+            slider.setProgressTintList(tint);
+            slider.setThumbTintList(tint);
             slider.setContentDescription("Громкость · " + name);
-            page.addView(slider, new LinearLayout.LayoutParams(-1, activity.dp(44)));
+            if (Build.VERSION.SDK_INT >= 30) slider.setStateDescription(value.getText());
+            card.addView(slider, new LinearLayout.LayoutParams(-1, touch));
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                    if (!fromUser) return;
-                    int level = progress * 5;
-                    description.setText(name + "   " + level + "%");
+                    if (dialog != Mixer.this || !isShowing() || !bar.isAttachedToWindow() || !participants.containsKey(id)) return;
+                    int level = progress * STEP;
+                    if (level == levelFor(id)) return;
+                    value.setText(level + "%");
+                    if (Build.VERSION.SDK_INT >= 30) bar.setStateDescription(value.getText());
                     remember(id, level);
                     changed.run();
                 }
@@ -109,17 +195,20 @@ final class CallParticipantVolumes {
                 @Override public void onStartTrackingTouch(SeekBar bar) { }
                 @Override public void onStopTrackingTouch(SeekBar bar) { }
             });
+            var actions = new LinearLayout(activity);
+            actions.setBaselineAligned(false);
+            var mute = activity.button("Без звука", false, view -> slider.setProgress(0));
+            var reset = activity.button("Сбросить", false, view -> slider.setProgress(DEFAULT_LEVEL / STEP));
+            mute.setMinHeight(touch);
+            reset.setMinHeight(touch);
+            actions.addView(mute, new LinearLayout.LayoutParams(0, -2, 1));
+            var second = new LinearLayout.LayoutParams(0, -2, 1);
+            second.setMarginStart(activity.dp(8));
+            actions.addView(reset, second);
+            activity.add(card, actions, 0);
+            activity.add(rows, card, 10);
         }
-        dialog = new AlertDialog.Builder(activity).setTitle("Громкость участников").setView(scroll)
-                .setPositiveButton("Готово", null).create();
-        dialog.setOnDismissListener(ignored -> {
-            dialog = null;
-            persist();
-        });
-        dialog.show();
     }
-
-    void dismiss() { if (dialog != null) dialog.dismiss(); }
 
     private void remember(String id, int level) {
         String storedId = key(id);

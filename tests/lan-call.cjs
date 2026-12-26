@@ -225,6 +225,56 @@ async function groupCapturePage() {
   return app;
 }
 
+test('only the reconnected participant gets a fresh camera track, including a fast route change', async () => {
+  const app = await groupCapturePage();
+  await app.eval(`
+    const voice = connectMicrophone(1, true), mic = grant(0);
+    const video = useCamera(true, false, 1), front = grant(1);
+    Promise.all([voice, video]);
+  `);
+  await app.eval(`
+    const changes = [];
+    peer.readyDescription = true;
+    function connection(online) {
+      peer.connection.iceConnectionState = peer.connection.connectionState = online ? 'connected' : 'disconnected';
+      peer.updateTransport();
+    }
+    peer.cameraSender.replaceTrack = async function(track) { changes.push(track === front ? 'front' : 'off'); this.track = track; };
+    failBindings(healthy.cameraSender, 0);
+    connection(false);
+    connection(true);
+    settled();
+  `);
+  assert.equal(app.eval('changes.join()'), 'off,front');
+  assert.equal(app.eval('mic.enabled === false && peer.voiceSender.track === mic && healthy.voiceSender.track === mic'), true);
+  assert.equal(app.eval('!healthy.cameraSender.attempts && healthy.cameraSender.track === front'), true);
+  await app.eval('connection(false); settled()');
+  assert.equal(app.eval('peer.cameraSender.track === null && healthy.cameraSender.track === front'), true);
+  await app.eval('peer.remote.receivingCamera = false; connection(true); settled()');
+  assert.equal(app.eval('peer.cameraSender.track === null && peer.control.last.camera'), true);
+  assert.equal(app.eval('changes.join()'), 'off,front,off');
+  await app.eval('peer.remote.receivingCamera = true; peer.syncCamera()');
+  assert.equal(app.eval('peer.cameraSender.track === front && grants.length === 2'), true);
+});
+
+test('closing the camera while offline cannot reopen capture when the route returns', async () => {
+  const app = await groupCapturePage();
+  await app.eval('const starting = useCamera(true, false, 1), front = grant(0); starting');
+  await app.eval(`
+    peer.readyDescription = true;
+    peer.pauseCamera();
+    peer.transport = '';
+    useCamera(false, false, 2);
+  `);
+  await app.eval(`
+    peer.connection.iceConnectionState = peer.connection.connectionState = 'connected';
+    peer.updateTransport();
+    settled();
+  `);
+  assert.equal(app.eval("front.readyState === 'ended' && !camera && grants.length === 1"), true);
+  assert.equal(app.eval('all(link => !link.cameraSender.track && !link.control.last.camera)'), true);
+});
+
 test('group voice retries only the failing sender and publishes per-peer mute until it attaches', async () => {
   const app = await groupCapturePage();
   await app.eval(`

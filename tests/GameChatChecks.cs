@@ -46,8 +46,29 @@ static class AssistantSpeakerChecks
     }
 }
 
+sealed partial class LocalMessenger
+{
+    // Null leaves ReceiveCall without a handler, so both call-v2 and its legacy
+    // fallback fail delivery. A filter instead consumes a frame *after* receipt.
+    internal Action InterceptCallsForTest(Func<ChatCallSignal, bool>? filter)
+    {
+        var original = CallSignalReceived ?? throw new InvalidOperationException("No call receiver");
+        CallSignalReceived = filter is null ? null : signal => { if (filter(signal)) original(signal); };
+        return () => CallSignalReceived = original;
+    }
+}
+
 sealed partial class LocalCall
 {
+    internal void CheckPendingJoin(LocalCall previous, string peer)
+    {
+        if (previous.session != session || previous.memberInstance == memberInstance || pendingJoins?.Count != 2)
+            throw new InvalidOperationException("Group call did not retain both undelivered joins");
+        Receive(new ChatCallSignal(peer, session, ChatCallAction.End, null, room!.Id,
+            Member: Guid.NewGuid(), Target: previous.memberInstance));
+        if (pendingJoins?.Count != 2) throw new InvalidOperationException("Late END cancelled a new group entry");
+    }
+
     internal void CheckSpeakerEvents()
     {
         var peer = links.Values.First(link => link.Phase == Phase.Connected).Peer;
@@ -196,8 +217,17 @@ sealed partial class OrbitSession
         Console.WriteLine("Voice: starting a three-person group from the game panel.");
         GameConsoleWindow.PressChat(panel.CallFromThread);
         await Wait(() => second.localCall?.Ringing == true && third.localCall?.Ringing == true, "incoming calls");
-        await Task.WhenAll(second.localCall!.Answer(), third.localCall!.Answer());
-        await Wait(() => new[] { this, second, third }.All(p => p.localCall?.ConnectedForTest == 2), "group media", 30);
+        int attempts = 0;
+        var restoreReceiver = testViewer ? null : a.InterceptCallsForTest(signal =>
+            signal.Group != room.Id || signal.Peer != b.Id || signal.Action != ChatCallAction.Join ||
+            Interlocked.Increment(ref attempts) > 1);
+        try
+        {
+            await Task.WhenAll(second.localCall!.Answer(), third.localCall!.Answer());
+            await Wait(() => new[] { this, second, third }.All(p => p.localCall?.ConnectedForTest == 2), "group media", 30);
+            AssertChat(testViewer || attempts >= 2, "lost acknowledged JOIN was not retried");
+        }
+        finally { restoreReceiver?.Invoke(); }
         var active = localCall!;
         await Task.Delay(650);
         var packets = await active.InboundAudioForTest();
@@ -363,6 +393,27 @@ sealed partial class OrbitSession
         GameConsoleWindow.PressChat(panel.EndConsoleCallButton);
         await Wait(() => localCall is null && second.localCall?.ConnectedForTest == 1 && third.localCall?.ConnectedForTest == 1,
             "leave without ending other peers");
+        if (!testViewer)
+        {
+            // The room is still advertised but nobody accepts the first JOIN.
+            // Entering it again must retain the session and never ring either peer.
+            var left = second.localCall!;
+            var right = third.localCall!;
+            var restoreLeft = b.InterceptCallsForTest(null);
+            var restoreRight = c.InterceptCallsForTest(null);
+            try { await CallContactAsync(room.Conversation, background: true); }
+            finally { restoreLeft(); restoreRight(); }
+            var rejoined = localCall ?? throw new InvalidOperationException("First failed JOIN ended the call");
+            rejoined.CheckPendingJoin(active, b.Id);
+            await Wait(() => rejoined.ConnectedForTest == 2 && left.ConnectedForTest == 2 &&
+                right.ConnectedForTest == 2, "group re-entry after missing transport receipts", 30);
+            AssertChat(second.localCall == left && third.localCall == right && !left.Ringing && !right.Ringing,
+                "retry replaced another participant's call");
+            rejoined.Shutdown();
+            await Wait(() => localCall is null && left.ConnectedForTest == 1 && right.ConnectedForTest == 1,
+                "second exit must leave the other participants connected");
+            Console.WriteLine("Group JOIN: lost after ACK, missed receipts on re-entry, stale END and surviving pair passed.");
+        }
         second.localCall!.Shutdown();
         third.localCall!.Shutdown();
         GameConsoleWindow.PressChat(panel.BackFromChat);

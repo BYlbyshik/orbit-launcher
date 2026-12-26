@@ -198,7 +198,7 @@ final class MobileCallSheet {
         resize();
     }
 
-    void addDetail(TextView detail) { activity.add(controls, detail, 5); }
+    void addDetail(View detail) { activity.add(controls, detail, 5); }
 
     void addControls(TextView... buttons) {
         for (int i = 0; i < buttons.length; i += 2) {

@@ -1,6 +1,6 @@
 # Invoked from Check-GameMobile.ps1. This test exchanges fresh contact codes,
 # grants projection on the disposable emulator and never captures the desktop.
-if (!$DirectPhone -or !$Isolated -or !$AllowEmulatorProjection -or
+if (!$DirectPhone -or !$Isolated -or (!$GroupRecovery -and !$AllowEmulatorProjection) -or
     $package -ne 'dev.orbit.launcher.mobile.preview' -or
     (Invoke-OrbitEmulator shell getprop ro.kernel.qemu) -ne '1' -or
     (Invoke-OrbitEmulator shell getprop ro.build.version.sdk) -ne '34') {
@@ -37,6 +37,12 @@ if (Get-OrbitTestListeners) { throw 'TCP port 45918 is occupied.' }
 if ($VirtualCameras -and (Invoke-OrbitEmulator shell getprop vendor.qemu.sf.fake_camera) -ne 'both') {
     throw 'The camera test requires two synthetic cameras. Start the emulator with -camera-front emulated -camera-back emulated.'
 }
+if ($GroupRecovery -and (!$AllowVirtualNetworkLoss -or !$VirtualCameras -or
+    (Invoke-OrbitEmulator shell getprop ro.boot.qemu.avd_name) -ne 'OrbitPanel28' -or
+    (Invoke-OrbitEmulator shell settings get global mobile_data) -ne '1' -or
+    !(Invoke-OrbitEmulator shell cmd wifi status | Select-String 'Wifi is enabled'))) {
+    throw 'Group recovery needs OrbitPanel28 with both virtual networks enabled and two synthetic cameras.'
+}
 $redirected = $false
 $work = $null
 $granted = $false
@@ -57,7 +63,7 @@ try {
     $redirected = $true
     $listeners = @(Get-OrbitTestListeners)
     if ($listeners.Count -ne 1 -or $listeners[0].Address.ToString() -ne '127.0.0.1') { throw 'Expected a loopback-only listener.' }
-    $result = & (Join-Path $PSScriptRoot 'Check-GameConsole.ps1') -DirectPhone
+    $result = & (Join-Path $PSScriptRoot 'Check-GameConsole.ps1') -DirectPhone -IsolatedInput -GroupRecovery:$GroupRecovery
     if ($result[-1] -notmatch '^Android emulator fixture directory: (.+)$') { throw 'No direct test host.' }
     $work = $Matches[1]
     Write-Output "Direct phone: $work"
@@ -74,6 +80,10 @@ try {
         Invoke-OrbitEmulator shell input keyevent 4
     }
     Select-OrbitAction 'Добавить'
+    if ($GroupRecovery) {
+        . (Join-Path $PSScriptRoot 'GroupPhone.ps1')
+        return
+    }
     Select-OrbitAction 'Мира'
     Select-OrbitAction 'Позвонить · Мира'
     Wait-OrbitMarker 'pc-sharing'

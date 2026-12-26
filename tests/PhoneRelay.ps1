@@ -4,6 +4,12 @@ if (!$PhoneRelay -or !$AllowEmulatorProjection -or !$Isolated -or !$VirtualCamer
     (Invoke-OrbitEmulator shell getprop ro.boot.qemu.avd_name) -ne 'OrbitPanel28' -or
     (Invoke-OrbitEmulator shell getprop vendor.qemu.sf.fake_camera) -ne 'both') { throw 'Expected an empty virtual OrbitPanel28.' }
 try {
+    $card = Read-OrbitScreen | Where-Object { $_.'content-desc' -like 'Мира · * · Изменить громкость' } | Select-Object -First 1
+    if (!$card) { throw 'Missing participant on the paired phone.' }
+    Save-OrbitViewer 'assistant-group'
+    Tap-OrbitControl $card
+    $null = Find-OrbitControl 'Громкость · Мира'
+    Tap-OrbitControl (Find-OrbitControl 'Готово')
     Tap-OrbitControl (Find-OrbitControl 'Включить камеру телефона')
     $null = Find-OrbitControl 'Видно только вам'
     $null = Find-OrbitControl 'Фронтальная камера'
@@ -27,6 +33,16 @@ try {
     Invoke-OrbitEmulator shell settings put system user_rotation 0
     Start-Sleep -Seconds 2
     Set-OrbitMarker 'relay-portrait'
+    Wait-OrbitMarker 'relay-stopped'
+    $null = Find-OrbitControl 'Отключить звук телефона'
+    if (Invoke-OrbitEmulator shell dumpsys media_projection | Select-String -SimpleMatch $package) {
+        throw 'Projection still active after losing call control.'
+    }
+    Set-OrbitMarker 'resume-status'
+    Tap-OrbitControl (Find-OrbitControl 'Показать экран телефона')
+    Tap-OrbitControl (Find-OrbitControl 'Экран со звуком')
+    Confirm-OrbitVirtualProjection
+    Set-OrbitMarker 'relay-restarted'
     Wait-OrbitMarker 'relay-revoked'
     $null = Find-OrbitControl 'Вернуть звук на ПК'
     Start-Sleep -Seconds 3

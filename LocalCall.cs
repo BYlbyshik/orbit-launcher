@@ -196,6 +196,8 @@ sealed partial class LocalCall
     readonly Dictionary<string, int> linkGenerations = new(StringComparer.Ordinal);
     readonly HashSet<(string Peer, Guid Member)> retiredMembers = new();
     readonly Guid memberInstance = Guid.NewGuid();
+    Dictionary<string, PendingJoin>? pendingJoins;
+    long joinDeadline;
     readonly bool incoming;
     readonly bool joiningGroup;
     readonly Guid? rejoiningDirect;
@@ -312,7 +314,7 @@ sealed partial class LocalCall
         if (room is not null) messenger.AdvertiseGroupCall(room.Id, session);
         if (!joiningGroup) return Broadcast(ChatCallAction.Invite);
         StartMedia();
-        return Broadcast(ChatCallAction.Join);
+        return JoinGroup();
     }
 
     internal bool HandleCrossedInvite(ChatCallSignal signal)
@@ -339,7 +341,7 @@ sealed partial class LocalCall
         if (room is not null)
         {
             messenger.AdvertiseGroupCall(room.Id, session);
-            if (!await Broadcast(ChatCallAction.Join)) Fail("Не удалось присоединиться к звонку.");
+            if (!await JoinGroup() && !ended) Fail("Не удалось присоединиться к звонку.");
             return;
         }
         links.Add(caller!.Id, new Link(caller, Phase.WaitingOffer));
@@ -359,8 +361,9 @@ sealed partial class LocalCall
             else
             {
                 if (signal.Member is Guid departed) retiredMembers.Add((signal.Peer, departed));
-                if (links.TryGetValue(signal.Peer, out var link) && link.Member == signal.Member)
-                    Drop(signal.Peer);
+                if (links.TryGetValue(signal.Peer, out var link) && link.Member != signal.Member) return;
+                pendingJoins?.Remove(signal.Peer);
+                if (link is not null) Drop(signal.Peer);
             }
             return;
         }
@@ -419,6 +422,7 @@ sealed partial class LocalCall
             RetireLink(link);
             link = null;
         }
+        pendingJoins?.Remove(contact.Id);
         StartMedia();
         bool offerer = string.CompareOrdinal(messenger.Id, contact.Id) < 0;
         if (link is null)
@@ -613,6 +617,52 @@ sealed partial class LocalCall
 
     IEnumerable<string> Targets() => room?.Members.Where(id => id != messenger.Id) ?? new[] { caller!.Id };
 
+    sealed class PendingJoin
+    {
+        internal int Attempts;
+        internal long RetryAt;
+    }
+
+    // Only an explicit answer or entry to an existing room can start this retry window.
+    // The transport ACK does not prove that the remote call processed JOIN. A matching
+    // READY, crossed JOIN or END retires that peer even while its send is still pending.
+    async Task<bool> JoinGroup()
+    {
+        var profile = messenger.Profile;
+        var pending = Targets().Where(peer => profile.Contacts.Any(c => c.Id == peer) && !messenger.IsBlocked(peer))
+            .ToDictionary(peer => peer, _ => new PendingJoin(), StringComparer.Ordinal);
+        if (pending.Count == 0) return false;
+        pendingJoins = pending;
+        joinDeadline = Environment.TickCount64 + 35000;
+        await Task.WhenAll(pending.Select(row => SendJoin(row.Key, row.Value)));
+        return !ended && (links.Count > 0 || pending.Count > 0);
+    }
+
+    async Task SendJoin(string peer, PendingJoin pending)
+    {
+        pending.RetryAt = long.MaxValue;
+        pending.Attempts++;
+        bool delivered = await Send(peer, ChatCallAction.Join);
+        // Never add a removed entry back after an asynchronous send.
+        pending.RetryAt = Environment.TickCount64 + ((delivered ? 3000L : 1500L) << (pending.Attempts - 1));
+    }
+
+    void RetryGroupJoin(ChatProfile profile)
+    {
+        if (pendingJoins is not { } pending) return;
+        long now = Environment.TickCount64;
+        if (now >= joinDeadline) { pendingJoins = null; return; }
+        foreach (var (peer, attempt) in pending)
+        {
+            if (links.ContainsKey(peer) || messenger.IsBlocked(peer) || !profile.Contacts.Any(c => c.Id == peer) ||
+                attempt.Attempts >= 4)
+                pending.Remove(peer);
+            else if (messenger.Listening && now >= attempt.RetryAt)
+                _ = SendJoin(peer, attempt);
+        }
+        if (pending.Count == 0) pendingJoins = null;
+    }
+
     async Task<bool> Broadcast(ChatCallAction action)
     {
         var results = await Task.WhenAll(Targets().Select(peer => Send(peer, action)));
@@ -639,6 +689,7 @@ sealed partial class LocalCall
                 profile.Contacts.All(contact => contact.Id != link.Peer.Id)) LinkFailed(link);
             else TickRecovery(link, now);
         }
+        if (!ended && now < idleDeadline) RetryGroupJoin(profile);
         if (!ended && links.Count == 0 && now >= idleDeadline)
             Fail(wasConnected ? "В звонке больше нет участников." : "Никто не ответил или прямой маршрут недоступен.");
     }
@@ -681,6 +732,7 @@ sealed partial class LocalCall
     {
         if (ended) return;
         ended = true;
+        pendingJoins = null;
         if (room is not null) messenger.RetireGroupCall(session);
         else messenger.RetireDirectCall(session);
         timer.Stop();

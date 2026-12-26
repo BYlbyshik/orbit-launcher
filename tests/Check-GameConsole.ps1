@@ -1,6 +1,6 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
     [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
-    [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$Sampling, [switch]$Steam, [switch]$Taskbar,
+    [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$GroupRecovery, [switch]$Sampling, [switch]$Steam, [switch]$Taskbar,
     [switch]$IsolatedInput, [switch]$ChatOutbox, [switch]$Tray)
 $ErrorActionPreference = 'Stop'
 if ($Tray -and (!$IsolatedInput -or $Audio -or $InspectAura -or $MobileEmulator -or $QuickScreens -or $Boards -or
@@ -26,6 +26,7 @@ if ($Steam -and ($Audio -or $InspectAura -or $MobileEmulator -or $QuickScreens -
 if ($Sampling -and ($FrameTiming -or $MobileEmulator -or $PhoneViewer -or $DirectPhone -or $GameChat -or $DesktopCycle -or $Boards)) {
     throw 'Select only one test scenario.'
 }
+if ($GroupRecovery -and (!$DirectPhone -or !$IsolatedInput)) { throw 'Group recovery needs the isolated direct phone fixture.' }
 if ($DirectPhone -and $PhoneViewer) { throw 'Choose standalone or assistant mode.' }
 if ($PhoneViewer -or $DirectPhone) { $GameChat = $true }
 $root = Split-Path -Parent $PSScriptRoot
@@ -55,6 +56,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopAttachmentChecks.cs') -D
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneViewerChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneRelayChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DirectPhoneChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GroupPhoneChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameIslandChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FrameTimingChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WidgetSamplingChecks.cs') -Destination $code
@@ -131,7 +133,17 @@ if ($GameChat -or $FrameTiming) {
     $script = Join-Path $code 'Assets/LocalCall/call.js'
     $media = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'GameChatMedia.js') -Raw
     [IO.File]::WriteAllText($script, $media + [Environment]::NewLine + [IO.File]::ReadAllText($script))
-    if ($PhoneViewer) { Set-FixtureSource 'MobileHost.cs' 'Name: Environment.MachineName' 'Name: "Полюс"' }
+    if ($PhoneViewer) {
+        Set-FixtureSource 'MobileHost.cs' 'Name: Environment.MachineName' 'Name: "Полюс"'
+        Set-FixtureSource 'GameChatChecks.cs' 'dispatchVoice: DispatchMobileVoice' 'dispatchVoice: RelayDispatchVoice'
+    }
+    if ($GroupRecovery) {
+        # Intercept the first authenticated phone JOIN at each recipient. Suppress
+        # reverse JOINs so Windows cannot mask a missing retry on the phone.
+        # The receivers drop the first arrival through InterceptCallsForTest.
+        Set-FixtureSource 'LocalMessengerCalls.cs' 'var frame = new Frame(1, RepeatableCall,' 'if (action == ChatCallAction.Join && peer == GroupPhoneForTest) return false; var frame = new Frame(1, RepeatableCall,'
+        Set-Content -LiteralPath (Join-Path $work 'group-recovery') -Value 'test'
+    }
     if ($FrameTiming) {
         # The probe never becomes foreground and doesn't need system-wide shortcuts.
         Set-FixtureSource 'FullscreenMode.cs' 'ApplyForegroundWindow(Native.GetForegroundWindow())' 'ApplyForegroundWindow(gameConsole?.FixtureForeground ?? 0)'

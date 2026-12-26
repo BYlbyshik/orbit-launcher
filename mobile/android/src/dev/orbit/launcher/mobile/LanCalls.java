@@ -27,7 +27,7 @@ import java.util.function.Consumer;
 final class LanCalls implements AutoCloseable {
     private enum State { DIALING, RINGING, ACTIVE }
     private enum Phase { WAIT_OFFER, OFFERING, WAIT_ANSWER, ANSWERING, CONNECTING, CONNECTED, REPAIRING }
-    private static final long INITIAL_WAIT = 40000, GROUP_CHECK_INTERVAL = 6500;
+    private static final long INITIAL_WAIT = LanGroupJoinRetry.WINDOW;
     private static final int RECENT_LIMIT = 48;
     private final MainActivity activity;
     private final LanMessenger network;
@@ -41,7 +41,8 @@ final class LanCalls implements AutoCloseable {
     private long endingUntil;
     private Session current;
     private IncomingCallService.Lease availability;
-    private TextView chip, title, caption, status, primary, end, camera, watch, screen, volume, roster, minimize;
+    private TextView chip, title, caption, status, primary, end, camera, watch, screen, volume, minimize;
+    private MobileCallRoster roster;
     private MobileCallSheet sheet;
     private VideoSourcePicker picker;
     private TextView choose;
@@ -65,7 +66,8 @@ final class LanCalls implements AutoCloseable {
         ScreenProjectionService.Share projection;
         CallAudioService.Lease voiceService;
         boolean triedVoiceService;
-        long deadline, nextGroupCheck, nextDirectRetry, connectedAt;
+        long deadline, nextDirectRetry, connectedAt;
+        LanGroupJoinRetry joins;
         String resumingFrom;
 
         Session(String caller, LanGroup room, String id, State state) {
@@ -306,13 +308,27 @@ final class LanCalls implements AutoCloseable {
     }
 
     private void joinGroup(Session session, boolean invite) {
+        long time = now();
         session.state = State.ACTIVE;
-        session.deadline = now() + INITIAL_WAIT;
-        session.nextGroupCheck = now() + GROUP_CHECK_INTERVAL;
+        session.deadline = time + INITIAL_WAIT;
+        session.joins = new LanGroupJoinRetry(invite, time);
         network.advertiseGroupCall(session.group(), session.id);
-        int action = invite ? LanCallSignal.INVITE : LanCallSignal.JOIN;
-        for (String peer : session.peers(network.id())) send(session, peer, null, action, null, 0, false);
+        if (invite) {
+            for (String peer : session.peers(network.id()))
+                send(session, peer, null, LanCallSignal.INVITE, null, 0, false);
+        } else joinMissing(session, time);
         paint();
+    }
+
+    private void joinMissing(Session session, long time) {
+        if (!network.listening()) return;
+        var joins = session.joins;
+        for (String peer : session.room.members) {
+            if (peer.equals(network.id()) || network.callContact(peer) == null ||
+                    !joins.begin(peer, time, session.links.containsKey(peer), session.declined.contains(peer))) continue;
+            transmit(peer, session.id, session.group(), session.member, null,
+                    LanCallSignal.JOIN, null, 0, accepted -> joins.finished(peer));
+        }
     }
 
     private void accept(Session session) {
@@ -567,6 +583,7 @@ final class LanCalls implements AutoCloseable {
             case "connected":
                 if (reported != link.revision || link.phase == Phase.REPAIRING && link.waitingAnswer) return;
                 if (!session.everConnected) session.connectedAt = now();
+                if (session.joins != null) session.joins.connected(now());
                 link.established = session.everConnected = true;
                 link.waitingAnswer = false;
                 link.phase = Phase.CONNECTED;
@@ -755,14 +772,8 @@ final class LanCalls implements AutoCloseable {
                 } else send(session, link.peer, link, LanCallSignal.REPAIR_REQUEST, null, link.revision, false);
             }
         }
-        if (session == current && session.room != null && session.everConnected &&
-                network.listening() && time >= session.nextGroupCheck) {
-            session.nextGroupCheck = time + GROUP_CHECK_INTERVAL;
-            for (String peer : session.peers(network.id())) {
-                if (!session.links.containsKey(peer) && network.callContact(peer) != null)
-                    send(session, peer, null, LanCallSignal.JOIN, null, 0, false);
-            }
-        }
+        if (session == current && session.state == State.ACTIVE && session.joins != null)
+            joinMissing(session, time);
         paint();
         schedule();
     }
@@ -770,7 +781,10 @@ final class LanCalls implements AutoCloseable {
     private void failed(Session session, Link link) {
         if (session.room == null)
             finish(link.established ? "Не удалось восстановить звонок." : "Не удалось связаться с собеседником.", true);
-        else drop(session, link);
+        else {
+            if (link.established) session.joins.lost(link.peer, now());
+            drop(session, link);
+        }
     }
 
     private void drop(Session session, Link link) {
@@ -927,11 +941,12 @@ final class LanCalls implements AutoCloseable {
                 current.media.bind(null, null, null, false);
             }
             sheet = null;
+            roster = null;
         });
         title = dialog.title;
         caption = dialog.caption;
         status = dialog.status;
-        roster = activity.label("", 13, MainActivity.PAPER, false);
+        roster = new MobileCallRoster(activity, id -> levels.showPeer(id, this::applyLevels));
         dialog.addDetail(roster);
         primary = activity.button("", true, view -> {
             var call = current;
@@ -947,10 +962,7 @@ final class LanCalls implements AutoCloseable {
         camera = activity.button("", false, view -> { if (current != null) toggleCamera(current); });
         watch = activity.button("", false, view -> { if (current != null) watch(current); });
         screen = activity.button("", false, view -> { if (current != null) toggleScreen(current); });
-        volume = activity.button("Громкость участников", false, view -> levels.show(() -> {
-            if (current != null && current.media != null)
-                for (var link : current.links.values()) current.media.level(link.id, levels.levelFor(link.peer));
-        }));
+        volume = activity.button("Громкость участников", false, view -> levels.show(this::applyLevels));
         end = activity.button("", false, view -> finish("Звонок завершён.", true));
         minimize = activity.button("Свернуть Orbit", false, view -> {
             var call = current;
@@ -977,19 +989,29 @@ final class LanCalls implements AutoCloseable {
         for (var link : current.links.values()) link.speaking = false;
     }
 
+    private void applyLevels() {
+        var session = current;
+        if (session == null || session.media == null) return;
+        for (var link : session.links.values()) session.media.level(link.id, levels.levelFor(link.peer));
+        if (sheet != null) paintSpeakers(session);
+    }
+
     private void paintSpeakers(Session call) {
-        boolean group = call != null && call.room != null;
-        var users = new ArrayList<String>();
         boolean speaking = false;
+        roster.begin();
         if (call != null) for (var link : call.links.values()) {
-            speaking |= link.speaking;
-            if (group) users.add(name(link.peer) + (link.phase == Phase.REPAIRING ? " · переподключение" :
-                    link.phase != Phase.CONNECTED ? " · подключение" : link.remoteMuted ? " · без микрофона" :
-                    link.speaking ? " · говорит" : ""));
+            int volume = levels.levelFor(link.peer);
+            speaking |= link.speaking && volume > 0;
+            if (call.room != null) {
+                var state = link.phase == Phase.REPAIRING ? MobileCallRoster.State.RECONNECTING :
+                        link.phase != Phase.CONNECTED ? MobileCallRoster.State.CONNECTING :
+                        link.remoteMuted ? MobileCallRoster.State.MUTED :
+                        link.speaking ? MobileCallRoster.State.SPEAKING : MobileCallRoster.State.QUIET;
+                roster.member(link.peer, name(link.peer), state, volume);
+            }
         }
+        roster.end();
         sheet.speaking(speaking);
-        roster.setVisibility(users.isEmpty() ? View.GONE : View.VISIBLE);
-        MobileCallSheet.setLabel(roster, String.join("\n", users));
     }
 
     private void paintChip() {
@@ -1036,8 +1058,10 @@ final class LanCalls implements AutoCloseable {
         String text = state == null ? "Откройте чат, чтобы позвонить." : ringing ? group ? "Приглашает " + name(call.caller) : "Входящий звонок" :
                 online > 0 ? group ? "На связи · " + (online + 1) : remoteMuted ? "На связи · микрофон собеседника выключен" : "На связи" :
                 recovering || call.resumingFrom != null ? "Восстанавливаем соединение…" :
-                        state == State.DIALING || call.links.isEmpty() ?
-                        "Ожидаем ответа…" : "Подключаем звонок…";
+                group && call.joins != null && !media && call.joins.joining() ?
+                        !network.listening() ? "Ждём сеть для входа в звонок…" :
+                        call.joins.retrying() ? "Повторяем подключение…" : "Входим в звонок…" :
+                state == State.DIALING || call.links.isEmpty() ? "Ожидаем ответа…" : "Подключаем звонок…";
         MobileCallSheet.setLabel(caption, text);
         sheet.elapsed(media ? (now() - call.connectedAt) / 1000 : -1);
         if (call != null && call.media != null) call.media.monitor(foreground && online > 0);

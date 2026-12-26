@@ -10,6 +10,8 @@ param(
     [switch]$PhoneViewer,
     [switch]$PhoneRelay,
     [switch]$DirectPhone,
+    [switch]$GroupRecovery,
+    [switch]$AllowVirtualNetworkLoss,
     [switch]$ChatOutbox,
     [switch]$OutboxRestart,
     [switch]$ChatFileProvider,
@@ -22,6 +24,12 @@ param(
     [switch]$Screenshots
 )
 $ErrorActionPreference = 'Stop'
+if ($GroupRecovery) {
+    if (!$Isolated -or !$AllowVirtualNetworkLoss -or !$VirtualCameras -or $PhoneViewer -or $PhoneRelay -or $ImLauncher -or $ChatOutbox -or $PanelSizing) {
+        throw 'Use -GroupRecovery -Isolated -VirtualCameras -AllowVirtualNetworkLoss on an empty OrbitPanel28 emulator.'
+    }
+    $DirectPhone = $true
+}
 if ($PhoneRelay) {
     if (!$Isolated -or !$VirtualCameras -or !$AllowEmulatorProjection -or $PhoneRestart -or $Speaker -or $DirectPhone) {
         throw 'Use -PhoneRelay -Isolated -VirtualCameras -AllowEmulatorProjection only on an empty OrbitPanel28 emulator.'
@@ -46,7 +54,7 @@ if ($PhoneRestart -and (!$Isolated -or !$PhoneViewer)) {
     throw 'The restart test requires -PhoneViewer -Isolated on a disposable Android emulator.'
 }
 if ($VirtualCameras -and !$DirectPhone -and !$PhoneRelay) { throw 'Virtual camera checks require a media fixture.' }
-if ($DirectPhone -and (!$Isolated -or !$AllowEmulatorProjection -or $PhoneViewer -or $ImLauncher)) {
+if ($DirectPhone -and (!$Isolated -or (!$GroupRecovery -and !$AllowEmulatorProjection) -or $PhoneViewer -or $ImLauncher)) {
     throw 'Use -DirectPhone -Isolated -AllowEmulatorProjection only on an empty Android 14 test emulator.'
 }
 $package = if ($Isolated) { 'dev.orbit.launcher.mobile.preview' } else { 'dev.orbit.launcher.mobile' }
@@ -81,11 +89,14 @@ if ((Invoke-OrbitEmulator shell settings get system user_rotation) -ne '0' -or
 }
 
 function Read-OrbitScreen([string]$Owner = $package) {
-    if ((Invoke-OrbitEmulator shell uiautomator dump $remote) -notmatch 'dumped to:') { return }
+    # The window may change between an input event and the accessibility
+    # snapshot. Retry the read inside Find-OrbitControl, never repeat a tap.
+    $dump = & $Adb -P $AdbPort -s $Serial shell uiautomator dump $remote
+    if ($LASTEXITCODE -or $dump -notmatch 'dumped to:') { return }
     [xml]$tree = Invoke-OrbitEmulator shell cat $remote
     $tree.SelectNodes('//node') | Where-Object { $_.package -eq $Owner }
 }
-function Find-OrbitControl([string]$Label, [string]$Enabled = 'true') {
+function Find-OrbitControl([string]$Label, [string]$Enabled = 'true', [int]$Seconds = 24) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         $node = Read-OrbitScreen | Where-Object {
@@ -93,7 +104,7 @@ function Find-OrbitControl([string]$Label, [string]$Enabled = 'true') {
         } | Select-Object -First 1
         if ($node) { return $node }
         Start-Sleep -Milliseconds 250
-    } while ($clock.Elapsed.TotalSeconds -lt 24)
+    } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
     throw "Android control missing: $Label ($Enabled)"
 }
 function Tap-OrbitControl($Node, [string]$Owner = $package) {
@@ -141,7 +152,7 @@ function Save-OrbitViewer([string]$Name) {
 }
 function Wait-OrbitMarker([string]$Name) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $limit = if ($OutboxRestart -or $PhoneRelay) { 45 } else { 24 }
+    $limit = if ($GroupRecovery) { 65 } elseif ($OutboxRestart -or $PhoneRelay) { 45 } else { 24 }
     $path = Join-Path $work $Name
     while (!(Test-Path -LiteralPath $path) -or !(Get-Item -LiteralPath $path).Length) {
         $errors = Join-Path $work 'errors.txt'

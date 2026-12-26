@@ -11,7 +11,7 @@ namespace Orbit;
 // Local-only, temporary profile. Android confirms the invitation before any media can move.
 sealed partial class LocalCall
 {
-    Task<string> Probe(string js) => browser!.View.CoreWebView2.ExecuteScriptAsync(js);
+    internal Task<string> Probe(string js) => browser!.View.CoreWebView2.ExecuteScriptAsync(js);
 
     internal async Task CheckViewer(MobileHost phone, LocalCall screen, LocalCall camera, CancellationToken token)
     {

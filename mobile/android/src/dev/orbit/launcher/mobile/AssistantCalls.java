@@ -29,6 +29,7 @@ final class AssistantCalls {
     private boolean controlLost;
     private String displayedActions;
     private String speaker;
+    private MobileCallRoster roster;
     private int speakerEpoch;
     private final Runnable expireSpeaker = () -> { clearSpeaker(); paintCaption(); };
     private int generation;
@@ -144,6 +145,7 @@ final class AssistantCalls {
             clearSpeaker();
             closePicker();
             sheet = null;
+            roster = null;
             heading = body = notice = primary = end = audio = camera = video = screen = participants = minimize = null;
             volumes.dismiss();
             voice.bindVideo(null);
@@ -153,10 +155,14 @@ final class AssistantCalls {
         heading = dialog.title;
         body = dialog.caption;
         notice = dialog.status;
+        roster = new MobileCallRoster(activity, id -> {
+            if (!reconnecting() && voice.connected()) volumes.showPeer(id, this::applyLevels);
+        });
+        dialog.addDetail(roster);
         primary = activity.button("", true, view -> primaryAction());
         end = activity.button("", false, view -> command("ringing".equals(type()) ? "call-decline" : "call-end", false));
         audio = activity.button("", false, view -> moveAudio());
-        participants = activity.button("Громкость", false, view -> volumes.show(voice::refreshVolumes));
+        participants = activity.button("Громкость", false, view -> volumes.show(this::applyLevels));
         participants.setContentDescription("Громкость участников");
         camera = activity.button("", false, view -> toggleCamera());
         video = activity.button("", false, view -> {
@@ -216,10 +222,27 @@ final class AssistantCalls {
         ui.removeCallbacks(expireSpeaker);
     }
 
+    private void applyLevels() {
+        voice.refreshVolumes();
+        paintCaption();
+    }
+
     private void paintCaption() {
         if (body == null) return;
         boolean live = voiceAllowed && "connected".equals(type()) && !reconnecting();
         boolean speaking = speaker != null && canShowSpeaker();
+        roster.begin();
+        var members = volumes.members();
+        if (live && voice.connected() && members.size() > 1) {
+            // The desktop reports a label. Identical names must never light up the wrong card.
+            boolean unique = speaking && java.util.Collections.frequency(members.values(), speaker) == 1;
+            for (var member : members.entrySet()) {
+                var state = unique && speaker.equals(member.getValue()) ?
+                        MobileCallRoster.State.SPEAKING : MobileCallRoster.State.QUIET;
+                roster.member(member.getKey(), member.getValue(), state, volumes.levelFor(member.getKey()));
+            }
+        }
+        roster.end();
         int color = activity.themeColor(speaking ? MainActivity.MINT : MainActivity.MUTED);
         if (body.getCurrentTextColor() != color) body.setTextColor(color);
         // Keep the audio route on its own line so the buttons stay still when the speaker changes.

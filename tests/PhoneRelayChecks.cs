@@ -6,6 +6,23 @@ using System.Threading.Tasks;
 
 namespace Orbit;
 
+sealed partial class OrbitSession
+{
+    Task<MobileVoiceResult> RelayDispatchVoice(MobileHost host, MobileVoiceCommand request,
+        Func<bool> permitted, Func<bool> videoPermitted, Func<bool> screenPermitted, CancellationToken token)
+    {
+        // Lose only the first OFF, before it reaches the bridge. Status and voice
+        // travel separately, so a failed status poll need not end the audio call.
+        if (request.Kind == "voice-screen" && !request.Screen && File.Exists("relay-drop-stop") &&
+            !File.Exists("relay-lost-stop"))
+        {
+            File.WriteAllText("relay-lost-stop", request.Projection.ToString());
+            return Task.FromResult(new MobileVoiceResult("unavailable"));
+        }
+        return DispatchMobileVoice(host, request, permitted, videoPermitted, screenPermitted, token);
+    }
+}
+
 // The Android assistant has one bridge to this host, not a peer connection
 // to either recipient. Check decoded frames at the two recipients independently.
 sealed partial class LocalCall
@@ -90,6 +107,31 @@ sealed partial class LocalCall
         await Await(async () => await Count(second) > hidden, "fresh frame on rejoin");
         Require(await Count(first) == quiet && await Count(second, audio: true) == 0, "resumed for wrong peer");
         Console.WriteLine($"Assistant screen: viewer frames {firstFrames}->{running}, audio packets 0->{sound}. Hidden peer {hidden}->{await Count(second)} frames on rejoin, silent.");
+        int stopped = bridge.Projection;
+        Require(stopped > 0 && bridge.Screen, "expected live phone screen");
+        Mark("relay-drop-stop");
+        Mark("lose-status");
+        await Marker("relay-lost-stop");
+        await Await(async () => !bridge.Screen &&
+            await Probe("!phoneVoice.screenRequested && !phoneVoice.current?.forwardedScreen") == "true",
+            "retry dropped stop after phone status loss");
+        Require(File.ReadAllText("relay-lost-stop") == stopped.ToString() && bridge == phoneVoice && PhoneAudio &&
+            bridge.Projection == stopped && bridge.CanShareScreen, "wrong bridge or projection stopped");
+        foreach (var call in new[] { first, second })
+            await State(call, "p.connected && !p.remote.screen", "phone screen withdrawn on both recipients");
+        Mark("relay-stopped");
+        await Marker("resume-status");
+        await Marker("relay-restarted");
+        await Await(() => Task.FromResult(bridge.Screen && bridge.Projection > stopped), "new phone projection");
+        await State(second, portrait, "new projection reaches viewer");
+        int fresh = await Count(second);
+        var lateStop = new MobileVoiceCommand("voice-screen", bridge.Device, SessionId, bridge.Id, null, "127.0.0.1",
+            false, false, false, false, stopped);
+        var result = await HandleMobileVoice(lateStop, bridge.Permitted, bridge.VideoPermitted, bridge.ScreenPermitted, token);
+        Require(result.State == "changed" && bridge.Screen && phoneVoice == bridge && PhoneAudio, "stale stop accepted");
+        await Await(async () => await Count(second) > fresh, "new frames after stale stop");
+        Require(await Count(first) == quiet && await Count(second, audio: true) == 0, "paused viewer or audio resumed");
+        Console.WriteLine($"Relay: recovered lost OFF for {stopped} and rejected it after restarting as {bridge.Projection}.");
         phone.SetVideoPermission(bridge.Device, false);
         await Await(() => Task.FromResult(!bridge.Screen && !bridge.Video), "revoked at host");
         foreach (var call in new[] { first, second }) await State(call, "!p.remote.screen && p.connected", "relay stopped on revoke");

@@ -180,6 +180,12 @@ class CallLink {
       ['disconnected', 'failed'].includes(pc.connectionState) || ['disconnected', 'failed'].includes(ice) ? 'lost' : '';
     if (state && state !== this.transport) {
       this.transport = state;
+      if (state === 'lost') this.pauseCamera();
+      else if (this.cameraPaused) {
+        this.cameraPaused = false;
+        this.published = '';
+        void this.syncCamera();
+      }
       this.report(state, { revision: this.revision });
       refresh();
     }
@@ -320,7 +326,8 @@ class CallLink {
     const current = () => !this.closed && binding === this[key] && (video
       ? cameraRevision === revision && camera === source
       : microphoneRevision === revision && microphone === source);
-    const wanted = () => !video ? source : this.remote.receivingCamera === false ? null : source?.getVideoTracks()[0] ?? null;
+    const wanted = () => !video ? source : this.cameraPaused || this.remote.receivingCamera === false ?
+      null : source?.getVideoTracks()[0] ?? null;
     this[queue] = this[queue].then(async () => {
       if (!current()) return;
       const track = wanted();
@@ -383,6 +390,7 @@ class CallLink {
       } else if (command.revision > this.revision && command.type.startsWith('repair-')) {
         this.revision = command.revision;
         this.readyDescription = false;
+        this.pauseCamera();
         this.transport = '';
         refresh();
         if (pc.signalingState === 'have-local-offer') await pc.setLocalDescription({type:'rollback'});
@@ -402,6 +410,18 @@ class CallLink {
   cameraVisible() {
     return panel && !document.hidden && watching === null && (grid || focusCamera === this.id) &&
       this.remote.camera === true && this.transport === 'connected';
+  }
+
+  pauseCamera() {
+    if (this.closed || this.cameraPaused) return;
+    this.cameraPaused = true;
+    const sender = this.cameraSender;
+    // Keep the preview and other recipients live. Queue the detach even on a
+    // fast recovery so the old video encoder is not reused across a route loss.
+    this.cameraChanges = this.cameraChanges.then(async () => {
+      if (this.closed || !sender?.track || sender !== this.cameraSender) return;
+      try { await sender.replaceTrack(null); } catch { }
+    });
   }
 
   syncCamera() {

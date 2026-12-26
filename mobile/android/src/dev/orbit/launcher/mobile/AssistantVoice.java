@@ -50,7 +50,7 @@ final class AssistantVoice {
         final boolean withVideo, withScreen, withScreenAudio, withScreenDemand;
         WebView view;
         boolean videoAllowed, camera, rearCamera, viewing, changingVideo, requestedCamera, requestedViewing;
-        int videoRevision, screenRevision, projectionSequence;
+        int videoRevision, screenRevision, projectionSequence, stoppedProjection;
         Map<String, VideoSourcePicker.Feed> sources;
         String target;
         boolean screenAllowed, screenConsent;
@@ -325,6 +325,7 @@ final class AssistantVoice {
         if (current != session || !session.answer) return;
         session.nextKeep = null;
         int revision = session.videoRevision;
+        int stopped = session.stoppedProjection;
         int volumeRevision = volumes.revision();
         JSONObject levels = volumes.snapshot();
         io.execute(() -> {
@@ -367,6 +368,10 @@ final class AssistantVoice {
                              !session.requestedCamera && response.optBoolean("camera"))) {
                         setVideo(session.requestedCamera, session.requestedViewing);
                     }
+                    // Control and WebRTC can recover independently. Only retry an OFF
+                    // for the same finished projection, never for a new consent.
+                    if (stopped > 0 && stopped == session.stoppedProjection && session.projection == null &&
+                            response.optBoolean("screen")) sendScreenStop(session, stopped);
                 }
                 session.nextKeep = () -> keep(session);
                 ui.postDelayed(session.nextKeep, volumeRevision == volumes.revision() ? 2100 : 120);
@@ -408,6 +413,7 @@ final class AssistantVoice {
             return;
         }
         session.projectionSequence = revision;
+        session.stoppedProjection = 0;
         changed.run();
         io.execute(() -> {
             JSONObject reply;
@@ -434,11 +440,18 @@ final class AssistantVoice {
         if (session == null || !session.screen && !session.screenConsent && session.projection == null) return;
         int sequence = session.projectionSequence;
         releaseProjection(session);
-        if (sequence > 0) io.execute(() -> {
+        if (sequence > 0) {
+            session.stoppedProjection = sequence;
+            sendScreenStop(session, sequence);
+        }
+        changed.run();
+    }
+
+    private void sendScreenStop(Session session, int sequence) {
+        io.execute(() -> {
             try { session.link.screenControl(session.call, session.bridge, sequence, false); }
             catch (Exception ignored) { }
         });
-        changed.run();
     }
 
     private void releaseProjection(Session session) {

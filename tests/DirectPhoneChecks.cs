@@ -35,6 +35,11 @@ sealed partial class OrbitSession
             var peer = service.AddContact((contact with { Routes = new[] { new ChatRoute("127.0.0.1", 45918) } }).Code());
             AssertChat(peer.Id != desktop.Id && mobileHost == null, "standalone identity");
             Mark("contact-added");
+            if (File.Exists("group-recovery"))
+            {
+                await CheckGroupPhone(service, peer, token);
+                return;
+            }
             await Await(() => localCall?.Ringing == true && localCall.Conversation == peer.Id, "Android invitation");
             var call = localCall!;
             await call.Answer();

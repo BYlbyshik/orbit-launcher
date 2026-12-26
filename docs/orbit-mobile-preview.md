@@ -4,6 +4,28 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 31 with Android Preview 28
+
+### Calls with a group
+
+The Android call panel shows one card per participant in a standalone group and while a paired phone is handling group audio. Tap a card to adjust just that person's volume on the phone from 0 to 200% in steps of 5%. **Без звука** sets it to zero. **Сбросить** returns it to 100%. The phone remembers the level for that contact across calls. **Громкость** opens all levels together.
+
+When you accept an invitation or join an existing group, a lost join message no longer requires another tap. The phone retries after about seven seconds. Windows makes up to three additional attempts. Only missing participants are contacted. A retry does not ring the group again. The initial retry window ends after 40 seconds on Android and 35 seconds on Windows.
+
+### Reproduce the recovery checks
+
+Use disposable profiles. The guest must be an Android 14 AVD named `OrbitPanel28` with both emulated cameras, synthetic audio, rendering enabled, Wi-Fi and virtual data active and portrait orientation locked. Install the isolated APK with permissions granted. Start each Android scenario with an empty Preview profile at the pairing screen. The PowerShell scripts never reset a profile for you.
+
+```powershell
+./tests/Check-GameConsole.ps1 -GameChat -IsolatedInput
+./tests/Check-GameMobile.ps1 -Serial $guest -AdbPort $port -Isolated -GroupRecovery -VirtualCameras -AllowVirtualNetworkLoss -Screenshots
+./tests/Check-GameMobile.ps1 -Serial $guest -AdbPort $port -Isolated -PhoneRelay -VirtualCameras -AllowEmulatorProjection -Screenshots
+```
+
+Use the emulator console serial for `$guest` and your isolated ADB server port for `$port`. The standalone test reserves loopback TCP port 45918. It drops the first acknowledged JOIN at each Windows client and blocks reverse JOINs. It then interrupts both virtual networks for at least ten seconds. The two desktop clients must continue exchanging voice packets. After reconnection, both must decode new frames from the phone and preserve its mute state. Leaving on Android must keep the desktop pair connected.
+
+The relay check simulates a lost stop message while the PC call status is unavailable. The audio session must survive, both viewers must lose the ended share, and a delayed stop for the old share must leave a newly confirmed one alone. No personal desktop, camera or microphone is captured.
+
 ## Desktop Preview 30 with Android Preview 27
 
 ### Open the running app
