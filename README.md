@@ -45,6 +45,10 @@ The screenshots use fictional shortcuts, original artwork, and synthetic perform
 
 Press **Ctrl+Alt+F9** or choose **Games** in the footer. Launch a Steam game, an app or an ImLauncher action, customize the dashboard and open the in-game controls with **Ctrl+Alt+F8**. Choose **Exit to Windows** to leave. Start with a borderless window when using the overlay. Game Mode is optional.
 
+**Appearance → Widgets** shows a live preview of your clock, photo and first visible metric. Resize the clock and photo independently and choose which part of the picture stays in view. On smaller displays, use the page counter or mouse wheel to browse longer sets of metrics.
+
+![Game Mode on an 800 × 540 display with a photo, clock and five metrics](docs/screenshots/game-widgets.png)
+
 ## Build from source
 
 On Windows with the .NET 8 SDK installed:

@@ -6,6 +6,16 @@ The Windows assistant opens in a separate window and uses its own profile in `%L
 
 ## Connect
 
+### Standalone delivery checks in 3.0.2
+
+Two disposable Android 14 emulators exchanged contact codes on the same virtual Wi-Fi. With the receiver stopped, the sender queued three numbered messages. Two seconds later the test reopened the receiver. On 3.0.1 all three were first visible at 14.48 s. After installing 3.0.2 over the same two profiles, all three were visible at the first UI check at 3.58 s. Both sides retained their previous conversation and the three new messages appeared once each in order. These timings include opening the conversation and polling its UI.
+
+In another run the sender lost virtual Wi-Fi, queued three more messages, then reconnected. All three appeared in order by 8.15 s after re-enabling Wi-Fi. The same two clients also completed a direct call, selected the rear simulated camera in the private preview and displayed its frames on the other client. Physical networks, lenses and microphone quality need separate checks.
+
+The Java test in `tests/LanDeliveryRetryChecks.java` covers the retry schedule, disposal of stale waits and a peer's rate limit across route changes. Compile it alongside `mobile/android/src/dev/orbit/launcher/mobile/LanDeliveryRetry.java` and run `dev.orbit.launcher.mobile.LanDeliveryRetryChecks`.
+
+### Pair an assistant
+
 In the Windows game console starting with Preview 8, select the phone icon or press **Ctrl+P**. The console opens the landscape layout first. Pick a Steam game or Windows app in the library and choose **Добавить на пульт** to place it on both layouts without moving existing tiles. This publishes the shortcut to devices paired with this profile. Launch permission remains a separate choice for each device. Press **Esc** or **B** to return to the library.
 
 The standalone game preview stores its pairing in `%LOCALAPPDATA%\OrbitGamePreview`. Pair it separately from the assistant-only preview. Enable the phone listener on only one Windows profile at a time for the same address.

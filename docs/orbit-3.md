@@ -49,7 +49,11 @@ Choose **Игры** or press **Ctrl+Alt+F9**. Start with a borderless game if yo
 
 Use **Оформление → Тема и вид** for presets, including **Рубин**, **Аметист** and **Обсидиан**. Open **Палитра** to tune nine individual colors per theme. The phone can follow the PC or use a local wallpaper and palette.
 
-Under **Appearance → Theme and layout**, switch between a centered board and full width. You can show the clock and pick a local photo. Save to keep the changes. TV layout uses the full width. To turn off the entry animation, disable animations in Appearance.
+Under **Оформление → Тема и вид**, switch between a centered board and full width. The TV layout always uses full width. You can turn off the entry animation here.
+
+Open **Оформление → Виджеты** to show the clock, choose a local photo and adjust their widths separately. Use the eight arrows or center dot to keep a particular part of the picture in view. The preview follows the available space and the current meter page. **Сохранить** keeps your changes. **Отмена** restores the previous size and crop.
+
+If you see a page counter such as **1/3 ›**, click it, focus it and press **A** on a controller, or use the mouse wheel over the row. Orbit pauses readings on hidden pages unless you enable continuous charts. On small screens the graph icon opens the meter editor.
 
 Choose **Metrics → For this game** to save independent presets, sampling intervals and chart history for a game or pack. Switching back to the shared set and saving removes that game's overrides. You can cancel before saving.
 

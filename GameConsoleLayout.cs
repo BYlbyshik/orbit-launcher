@@ -45,7 +45,7 @@ sealed partial class GameConsoleWindow
         PhoneBadge.Visibility = width - 2 * side < 590 ? Visibility.Collapsed : Visibility.Visible;
 
         bool appearanceOnly = appearanceOpen && (width < 1080 || height < 640 && width < 1320);
-        bool sidePanel = meterEditorOpen || chatPanelOpen || queueOpen || runEditorOpen;
+        bool sidePanel = appearanceOpen || meterEditorOpen || chatPanelOpen || queueOpen || runEditorOpen;
         bool editorOnly = appearanceOnly || meterEditorOpen && width < 740 || queueOpen && width < 860 ||
             (chatPanelOpen || runEditorOpen) && (width < 860 || height < 645 && width < 1200);
         bool shelf = tv && width - 2 * side >= 640 && height - top - bottom >= 502 && !sidePanel && !editorOnly;
@@ -53,7 +53,7 @@ sealed partial class GameConsoleWindow
         double scale = Math.Round(Math.Min(appearance.Scale / 100d * (tv ? 1.13 : 1), shortScreen ? 1.22 : 1.58), 2);
         double interior = Math.Max(0, width - 2 * side);
         FitConsoleSizes(scale, shelf, height);
-        FitBoardWidgets(interior, scale);
+        FitBoardWidgets();
         bool compactHeader = shelf && height < 780 || height < 620;
         HeaderActions.MaxWidth = interior * (interior < 860 ? .74 : .66);
         OrbitBrand.Visibility = compactHeader || interior < 740 ? Visibility.Collapsed : Visibility.Visible;
@@ -76,14 +76,14 @@ sealed partial class GameConsoleWindow
         QueueCover.Width = QueueCover.Height = slimQueue ? 52 : 64;
         AppearanceCard.Width = appearanceOnly ? interior : Math.Min(interior, Math.Clamp(interior * .43, 416, 575));
         HeroCard.Visibility = editorOnly ? Visibility.Collapsed : Visibility.Visible;
-        if (appearanceOnly) LibraryCard.Visibility = Visibility.Collapsed;
-        else if (appearanceOpen) LibraryCard.Visibility = Visibility.Visible;
+        if (appearanceOpen) LibraryCard.Visibility = Visibility.Collapsed;
 
         double heroWeight = appearance.Layout == GameConsoleLayout.Library ? 1 :
-            !appearance.FullWidth && !tv && interior >= 1110 ? 1.48 : 2;
+            !appearance.FullWidth && !tv ? interior >= 1110 ? 1.48 : 1.32 : 2;
         double libraryWeight = appearance.Layout == GameConsoleLayout.Library ? 1.42 : 1;
         HeroColumn.Width = new GridLength(editorOnly ? 0 : stacked ? 1 : heroWeight, GridUnitType.Star);
-        LibraryColumn.Width = sidePanel && !stacked && !editorOnly && width < 1310
+        LibraryColumn.Width = appearanceOpen && !appearanceOnly ? new GridLength(AppearanceCard.Width) :
+            sidePanel && !stacked && !editorOnly && width < 1310
             ? new GridLength(402) : new GridLength(stacked ? 0 : libraryWeight, GridUnitType.Star);
         HeroRow.Height = new GridLength(stacked && !shelf ? .87 : 1, GridUnitType.Star);
         LibraryRow.Height = shelf ? GridLength.Auto : new GridLength(stacked ? 1 : 0, GridUnitType.Star);
@@ -140,8 +140,7 @@ sealed partial class GameConsoleWindow
             {
                 ("ButtonText", 15d), ("HeaderSize", 30d), ("SectionSize", 23d), ("EntryNameSize", 18d),
                 ("EntryDetailSize", 12d), ("PlayTextSize", 19d), ("PlayHeight", 52d), ("LibraryRowHeight", 64d),
-                ("MeterWidth", 112d), ("WideMeterWidth", 181d), ("MeterHeight", 79d), ("MeterViewportHeight", 83d),
-                ("MeterTitleSize", 11.5), ("MeterValueSize", 16d), ("ChartHeight", 30d)
+                ("MeterHeight", 79d), ("MeterTitleSize", 11.5), ("MeterValueSize", 16d), ("ChartHeight", 22d)
             }) Resources["Console" + key] = Math.Round(size * scale, 1);
         }
         if (!shelf) return;

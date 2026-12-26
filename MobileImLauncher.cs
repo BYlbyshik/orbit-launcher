@@ -1,10 +1,60 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 
 namespace Orbit;
+
+// Process.Start can outlive a phone's socket timeout on a cold Windows launch.
+// Only acknowledge a command after the worker has rechecked the live grant.
+sealed class MobileImLaunches
+{
+    readonly ConcurrentDictionary<string, byte> running = new(StringComparer.OrdinalIgnoreCase);
+    internal bool Pending(string key) => running.ContainsKey(key);
+
+    internal async Task<MobileLaunchOutcome> Start(string key, Func<bool> allowed, Func<bool> start,
+        Action lateFailure, CancellationToken token)
+    {
+        if (!running.TryAdd(key, 0)) return MobileLaunchOutcome.Busy;
+        var committed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result = Task.Run(() =>
+        {
+            try
+            {
+                if (token.IsCancellationRequested || !allowed() || token.IsCancellationRequested)
+                    return MobileLaunchOutcome.Forbidden;
+                committed.SetResult(true);
+                return start() ? MobileLaunchOutcome.Accepted : MobileLaunchOutcome.Unavailable;
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or
+                ArgumentException or System.IO.IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                return MobileLaunchOutcome.Unavailable;
+            }
+            finally
+            {
+                running.TryRemove(key, out _);
+                committed.TrySetResult(false);
+            }
+        });
+        if (!await committed.Task.ConfigureAwait(false)) return await result.ConfigureAwait(false);
+        try { return await result.WaitAsync(TimeSpan.FromMilliseconds(850)).ConfigureAwait(false); }
+        catch (TimeoutException)
+        {
+            _ = ReportFailure();
+            return MobileLaunchOutcome.Accepted;
+        }
+
+        async Task ReportFailure()
+        {
+            if (await result.ConfigureAwait(false) == MobileLaunchOutcome.Unavailable) lateFailure();
+        }
+    }
+}
 
 // Local-only keys share the existing shortcut store. The separator cannot occur in a Windows path.
 // Only an opaque shortcut ID and the tile's presentation are published to a phone.

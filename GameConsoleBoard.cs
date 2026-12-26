@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
@@ -16,27 +17,67 @@ sealed partial class GameConsoleWindow
     readonly DispatcherTimer boardClockTimer = new(DispatcherPriority.Background);
     string? requestedPicture;
 
-    void FitBoardWidgets(double width, double scale)
+    void ConfigurePhotoAnchors()
+    {
+        string[] labels = { "Слева вверху", "Сверху", "Справа вверху", "Слева", "По центру",
+            "Справа", "Слева внизу", "Снизу", "Справа внизу" };
+        for (int i = 0; i < labels.Length; i++)
+        {
+            int index = i;
+            var button = new Button
+            {
+                Style = (Style)Resources["ConsoleAccentOption"], Padding = new(0), Margin = new(2),
+                Content = "↖↑↗←●→↙↓↘"[i].ToString(), ToolTip = labels[i], Tag = i.ToString()
+            };
+            AutomationProperties.SetName(button, labels[i]);
+            button.Click += (_, _) =>
+            {
+                appearance = appearance with { PhotoAnchor = index };
+                AlignBoardPhoto();
+            };
+            PhotoAnchors.Children.Add(button);
+        }
+    }
+
+    void AlignBoardPhoto()
+    {
+        int anchor = appearance.PhotoAnchor;
+        PaintSelection(PhotoAnchors, anchor.ToString());
+        if (BoardPhoto.Background is not ImageBrush picture) return;
+        BoardPhoto.Background = Frozen(new ImageBrush(picture.ImageSource)
+        {
+            Stretch = Stretch.UniformToFill,
+            AlignmentX = (AlignmentX)(anchor % 3), AlignmentY = (AlignmentY)(anchor / 3)
+        });
+    }
+
+    void AdjustBoardWidth(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!appearanceOpen || syncingAppearance) return;
+        appearance = appearance with { ClockWidth = (int)ClockWidthSlider.Value, PhotoWidth = (int)PhotoWidthSlider.Value };
+        FitMeterStrip();
+    }
+
+    void FitBoardWidgets()
     {
         bool photo = !string.IsNullOrWhiteSpace(appearance.Picture);
-        bool showPhoto = photo && width >= 600;
-        bool clock = appearance.ShowClock && width >= (showPhoto ? 930 : 650);
-        BoardSizeButton.Content = appearance.FullWidth ? "Вся ширина" : "По центру";
-        BoardClockButton.Content = appearance.ShowClock ? "Часы · вкл." : "Часы · выкл.";
+        bool tv = appearance.Layout == GameConsoleLayout.Television;
+        BoardSizeButton.IsEnabled = !tv;
+        BoardSizeButton.Content = tv || appearance.FullWidth ? "Вся ширина" : "По центру";
+        BoardClockButton.Content = appearance.ShowClock ? "Скрыть часы" : "Показать часы";
+        ClockSizing.Visibility = appearance.ShowClock ? Visibility.Visible : Visibility.Collapsed;
         BoardPhotoButton.Content = photo ? "Заменить картинку" : "Выбрать картинку";
         RemoveBoardPhoto.Visibility = photo ? Visibility.Visible : Visibility.Collapsed;
-        BoardClock.Width = Math.Round(148 * Math.Min(scale, 1.24));
-        BoardPhoto.Width = Math.Round(181 * Math.Min(scale, 1.24));
-        BoardClock.Visibility = clock ? Visibility.Visible : Visibility.Collapsed;
-        BoardPhoto.Visibility = showPhoto && BoardPhoto.Background != null ? Visibility.Visible : Visibility.Collapsed;
+        BoardClock.Visibility = ClockSizing.Visibility;
         if (requestedPicture != appearance.Picture)
         {
             requestedPicture = appearance.Picture;
             BoardPhoto.Background = null;
-            BoardPhoto.Visibility = Visibility.Collapsed;
+
             if (photo) LoadBoardPicture(appearance.Picture!);
             else BoardPhotoHint.Text = "";
         }
+        BoardPhoto.Visibility = PhotoSizing.Visibility = BoardPhoto.Background != null ? Visibility.Visible : Visibility.Collapsed;
         RefreshBoardClock();
     }
 
@@ -47,7 +88,7 @@ sealed partial class GameConsoleWindow
         var now = DateTime.Now;
         BoardTime.Text = now.ToString("HH:mm");
         BoardDate.Text = now.ToString("ddd, d MMMM", CultureInfo.GetCultureInfo("ru-RU"));
-        if (!consoleActive) return;
+        if (!consoleActive || metersHidden && !(appearanceOpen && widgetsTab)) return;
         boardClockTimer.Interval = TimeSpan.FromMilliseconds(60050 - now.Second * 1000 - now.Millisecond);
         boardClockTimer.Start();
     }
@@ -103,7 +144,8 @@ sealed partial class GameConsoleWindow
                 return bitmap;
             });
             if (closed || path != requestedPicture) return;
-            BoardPhoto.Background = Frozen(new ImageBrush(image) { Stretch = Stretch.UniformToFill });
+            BoardPhoto.Background = new ImageBrush(image);
+            AlignBoardPhoto();
             BoardPhotoHint.Text = Path.GetFileName(path);
             FitLayout();
         }

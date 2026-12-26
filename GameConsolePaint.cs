@@ -35,7 +35,7 @@ sealed partial class GameConsoleWindow
     readonly Dictionary<string, GameConsolePaint> paints = new();
     GameConsolePaint paint = new();
     PaintPart paintPart;
-    bool colorsTab, islandTab;
+    bool colorsTab, islandTab, widgetsTab;
     static bool IsDeepTheme(GameConsoleTheme value) => value is GameConsoleTheme.Crimson or GameConsoleTheme.Violet or GameConsoleTheme.Obsidian;
     bool DeepTheme => IsDeepTheme(theme);
     int GlassDensity => paint.Density ?? (DeepTheme ? 82 : 64);
@@ -103,7 +103,7 @@ sealed partial class GameConsoleWindow
 
     void RefreshThemeThumbs()
     {
-        if (!appearanceOpen || colorsTab || islandTab) return;
+        if (!appearanceOpen || colorsTab || islandTab || widgetsTab) return;
         var cover = CoverColor;
         foreach (var (preset, thumbnail) in themeThumbs)
         {
@@ -162,6 +162,7 @@ sealed partial class GameConsoleWindow
         gameIsland?.Close();
         islandTab = Equals(button.Tag, "Island");
         colorsTab = Equals(button.Tag, "Colors");
+        widgetsTab = Equals(button.Tag, "Widgets");
         EndControllerColorEdit();
         SyncAppearanceEditor();
         AppearanceScroll.ScrollToTop();
@@ -169,10 +170,13 @@ sealed partial class GameConsoleWindow
 
     void PaintTabs()
     {
-        PaintSelection(AppearanceTabs, islandTab ? "Island" : colorsTab ? "Colors" : "Style");
+        PaintSelection(AppearanceTabs, islandTab ? "Island" : colorsTab ? "Colors" : widgetsTab ? "Widgets" : "Style");
+        AppearanceWidgets.Visibility = widgetsTab ? Visibility.Visible : Visibility.Collapsed;
+        RefreshMeterPreview();
+        RefreshBoardClock();
         AppearanceIsland.Visibility = islandTab ? Visibility.Visible : Visibility.Collapsed;
         PaintIslandOptions();
-        AppearanceStyle.Visibility = AppearanceTuning.Visibility = colorsTab || islandTab ? Visibility.Collapsed : Visibility.Visible;
+        AppearanceStyle.Visibility = AppearanceTuning.Visibility = colorsTab || islandTab || widgetsTab ? Visibility.Collapsed : Visibility.Visible;
         AppearanceColors.Visibility = colorsTab ? Visibility.Visible : Visibility.Collapsed;
         GlassTuning.Visibility = GlassEnabled ? Visibility.Visible : Visibility.Collapsed;
         RefreshThemeThumbs();

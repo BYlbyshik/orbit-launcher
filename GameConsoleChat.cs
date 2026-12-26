@@ -142,6 +142,7 @@ sealed partial class GameConsoleWindow
         compactPanel = compact;
         metersHidden = hideMeters;
         MetricsStrip.Visibility = metersHidden ? Visibility.Collapsed : Visibility.Visible;
+        RefreshBoardClock();
         UpdateConsolePlayerActivity();
         PaintMusicBarVisibility();
         UpdateMeterActivity();

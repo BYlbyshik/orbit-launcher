@@ -187,6 +187,26 @@ sealed partial class GameConsoleWindow
             window.TogglePresetScope(window, e);
             window.CommitMeterPreset(window, e);
             Check(!Catalog.Load().GameConsoleTelemetry!.Profiles.ContainsKey(key), "return to shared settings");
+            static void Click(Panel panel, string tag) => panel.Children.OfType<Button>()
+                .Single(x => Equals(x.Tag, tag)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            void VerifyRow(string label)
+            {
+                window.UpdateLayout();
+                Check(window.BoardClock.IsVisible && window.BoardClock.ActualWidth >= 95, "clock at " + label);
+                if (cover != null) Check(window.BoardPhoto.IsVisible && window.BoardPhoto.ActualWidth >= 83, "photo at " + label);
+                var cards = window.Metrics.Children.OfType<Border>().Where(b => b.IsVisible).ToArray();
+                Check(cards.Length > 0 && cards.Length == window.readings.Count(row => row.OnPage), "active cards " + label);
+                Check(cards.Sum(b => b.ActualWidth + b.Margin.Right) <= window.Metrics.ActualWidth + 1,
+                    $"clipped row {label}, {cards.Sum(b => b.ActualWidth + b.Margin.Right)} > {window.Metrics.ActualWidth}");
+                foreach (var b in cards)
+                {
+                    var content = (StackPanel)b.Child;
+                    Check(content.ActualHeight <= b.ActualHeight - 7, $"clipped content {label}, {content.ActualHeight} in {b.ActualHeight}");
+                }
+                Check(window.PresetButton.IsVisible && window.PresetButton.ActualWidth >= 42, "preset shortcut " + label);
+            }
+            Check(new GameConsoleAppearance(ClockWidth: -5, PhotoWidth: 450, PhotoAnchor: 90).Normalize()
+                is { ClockWidth: 70, PhotoWidth: 200, PhotoAnchor: 4 }, "invalid widget options");
             window.appearance = window.appearance with { Picture = cover };
             window.FitLayout();
             if (cover != null) await GameConsoleChecks.Until(() => window.BoardPhoto.Background is ImageBrush);
@@ -197,11 +217,72 @@ sealed partial class GameConsoleWindow
                 await window.CaptureQuick("console-" + w, w, h);
                 Check(window.HeroCard.ActualHeight > 70 && window.LibraryCard.ActualHeight > 70, "cards at " + w);
                 Check(window.ConsoleShell.ActualWidth <= 1561, "center width at " + w);
-                Check(window.BoardClock.ActualWidth > 0 || w < 1000, "clock at " + w);
+                VerifyRow(w.ToString());
+                Check(window.meterPageCount == 1, "balanced must fit " + w);
             }
             window.ToggleBoardSize(window, e);
             await window.CaptureQuick("wide", 3440, 1440);
             Check(window.ConsoleShell.ActualWidth > 3000, "full width");
+            window.ToggleBoardSize(window, e);
+            window.ToggleAppearance(window, e);
+            Click(window.AppearanceTabs, "Widgets");
+            window.ClockWidthSlider.Value = 125;
+            window.PhotoWidthSlider.Value = 155;
+            Click(window.PhotoAnchors, "8");
+            await Task.Delay(200);
+            await window.CaptureQuick("widgets", 1600, 960);
+            window.UpdateLayout();
+            Check(window.AppearanceWidgets.IsVisible && !window.AppearanceStyle.IsVisible, "widget tab");
+            window.SaveAppearance(window, e);
+            Check(Catalog.Load().GameConsoleAppearance is { ClockWidth: 125, PhotoWidth: 155, PhotoAnchor: 8 }, "widgets saved");
+            window.ToggleAppearance(window, e);
+            Click(window.AppearanceTabs, "Widgets");
+            window.ClockWidthSlider.Value = 70;
+            window.PhotoWidthSlider.Value = 60;
+            Click(window.PhotoAnchors, "0");
+            window.ToggleBoardClock(window, e);
+            Check(!window.BoardClock.IsVisible && !window.boardClockTimer.IsEnabled, "hidden clock");
+            window.CancelAppearance(window, e);
+            Check(window.appearance is { ShowClock: true, ClockWidth: 125, PhotoWidth: 155, PhotoAnchor: 8 }, "cancel widget edit");
+            if (cover != null) Check(window.BoardPhoto.Background is ImageBrush { AlignmentX: AlignmentX.Right, AlignmentY: AlignmentY.Bottom },
+                "reverted picture framing");
+            state.GameConsolePreset = GameConsolePreset.Detailed;
+            window.ApplyPreset();
+            await window.CaptureQuick("widgets-small", 800, 540);
+            VerifyRow("small detailed");
+            Check(window.meterPageCount == 1, "five default cards fit beside widgets");
+            var all = Enum.GetValues<WidgetMetric>().Where(m => m != WidgetMetric.Default)
+                .Select((m,i) => new GameConsoleMeter(m, (i % 3) switch { 0 => WidgetView.Chart, 1 => WidgetView.Bar, _ => WidgetView.Number },
+                    Wide: i % 2 == 0)).ToArray();
+            window.telemetry.BackgroundCharts = true;
+            window.telemetry.Presets[state.GameConsolePreset] = new(all);
+            window.ApplyPreset();
+            window.CheckForeground(false);
+            await window.CaptureQuick("widgets-paged", 800, 540);
+            Check(window.meterPageCount > 1, "ten mixed cards need pages");
+            foreach (var scale in new[] { 85, 100, 140 })
+            foreach (var (w,h) in new[] { (720,480), (800,540), (1024,768), (1280,720), (1920,1080), (3440,1440) })
+            {
+                window.Width = w;
+                window.Height = h;
+                window.appearance = window.appearance with { Scale = scale, SafeArea = scale == 140 ? 6 : 0 };
+                window.UpdateLayout();
+                window.FitLayout();
+                window.UpdateLayout();
+                var seen = new System.Collections.Generic.List<WidgetMetric>();
+                int start = window.meterPage;
+                for (int page = 0; page < window.meterPageCount; page++)
+                {
+                    VerifyRow($"{w}x{h}@{scale} page {page}");
+                    seen.AddRange(window.readings.Where(r => r.OnPage).Select(r => r.Card.Metric));
+                    Check(window.readings.All(r => window.ShouldSample(r) == (r.View == WidgetView.Chart)),
+                        "inactive window samples only continuous graphs");
+                    if (window.meterPageCount > 1)
+                        window.MeterPageButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                Check(window.meterPage == start && seen.Count == all.Length && seen.Distinct().Count() == all.Length, "all cards reachable");
+            }
+            Console.WriteLine("Widget sizing, crop, cancellation, 18 layouts, meter pages and background chart checks passed.");
             Console.WriteLine("Phone preview, profile isolation, clock, photo and responsive console checks passed.");
         }
         finally { window.Close(); }

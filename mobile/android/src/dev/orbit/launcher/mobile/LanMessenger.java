@@ -79,6 +79,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     // Three recipients can progress independently. The fourth slot dispatches new work.
     private final ScheduledThreadPoolExecutor deliveries = new ScheduledThreadPoolExecutor(4);
     private final Set<String> sendingTo = new HashSet<>();
+    private final LanDeliveryRetry textRetry = new LanDeliveryRetry();
+    private ScheduledFuture<?> textWake;
     private boolean scanQueued, rescan;
     private volatile Runnable onMessages;
     private final ScheduledThreadPoolExecutor routeWorker = new ScheduledThreadPoolExecutor(1);
@@ -107,6 +109,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         preferences = context.getSharedPreferences("standalone-chat", Context.MODE_PRIVATE);
         enabled = preferences.getBoolean("network", false);
         deliveries.setKeepAliveTime(20, TimeUnit.SECONDS);
+        deliveries.setRemoveOnCancelPolicy(true);
         deliveries.allowCoreThreadTimeOut(true);
         routeWorker.setRemoveOnCancelPolicy(true);
         attachmentWorker.setRemoveOnCancelPolicy(true);
@@ -301,6 +304,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (enabled && active) {
             if (opening) {
                 retryDue.clear();
+                textRetry.reachable(null);
                 announceAll();
             }
             long delay = backgroundWork ? 8000 : 2400;
@@ -337,6 +341,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         store.save(imported, known == null);
         contacts.put(imported.id, imported);
         forgotRetries(imported.id);
+        textRetry.reachable(imported.id);
         if (!imported.blocked) nameDue.put(imported.id, 0L);
         wakeOutbox();
     }
@@ -584,7 +589,10 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
 
     @Override public synchronized JSONObject deleteMessage(String chat, String key) throws Exception {
         boolean deleted = readable(chat) && store.deleteMessage(chat, key);
-        if (deleted) purgeDocuments();
+        if (deleted) {
+            purgeDocuments();
+            wakeOutbox();
+        }
         return state(deleted ? "deleted" : "unavailable");
     }
 
@@ -604,26 +612,46 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private synchronized void wakeOutbox() {
         if (!listening() || closed || sendingTo.size() >= 3) return;
         if (scanQueued) { rescan = true; return; }
+        cancelTextWake();
         scanQueued = true;
         deliveries.execute(this::dispatchMessages);
     }
 
+    private void cancelTextWake() {
+        if (textWake != null) { textWake.cancel(false); textWake = null; }
+    }
+
     private void dispatchMessages() {
+        long next = Long.MAX_VALUE;
         try {
             // SQLite exposes the oldest undelivered row per recipient and conversation.
-            for (var message : store.pending()) {
-                synchronized (this) {
+            var pending = store.pending();
+            var keys = new HashSet<String>();
+            for (var message : pending) keys.add(message.peer + "/" + message.conversation);
+            synchronized (this) {
+                textRetry.retain(keys);
+                for (var message : pending) {
                     if (!listening() || closed || sendingTo.size() >= 3) return;
                     String key = message.peer + "/" + message.conversation;
-                    if (retryDue.getOrDefault(key, 0L) > SystemClock.elapsedRealtime() ||
-                            permitted(message.peer) == null || !sendingTo.add(message.peer)) continue;
+                    if (permitted(message.peer) == null || sendingTo.contains(message.peer)) continue;
+                    long due = textRetry.due(key);
+                    if (due > SystemClock.elapsedRealtime()) {
+                        next = Math.min(next, due);
+                        continue;
+                    }
+                    sendingTo.add(message.peer);
                     deliveries.execute(() -> deliverMessage(message, key));
                 }
             }
+        } catch (android.database.SQLException error) {
+            next = SystemClock.elapsedRealtime() + DELIVERY_RETRY;
         } finally {
             synchronized (this) {
                 scanQueued = false;
                 if (rescan) { rescan = false; wakeOutbox(); }
+                else if (next != Long.MAX_VALUE && listening() && !closed)
+                    textWake = deliveries.schedule(this::wakeOutbox,
+                            Math.max(1, next - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
             }
         }
     }
@@ -637,11 +665,17 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             String receipt = exchange(peer, request);
             if ("ack".equals(receipt) || pending.group != null && "group-declined".equals(receipt)) {
                 store.delivered(pending, "group-declined".equals(receipt));
-                retryDue.remove(key);
+                synchronized (this) { textRetry.delivered(key); }
                 messagesChanged();
-            } else if (networkOn()) retryDue.put(key, SystemClock.elapsedRealtime() + DELIVERY_RETRY);
+            } else {
+                synchronized (this) {
+                    if (networkOn()) textRetry.failed(key, SystemClock.elapsedRealtime(), "rate-limited".equals(receipt));
+                }
+            }
         } catch (Exception error) {
-            if (networkOn()) retryDue.put(key, SystemClock.elapsedRealtime() + DELIVERY_RETRY);
+            synchronized (this) {
+                if (networkOn()) textRetry.failed(key, SystemClock.elapsedRealtime(), false);
+            }
         } finally {
             synchronized (this) {
                 sendingTo.remove(pending.peer);
@@ -656,7 +690,6 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             refreshListeners();
             if (!listening()) return;
             long now = SystemClock.elapsedRealtime();
-            wakeOutbox();
             if (deliverInvitation(now)) wakeOutbox();
             for (var entry : nameDue.entrySet()) {
                 if (!networkOn() || entry.getValue() > now) continue;
@@ -720,11 +753,18 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             }
             var bound = new ArrayList<LanContact.Route>();
             for (String address : listeners.keySet()) bound.add(new LanContact.Route(address, PORT));
+            boolean changed = routes.size() != bound.size() || !routes.containsAll(bound);
             routes = bound;
+            if (changed && !bound.isEmpty()) {
+                textRetry.reachable(null);
+                announceAll();
+                wakeOutbox();
+            }
         }
     }
 
-    private void stopNetwork() {
+    private synchronized void stopNetwork() {
+        cancelTextWake();
         routes = Collections.emptyList();
         for (var server : listeners.values()) closeSocket(server);
         listeners.clear();
@@ -1138,7 +1178,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             if (sentRevision == revision) nameDue.remove(peer.id);
             return kind;
         }
-        return "group-declined".equals(kind) ? kind : null;
+        return "group-declined".equals(kind) || "rate-limited".equals(kind) ? kind : null;
     }
 
     private JSONObject exchangeFrame(LanContact peer, JSONObject request, byte[] payload) throws Exception {
@@ -1241,6 +1281,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 ? new LanContact.Route(source, port) : null;
         var current = known.refreshed(frame.optString("AdvertisedName", ""), frame.optLong("NameRevision"), learned);
         if (current != known) update(current);
+        if (learned != null && ("ping".equals(frame.optString("Kind")) || !current.routes.equals(known.routes))
+                && textRetry.reachable(peer)) wakeOutbox();
     }
 
     private JSONObject frame(String kind, String id, String text) throws Exception {

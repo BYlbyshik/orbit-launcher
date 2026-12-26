@@ -470,12 +470,18 @@
                        Margin="0,0,7,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
           </DockPanel>
           <UniformGrid x:Name="LibraryCategoryBar" Grid.Row="1" Grid.ColumnSpan="3" Columns="3" Margin="0,0,0,9">
-            <Button x:Name="SteamButton" Content="Steam" Style="{StaticResource ConsoleButton}" Padding="3,7"
-                    Margin="0,0,5,0" Click="SelectSteam" />
-            <Button x:Name="AppsButton" Content="Программы" Style="{StaticResource ConsoleButton}" Padding="3,7"
-                    Margin="0,0,5,0" Click="SelectApps" />
-            <Button x:Name="PacksButton" Content="ImLauncher" Style="{StaticResource ConsoleButton}" Padding="3,7"
-                    Click="SelectPacks" />
+            <Button x:Name="SteamButton" AutomationProperties.Name="Steam" Style="{StaticResource ConsoleButton}" Padding="3,7"
+                    Margin="0,0,5,0" Click="SelectSteam">
+              <Viewbox StretchDirection="DownOnly"><TextBlock Text="Steam"/></Viewbox>
+            </Button>
+            <Button x:Name="AppsButton" AutomationProperties.Name="Программы" Style="{StaticResource ConsoleButton}" Padding="3,7"
+                    Margin="0,0,5,0" Click="SelectApps">
+              <Viewbox StretchDirection="DownOnly"><TextBlock Text="Программы"/></Viewbox>
+            </Button>
+            <Button x:Name="PacksButton" AutomationProperties.Name="ImLauncher" Style="{StaticResource ConsoleButton}" Padding="3,7"
+                    Click="SelectPacks">
+              <Viewbox StretchDirection="DownOnly"><TextBlock Text="ImLauncher"/></Viewbox>
+            </Button>
           </UniformGrid>
           <Border x:Name="LibrarySearchSurface" Grid.Row="2" Grid.ColumnSpan="3" CornerRadius="11" BorderThickness="1"
                   BorderBrush="{DynamicResource ConsoleEdge}" Background="{DynamicResource ConsoleControl}">
@@ -878,8 +884,9 @@
             <TextBlock Text="Оформление" FontSize="{DynamicResource ConsoleSectionSize}" FontWeight="SemiBold"
                        Margin="0,0,5,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
           </DockPanel>
-          <UniformGrid x:Name="AppearanceTabs" DockPanel.Dock="Top" Columns="3" Margin="0,0,0,12">
+          <UniformGrid x:Name="AppearanceTabs" DockPanel.Dock="Top" Columns="4" Margin="0,0,0,12">
             <Button Tag="Style" Content="Тема и вид" Style="{StaticResource ConsoleAccentOption}" Click="SwitchAppearanceTab"/>
+            <Button Tag="Widgets" Content="Виджеты" Style="{StaticResource ConsoleAccentOption}" Click="SwitchAppearanceTab"/>
             <Button Tag="Colors" Content="Палитра" Style="{StaticResource ConsoleAccentOption}" Click="SwitchAppearanceTab"/>
             <Button Tag="Island" Content="Остров" Margin="0" Style="{StaticResource ConsoleAccentOption}" Click="SwitchAppearanceTab"/>
           </UniformGrid>
@@ -933,19 +940,75 @@
                   </StackPanel>
                 </Button>
               </UniformGrid>
-              <TextBlock Text="Рабочая область" FontSize="14" FontWeight="SemiBold" Margin="0,3,0,6" />
-              <UniformGrid Columns="2" Margin="0,0,-6,9">
-                <Button x:Name="BoardSizeButton" Click="ToggleBoardSize" Style="{StaticResource ConsoleAccentOption}"
-                        ToolTip="Собрать меню в центре или использовать всю ширину монитора"/>
-                <Button x:Name="BoardClockButton" Click="ToggleBoardClock" Style="{StaticResource ConsoleAccentOption}"/>
-              </UniformGrid>
-              <TextBlock Text="Фотовиджет" FontSize="14" FontWeight="SemiBold" Margin="0,3,0,6"/>
+              <DockPanel Margin="0,3,0,6">
+                <Button DockPanel.Dock="Right" x:Name="BoardSizeButton" Click="ToggleBoardSize" Style="{StaticResource ConsoleAccentOption}"
+                        Margin="0" ToolTip="Собрать меню в центре или использовать всю ширину монитора"/>
+                <TextBlock Text="Рабочая область" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold"/>
+              </DockPanel>
+              </StackPanel>
+              <StackPanel x:Name="AppearanceWidgets" Visibility="Collapsed">
+              <Border Background="{DynamicResource ConsoleBack}" CornerRadius="16" Padding="12" Margin="0,0,0,14">
+                <Viewbox StretchDirection="DownOnly" Height="96">
+                  <StackPanel Orientation="Horizontal">
+                    <Border Background="{Binding Background, ElementName=BoardPhoto}" CornerRadius="13"
+                            Visibility="{Binding Visibility, ElementName=BoardPhoto}" Width="{Binding Width, ElementName=BoardPhoto}"
+                            Height="{DynamicResource ConsoleMeterHeight}" Margin="0,0,8,0"/>
+                    <Border Background="{DynamicResource ConsolePanel}" CornerRadius="13" Visibility="{Binding Visibility, ElementName=BoardClock}"
+                            Width="{Binding Width, ElementName=BoardClock}" Height="{DynamicResource ConsoleMeterHeight}" Margin="0,0,8,0">
+                      <Viewbox Margin="8,7">
+                        <StackPanel>
+                          <TextBlock Text="{Binding Text,ElementName=BoardTime}" FontSize="29" Foreground="{DynamicResource ConsoleAccent}" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                          <TextBlock Text="{Binding Text,ElementName=BoardDate}" FontSize="13" Foreground="{DynamicResource ConsoleMuted}"/>
+                        </StackPanel>
+                      </Viewbox>
+                    </Border>
+                    <Border x:Name="PreviewMeter" Background="{DynamicResource ConsolePanel}" CornerRadius="13" Padding="12,6"
+                            Height="{DynamicResource ConsoleMeterHeight}" MinWidth="92" MaxWidth="154">
+                      <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="PreviewMeterLabel" Foreground="{DynamicResource ConsoleMuted}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left">
+                          <TextBlock x:Name="PreviewMeterValue" FontSize="17" FontWeight="SemiBold"/>
+                        </Viewbox>
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
+                </Viewbox>
+              </Border>
+              <DockPanel Margin="0,0,0,6">
+                <Button DockPanel.Dock="Right" x:Name="BoardClockButton" Click="ToggleBoardClock" Margin="0" Style="{StaticResource ConsoleAccentOption}"/>
+                <TextBlock Text="Время и дата" VerticalAlignment="Center" FontSize="15" FontWeight="SemiBold"/>
+              </DockPanel>
+              <DockPanel x:Name="ClockSizing" Margin="0,2,0,12">
+                <TextBlock Text="Ширина часов" Width="126" VerticalAlignment="Center"/>
+                <TextBlock x:Name="ClockWidthValue" DockPanel.Dock="Right" Width="48" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccent}"/>
+                <Slider x:Name="ClockWidthSlider" Style="{StaticResource ConsoleSlider}" Minimum="70" Maximum="160" TickFrequency="5"
+                        SmallChange="5" LargeChange="10" AutomationProperties.Name="Ширина часов" ValueChanged="AdjustBoardWidth"/>
+              </DockPanel>
+              <TextBlock Text="Фотография" FontSize="15" FontWeight="SemiBold" Margin="0,3,0,8"/>
               <DockPanel>
                 <Button DockPanel.Dock="Right" x:Name="RemoveBoardPhoto" Content="Убрать" Style="{StaticResource ConsoleButton}"
                         Click="ClearBoardPhoto" Visibility="Collapsed" />
                 <Button x:Name="BoardPhotoButton" Style="{StaticResource ConsoleButton}" Click="ChooseBoardPhoto" Margin="0,0,6,0" />
               </DockPanel>
               <TextBlock x:Name="BoardPhotoHint" Foreground="{DynamicResource ConsoleMuted}" Margin="1,6,1,0" TextWrapping="Wrap"/>
+              <StackPanel x:Name="PhotoSizing" Visibility="Collapsed">
+                <DockPanel Margin="0,8,0,10">
+                  <TextBlock Text="Ширина фото" Width="126" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="PhotoWidthValue" DockPanel.Dock="Right" Width="48" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccent}"/>
+                  <Slider x:Name="PhotoWidthSlider" Style="{StaticResource ConsoleSlider}" Minimum="60" Maximum="200" TickFrequency="5"
+                          SmallChange="5" LargeChange="10" AutomationProperties.Name="Ширина фотографии" ValueChanged="AdjustBoardWidth"/>
+                </DockPanel>
+                <DockPanel>
+                  <UniformGrid DockPanel.Dock="Right" x:Name="PhotoAnchors" Columns="3" Rows="3" Width="126" Height="102" Margin="14,0,0,0"/>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Кадрирование" FontSize="14" FontWeight="SemiBold"/>
+                    <TextBlock Foreground="{DynamicResource ConsoleMuted}" TextWrapping="Wrap" Margin="0,5,0,0"
+                               Text="Выберите часть снимка, которая должна оставаться в кадре."/>
+                  </StackPanel>
+                </DockPanel>
+              </StackPanel>
+              <TextBlock Text="Ширина подстраивается под свободное место. Состав и вид показателей меняются на игровой панели."
+                         Foreground="{DynamicResource ConsoleMuted}" FontSize="13" TextWrapping="Wrap" Margin="0,16,0,0"/>
               </StackPanel>
               <StackPanel x:Name="AppearanceIsland" Visibility="Collapsed">
                 <Border Background="{DynamicResource ConsoleBack}" CornerRadius="16" Height="100" Margin="0,0,0,11" Padding="8">
@@ -1146,29 +1209,32 @@
         <RowDefinition Height="Auto" />
         <RowDefinition Height="Auto" />
       </Grid.RowDefinitions>
-      <DockPanel x:Name="MetricsStrip">
+      <DockPanel x:Name="MetricsStrip" PreviewMouseWheel="ScrollMeterPages">
         <Border x:Name="BoardPhoto" DockPanel.Dock="Left" Visibility="Collapsed" Width="184" Height="{DynamicResource ConsoleMeterHeight}"
                 CornerRadius="15" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{DynamicResource ConsoleEdge}" />
         <Border x:Name="BoardClock" DockPanel.Dock="Left" Visibility="Collapsed" Width="158" Height="{DynamicResource ConsoleMeterHeight}"
                 Margin="0,0,8,0" CornerRadius="15" Background="{DynamicResource ConsolePanel}"
                 BorderThickness="1" BorderBrush="{DynamicResource ConsoleEdge}">
-          <Viewbox StretchDirection="DownOnly" Margin="12,7">
+          <Viewbox Margin="8,7">
             <StackPanel>
-              <TextBlock x:Name="BoardTime" Foreground="{DynamicResource ConsoleAccent}" FontSize="29" FontWeight="SemiBold"/>
+              <TextBlock x:Name="BoardTime" Foreground="{DynamicResource ConsoleAccent}" FontSize="29" FontWeight="SemiBold" HorizontalAlignment="Center"/>
               <TextBlock x:Name="BoardDate" Foreground="{DynamicResource ConsoleMuted}" FontSize="13"/>
             </StackPanel>
           </Viewbox>
         </Border>
         <Button x:Name="PresetButton" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}"
-                MinHeight="42" VerticalAlignment="Center" Margin="9,0,0,0" Click="OpenMeterEditor" />
-        <ScrollViewer x:Name="MeterViewport" Height="{DynamicResource ConsoleMeterViewportHeight}"
-                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <ItemsControl x:Name="Metrics">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-          </ItemsControl>
-        </ScrollViewer>
+                MinHeight="42" VerticalAlignment="Center" Padding="6,8" Click="OpenMeterEditor">
+          <Viewbox StretchDirection="DownOnly">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" Text="&#xE9D9;" VerticalAlignment="Center"/>
+              <TextBlock x:Name="PresetCaption" Margin="8,0,0,0" FontSize="14"/>
+            </StackPanel>
+          </Viewbox>
+        </Button>
+        <Button x:Name="MeterPageButton" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}" Visibility="Collapsed"
+                VerticalAlignment="Center" MinHeight="42" Width="62" Margin="0,0,6,0" Padding="2,6" FontSize="13"
+                ToolTip="Следующие показатели · можно листать колесом" Click="NextMeterPage" />
+        <StackPanel x:Name="Metrics" Orientation="Horizontal" Background="Transparent"/>
       </DockPanel>
       <DockPanel Grid.Row="1" Margin="0,7,0,0">
         <TextBlock x:Name="ExitHint" DockPanel.Dock="Right" Foreground="{DynamicResource ConsoleMuted}" FontSize="11.5" />

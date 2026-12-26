@@ -22,7 +22,8 @@ sealed record GameConsoleAppearance(GameConsoleLayout Layout = GameConsoleLayout
     int Glow = 55, int Scale = 100, int SafeArea = 0, bool Motion = true,
     GameConsoleBackdrop Backdrop = GameConsoleBackdrop.Matte,
     GameIslandEdge IslandEdge = GameIslandEdge.Top, int IslandSeconds = 10,
-    bool FullWidth = false, bool ShowClock = true, string? Picture = null)
+    bool FullWidth = false, bool ShowClock = true, string? Picture = null,
+    int ClockWidth = 100, int PhotoWidth = 100, int PhotoAnchor = 4)
 {
     internal GameConsoleAppearance Normalize() => this with
     {
@@ -33,6 +34,9 @@ sealed record GameConsoleAppearance(GameConsoleLayout Layout = GameConsoleLayout
         AccentSource = Enum.IsDefined(AccentSource) ? AccentSource : GameConsoleAccent.Theme,
         CustomAccent = Visuals.ReadThemeColor(CustomAccent) is { } color ? OrbitSession.Hex(color) : "#A6E5FF",
         Picture = Picture is { Length: > 0 and <= 1024 } ? Picture : null,
+        ClockWidth = Math.Clamp(ClockWidth, 70, 160),
+        PhotoWidth = Math.Clamp(PhotoWidth, 60, 200),
+        PhotoAnchor = PhotoAnchor is >= 0 and < 9 ? PhotoAnchor : 4,
         Glow = Math.Clamp(Glow, 0, 100),
         Scale = Math.Clamp(Scale, 85, 140),
         SafeArea = Math.Clamp(SafeArea, 0, 6)
@@ -69,6 +73,7 @@ sealed partial class GameConsoleWindow
         BuildThemeChoices();
         AccentPlaneHost.Child = accentPlane;
         AccentHueHost.Child = accentHue;
+        ConfigurePhotoAnchors();
         AutomationProperties.SetName(accentPlane, "Насыщенность и яркость");
         AutomationProperties.SetName(accentHue, "Цветовой тон");
         accentPlane.Changed += (x, y) => SelectPaletteColor(hue, x, 1 - y);
@@ -99,7 +104,7 @@ sealed partial class GameConsoleWindow
         CloseChatPanel(returnFocus: false);
         appearanceOpen = true;
         paintPart = PaintPart.Accent;
-        colorsTab = islandTab = false;
+        colorsTab = islandTab = widgetsTab = false;
         AppearanceCard.Visibility = Visibility.Visible;
         LibraryCard.IsHitTestVisible = false;
         KeyboardNavigation.SetTabNavigation(LibraryCard, KeyboardNavigationMode.None);
@@ -158,7 +163,11 @@ sealed partial class GameConsoleWindow
             ConfigureIslandHotkey();
             save();
         }
-        else ReloadSavedAppearance();
+        else
+        {
+            ReloadSavedAppearance();
+            AlignBoardPhoto();
+        }
         FitLayout();
         if (returnFocus) ThemeButton.Focus();
     }
@@ -274,6 +283,9 @@ sealed partial class GameConsoleWindow
         syncingAppearance = true;
         ConsoleGlowSlider.Value = appearance.Glow;
         ConsoleScaleSlider.Value = appearance.Scale;
+        ClockWidthSlider.Value = appearance.ClockWidth;
+        PhotoWidthSlider.Value = appearance.PhotoWidth;
+        PaintSelection(PhotoAnchors, appearance.PhotoAnchor.ToString());
         ConsoleSafeAreaSlider.Value = appearance.SafeArea;
         GlassDensitySlider.Value = GlassDensity;
         SceneLightSlider.Value = SceneLight;

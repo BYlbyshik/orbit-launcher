@@ -96,7 +96,6 @@ sealed partial class GameConsoleWindow : Window
         };
         SizeChanged += (_, _) => FitLayout();
         HeroCard.SizeChanged += (_, _) => FitHero();
-        MeterViewport.SizeChanged += (_, _) => FitMeterStrip();
         PreviewKeyDown += (_, e) =>
         {
             QuickInputChanged(false);
@@ -171,7 +170,8 @@ sealed partial class GameConsoleWindow : Window
         else if (QuickOpen) { if (quickEditing) FocusQuickKey(); else FocusQuickResult(); }
         else if (PhoneOpen) ClosePhoneButton.Focus();
         else if (runEditorOpen) QuietOption.Focus();
-        else if (appearanceOpen) (islandTab ? IslandEdges.Children[0] : colorsTab ? ColorParts.Children[(int)paintPart] : ThemeChoices.Children[(int)theme]).Focus();
+        else if (appearanceOpen) (widgetsTab ? BoardClockButton : islandTab ? IslandEdges.Children[0] :
+            colorsTab ? ColorParts.Children[(int)paintPart] : ThemeChoices.Children[(int)theme]).Focus();
         else if (meterEditorOpen) FocusMeterList();
         else if (chatPanelOpen) FocusChatList();
         else if (queueOpen) CloseQueueButton.Focus();

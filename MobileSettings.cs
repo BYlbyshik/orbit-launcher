@@ -21,6 +21,7 @@ namespace Orbit;
 sealed partial class OrbitSession
 {
     MobileHost? mobileHost;
+    readonly MobileImLaunches mobileImLaunches = new();
     event Action? MobileOptionsChanged;
     bool mobileStarting;
     int mobileEnableRevision;
@@ -318,6 +319,7 @@ sealed partial class OrbitSession
             if (exiting || !ReferenceEquals(mobileHost, host) || token.IsCancellationRequested ||
                 host.ResolveLaunch(request) != item || Hidden(item)) return MobileLaunchOutcome.Forbidden;
             if (im && !resumeOnly && target == null) return MobileLaunchOutcome.Unavailable;
+            if (im && !resumeOnly && mobileImLaunches.Pending(item.Target)) return MobileLaunchOutcome.Busy;
             if (gameConsole is null && desktopGame is { } saved && saved.Entry.MobileKey == item.Target)
             {
                 desktopRestore = ResumeDesktopGame(saved, () =>
@@ -334,16 +336,15 @@ sealed partial class OrbitSession
         if (result.HasValue) return result.Value;
         if (desktopRestore is not null) return await desktopRestore.ConfigureAwait(false);
         if (target == null || catalog == null) return MobileLaunchOutcome.Unavailable;
-        try
+        return await mobileImLaunches.Start(item.Target, () => host.ResolveLaunch(request) == item, () =>
         {
-            if (token.IsCancellationRequested || host.ResolveLaunch(request) != item) return MobileLaunchOutcome.Forbidden;
             using var process = System.Diagnostics.Process.Start(ImLauncherIntegration.Command(catalog, target));
-            return process == null ? MobileLaunchOutcome.Unavailable : MobileLaunchOutcome.Accepted;
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException)
+            return process != null;
+        }, () =>
         {
-            return MobileLaunchOutcome.Unavailable;
-        }
+            if (!app.Dispatcher.HasShutdownStarted)
+                _ = app.Dispatcher.InvokeAsync(() => Report($"ImLauncher не смог запустить «{target.Name}»."));
+        }, token).ConfigureAwait(false);
     }
 
     async void PublishMobileShortcuts(MobileHost host)

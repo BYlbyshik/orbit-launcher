@@ -42,6 +42,31 @@ sealed partial class OrbitSession
             if (!ok) throw new InvalidOperationException("Phone link: " + step);
         }
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var gate = new MobileImLaunches();
+        var failure = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        int starts = 0;
+        bool StartSlow()
+        {
+            Interlocked.Increment(ref starts);
+            release.Wait(TimeSpan.FromSeconds(8));
+            return false;
+        }
+        Task<MobileLaunchOutcome> TryStart(bool allowed) =>
+            gate.Start("test-server", () => allowed, StartSlow, () => failure.TrySetResult(), limit.Token);
+        Check(await TryStart(false) == MobileLaunchOutcome.Forbidden && starts == 0, "revoked command started");
+        try
+        {
+            Check(await TryStart(true).WaitAsync(TimeSpan.FromSeconds(3)) == MobileLaunchOutcome.Accepted &&
+                gate.Pending("test-server"), "cold launch acknowledgment");
+            Check(await TryStart(true) == MobileLaunchOutcome.Busy && starts == 1, "duplicate while process is starting");
+        }
+        finally { release.Set(); }
+        await failure.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(!gate.Pending("test-server") &&
+            await gate.Start("test-server", () => true, () => false, () => { }, limit.Token) == MobileLaunchOutcome.Unavailable,
+            "launch slot release and immediate failure");
+        Console.WriteLine("ImLauncher cold launch, duplicate suppression, revocation and delayed failure passed.");
         var token = limit.Token;
         int launched = 0, resumed = 0;
         var oldCatalog = Environment.GetEnvironmentVariable("IMLAUNCHER_DATA_DIR");
@@ -219,7 +244,7 @@ sealed partial class OrbitSession
             shortcut = pins[2];
             await Task.Delay(710, token);
             Check(State(await Request("launch", Guid.NewGuid())) == "accepted", "local server outside console");
-            await GameConsoleChecks.Until(() => File.Exists("im-host.txt"));
+            await GameConsoleChecks.Until(() => File.Exists("im-host.txt") && new FileInfo("im-host.txt").Length > 0);
             Check(File.ReadAllText("im-host.txt").Trim() == catalog.Servers[0].Id.ToString("D"), "local server command");
             Console.WriteLine("ImLauncher: independent pack/join/host tiles, published icons, privacy, resume, stale target and desktop command passed.");
             host.Revoke(device);

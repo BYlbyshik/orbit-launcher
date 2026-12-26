@@ -100,6 +100,7 @@ sealed partial class GameConsoleWindow
         internal TextBlock? Value;
         internal ProgressBar? Bar;
         internal WidgetChart? Chart;
+        internal bool OnPage = true;
         internal int Revision = -1;
     }
 
@@ -132,7 +133,7 @@ sealed partial class GameConsoleWindow
         var scope = assigned ? telemetry.For(SelectedProfileKey) : telemetry;
         var next = scope.Layout(preset);
         selectedPresetName = PresetName(preset);
-        FitMeterStrip();
+        UpdatePresetCaption();
         PresetButton.ToolTip = assigned ? "Показатели для выбранной игры" : "Настроить показатели";
         AutomationProperties.SetName(PresetButton, $"Настроить показатели · {PresetName(preset)}");
         if (liveLayout is { } current && liveBackground == scope.BackgroundCharts &&
@@ -142,6 +143,7 @@ sealed partial class GameConsoleWindow
         var old = readings;
         bool reuse = liveLayout is { } before && before.IntervalSeconds == next.IntervalSeconds && before.HistoryMinutes == next.HistoryMinutes;
         liveLayout = next;
+        meterPage = 0;
         liveBackground = scope.BackgroundCharts;
         readings = next.Cards.Select(card =>
         {
@@ -177,7 +179,7 @@ sealed partial class GameConsoleWindow
         sampler.Start();
     }
 
-    bool ShouldSample(MeterReading row) => consoleActive && !metersHidden ||
+    bool ShouldSample(MeterReading row) => consoleActive && !metersHidden && row.OnPage ||
         !chartsPausedForRun && liveBackground && row.View == WidgetView.Chart;
 
     async void Sample()
@@ -221,25 +223,108 @@ sealed partial class GameConsoleWindow
 
     string selectedPresetName = "";
 
+    int meterPage, meterPageCount = 1;
+
+    void UpdatePresetCaption()
+    {
+        PresetCaption.Text = PresetButton.Width >= 188 ? $"Показатели · {selectedPresetName}" : "Показатели";
+        PresetCaption.Visibility = PresetButton.Width < 100 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    void NextMeterPage(object sender, RoutedEventArgs e) => MoveMeterPage(1);
+
+    void ScrollMeterPages(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Delta == 0 || meterPageCount <= 1) return;
+        MoveMeterPage(e.Delta > 0 ? -1 : 1);
+        e.Handled = true;
+    }
+
+    void MoveMeterPage(int delta)
+    {
+        meterPage = (meterPage + delta + meterPageCount) % meterPageCount;
+        FitMeterStrip();
+    }
+
+    // Measure against the shell rather than the previous layout pass. Reserve a legible
+    // minimum for every card before shrinking the optional widgets or paging the meters.
     void FitMeterStrip()
     {
         if (consoleTextScale <= 0) return;
-        double width = ActualWidth > 0 ? ActualWidth : Width;
-        PresetButton.Content = width < 1100 ? "Показатели" : $"Показатели · {selectedPresetName}";
-        double room = MeterViewport.ActualWidth;
-        if (room <= 0 || readings.Length == 0) return;
-        int wide = readings.Count(row => row.Card.Wide);
-        double requested = (wide * 181 + (readings.Length - wide) * 112) * consoleTextScale;
-        // Account for an already visible scrollbar while the WPF wrap panel remeasures.
-        double fit = Math.Clamp((room - 16 - 7 * readings.Length) / requested, .73, 1.3);
-        Resources["ConsoleWideMeterWidth"] = Math.Floor(181 * consoleTextScale * fit);
-        Resources["ConsoleMeterWidth"] = Math.Floor(112 * consoleTextScale * fit);
-        Resources["ConsoleMeterViewportHeight"] = Math.Ceiling(79 * consoleTextScale) + 5;
+        double width = Math.Floor((ActualWidth > 0 ? ActualWidth : Width) - ConsoleShell.Margin.Left - ConsoleShell.Margin.Right);
+        if (width <= 0) return;
+        ClockWidthValue.Text = $"{appearance.ClockWidth}%";
+        PhotoWidthValue.Text = $"{appearance.PhotoWidth}%";
+        var widgets = Math.Min(consoleTextScale, 1.24);
+        bool photo = BoardPhoto.Visibility == Visibility.Visible, clock = appearance.ShowClock;
+        double photoMin = photo ? 84 : 0, clockMin = clock ? 96 : 0;
+        double photoExtra = photo ? Math.Max(0, 181 * widgets * appearance.PhotoWidth / 100 - photoMin) : 0;
+        double clockExtra = clock ? Math.Max(0, 148 * widgets * appearance.ClockWidth / 100 - clockMin) : 0;
+        double fixedWidth = (photo ? photoMin + 8 : 0) + (clock ? clockMin + 8 : 0);
+        double minUnit = Math.Ceiling(68 * Math.Max(1, consoleTextScale * .89));
+        static double Weight(MeterReading row) => row.Card.Wide ? 1.55 : 1;
+        double minCards = readings.Sum(row => Math.Ceiling(Weight(row) * minUnit) + 7);
+        double spare = width - fixedWidth - minCards - 4;
+        PresetButton.Width = width >= 1100 && spare >= 188 ? 188 : width >= 860 && spare >= 126 ? 126 : 44;
+        UpdatePresetCaption();
+        bool paging = spare < PresetButton.Width && readings.Length > 1;
+        double room = width - PresetButton.Width - (paging ? 68 : 0) - 4;
+        double portion = Math.Clamp((room - fixedWidth - minCards) / Math.Max(1, photoExtra + clockExtra), 0, 1);
+        BoardPhoto.Width = photoMin + Math.Floor(photoExtra * portion);
+        BoardClock.Width = clockMin + Math.Floor(clockExtra * portion);
+        room -= fixedWidth + Math.Floor(photoExtra * portion) + Math.Floor(clockExtra * portion);
+        int first = 0, last = readings.Length;
+        meterPageCount = 1;
+        if (paging)
+        {
+            var pages = new List<int> { 0 };
+            double used = 0;
+            for (int i = 0; i < readings.Length; i++)
+            {
+                double cost = Math.Ceiling(Weight(readings[i]) * minUnit) + 7;
+                if (used > 0 && used + cost > room) { pages.Add(i); used = 0; }
+                used += cost;
+            }
+            meterPageCount = pages.Count;
+            meterPage = Math.Min(meterPage, meterPageCount - 1);
+            first = pages[meterPage];
+            last = meterPage + 1 < pages.Count ? pages[meterPage + 1] : readings.Length;
+            MeterPageButton.Content = $"{meterPage + 1}/{meterPageCount}  ›";
+            AutomationProperties.SetName(MeterPageButton, $"Следующие показатели. Страница {meterPage + 1} из {meterPageCount}");
+        }
+        else meterPage = 0;
+        MeterPageButton.Visibility = meterPageCount > 1 ? Visibility.Visible : Visibility.Collapsed;
+        double weight = 0;
+        for (int i = first; i < last; i++) weight += Weight(readings[i]);
+        double unit = Math.Clamp((room - 7 * (last - first)) / Math.Max(1, weight), 1, 252 * consoleTextScale);
+        bool changed = false;
+        for (int i = 0; i < readings.Length; i++)
+        {
+            var row = readings[i];
+            bool visible = i >= first && i < last;
+            changed |= visible != row.OnPage;
+            row.OnPage = visible;
+            var card = (Border)Metrics.Children[i];
+            card.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (visible) card.Width = Math.Floor(unit * Weight(row));
+        }
+        if (changed) { UpdateMeterActivity(); RefreshMeters(); }
+        else RefreshMeterPreview();
+    }
+
+    void RefreshMeterPreview()
+    {
+        if (!appearanceOpen || !widgetsTab) return;
+        var first = readings.FirstOrDefault(row => row.OnPage);
+        PreviewMeter.Visibility = first == null ? Visibility.Collapsed : Visibility.Visible;
+        if (first == null) return;
+        PreviewMeterLabel.Text = MeterName(first.Card.Metric);
+        PreviewMeterValue.Text = first.Value?.Text ?? "—";
     }
 
     void BuildMeterCards()
     {
-        Metrics.Items.Clear();
+        Metrics.Children.Clear();
         foreach (var row in readings)
         {
             var content = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -289,14 +374,14 @@ sealed partial class GameConsoleWindow
             var border = new Border
             {
                 Child = content, CornerRadius = new CornerRadius(13),
-                Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 6, 4), BorderThickness = new Thickness(1)
+                Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 0, 6, 0), BorderThickness = new Thickness(1)
             };
             border.SetResourceReference(Border.BackgroundProperty, "ConsolePanel");
             border.SetResourceReference(Border.BorderBrushProperty, "ConsoleEdge");
-            border.SetResourceReference(WidthProperty, row.Card.Wide ? "ConsoleWideMeterWidth" : "ConsoleMeterWidth");
+
             border.SetResourceReference(HeightProperty, "ConsoleMeterHeight");
             border.ToolTip = WidgetMetrics.Label(row.Card.Metric) + (row.Card.Source.Length == 0 ? "" : $" · {row.Card.Source}");
-            Metrics.Items.Add(border);
+            Metrics.Children.Add(border);
         }
         RefreshMeters();
     }
@@ -306,7 +391,7 @@ sealed partial class GameConsoleWindow
         foreach (var row in readings)
         {
             var monitor = row.Monitor;
-            if (row.Revision == monitor.Revision || row.Value is not { } value) continue;
+            if (!row.OnPage || row.Revision == monitor.Revision || row.Value is not { } value) continue;
             row.Revision = monitor.Revision;
             value.Text = monitor.Value is { } number
                 ? $"{number.ToString(WidgetMetrics.IsPercent(monitor.Metric) ? "0" : "0.##", CultureInfo.CurrentCulture)} {WidgetMetrics.Unit(monitor.Metric)}"
@@ -314,6 +399,7 @@ sealed partial class GameConsoleWindow
             if (row.Bar is { } bar) bar.Value = Math.Clamp(monitor.Value.GetValueOrDefault() / monitor.Scale, 0, 1);
             row.Chart?.InvalidateVisual();
         }
+        RefreshMeterPreview();
     }
 
     void OpenMeterEditor(object sender, RoutedEventArgs e)
