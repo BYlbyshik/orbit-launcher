@@ -7,7 +7,7 @@ using System.Windows.Threading;
 
 namespace Orbit;
 
-sealed record GameLaunchProfile(bool QuietDesktop, bool PauseCharts, bool ReturnToConsole)
+sealed record GameLaunchProfile(bool QuietDesktop, bool PauseCharts, bool ReturnToConsole, bool ControllerShortcut = false)
 {
     internal static GameLaunchProfile For(Preferences settings, GameConsoleEntry entry) =>
         settings.GameLaunchProfiles is { } profiles && profiles.TryGetValue(entry.Key, out var saved) && saved is not null
@@ -154,7 +154,8 @@ sealed partial class OrbitSession
         if (entry.Target?.Action == "host") return;
         var profile = GameLaunchProfile.For(settings, entry);
         if (entry.Kind == GameConsoleKind.Apps && !profile.QuietDesktop && !profile.PauseCharts &&
-            !profile.ReturnToConsole && gameRun is { Window: not null, Entry.Kind: not GameConsoleKind.Apps }) return;
+            !profile.ReturnToConsole && !profile.ControllerShortcut &&
+            gameRun is { Window: not null, Entry.Kind: not GameConsoleKind.Apps }) return;
         gameRun = new GameConsoleRun(entry, profile, Environment.TickCount64);
         if (!monitor.IsEnabled) gameRunWatch.Start();
         ApplyDesktopFocus();
@@ -244,6 +245,7 @@ sealed partial class OrbitSession
     void UpdateConsoleRun()
     {
         gameConsole?.UpdateIslandTarget(gameRun is { Foreground: true } ? gameRun.Window : null);
+        gameConsole?.WatchGameController(gameRun is { Foreground: true, Profile.ControllerShortcut: true } ? gameRun.Window : null);
         gameConsole?.SetGameRun(gameRun?.Window is not null ? gameRun.Entry : null,
             waiting: gameRun?.Waiting == true, chartsPaused: GamePausesCharts);
         PublishMobileGame();

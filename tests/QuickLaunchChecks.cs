@@ -119,7 +119,8 @@ sealed partial class GameConsoleWindow
         var cover = File.Exists("fixture-cover.png") ? Path.GetFullPath("fixture-cover.png") : null;
         var entries = new[] { "Перигей", "Ледяное море", "Вне орбиты", "Свет маяка", "Кварц", "Лира", "Плато", "Азимут", "Океан" }
             .Select((title, i) => new GameConsoleEntry("fixture-" + i, title, "В библиотеке", GameConsoleKind.Steam,
-                new Item(title, "steam://rungameid/99999" + i, cover))).ToArray();
+                new Item(title, "steam://rungameid/99999" + i, cover)
+                    { SteamInstallDirectory = i == 0 ? Path.GetFullPath(".") : null })).ToArray();
         var board = new MobileBoardPreview(445, _ => { });
         var cells = new[] { new MobilePanelCell(Guid.NewGuid(), 2, 1, WidgetMetric.Gpu),
             new MobilePanelCell(Guid.NewGuid(), 2, 1, WidgetMetric.Cpu), new MobilePanelCell(Guid.NewGuid(), 1, 1, WidgetMetric.Memory),
@@ -220,6 +221,7 @@ sealed partial class GameConsoleWindow
                 VerifyRow(w.ToString());
                 Check(window.meterPageCount == 1, "balanced must fit " + w);
             }
+            await window.CheckRunEditor();
             window.ToggleBoardSize(window, e);
             await window.CaptureQuick("wide", 3440, 1440);
             Check(window.ConsoleShell.ActualWidth > 3000, "full width");
@@ -333,22 +335,25 @@ sealed partial class GameConsoleWindow
             window.Height = 720;
             window.UpdateLayout();
             window.SetEntries(library);
+            window.CheckPadCategories();
             window.ShowCategory(GameConsoleKind.Packs);
             await GameConsoleChecks.Until(() => window.HeroArtwork.Background is ImageBrush);
             Check(window.heroBitmap is { IsFrozen:true, PixelWidth:1440 } && window.HeroIcon.Source is DrawingImage, "launcher artwork");
+            Check(window.HeroCard.Background is not DrawingBrush, "fallback visible behind launcher art");
             window.ShowCategory(GameConsoleKind.Steam);
             window.ToggleHeroPin(window, new RoutedEventArgs());
             Check(state.GameQuickPins.SequenceEqual(new[] { game.Key }), "hero pin");
             window.ToggleAppearance(window, new RoutedEventArgs());
             window.SelectScene(new Button { Tag = "Matte" }, new RoutedEventArgs());
             Check(!window.GlassEnabled && window.SceneLayer.Visibility == Visibility.Collapsed, "matte option");
+            Check(window.HeroCard.Background is not DrawingBrush, "matte option retained fallback drawing");
             window.CancelAppearance(window, new RoutedEventArgs());
             await GameConsoleChecks.Until(() => window.SceneArtwork.Background is ImageBrush);
             Check(window.GlassEnabled && window.appearance.Backdrop == GameConsoleBackdrop.Silk, "restore default material");
             await window.CheckPaintEditor(screenshots && cover != null);
             // WPF can promote a hidden test host to active when an editor restores keyboard focus.
             window.SetConsoleActivity(false);
-            window.controllerReady = true;
+            window.HandleController(0);
             Press(0x0080);
             Check(window.WindowsOpen && window.metersHidden && window.windowRefresh == null &&
                 window.ConsoleShell.Visibility == Visibility.Collapsed,
@@ -372,7 +377,7 @@ sealed partial class GameConsoleWindow
                 await GameConsoleChecks.Until(() => window.SceneArtwork.Background is ImageBrush { ImageSource: BitmapSource { PixelWidth: > 48 } });
                 await GameConsoleChecks.Until(() => window.ScenePrevious.Background is null);
             }
-            window.controllerReady = false;
+            window.testController = null;
             Press(0x0040);
             Check(!window.QuickOpen, "held button bypassed neutral state");
             Press(0x0040);
@@ -392,7 +397,7 @@ sealed partial class GameConsoleWindow
             Press(0x4000);
             await Settle();
             Check(window.quickMatches.Length == 0 && window.QuickEmpty.Visibility == Visibility.Visible,
-                $"empty favorites: {window.quickMatches.Length}, {window.QuickEmpty.Visibility}, pins {state.GameQuickPins.Count}, ready {window.controllerReady}");
+                $"empty favorites: {window.quickMatches.Length}, {window.QuickEmpty.Visibility}, pins {state.GameQuickPins.Count}");
             Press(0x0100);
             await Settle();
             Press(0x4000);

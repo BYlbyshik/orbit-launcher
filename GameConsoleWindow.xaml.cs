@@ -1,7 +1,7 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Runtime.InteropServices;
+
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -43,13 +43,12 @@ sealed partial class GameConsoleWindow : Window
     readonly DispatcherTimer searchDelay = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(125) };
     GameConsoleEntry[] entries = Array.Empty<GameConsoleEntry>();
     GameConsoleKind category;
+    readonly string?[] categorySelections = new string?[3];
     GameConsoleTheme theme;
     HwndSource? source;
     bool hotkey, gameChatHotkey, closed, loading = true, loadedOnce, launching, consoleActive, changingLibrary;
     string consoleChatShortcut = "Ctrl+T";
-    ushort lastButtons;
-    int controllerIndex;
-    bool controllerReady;
+
     long nextDirection;
 
     internal GameConsoleWindow(nint anchor, Preferences settings,
@@ -316,7 +315,7 @@ sealed partial class GameConsoleWindow : Window
         }
         sampler.Stop();
         pendingQuickHover.Stop();
-        controller.Stop();
+        SyncController();
         searchDelay.Stop();
         SetPlayerActivity(false);
         ReleaseReadings();
@@ -339,7 +338,6 @@ sealed partial class GameConsoleWindow : Window
     {
         if (!active)
         {
-            controller.Stop();
             pendingQuickHover.Stop();
             if (consoleActive || WindowState == WindowState.Minimized) transitions.FinishAll();
         }
@@ -347,6 +345,7 @@ sealed partial class GameConsoleWindow : Window
         if (changed) gameIsland?.Close();
         if (changed && active) firstMeterDeadline = Environment.TickCount64 + 250;
         consoleActive = active;
+        if (changed) SyncController();
         RefreshBoardClock();
         if (active) ResumeLibrary();
         else if (changed) PauseLibrary();
@@ -358,13 +357,16 @@ sealed partial class GameConsoleWindow : Window
         ForegroundChanged?.Invoke(active);
         UpdateMeterActivity();
         if (!active || !IsConsoleForeground) return;
-        controllerReady = false;
-        controller.Start();
         RefreshMeters();
     }
 
     void ShowCategory(GameConsoleKind kind, string? selected = null)
     {
+        if (category != kind)
+        {
+            if (Library.SelectedItem is GameConsoleEntry previous) categorySelections[(int)category] = previous.Key;
+            selected ??= categorySelections[(int)kind];
+        }
         category = kind;
         string filter = LibrarySearch.Text.Trim();
         var visible = entries.Where(item => item.Kind == kind && (filter.Length == 0 ||
@@ -551,33 +553,21 @@ sealed partial class GameConsoleWindow : Window
 
     void FocusLibrary()
     {
-        if (Library.SelectedItem is not { } item) { SteamButton.Focus(); return; }
+        if (Library.SelectedItem is not { } item)
+        {
+            (category == GameConsoleKind.Apps ? AppsButton : category == GameConsoleKind.Packs ? PacksButton : SteamButton).Focus();
+            return;
+        }
         Library.ScrollIntoView(item);
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (!closed && IsActive && !QuickOpen && Library.IsVisible && !appearanceOpen &&
+            if (!closed && IsActive && !QuickOpen && Library.IsVisible && !appearanceOpen && ReferenceEquals(item, Library.SelectedItem) &&
                 Library.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem row) row.Focus();
         });
     }
 
-    void PollController()
+    void HandleController(int pressed, ushort buttons)
     {
-        bool connected = ReadController(ref controllerIndex, out ushort buttons);
-        controller.Interval = TimeSpan.FromMilliseconds(connected ? 32 : 240);
-        if (!connected) { controllerReady = false; lastButtons = 0; return; }
-        HandleController(buttons);
-    }
-
-    void HandleController(ushort buttons)
-    {
-        if (!controllerReady)
-        {
-            controllerReady = buttons == 0;
-            lastButtons = buttons;
-            return;
-        }
-        int pressed = buttons & ~lastButtons;
-        lastButtons = buttons;
         if (pressed != 0) QuickInputChanged(true);
         if (gameIsland?.HandlePad(pressed) == true) return;
         if ((pressed & 0x0080) != 0) { ToggleWindows(this, new RoutedEventArgs()); return; }
@@ -588,6 +578,11 @@ sealed partial class GameConsoleWindow : Window
             return;
         }
         if ((pressed & 0x2000) != 0) { BackOrExit(); return; }
+        if (runEditorOpen && !PhoneOpen && !QuickOpen)
+        {
+            HandleRunPad(pressed, buttons);
+            return;
+        }
         if ((pressed & 0x0040) != 0 && !appearanceOpen && !meterEditorOpen && !runEditorOpen && !PhoneOpen)
         {
             ToggleQuick(this, new RoutedEventArgs());
@@ -608,6 +603,16 @@ sealed partial class GameConsoleWindow : Window
         if ((pressed & 0x0010) != 0 && trackedEntry is not null) { RequestGameResume(); return; }
         if ((pressed & 0x0020) != 0) { ToggleChatPanel(); return; }
         if (HandleReplyPad(pressed, buttons)) return;
+        const int triggers = GameController.LT | GameController.RT;
+        if (Library.IsVisible && !libraryPaused && (pressed & triggers) != 0)
+        {
+            if ((buttons & triggers) == triggers) return;
+            int step = (pressed & GameController.RT) != 0 ? 1 : -1;
+            int count = categorySelections.Length;
+            ShowCategory((GameConsoleKind)(((int)category + step + count) % count));
+            FocusLibrary();
+            return;
+        }
         if (HandlePlayerController(pressed)) return;
         if ((pressed & 0x1000) != 0)
         {
@@ -632,9 +637,7 @@ sealed partial class GameConsoleWindow : Window
         }
         int direction = buttons & 0xf;
         if (direction == 0 || Keyboard.FocusedElement is not UIElement focused) return;
-        long now = Environment.TickCount64;
-        if ((pressed & 0xf) == 0 && now < nextDirection) return;
-        nextDirection = now + ((pressed & 0xf) == 0 ? 125 : 350);
+        if (!DirectionReady(pressed)) return;
         if (AdjustAppearanceOnController(focused, direction) || AdjustMusicOnController(focused, direction)) return;
         if (televisionShelf)
         {
@@ -670,6 +673,7 @@ sealed partial class GameConsoleWindow : Window
         }
         else if (!televisionShelf && Library.IsKeyboardFocusWithin && direction is 1 or 2 && Library.Items.Count > 0)
         {
+            if (direction == 1 && Library.SelectedIndex == 0) { LibrarySearch.Focus(); return; }
             Library.SelectedIndex = Math.Clamp(Library.SelectedIndex + (direction == 1 ? -1 : 1), 0, Library.Items.Count - 1);
             FocusLibrary();
         }
@@ -680,35 +684,5 @@ sealed partial class GameConsoleWindow : Window
         else focused.MoveFocus(new TraversalRequest(move));
     }
 
-    static bool ReadController(ref int index, out ushort buttons)
-    {
-        for (int offset = 0; offset < 4; offset++)
-        {
-            int current = (index + offset) % 4;
-            if (XInputGetState((uint)current, out var state) != 0) continue;
-            index = current;
-            buttons = state.Buttons;
-            if ((buttons & 0xf) == 0)
-            {
-                int x = state.LeftX, y = state.LeftY;
-                if (Math.Abs(x) >= Math.Abs(y) && Math.Abs(x) > 17600) buttons |= (ushort)(x < 0 ? 4 : 8);
-                else if (Math.Abs(y) > 17600) buttons |= (ushort)(y < 0 ? 2 : 1);
-            }
-            return true;
-        }
-        buttons = 0;
-        return false;
-    }
 
-    [StructLayout(LayoutKind.Sequential)]
-    struct ControllerState
-    {
-        public uint Packet;
-        public ushort Buttons;
-        public byte LeftTrigger, RightTrigger;
-        public short LeftX, LeftY, RightX, RightY;
-    }
-
-    [DllImport("xinput1_4.dll")]
-    static extern uint XInputGetState(uint index, out ControllerState state);
 }

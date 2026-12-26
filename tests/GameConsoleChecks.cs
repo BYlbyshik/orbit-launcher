@@ -257,6 +257,7 @@ sealed partial class OrbitSession
             !GameConsoleRun.IsBelow(Path.Combine(directory, "..", "game.exe"), directory), "Steam directory boundary");
         Check(GameLaunchProfile.For(settings, program) == new GameLaunchProfile(false, false, false) &&
             GameLaunchProfile.For(settings, pack) == new GameLaunchProfile(true, false, true), "Profile defaults");
+        GameConsoleWindow.CheckControllerReader();
 
         var console = gameConsole = new GameConsoleWindow(0, settings, _ => Task.CompletedTask, _ => { }, () => { }, Save);
         AttachConsoleRun(console);
@@ -265,8 +266,14 @@ sealed partial class OrbitSession
         void Click(string name) => ((Button)console.FindName(name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Click("RunProfileButton");
         Click("ChartsOption");
+        Click("ControllerOption");
         Click("RunSaveButton");
-        Check(GameLaunchProfile.For(Catalog.Load(), entry) == new GameLaunchProfile(true, true, true), "Profile persistence");
+        Check(GameLaunchProfile.For(Catalog.Load(), entry) == new GameLaunchProfile(true, true, true, true), "Profile persistence");
+        Click("RunProfileButton");
+        Click("ControllerOption");
+        Click("RunCancelButton");
+        Check(GameLaunchProfile.For(settings, entry).ControllerShortcut &&
+            !GameLaunchProfile.For(settings, program).ControllerShortcut, "Profile cancel or cross-game leak");
         settings.ContinuousMonitoring = true;
         settings.AutoCheckUpdates = false;
         SetDesktopTimers(false);

@@ -53,9 +53,7 @@ sealed partial class GameConsoleWindow
         }
         int direction = buttons & 15;
         if (direction == 0) return;
-        long now = Environment.TickCount64;
-        if ((pressed & 15) == 0 && now < nextDirection) return;
-        nextDirection = now + ((pressed & 15) == 0 ? 125 : 350);
+        if (!DirectionReady(pressed)) return;
         if (Keyboard.FocusedElement is not UIElement focused || !PhoneLayer.IsKeyboardFocusWithin)
         {
             ClosePhoneButton.Focus();

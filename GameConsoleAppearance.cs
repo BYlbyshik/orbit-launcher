@@ -490,6 +490,7 @@ sealed partial class GameConsoleWindow
             if (Resources["Console" + key] is not SolidColorBrush existing || existing.Color != color)
                 Resources["Console" + key] = Frozen(new SolidColorBrush(color));
         Resources["ConsoleHero"] = Frozen(new LinearGradientBrush(Blend(back, tint, .51), back, 66));
+        SetDefaultCover(back, tint, accent);
         Resources["ConsoleWash"] = Frozen(new LinearGradientBrush(new GradientStopCollection
         {
             new(WithAlpha(back, 14), 0), new(WithAlpha(back, 82), .48), new(WithAlpha(back, 234), 1)

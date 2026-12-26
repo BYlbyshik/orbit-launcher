@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 
 namespace Orbit;
 
@@ -90,6 +91,7 @@ sealed partial class GameConsoleWindow
         editingEntry = entry;
         runDraft = GameLaunchProfile.For(settings, entry);
         RunEntryTitle.ToolTip = RunEntryTitle.Text = entry.Name;
+        ControllerOption.IsEnabled = entry.Kind != GameConsoleKind.Steam || !string.IsNullOrEmpty(entry.App?.SteamInstallDirectory);
         RunProfileHint.Text = entry.Kind switch
         {
             GameConsoleKind.Steam when string.IsNullOrEmpty(entry.App?.SteamInstallDirectory) =>
@@ -104,7 +106,61 @@ sealed partial class GameConsoleWindow
         ThemeButton.IsEnabled = QueueButton.IsEnabled = ChatButton.IsEnabled = PresetButton.IsEnabled = false;
         FitLayout();
         if (ConsoleMotion) transitions.Fade(RunProfileCard, .75, 150);
+        RunScroll.ScrollToHome();
         QuietOption.Focus();
+    }
+
+    void FitRunProfile(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Height < 510;
+        RunProfileCard.Padding = compact ? new(14, 12, 14, 14) : new(18);
+        RunHeading.Margin = new(0, 0, 0, compact ? 9 : 16);
+        RunProfileHint.Margin = compact ? new(4, 1, 4, 0) : new(5, 8, 5, 4);
+        foreach (var button in new[] { QuietOption, ChartsOption, ReturnOption, ControllerOption })
+        {
+            button.Padding = compact ? new(12, 6, 12, 6) : new(14, 12, 14, 12);
+            button.Margin = new(0, 0, 0, compact ? 6 : 8);
+        }
+    }
+
+    // Keep focus inside the profile even when the last option needs scrolling.
+    void HandleRunPad(int pressed, ushort buttons)
+    {
+        var focused = Keyboard.FocusedElement as Button;
+        if (focused is null || !RunProfileCard.IsKeyboardFocusWithin)
+        {
+            if (pressed != 0) QuietOption.Focus();
+            return;
+        }
+        if ((pressed & 0x1000) != 0 && focused.IsEnabled)
+        {
+            focused.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            return;
+        }
+        int direction = buttons & 15;
+        if (direction == 0 || !DirectionReady(pressed)) return;
+        var target = NextRunButton(focused, direction);
+        target.Focus();
+        target.BringIntoView();
+    }
+
+    Button NextRunButton(Button focused, int direction)
+    {
+        bool footer = focused == RunSaveButton || focused == RunCancelButton;
+        if (footer)
+            return direction switch
+            {
+                1 => ControllerOption.IsEnabled ? ControllerOption : ReturnOption,
+                4 => RunCancelButton,
+                8 => RunSaveButton,
+                _ => focused
+            };
+        if (direction == 1)
+            return focused == ControllerOption ? ReturnOption : focused == ReturnOption ? ChartsOption : QuietOption;
+        if (direction == 2)
+            return focused == QuietOption ? ChartsOption : focused == ChartsOption ? ReturnOption :
+                focused == ReturnOption && ControllerOption.IsEnabled ? ControllerOption : RunSaveButton;
+        return focused;
     }
 
     void PaintRunOptions()
@@ -112,6 +168,7 @@ sealed partial class GameConsoleWindow
         Paint(QuietOption, runDraft.QuietDesktop, "Тихий фон Orbit");
         Paint(ChartsOption, runDraft.PauseCharts, "Пауза графиков");
         Paint(ReturnOption, runDraft.ReturnToConsole, "Возврат в Orbit");
+        Paint(ControllerOption, runDraft.ControllerShortcut, "Меню с геймпада, удерживать View и Menu одну секунду");
         static void Paint(Button option, bool enabled, string label)
         {
             option.Tag = enabled ? "On" : "Off";
@@ -125,6 +182,8 @@ sealed partial class GameConsoleWindow
         if (sender == QuietOption) runDraft = runDraft with { QuietDesktop = !runDraft.QuietDesktop };
         if (sender == ChartsOption) runDraft = runDraft with { PauseCharts = !runDraft.PauseCharts };
         if (sender == ReturnOption) runDraft = runDraft with { ReturnToConsole = !runDraft.ReturnToConsole };
+        if (sender == ControllerOption && ControllerOption.IsEnabled)
+            runDraft = runDraft with { ControllerShortcut = !runDraft.ControllerShortcut };
         PaintRunOptions();
     }
 

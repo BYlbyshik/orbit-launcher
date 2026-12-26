@@ -260,6 +260,8 @@ sealed partial class OrbitSession
             }
             if (panel.CatalogUpdatesForTest != catalogs || panel.PageRedrawsForTest != pages)
                 throw new Exception("Hidden library rebuilt while the game was running");
+            await panel.CheckControllerReturn(gameRun!.Window!, on =>
+                ConsoleRunProfileChanged(items[0], gameRun!.Profile with { ControllerShortcut = on }));
             EndConsoleRun();
             panel.FixtureForeground = null;
             panel.Present();

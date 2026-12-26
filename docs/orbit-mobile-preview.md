@@ -4,6 +4,18 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 22
+
+Build with `./Build-Network-Preview.ps1 -Desktop`. The desktop preview keeps the separate `OrbitGamePreview` profile and uses the same phone protocol as Android Preview 21.
+
+Open a title in the library, choose **Профиль**, enable **Меню с геймпада**, then **Сохранить**. Launch the title from Orbit. Release the controls after switching windows. While Orbit recognizes the foreground game, hold **View + Menu** together on one XInput controller for one second to bring the console back. Release both, then press **Menu** to resume. Windows still decides which window receives focus. The game also receives those buttons, so leave this shortcut off for titles that use the same combination. It is off by default, including for previously saved profiles. Steam entries without a known install directory cannot enable it.
+
+In the main library **LT** and **RT** cycle through Steam, apps and ImLauncher. Orbit remembers a selection for each tab until the console closes. The D-pad moves through the launch profile, **A** activates a control and **B** cancels. Using a keyboard or clicking returns to mouse and keyboard hints.
+
+When a game or application has no cover, Orbit draws a planet using the current palette. The matte background and Windows high contrast keep a simple gradient. The drawing is shared across titles and has no animation timer.
+
+Run `./tests/Check-GameConsole.ps1` for input sequences and tab switching, `-Boards` for layout captures and `-FrameTiming` for the controller shortcut in a hidden D3D11 session. The last test uses a real child window with simulated foreground transitions and controller reports. Verify foreground activation and input conflicts separately with a physical controller and a borderless game.
+
 ## Desktop and Android Preview 21
 
 Build with `./mobile/android/Build-Preview.ps1 -Isolated` and `./Build-Network-Preview.ps1 -Desktop`. The Windows preview uses the existing `OrbitGamePreview` profile. Production builds use a separate package and profile. The desktop update keeps the same mobile protocol.

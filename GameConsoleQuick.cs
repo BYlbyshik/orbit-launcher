@@ -72,7 +72,7 @@ sealed partial class GameConsoleWindow
         }
         QuickSearch.IsKeyboardFocusedChanged += (_, _) => QuickSearchBox.SetResourceReference(
             Border.BorderBrushProperty, QuickSearch.IsKeyboardFocused ? "ConsoleFocus" : "ConsoleEdge");
-        QuickLayer.PreviewMouseDown += (_, _) => QuickInputChanged(false);
+        PreviewMouseDown += (_, _) => QuickInputChanged(false);
         PaintQuickHome();
     }
 
@@ -259,6 +259,7 @@ sealed partial class GameConsoleWindow
     {
         if (quickPadHints == pad) return;
         quickPadHints = pad;
+        LibraryTriggerHint.Visibility = pad ? Visibility.Visible : Visibility.Collapsed;
         if (QuickOpen) PaintQuickHints();
     }
 
