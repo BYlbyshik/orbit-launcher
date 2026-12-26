@@ -16,9 +16,9 @@ sealed partial class OrbitSession
     {
         if (gameConsole is not { } console) return;
         var call = localCall;
-        console.SetChatBadge(call is null ? null : new GameConsoleCall(call.SessionId, call.DockTitle,
+        console.UpdateGameChat(call is null ? null : new GameConsoleCall(call.SessionId, call.DockTitle,
             call.Ringing ? call.IncomingCaption : call.DockStatus, call.Ringing, call.HasMedia, call.MicMuted,
-            call.Conversation, call.ParticipantCount, call.CurrentSpeaker, call.PlaybackPaused, call.AudioRevision), dockUnread);
+            call.Conversation, call.ParticipantCount, call.CurrentSpeaker, call.PlaybackPaused, call.AudioRevision), dockUnread, DirectState);
     }
 
     void AttachConsoleChat(GameConsoleWindow console)
@@ -93,6 +93,12 @@ sealed partial class OrbitSession
 
         async Task Control(CallButtonState displayed, GameConsoleCallAction action)
         {
+            if (displayed.DirectKey is not null)
+            {
+                if (localCall is null && gameConsole == console)
+                    console.RunGameDirect(DirectState, displayed, action, DirectControl);
+                return;
+            }
             if (localCall is not { } call || call.Buttons != displayed) return;
             switch (action)
             {
@@ -112,6 +118,7 @@ sealed partial class OrbitSession
             }
         }
 
+        if (TransportWindow.Available) console.EnableDirectLink(OpenMessenger);
         console.IslandOpening += RefreshConsoleChatBadge;
         console.ChatPanelActivityChanged += Watch;
         console.ConversationCallRequested += Call;

@@ -19,6 +19,13 @@ foreach ($file in 'Orbit.csproj','Orbit.manifest','GameConsoleWindow.xaml','Game
 Copy-Item -LiteralPath (Join-Path $root 'Installer/LoginStartup.cs') -Destination (Join-Path $code 'Installer')
 Copy-Item -LiteralPath $hostImage -Destination (Join-Path $code 'artifacts/transport')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TransportChecks.cs') -Destination $code
+$directChecks = Join-Path $PSScriptRoot 'DirectControlsChecks.cs'
+Copy-Item -LiteralPath $directChecks -Destination $code
+$actions = Join-Path $code 'SystemActions.cs'
+[IO.File]::WriteAllText($actions, [IO.File]::ReadAllText($actions).Replace('Environment.UserName','"Test user"'))
+New-Item -ItemType Directory -Path (Join-Path $code 'Transport') | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'Transport/desktop-bridge.js') -Destination (Join-Path $code 'Transport')
+Copy-Item -LiteralPath (Join-Path $root 'Transport/desktop-compose.js') -Destination (Join-Path $code 'Transport')
 $source = Join-Path $code 'TransportWindow.cs'
 $text = [IO.File]::ReadAllText($source)
 foreach ($pair in @(

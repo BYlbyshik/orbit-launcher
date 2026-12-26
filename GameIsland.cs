@@ -254,12 +254,14 @@ sealed partial class GameIsland : Window
             bool confirm = confirmUntil != 0;
             Headline.Text = current.Name;
             Subtitle.Text = confirm ? "Нажми ещё раз для выхода" :
-                current.Ringing || current.PlaybackPaused || !current.HasMedia ? current.Detail :
+                current.Direct is not null || current.Ringing || current.PlaybackPaused || !current.HasMedia ? current.Detail :
                 current.Speaker is { } speaker ? "Говорит " + speaker :
                 current.Muted ? "Микрофон выключен" : $"В звонке · {current.Participants}";
             LevelLeft.Height = current.Speaker is null ? 16 : 11;
             LevelMid.Height = current.Speaker is null ? 10 : 24;
             Answer.Visibility = ShowWhen(current.Ringing);
+            Answer.Content = current.AnswerGlyph;
+            Describe(Answer, current.AnswerHint);
             Mic.Visibility = ShowWhen(!current.Ringing && current.HasMedia);
             Expand.Visibility = ShowWhen(!current.Ringing);
             Mic.Content = current.Muted ? "\uEC54" : "\uE720";
@@ -414,6 +416,7 @@ sealed partial class GameIsland : Window
     async void ControlCall(GameConsoleCallAction action)
     {
         if (!Current() || call is null || WantsMusic) return;
+        action = call.Route(action);
         busy = true;
         confirmUntil = 0;
         if (action == GameConsoleCallAction.Open) Close();

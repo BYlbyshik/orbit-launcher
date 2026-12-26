@@ -32,6 +32,7 @@ def test(binary, screenshot=None, max_file=False):
             pg = browser.new_page(viewport={"width": 1190 if not i else 375, "height": 785})
             pg.set_default_timeout(12000)
             pg.on("pageerror", lambda e: errors.append(type(e).__name__))
+            pg.add_init_script(path=Path(__file__).resolve().parents[1] / "Transport" / "desktop-compose.js")
             pg.goto(peer.base)
             pg.locator("#home").wait_for()
             pg.locator("#begin:enabled").wait_for()
@@ -62,6 +63,42 @@ def test(binary, screenshot=None, max_file=False):
             expect_js(pg, "document.querySelector('#messages .mine small')?.textContent.includes('Доставлено')")
             assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
         print("PASS matching code, two approvals and ACK", flush=True)
+        a.bring_to_front()
+        a.locator("#directAttach:enabled").wait_for()
+        a.fill("#msg", "Текст останется в черновике")
+        # No access to the machine clipboard. Build a local paste event just for this page.
+        a.evaluate("""() => {
+            window.fixturePaste = async count => {
+                const picture = document.createElement('canvas');
+                picture.width = 42; picture.height = 24;
+                picture.getContext('2d').fillRect(0,0,42,24);
+                const png = await new Promise(resolve => picture.toBlob(resolve));
+                const transfer = new DataTransfer();
+                for(let i=0;i<count;i++) transfer.items.add(new File([png],'test'+i+'.png',{type:'image/png'}));
+                return document.getElementById('msg').dispatchEvent(new ClipboardEvent('paste',
+                    {clipboardData:transfer,bubbles:true,cancelable:true}));
+            };
+        }""")
+        assert a.evaluate("window.fixturePaste(0)")
+        assert not a.evaluate("window.fixturePaste(2)")
+        assert a.is_visible("#directHint") and not a.is_visible("#ofSend")
+        assert not a.evaluate("window.fixturePaste(1)")
+        expect_js(a, "document.getElementById('directPreview')?.naturalWidth===42")
+        assert a.input_value("#msg") == "Текст останется в черновике"
+        assert a.is_visible("#ofSend") and not b.is_visible("#ofAccept")
+        a.click("#ofCancel")
+        a.locator("#directPreview").wait_for(state="detached")
+        assert not b.is_visible("#ofAccept")
+        assert not a.evaluate("window.fixturePaste(1)")
+        a.click("#ofSend")
+        b.locator("#ofAccept:visible").wait_for()
+        assert not b.is_visible("#ofSave")
+        b.click("#ofAccept")
+        b.locator("#ofSave:visible").wait_for()
+        b.click("#ofClear")
+        a.locator("#directAttach:enabled").wait_for()
+        a.fill("#msg", "")
+        print("PASS local preview, draft, cancellation and explicit file consent", flush=True)
         a.click("#diagnostics summary")
         with a.expect_download() as save:
             a.click("#saveReport")
@@ -90,7 +127,7 @@ def test(binary, screenshot=None, max_file=False):
                 assert "16 МиБ" in a.inner_text("#ofStatus")
                 assert not a.is_visible("#ofSend")
             with a.expect_file_chooser() as picker:
-                a.click("#ofChoose")
+                a.click("#directAttach")
             picker.value.set_files({"name": "decline.bin", "mimeType": "application/octet-stream", "buffer": b"demo"})
             a.click("#ofSend")
             b.click("#ofDecline")

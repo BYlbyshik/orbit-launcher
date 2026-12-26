@@ -1,0 +1,125 @@
+// Orbit desktop. Only an explicit paste into the composer can supply a file.
+// No Clipboard API, no filesystem paths, no automatic send or incoming previews.
+(() => {
+  'use strict';
+  if (window !== window.top || !/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\/$/i.test(location.href)) return;
+  document.addEventListener('DOMContentLoaded', () => {
+    const get = id => document.getElementById(id);
+    const composer = get('compose'), message = get('msg'), files = get('orbitFiles');
+    if (!composer || !message || !files || get('directAttach')) return;
+
+    const style = document.createElement('style');
+    style.textContent = [
+      '#directAttach{width:44px;height:46px;padding:0;flex:none;border-radius:16px}',
+      '#directAttach svg{width:21px;height:21px}',
+      '#directHint{font-size:13px;color:var(--amber);line-height:1.55}',
+      '#directPreview{display:block;max-height:180px;max-width:100%;object-fit:contain;border-radius:12px}',
+      '#directPreview[hidden],#directAttach[hidden],#directHint[hidden]{display:none}',
+      '#msg{min-width:0;flex:1}'
+    ].join('\n');
+    document.head.append(style);
+    const attach = document.createElement('button');
+    attach.type = 'button';
+    attach.id = 'directAttach';
+    attach.hidden = true;
+    attach.title = 'Прикрепить файл · можно вставить скриншот в поле сообщения через Ctrl+V';
+    attach.setAttribute('aria-label','Прикрепить файл');
+    const ns = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(ns,'svg'), path = document.createElementNS(ns,'path');
+    icon.setAttribute('viewBox','0 0 24 24');
+    icon.setAttribute('aria-hidden','true');
+    path.setAttribute('d','M20.5 11 11 20.5a6 6 0 0 1-8.5-8.5l10-10a4 4 0 1 1 5.7 5.7l-10 10a2 2 0 0 1-2.8-2.8L15 5.3');
+    path.setAttribute('fill','none');
+    path.setAttribute('stroke','currentColor');
+    path.setAttribute('stroke-linecap','round');
+    path.setAttribute('stroke-width','1.8');
+    icon.append(path);
+    attach.append(icon);
+    composer.prepend(attach);
+    const hint = document.createElement('div');
+    hint.id = 'directHint';
+    hint.setAttribute('role','status');
+    hint.hidden = true;
+    composer.after(hint);
+    const note = text => { hint.hidden = !text; hint.textContent = text; };
+    message.addEventListener('input', () => note(''));
+    let preview, previous;
+    function clear() {
+      if (preview) {
+        URL.revokeObjectURL(preview.src);
+        preview.remove();
+        preview = null;
+      }
+    }
+    const available = () => {
+      const choose = get('ofChoose');
+      return !files.classList.contains('hide') && !!choose && !choose.hidden && !choose.disabled;
+    };
+    function refresh() {
+      attach.hidden = !get('ofChoose') || files.classList.contains('hide');
+      attach.disabled = !available();
+      if (previous !== attach.disabled || attach.hidden) note('');
+      previous = attach.disabled;
+      if (!get('ofSend') || get('ofSend').hidden || attach.hidden) clear();
+    }
+    const observer = new MutationObserver(refresh);
+    observer.observe(files, {subtree:true, childList:true, attributes:true, attributeFilter:['class','hidden','disabled']});
+    window.addEventListener('pagehide', () => { observer.disconnect(); clear(); });
+    attach.addEventListener('click', () => { if (available()) get('ofChoose').click(); });
+    // The pinned F1 control clears the native input on change. Hold a local
+    // reference just through this event, then only keep the chosen thumbnail.
+    const choices = new WeakMap();
+    files.addEventListener('change', event => {
+      if (event.target === get('ofInput') && available()) choices.set(event, event.target.files?.[0]);
+    }, true);
+    files.addEventListener('change', event => {
+      const file = choices.get(event);
+      choices.delete(event);
+      if (!file) return;
+      if (!get('ofSend') || get('ofSend').hidden) {
+        if (file.size > 16 * 1024 * 1024) note('Выберите один файл до 16 МиБ.');
+        return;
+      }
+      note('');
+      clear();
+      if (/^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= 16 * 1024 * 1024) {
+        const image = document.createElement('img');
+        image.alt = 'Предпросмотр вложения';
+        image.id = 'directPreview';
+        image.decoding = 'async';
+        image.onerror = () => { if (preview === image) clear(); };
+        image.src = URL.createObjectURL(file);
+        preview = image;
+        get('ofSend').parentElement.before(image);
+      }
+      files.scrollIntoView({block:'nearest'});
+    });
+    message.addEventListener('paste', event => {
+      const incoming = event.clipboardData?.files;
+      if (!incoming?.length) return; // Normal text paste is unchanged.
+      event.preventDefault();
+      if (incoming.length !== 1) return note('Вставьте один файл за раз.');
+      if (incoming[0].size > 16 * 1024 * 1024) return note('Выберите один файл до 16 МиБ.');
+      const input = get('ofInput');
+      if (!available() || !input || document.hidden)
+        return note('Дождитесь готовности канала или завершите текущую передачу.');
+      try {
+        const transfer = new DataTransfer();
+        transfer.items.add(incoming[0]);
+        // Use the ordinary session check. Suppress just the dialog opened
+        // synchronously by Choose, then let its regular change handler run.
+        const prevent = e => e.preventDefault();
+        input.addEventListener('click', prevent, {once:true});
+        try { get('ofChoose').click(); }
+        finally { input.removeEventListener('click', prevent); }
+        if (!available() || input !== get('ofInput')) return;
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', {bubbles:true}));
+        if (get('ofSend')?.hidden) note('Выберите файл с помощью скрепки.');
+      } catch {
+        note('Вставить файл не удалось. Выберите его с помощью скрепки.');
+      } finally { input.value = ''; }
+    });
+    refresh();
+  }, {once:true});
+})();

@@ -1,8 +1,14 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
     [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
     [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$GroupRecovery, [switch]$Sampling, [switch]$Steam, [switch]$Taskbar,
-    [switch]$IsolatedInput, [switch]$ChatOutbox, [switch]$Tray)
+    [switch]$IsolatedInput, [switch]$ChatOutbox, [switch]$Tray, [switch]$GameDirect)
 $ErrorActionPreference = 'Stop'
+if ($GameDirect) {
+    if ($PSBoundParameters.Keys | Where-Object { $_ -notin 'GameDirect','RuntimeVersion','IsolatedInput' }) {
+        throw 'Run -GameDirect separately.'
+    }
+    $IsolatedInput = $true
+}
 if ($Tray -and (!$IsolatedInput -or $Audio -or $InspectAura -or $MobileEmulator -or $QuickScreens -or $Boards -or
     $GameChat -or $FrameTiming -or $PhoneViewer -or $DirectPhone -or $Sampling -or $Steam -or $Taskbar -or $ChatOutbox -or $DesktopCycle)) {
     throw 'Use -Tray only with -IsolatedInput and no other scenario.'
@@ -41,6 +47,7 @@ Copy-Item -LiteralPath (Join-Path $root 'Installer/LoginStartup.cs') -Destinatio
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameConsoleChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TrayRestoreChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameControllerChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameDirectChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'SteamLibraryChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopSessionChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TaskbarRecoveryChecks.cs') -Destination $code
@@ -82,6 +89,9 @@ if ($IsolatedInput -or $FrameTiming) {
     Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint handle, int id);' 'internal static bool UnregisterHotKey(nint handle, int id) => true;'
 }
 & (Join-Path $PSScriptRoot 'TrayProvider.ps1') -Code $code -Tray:$Tray
+if ($GameDirect) {
+    Set-FixtureSource 'GameConsoleIsland.cs' 'var foreground = Native.GetForegroundWindow();' 'var foreground = FixtureForeground ?? 0;'
+}
 if ($Tray) {
     Write-Output "Tray checks: $work"
     # Never invoke Explorer or start a real app from the test. Only the fixture
@@ -212,6 +222,7 @@ if ($GameChat) {
     if ($FixtureCover) { Copy-Item -LiteralPath $FixtureCover -Destination (Join-Path $work 'fixture-cover.png') }
 }
 if ($FrameTiming) { $mode = @('--frame-timing') }
+if ($GameDirect) { $mode = @('--game-direct') }
 if ($Sampling) { $mode = @('--sampling') }
 if ($Steam) { $mode = @('--steam') }
 if ($Taskbar) { $mode = @('--taskbar') }

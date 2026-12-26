@@ -12,7 +12,7 @@ using static Orbit.Visuals;
 namespace Orbit;
 
 // Speaker, elapsed time and connection quality can change without changing button meanings.
-readonly record struct CallButtonState(Guid Session, bool Ringing, bool HasMedia, bool Muted, Guid AudioRevision);
+readonly record struct CallButtonState(Guid Session, bool Ringing, bool HasMedia, bool Muted, Guid AudioRevision, string? DirectKey = null);
 
 sealed class CallPress
 {
@@ -50,6 +50,16 @@ sealed partial class OrbitSession
         var row = new DockPanel { MinHeight = 38 };
         var press = new CallPress(row);
         LocalCall? Current() => localCall is { } call && press.Matches(call.Buttons) ? call : null;
+        bool DirectClick(string action)
+        {
+            if (press.Displayed.DirectKey is not { } key) return false;
+            if (press.Matches(DisplayedCall))
+            {
+                if (action == "open") dismiss?.Invoke();
+                DirectControl(key, action);
+            }
+            return true;
+        }
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -59,15 +69,19 @@ sealed partial class OrbitSession
         row.Children.Add(actions);
         var answer = CallAction("\uE717", "Ответить", async () =>
         {
-            if (Current() is not { Ringing: true } call) return;
+            if (DirectClick("open") || Current() is not { Ringing: true } call) return;
             dismiss?.Invoke();
             await call.Answer();
         }, Chrome(ThemeTone.Selected, "#8C405C7A"));
         var mic = CallAction("\uE720", "Выключить микрофон", () =>
         {
+            if (DirectClick(press.Displayed.Muted ? "unmute" : "mute")) return;
             if (Current() is { HasMedia: true } call) call.SetCallMicMuted(!press.Displayed.Muted);
         });
-        var end = CallAction("\uE137", "Завершить звонок", () => Current()?.Shutdown(),
+        var end = CallAction("\uE137", "Завершить звонок", () =>
+        {
+            if (!DirectClick(press.Displayed.Ringing ? "decline" : "end")) Current()?.Shutdown();
+        },
             Chrome(ThemeTone.Inset, "#703A2942"), Chrome(ThemeTone.Danger, "#FFC1C7"));
         actions.Children.Add(answer);
         actions.Children.Add(mic);
@@ -82,9 +96,10 @@ sealed partial class OrbitSession
         labels.Children.Add(status);
         var details = Button(labels, () =>
         {
-            if (!press.Matches(localCall?.Buttons ?? default)) return;
+            if (!press.Matches(DisplayedCall)) return;
             dismiss?.Invoke();
-            OpenChatsOrCall();
+            if (localCall is null && DirectState is { Verified: true, HasCall: false }) OpenMessenger();
+            else OpenChatsOrCall();
         }, Brushes.Transparent, new Thickness(5, 2, 4, 2));
         details.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         row.Children.Add(details);
@@ -92,20 +107,28 @@ sealed partial class OrbitSession
         void Refresh()
         {
             var call = localCall;
-            press.Displayed = call?.Buttons ?? default;
-            name.Text = call?.DockTitle ?? "Звонков нет";
-            status.Text = call?.Ringing == true ? call.IncomingCaption : call?.DockStatus ?? "Открыть чаты";
+            var direct = DirectState;
+            var buttons = press.Displayed = DisplayedCall;
+            bool live = call is not null || direct.HasCall;
+            bool linked = buttons.DirectKey is not null;
+            name.Text = call?.DockTitle ?? (linked ? DirectTitle(direct) :
+                direct.Verified ? "Прямая связь" : "Звонков нет");
+            status.Text = call?.Ringing == true ? call.IncomingCaption : call?.DockStatus ??
+                (linked ? DirectDescription(direct) : direct.Unread > 0 ? $"Новых сообщений · {direct.Unread}" :
+                direct.Verified ? "Открыть переписку" : "Открыть чаты");
             if (call?.MicMuted == true) status.Text += " · микрофон выключен";
-            Describe(details, call is null ? "Открыть чаты" : "Открыть звонок · " + call.DockTitle);
-            answer.Visibility = call?.Ringing == true ? Visibility.Visible : Visibility.Collapsed;
-            mic.Visibility = call?.HasMedia == true ? Visibility.Visible : Visibility.Collapsed;
-            end.Visibility = call is null ? Visibility.Collapsed : Visibility.Visible;
-            string microphone = call?.MicMuted == true ? "Включить микрофон" : "Выключить микрофон";
+            Describe(details, live ? "Открыть звонок · " + name.Text : status.Text);
+            answer.Visibility = buttons.Ringing ? Visibility.Visible : Visibility.Collapsed;
+            Describe(answer, linked ? "Открыть звонок для ответа" : "Ответить");
+            mic.Visibility = buttons.HasMedia ? Visibility.Visible : Visibility.Collapsed;
+            mic.IsEnabled = !(linked && direct.Paused && buttons.Muted);
+            end.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
+            string microphone = buttons.Muted ? "Включить микрофон" : "Выключить микрофон";
             var icon = (TextBlock)mic.Content;
-            icon.Text = call?.MicMuted == true ? "\uEC54" : "\uE720";
-            icon.Foreground = call?.MicMuted == true ? Muted : Accent;
+            icon.Text = buttons.Muted ? "\uEC54" : "\uE720";
+            icon.Foreground = buttons.Muted ? Muted : Accent;
             Describe(mic, microphone);
-            Describe(end, call?.Ringing == true ? "Отклонить звонок" : "Завершить звонок");
+            Describe(end, buttons.Ringing ? "Отклонить звонок" : "Завершить звонок");
         }
 
         void Watch()
@@ -235,7 +258,9 @@ sealed partial class OrbitSession
         page.IsVisibleChanged += (_, _) => Watch();
         page.Unloaded += (_, _) => WatchChatPresence(watch, false);
         var chatActions = new ContextMenu { Placement = PlacementMode.Bottom };
-        AddMenu(chatActions, "Открыть чаты", () => { dismiss(); ChatFromMenu(); });
+        if (TransportWindow.Available) AddMenu(chatActions, "Прямая связь", () => { dismiss(); OpenMessenger(); });
+        AddMenu(chatActions, TransportWindow.Available ? "Локальные чаты" : "Открыть чаты",
+            () => { dismiss(); ChatFromMenu(); });
         AddMenu(chatActions, "Выбрать избранные чаты…", EditIslandChats);
         var configure = CallAction("\uE712", "Действия с чатами облачка", () => chatActions.IsOpen = true);
         chatActions.PlacementTarget = configure;

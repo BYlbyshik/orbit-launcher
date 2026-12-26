@@ -131,6 +131,124 @@ sealed partial class TransportWindow
             !address.OwnsOrigin(host + ".invalid/") && !address.OwnsBlob(blob.Replace(":4141", ":4142")));
     }
 
+    async Task CheckDirectControls(CoreWebView2 browser)
+    {
+        Step("Observe private status packets and synthesize local state without any media");
+        int changes = 0;
+        Changed += () => changes++;
+        bool leak = false;
+        browser.WebMessageReceived += (_, args) =>
+        {
+            if (args.WebMessageAsJson.Contains("sentinel", StringComparison.Ordinal)) leak = true;
+        };
+        async Task<bool> Is(string expression) => await browser.ExecuteScriptAsync("Boolean(" + expression + ")") == "true";
+        Task Wait(Func<bool> done) => Until(() => Task.FromResult(done()));
+        await Wait(() => State.Key.Length != 0);
+        Verify(!State.Verified && State.Unread == 0 && !State.HasCall);
+        await browser.ExecuteScriptAsync("""
+            // Use the shipped bridge and actual call UI. Freeze the page's ordinary
+            // refresh loop, replace signaling and disallow all media device access.
+            window.fetch=()=>new Promise(()=>{});
+            window.orbitSignal=()=>Promise.resolve();
+            window.__captured=0;
+            navigator.mediaDevices.getUserMedia=()=>{window.__captured++;throw new Error('test media blocked')};
+            window.__testView=(pair,rows=[],paused=false,verified=true)=>{
+              const v={Online:true,Verify:'sentinel-verify',Device:'sentinel-self',Paused:paused,Chat:rows};
+              const ext={Session:pair,Verify:v.Verify,Capable:true,LocalOK:true,RemoteOK:verified};
+              window.orbitBridge(v,{Ext:ext});
+            };
+            window.__testInvite=id=>window.OrbitCall.receive({v:1,type:'invite',id:id.repeat(32),media:'video'});
+            window.__ended=id=>window.OrbitCall.receive({v:1,type:'end',id:id.repeat(32)});
+            window.__packetCount=0;
+            window.chrome.webview.addEventListener('message',()=>++window.__packetCount);
+            window.__testView('sentinel-pair',[],false,false);
+            """);
+        await Wait(() => link > 0);
+        Verify(!State.Verified);
+        string unconfirmed = State.Key;
+        await browser.ExecuteScriptAsync("""
+            window.__testView('sentinel-pair');
+            window.__rows=[{ID:'sentinel-mine',From:'sentinel-self',Body:'sentinel-body'},
+              {ID:'sentinel-other',From:'sentinel-peer',Body:'sentinel-body'}];
+            window.__testView('sentinel-pair',window.__rows);
+            window.__testView('sentinel-pair',window.__rows);
+            """);
+        await Wait(() => State.Verified && State.Unread == 1);
+        Verify(!leak && State.Key == unconfirmed);
+        Step("Receive a video invitation and reject unsupported controls");
+        await browser.ExecuteScriptAsync("window.__testInvite('a')");
+        await Wait(() => State.Ringing);
+        var first = State;
+        string old = FormattableString.Invariant($"{link}|{generation}|decline");
+        Verify(first.Video && first.HasCall && !first.CanMute && first.Key != unconfirmed);
+        foreach (string forbidden in new[] { "accept", "camera", "start", "netStart", "end", "mute", "unmute" })
+            Verify(!TryControl(first.Key, forbidden));
+        Verify(await Is("""
+            (()=>{document.getElementById('callAccept').click();return window.__captured===0})()
+            """));
+        Step("Reject stale host and in-flight page controls after two same-batch calls");
+        await browser.ExecuteScriptAsync("window.__ended('a');window.__testInvite('b')");
+        await Wait(() => State.Ringing && State.Key != first.Key);
+        Verify(!TryControl(first.Key, "decline"));
+        await browser.ExecuteScriptAsync("window.__packetCount=0");
+        Verify(Post(old));
+        await Until(() => Is("window.__packetCount>0"));
+        Verify(State.Ringing && await Is("document.querySelector('#orbitCall').dataset.state==='ringing'"));
+        Verify(TryControl(State.Key, "decline"));
+        await Wait(() => !State.HasCall);
+        Step("Control simulated microphone, reconnect and end the active call");
+        await browser.ExecuteScriptAsync("""
+            window.__testInvite('c');
+            const callCard=document.getElementById('orbitCall');
+            callCard.dataset.state='preparing';
+            document.getElementById('callTools').hidden=false;
+            const micButton=document.getElementById('callMic');
+            micButton.disabled=micButton.hidden=false;
+            micButton.setAttribute('aria-pressed','true');
+            micButton.onclick=()=>micButton.setAttribute('aria-pressed',String(micButton.getAttribute('aria-pressed')!=='true'));
+            """);
+        await Wait(() => State.Phase == "connecting" && State.CanMute);
+        string current = State.Key;
+        await browser.ExecuteScriptAsync("document.getElementById('orbitCall').dataset.state='connected'");
+        await Wait(() => State.Phase == "connected");
+        Verify(!TryControl(current, "unmute") && TryControl(current, "mute"));
+        await Wait(() => State.Muted);
+        Step("Block new capture and unmute while a LAN call owns the microphone");
+        CanStartMedia = () => false;
+        RefreshMediaAccess();
+        await Until(() => Is("document.querySelector('#orbitCall').lastElementChild.hidden===false"));
+        Verify(!TryControl(current, "unmute"));
+        Verify(Post(FormattableString.Invariant($"{link}|{generation}|unmute")));
+        CanStartMedia = () => true;
+        RefreshMediaAccess();
+        await Until(() => Is("document.querySelector('#orbitCall').lastElementChild.hidden===true"));
+        Verify(await Is("document.querySelector('#callMic').getAttribute('aria-pressed')==='false'"));
+        Verify(!TryControl(current, "mute") && TryControl(current, "unmute"));
+        await Wait(() => !State.Muted);
+        await browser.ExecuteScriptAsync("document.getElementById('orbitCall').dataset.state='reconnecting'");
+        await Wait(() => State.Paused && State.Phase == "connecting");
+        Verify(State.Key == current && TryControl(current, "end"));
+        await Wait(() => !State.HasCall);
+        Step("Guard pending controls across pair replacement and ignore malformed input");
+        await browser.ExecuteScriptAsync("window.__testView('sentinel-pair',window.__rows,true)");
+        await Wait(() => State.Paused);
+        var paused = State;
+        await browser.ExecuteScriptAsync("window.__testView('sentinel-new');window.__testInvite('d')");
+        await Wait(() => State.Ringing && !State.Paused && State.Key != paused.Key);
+        Verify(State.Unread == 0 && !TryControl(current, "end"));
+        var latest = State;
+        await browser.ExecuteScriptAsync("""
+            window.chrome.webview.postMessage({action:'camera'});
+            window.chrome.webview.postMessage('direct1|1|0|connected|9|3');
+            window.chrome.webview.postMessage('direct1|999|999|ringing|31|4');
+            window.chrome.webview.postMessage('direct1|999|999|camera|1|4');
+            window.__ended('d');
+            """);
+        await Wait(() => !State.HasCall);
+        Verify(State.Verified && link < 999 && State.Unread == 0 && State.Key != latest.Key);
+        Verify(!leak && changes >= 10 && await Is("window.__captured===0 && window.__smokeErrors===0"));
+    }
+
     internal static async Task RunChecks()
     {
         Step("Check endpoint, method, origin and blob constraints");
@@ -168,7 +286,7 @@ sealed partial class TransportWindow
             var browser = window.view!.CoreWebView2;
             Verify(browser.Source == endpoint.Root && browser.Profile.IsInPrivateModeEnabled);
             Verify(!browser.Settings.AreHostObjectsAllowed && !browser.Settings.AreDevToolsEnabled &&
-                !browser.Settings.IsWebMessageEnabled && !browser.Settings.AreDefaultScriptDialogsEnabled);
+                browser.Settings.IsWebMessageEnabled && !browser.Settings.AreDefaultScriptDialogsEnabled);
             async Task<bool> Js(string check) => await browser.ExecuteScriptAsync("Boolean(" + check + ")") == "true";
             Step("Render initial page and switch roles without connecting to a peer");
             await Until(() => Js("window.OrbitTransport && document.querySelector('#home')?.offsetWidth > 0 && !document.querySelector('#offline')?.offsetWidth"));
@@ -217,12 +335,22 @@ sealed partial class TransportWindow
             Verify(window.Showing && !window.suspended && active == window.session && browser == window.view?.CoreWebView2);
             Verify(await Js("window.__smokePage && window.__smokeErrors===0 && !!window.OrbitTransport"));
             SingleChild(false);
+            await window.CheckDirectControls(browser);
+            await OrbitSession.CheckDirectControls(window, browser);
             Step("Cancel another startup while the first session owns the profile");
             var pending = new TransportSession();
             pending.Stop();
             await pending.Ended.WaitAsync(TimeSpan.FromSeconds(4));
             Verify(await pending.Ready == null);
             SingleChild(false);
+            Step("Drop the host during a synthetic call and clear all controls");
+            await browser.ExecuteScriptAsync("window.__testInvite('e')");
+            await Until(() => Task.FromResult(window.State.Ringing));
+            string stale = window.State.Key;
+            active.Stop();
+            await active.Ended.WaitAsync(TimeSpan.FromSeconds(6));
+            await Until(() => Task.FromResult(window.State == TransportState.Empty && window.session == null));
+            Verify(!window.TryControl(stale, "decline") && window.view == null && !window.ready);
         }
         finally
         {
@@ -230,7 +358,8 @@ sealed partial class TransportWindow
             if (active != null) await active.Ended.WaitAsync(TimeSpan.FromSeconds(6));
         }
         Step("Check final disposal and host exit");
-        Verify(window.closed && window.session == null && window.view == null && !window.ready);
+        Verify(window.closed && window.session == null && window.view == null && !window.ready &&
+            window.State == TransportState.Empty);
         SingleChild(true);
     }
 }

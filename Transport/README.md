@@ -2,6 +2,16 @@
 
 **Прямая связь** is the one-to-one messenger in the local Transport previews. The Windows entry is in the main menu and the chat shortcut. On Android, open **Прямая связь** from the connection screen, standalone chat list or the remote menu. A direct session on a phone uses that phone's identity, including when opened from the remote.
 
+## Direct calls and attachments
+
+In Desktop Preview 36, the launcher footer, call widget, island, Game Mode and a paired assistant follow the same direct call. Minimize the direct window to keep the current session on Windows. Closing it ends the session. The footer badge counts incoming messages when the window is inactive. The context menu keeps **Локальные чаты** available. Only the current session can handle its controls. An active local call takes priority.
+
+**Открыть на ПК** on the phone brings up the PC call for a local answer. Accept camera and microphone access on the PC. A phone with call control permission can decline, mute or end the PC call. The assistant does not receive direct chat text, media or verification codes. For a call using the phone's own camera and mic, start a separate direct session on Android.
+
+- On Windows, use the paperclip or paste a single file or screenshot in the message field with Ctrl+V. Preview local PNG, JPEG or WebP images and cancel without sending. Windows sends the original file, which may contain metadata.
+- On Android Preview 33, choose **Выбрать файл**, then **Галерея** or **Камера**. Review the shot and select **Прикрепить фото**. Orbit prepares a JPEG without EXIF, up to 1600 pixels on the long edge and 2 MiB. Choose **Файл** for the original, including any metadata.
+- **Предложить** shares the offered name, size and digest. The receiver has to accept before transfer starts. The 16 MiB limit applies to this direct profile. **Сохранить** is a separate action.
+
 ## Connect
 
 1. On either device choose **Создать**. Choose **Чат и звонки** for a conversation or **Общая сеть** to also invite a peer to a point-to-point IP link. You can add the IP link during a conversation.
@@ -52,6 +62,8 @@ With the default private paths, `./Build-Network-Preview.ps1 -Desktop -WithTrans
 $hostImage = 'artifacts/transport/OrbitTransport.exe'
 node tests/transport-ui.cjs
 ./tests/Check-Transport.ps1
+./tests/Check-GameConsole.ps1 -GameDirect
+node tests/direct-photo.cjs
 python -B tests/transport_pair.py --orbit $hostImage --reference $reference3 --reference23 $reference23
 python -B tests/transport_web.py $hostImage --max-file
 python -B tests/transport_recovery.py
@@ -60,6 +72,8 @@ python -B tests/transport_recovery.py
 The pair test creates temporary profiles. The optional reference arguments point to authorized local headless builds. The recovery test uses psutil to pause only the second temporary child, then resumes it in a finally block. The web test needs Python Playwright and its Chromium installation. It uses synthetic inputs and muted playback. The Go adapter tests use in-memory devices and a local pipe. These commands do not grant VPN permission, run UAC or change system routing.
 
 ### Local verification log
+
+Desktop Preview 36 tests use an isolated WebView2 window with simulated call state for the footer, island, widget and phone commands. Checks cover an old mouse press across calls, outdated microphone commands, host failure and simultaneous local media use. Game Mode checks use four window sizes. Chromium exercises file paste, draft preservation, cancellation and acceptance. On an Android 14 x86-64 emulator paired to a temporary Windows peer, tests covered gallery cancellation, denied camera permission, switching cameras, rotation, rejection and JPEG transfer with matching hashes. The emulator tests use generated images.
 
 The first run used an unchanged 3.0 build in both roles. The integration then exchanged text in both roles with 3.0 and 2.3. Checks included verification gates, application acknowledgements, fragmented extension objects, the STUN profile with unavailable discovery, S1 counters on 2.3, a stale session and refusal of unsupported capabilities. A second Orbit pair exchanged filtered IP packets using the real direct connection and simulated devices. It released both endpoints on withdrawal.
 

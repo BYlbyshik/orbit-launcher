@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -157,6 +158,14 @@ sealed class TransportSession
     }
 }
 
+internal sealed record TransportState(string Key, bool Verified, string Phase, bool Paused, bool Muted,
+    bool CanMute, bool Video, int Unread)
+{
+    internal static readonly TransportState Empty = new("", false, "idle", false, false, false, false, 0);
+    internal bool HasCall => Phase is "ringing" or "dialing" or "connecting" or "connected";
+    internal bool Ringing => Phase == "ringing";
+}
+
 sealed partial class OrbitSession
 {
     TransportWindow? transportWindow;
@@ -169,7 +178,17 @@ sealed partial class OrbitSession
         if (transportWindow is null)
         {
             transportWindow = new TransportWindow(launcher.FontFamily, ChatFromMenu);
-            transportWindow.Closed += (_, _) => transportWindow = null;
+            transportWindow.CanStartMedia = () => localCall is null;
+            transportWindow.Changed += DirectLinkChanged;
+            transportWindow.Activated += (_, _) =>
+            {
+                if (DirectState is { Ringing: true } call) DismissDirectNotice(call.Key);
+            };
+            transportWindow.Closed += (_, _) =>
+            {
+                transportWindow = null;
+                DirectLinkChanged();
+            };
         }
         transportWindow.Present();
     }
@@ -178,7 +197,8 @@ sealed partial class OrbitSession
 sealed class TransportWindow : Window
 {
     internal static readonly bool Available =
-        typeof(TransportSession).Assembly.GetManifestResourceInfo(TransportSession.Resource) != null;
+        typeof(TransportSession).Assembly.GetManifestResourceInfo(TransportSession.Resource) != null &&
+        typeof(TransportWindow).Assembly.GetManifestResourceInfo("Orbit.Transport.Bridge") != null;
 
     readonly Grid stage = new();
     readonly StackPanel prompt = new() { VerticalAlignment = VerticalAlignment.Center,
@@ -189,6 +209,95 @@ sealed class TransportWindow : Window
     TransportSession? session;
     WebView2CompositionControl? view;
     bool closed, ready, prompting, suspended;
+
+    internal TransportState State { get; private set; } = TransportState.Empty;
+    internal event Action? Changed;
+    internal Func<bool>? CanStartMedia { get; set; }
+    bool MediaAvailable => CanStartMedia?.Invoke() != false;
+    internal void RefreshMediaAccess() => Post(MediaAvailable ? "available" : "busy");
+    int link = -1, generation = -1, received;
+    bool showCall;
+
+    void UpdateState(TransportState next)
+    {
+        if (State == next) return;
+        State = next;
+        Changed?.Invoke();
+    }
+
+    // Only metadata is accepted from the navigation-locked top document.
+    // The WPF key stays in this process and is never the transport/session ID.
+    void ReadStatus(string? value)
+    {
+        if (value is not { Length: > 0 and <= 72 }) return;
+        string[] fields = value.Split('|');
+        static bool Number(string field, out int result) =>
+            int.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out result);
+        if (fields.Length != 6 || fields[0] != "direct1" ||
+            !Number(fields[1], out int pair) || !Number(fields[2], out int call) ||
+            !Number(fields[4], out int flags) || !Number(fields[5], out int total) ||
+            pair < link || call < generation || flags > 31 ||
+            (pair == link ? total < received : call <= generation)) return;
+
+        string phase = fields[3];
+        if (phase is not ("idle" or "ringing" or "dialing" or "connecting" or "connected")) return;
+        bool verified = (flags & 1) != 0, paused = (flags & 2) != 0, muted = (flags & 4) != 0,
+            canMute = (flags & 8) != 0, video = (flags & 16) != 0;
+        if ((!verified && (phase != "idle" || flags != 0)) || (muted && !canMute) ||
+            (phase is "idle" or "ringing" && canMute) || (phase == "idle" && video)) return;
+
+        bool samePair = pair == link;
+        int unread = !verified || (Showing && IsActive) ? 0 :
+            samePair ? State.Unread + (total - received) : total;
+        string key = call == generation && samePair ? State.Key : Guid.NewGuid().ToString("N");
+        link = pair;
+        generation = call;
+        received = total;
+        UpdateState(new TransportState(key, verified, phase, paused, muted, canMute, video, unread));
+    }
+
+    bool Post(string command)
+    {
+        if (!ready || session is not { } active || active.Ended.IsCompleted ||
+            view is not { } page || !active.Ready.IsCompletedSuccessfully) return false;
+        try
+        {
+            if (page.CoreWebView2.Source != active.Ready.Result?.Root) return false;
+            page.CoreWebView2.PostWebMessageAsString("direct1|" + command);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or COMException) { return false; }
+    }
+
+    internal bool TryControl(string key, string action)
+    {
+        var state = State;
+        if (!state.Verified || !state.HasCall || key != state.Key) return false;
+        bool allowed = action switch
+        {
+            "mute" => state.CanMute && !state.Muted,
+            "unmute" => state.CanMute && state.Muted && !state.Paused && MediaAvailable,
+            "decline" => state.Ringing,
+            "end" => !state.Ringing,
+            _ => false
+        };
+        // Recheck the two epochs and the target state inside the document too.
+        return allowed && Post(FormattableString.Invariant($"{link}|{generation}|{action}"));
+    }
+
+    internal void PresentCall()
+    {
+        Present();
+        showCall = !Post("show");
+    }
+
+    void UpdateForeground()
+    {
+        bool foreground = Showing && IsActive;
+        RefreshMediaAccess();
+        Post(foreground ? "foreground" : "background");
+        if (foreground && State.Unread != 0) UpdateState(State with { Unread = 0 });
+    }
 
     internal TransportWindow(FontFamily font, Action local)
     {
@@ -244,6 +353,8 @@ sealed class TransportWindow : Window
         Loaded += (_, _) => { if (!closed && session is null) Open(); };
         IsVisibleChanged += (_, _) => UpdateVisibility();
         StateChanged += (_, _) => UpdateVisibility();
+        Activated += (_, _) => UpdateForeground();
+        Deactivated += (_, _) => UpdateForeground();
         Closed += (_, _) => { closed = true; Stop(); };
     }
 
@@ -259,6 +370,7 @@ sealed class TransportWindow : Window
 
     async void UpdateVisibility()
     {
+        UpdateForeground();
         if (!Showing) { suspended = true; return; }
         if (!suspended) return;
         suspended = false;
@@ -276,6 +388,10 @@ sealed class TransportWindow : Window
         ready = false;
         session?.Stop();
         session = null;
+        link = generation = -1;
+        received = 0;
+        showCall = false;
+        UpdateState(TransportState.Empty);
         if (view is not { } page) return;
         view = null;
         stage.Children.Remove(page);
@@ -320,6 +436,14 @@ sealed class TransportWindow : Window
             stage.Children.Insert(0, page);
             await page.EnsureCoreWebView2Async(environment, options);
             if (session != active) return;
+            using var script = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Bridge")
+                ?? throw new FileNotFoundException());
+            await page.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(script.ReadToEnd());
+            if (session != active) return;
+            using var composer = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Compose")
+                ?? throw new FileNotFoundException());
+            await page.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(composer.ReadToEnd());
+            if (session != active) return;
             Navigate(active, page, environment, endpoint);
         }
         catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or DllNotFoundException or
@@ -343,7 +467,7 @@ sealed class TransportWindow : Window
         var browser = page.CoreWebView2;
         var settings = browser.Settings;
         settings.AreHostObjectsAllowed = false;
-        settings.IsWebMessageEnabled = false;
+        settings.IsWebMessageEnabled = true;
         settings.AreDefaultContextMenusEnabled = false;
         settings.AreDevToolsEnabled = false;
         settings.AreDefaultScriptDialogsEnabled = false;
@@ -356,6 +480,12 @@ sealed class TransportWindow : Window
 
         bool Live() => session == active && !active.Ended.IsCompleted && ready && browser.Source == endpoint.Root;
         bool UserHere() => Showing && IsActive && Live();
+        browser.WebMessageReceived += (_, args) =>
+        {
+            if (!Live() || args.Source != endpoint.Root) return;
+            try { ReadStatus(args.TryGetWebMessageAsString()); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or COMException) { }
+        };
         bool loading = false;
         browser.NavigationStarting += (_, args) =>
         {
@@ -374,6 +504,9 @@ sealed class TransportWindow : Window
             prompt.Visibility = Visibility.Collapsed;
             stage.Background = Brush("#100E15");
             page.IsHitTestVisible = true;
+            UpdateForeground();
+            Post("sync");
+            if (showCall) { showCall = false; Post("show"); }
             if (UserHere()) page.Focus();
         };
         browser.FrameNavigationStarting += (_, args) => args.Cancel = true;
@@ -392,7 +525,7 @@ sealed class TransportWindow : Window
                 args.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Blocked", "");
         };
         browser.ScreenCaptureStarting += (_, args) =>
-            args.Cancel = !UserHere() || args.OriginalSourceFrameInfo?.Source != endpoint.Root;
+            args.Cancel = !UserHere() || !MediaAvailable || args.OriginalSourceFrameInfo?.Source != endpoint.Root;
         browser.PermissionRequested += (_, args) =>
         {
             args.SavesInProfile = false;
@@ -409,11 +542,13 @@ sealed class TransportWindow : Window
                 CoreWebView2PermissionKind.Camera => "камеру",
                 _ => null
             };
-            if (input == null || !UserHere()) return;
+            string key = State.Key;
+            bool SameCall() => State.HasCall && State.Key == key && MediaAvailable;
+            if (input == null || !UserHere() || !SameCall()) return;
             Ask(args.GetDeferral(), () =>
             {
-                if (UserHere() && Confirm($"Разрешить прямой связи использовать {input} на этом компьютере?\n\n" +
-                    "При сворачивании звонок продолжится. Закрой окно, чтобы завершить сеанс.") && Showing && Live())
+                if (UserHere() && SameCall() && Confirm($"Разрешить прямой связи использовать {input} на этом компьютере?\n\n" +
+                    "При сворачивании звонок продолжится. Закрой окно, чтобы завершить сеанс.") && Showing && Live() && SameCall())
                     args.State = CoreWebView2PermissionState.Allow;
             });
         };

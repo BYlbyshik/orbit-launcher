@@ -49,6 +49,10 @@ public final class IncomingCallService extends Service {
         boolean open() { return live == this; }
 
         void ring(String ticket, String name, boolean group, long remainingMs) {
+            ring(ticket, name, group, remainingMs, false);
+        }
+
+        void ring(String ticket, String name, boolean group, long remainingMs, boolean direct) {
             if (!open() || ticket.equals(ringing) || remainingMs <= 0) return;
             var open = activityAction(context, OPEN, ticket, 1);
             var answer = activityAction(context, ANSWER, ticket, 2);
@@ -58,7 +62,7 @@ public final class IncomingCallService extends Service {
                     .setContentTitle(group ? "Входящий групповой звонок Orbit" : "Входящий звонок Orbit")
                     .setContentText(name).setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setContentIntent(open).setTimeoutAfter(remainingMs).setOnlyAlertOnce(true)
-                    .addAction(new Notification.Action.Builder(null, "Ответить", answer).build())
+                    .addAction(new Notification.Action.Builder(null, direct ? "Открыть на ПК" : "Ответить", answer).build())
                     .addAction(new Notification.Action.Builder(null, "Отклонить", decline).build())
                     .build();
             notices.notify(RING_NOTICE, notice);

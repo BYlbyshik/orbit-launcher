@@ -104,6 +104,13 @@ static class GameConsoleChecks
                     exitCode = 0;
                     return;
                 }
+                if (args is ["--game-direct"])
+                {
+                    MenuTheme.Install(application);
+                    await GameConsoleWindow.CheckDirectGameCalls();
+                    exitCode = 0;
+                    return;
+                }
                 if (args is ["--boards"])
                 {
                     MenuTheme.Install(application);

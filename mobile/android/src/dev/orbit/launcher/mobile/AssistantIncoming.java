@@ -115,7 +115,8 @@ final class AssistantIncoming implements AutoCloseable {
         }
         if (call == null || !id.equals(call.optString("id"))) ticket = UUID.randomUUID().toString();
         call = ring;
-        if (!foreground && service != null) service.ring(ticket, ring.optString("title", "Звонок на ПК"), false, 45000);
+        if (!foreground && service != null) service.ring(ticket, ring.optString("title", "Звонок на ПК"), false,
+                45000, ring.optBoolean("direct"));
     }
 
     JSONObject opened(String actionTicket) {

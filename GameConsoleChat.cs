@@ -18,9 +18,17 @@ sealed record GameConsoleConversation(string Id, string Name, bool Group, string
 }
 
 sealed record GameConsoleCall(Guid Session, string Name, string Detail, bool Ringing, bool HasMedia, bool Muted,
-    string Conversation, int Participants, string? Speaker, bool PlaybackPaused, Guid AudioRevision)
+    string? Conversation, int Participants, string? Speaker, bool PlaybackPaused, Guid AudioRevision, TransportState? Direct = null)
 {
-    internal CallButtonState Buttons => new(Session, Ringing, HasMedia, Muted, AudioRevision);
+    internal CallButtonState Buttons => new(Session, Ringing, HasMedia, Muted, AudioRevision, Direct?.Key);
+    // Messages don't invalidate a pending controller press. Call changes do.
+    internal bool MatchesDirect(TransportState state) => Direct is { } d && state.Verified && state.Key == d.Key &&
+        state.Phase == d.Phase && state.Paused == d.Paused && state.CanMute == d.CanMute &&
+        state.Muted == d.Muted && state.Video == d.Video;
+    internal string AnswerHint => Direct is null ? "Ответить" : "Открыть, чтобы ответить";
+    internal string AnswerGlyph => Direct is null ? "\uE717" : "\uE8A7";
+    internal GameConsoleCallAction Route(GameConsoleCallAction action) =>
+        Direct is not null && action == GameConsoleCallAction.Answer ? GameConsoleCallAction.Open : action;
 }
 enum GameConsoleCallAction { Answer, ToggleMic, End, Open }
 
@@ -188,15 +196,16 @@ sealed partial class GameConsoleWindow
 
     void PaintActiveCall()
     {
+        FitDirectLink();
         var call = consoleCall;
         consolePress.Displayed = call?.Buttons ?? default;
         bool wasInCall = ConsoleCallFrame.IsKeyboardFocusWithin;
         ConsoleCallFrame.Visibility = call is null ? Visibility.Collapsed : Visibility.Visible;
         if (call is not null)
         {
-            bool here = call.Conversation == threadId && !call.Ringing && call.Participants >= 2;
+            bool here = call.Conversation is not null && call.Conversation == threadId && !call.Ringing && call.Participants >= 2;
             ConsoleCallName.Text = here ? $"В звонке · {call.Participants}" : call.Name;
-            ConsoleCallDetail.Text = call.PlaybackPaused || call.Ringing || call.Participants < 2 ? call.Detail :
+            ConsoleCallDetail.Text = call.Direct is not null || call.PlaybackPaused || call.Ringing || call.Participants < 2 ? call.Detail :
                 call.Speaker is { } name ? "Говорит " + name :
                 here ? call.Muted ? "Микрофон выключен" : "Микрофон включён" : call.Detail + " · " + call.Participants;
             ConsoleCallFrame.ToolTip = call.Name + " · " + ConsoleCallDetail.Text;
@@ -204,6 +213,9 @@ sealed partial class GameConsoleWindow
             TalkMiddle.Height = call.Speaker is null ? 11 : 20;
             TalkRight.Height = call.Speaker is null ? 7 : 10;
             AnswerConsoleCallButton.Visibility = call.Ringing ? Visibility.Visible : Visibility.Collapsed;
+            ConsoleAnswerGlyph.Text = call.AnswerGlyph;
+            AnswerConsoleCallButton.ToolTip = call.AnswerHint;
+            AutomationProperties.SetName(AnswerConsoleCallButton, call.AnswerHint);
             MuteConsoleCallButton.Visibility = call.HasMedia ? Visibility.Visible : Visibility.Collapsed;
             ConsoleMicGlyph.Text = call.Muted ? "\uEC54" : "\uE720";
             MuteConsoleCallButton.SetResourceReference(BackgroundProperty, call.Muted ? "ConsoleAccent" : "ConsoleHover");
@@ -313,6 +325,7 @@ sealed partial class GameConsoleWindow
     async void RunConsoleCallAction(GameConsoleCallAction action)
     {
         if (consoleCall is not { } call || !consolePress.Matches(call.Buttons) || CallActionRequested is not { } control) return;
+        action = call.Route(action);
         if (action == GameConsoleCallAction.Open) MinimizeConsole();
         await control(call.Buttons, action);
     }

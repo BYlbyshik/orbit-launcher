@@ -587,9 +587,19 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
-          <DockPanel Margin="0,0,0,11">
+          <DockPanel x:Name="GameChatsHeader" Margin="0,0,0,11" SizeChanged="DirectHeaderChanged">
             <Button x:Name="BackFromChat" DockPanel.Dock="Right" Content="Назад" Style="{StaticResource ConsoleButton}" Padding="11,5"
                     Click="HideChatPanel" />
+            <Button x:Name="GameDirectButton" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}"
+                    Padding="10,6" Margin="0,0,6,0" ToolTip="Прямая связь" AutomationProperties.Name="Прямая связь"
+                    Visibility="Collapsed" Click="OpenGameDirect">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" VerticalAlignment="Center"/>
+                <TextBlock x:Name="GameDirectLabel" Text="Прямая связь" FontSize="14" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="GameDirectCount" Foreground="{DynamicResource ConsoleAccent}" FontSize="13"
+                           FontWeight="Bold" Margin="7,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
             <Button x:Name="ExpandThread" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}"
                     Padding="9,6" Visibility="Collapsed" Margin="0,0,5,0" ToolTip="Открыть в отдельном окне"
                     AutomationProperties.Name="Полный чат и вложения" Click="ExpandConversation">
@@ -612,7 +622,7 @@
                         Width="37" Height="37" Margin="4,0,0,0" Background="{DynamicResource ConsoleAccent}"
                         Foreground="{DynamicResource ConsoleInk}" ToolTip="Ответить" AutomationProperties.Name="Ответить"
                         Click="AnswerConsoleCall">
-                  <TextBlock Text="&#xE717;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" />
+                  <TextBlock x:Name="ConsoleAnswerGlyph" Text="&#xE717;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" />
                 </Button>
                 <Button x:Name="MuteConsoleCallButton" Style="{StaticResource ConsoleButton}" Padding="0"
                         Width="37" Height="37" Margin="4,0,0,0" Click="ToggleConsoleMic">

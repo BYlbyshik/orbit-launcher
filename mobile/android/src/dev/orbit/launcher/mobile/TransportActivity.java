@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
@@ -30,7 +31,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
@@ -96,9 +100,14 @@ public final class TransportActivity extends Activity {
         String directory = getDir("transport", MODE_PRIVATE).getAbsolutePath();
         core.execute(() -> {
             try {
+                try (var asset = new DataInputStream(getAssets().open("direct-photo.js"))) {
+                    var bytes = new byte[asset.available()];
+                    asset.readFully(bytes);
+                    photoBridge = new String(bytes, StandardCharsets.UTF_8);
+                }
                 String location = Lab.start(directory);
                 runOnUiThread(() -> attach(location));
-            } catch (LinkageError | RuntimeException unavailable) { runOnUiThread(this::fail); }
+            } catch (LinkageError | RuntimeException | IOException unavailable) { runOnUiThread(this::fail); }
         });
     }
 
@@ -133,9 +142,21 @@ public final class TransportActivity extends Activity {
         } catch (RuntimeException | LinkageError unavailable) { fail(); }
     }
 
+    private String photoBridge;
+
+    void photoScript(String call, ValueCallback<String> result) {
+        if (visible()) page.evaluateJavascript("window.OrbitDirectPhoto?." + call, result);
+        else if (result != null) result.onReceiveValue("false");
+    }
+
     private final class LocalPage extends WebViewClient {
         private final String base;
         LocalPage(String base) { this.base = base; }
+
+        @Override public void onPageFinished(WebView view, String url) {
+            if (page == view && base.equals(url) && base.equals(view.getUrl()))
+                view.evaluateJavascript(photoBridge, null);
+        }
 
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             return !request.isForMainFrame() || !base.equals(request.getUrl().toString());
@@ -243,6 +264,10 @@ public final class TransportActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         super.onRequestPermissionsResult(code, names, results);
+        if (code == TransportPhoto.CAMERA && files != null) {
+            files.permission(results.length == 1 && results[0] == PackageManager.PERMISSION_GRANTED);
+            return;
+        }
         if (code != MEDIA) return;
         asking = false;
         boolean granted = results.length > 0 && results.length == names.length;
@@ -293,7 +318,13 @@ public final class TransportActivity extends Activity {
         if (visible()) page.evaluateJavascript("window.OrbitTransport?.refresh?.()", null);
     }
 
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        if (files != null) files.resize();
+    }
+
     @Override protected void onStop() {
+        if (files != null) files.background();
         if (page != null && root.equals(page.getUrl())) page.evaluateJavascript("if(window.OrbitTransport?.background) window.OrbitTransport.background();" +
                 " else window.OrbitCall?.background?.()", null);
         started = false;

@@ -744,7 +744,10 @@ sealed partial class OrbitSession
             var state = owner.islandCountdown.State;
             bool timerShown = state != CountdownState.Ready;
             var call = !timerShown && owner.settings.IslandPrioritizeCalls ? owner.localCall : null;
-            bool musicShown = !timerShown && call is null && track is not null &&
+            var direct = !timerShown && owner.settings.IslandPrioritizeCalls && call is null &&
+                owner.DirectState is { HasCall: true } link ? link : null;
+            bool live = call is not null || direct is not null;
+            bool musicShown = !timerShown && !live && track is not null &&
                 (track.Playing || owner.settings.IslandKeepMedia);
             bool playingNow = musicShown && track?.Playing == true;
             activity.Text = state switch
@@ -752,12 +755,13 @@ sealed partial class OrbitSession
                 CountdownState.Finished => "Время вышло",
                 CountdownState.Paused => "Таймер на паузе",
                 CountdownState.Running => "Таймер",
-                _ => call?.DockTitle ?? (musicShown ? track!.Title : owner.IslandName)
+                _ => call?.DockTitle ?? (direct is not null ? DirectTitle(direct) : musicShown ? track!.Title : owner.IslandName)
             };
             status.Text = call is not null ? call.DockStatus + (call.MicMuted ? " · микрофон выключен" : "") :
+                direct is not null ? DirectDescription(direct) :
                 musicShown ? (string.IsNullOrWhiteSpace(track!.Artist) ? track.Source : track.Artist)
                 : timerShown ? owner.IslandName : dateSummary;
-            string description = call is null ? owner.IslandName : activity.Text + " · " + status.Text;
+            string description = live ? activity.Text + " · " + status.Text : owner.IslandName;
             if (!Equals(pill.ToolTip, description))
             {
                 pill.ToolTip = description;
@@ -765,7 +769,7 @@ sealed partial class OrbitSession
             }
             time.Text = timerShown ? IslandCountdown.FormatRemaining(owner.islandCountdown.Remaining) : largeTime.Text;
             var art = musicShown && owner.settings.IslandPlayer.MusicArtwork ? track?.Art : null;
-            string symbol = timerShown ? "\uE916" : call is not null ? "\uE717" : musicShown ? "\uE8D6" : "\uE823";
+            string symbol = timerShown ? "\uE916" : live ? "\uE717" : musicShown ? "\uE8D6" : "\uE823";
             if (art != artwork || symbol != compactSymbol)
             {
                 artwork = art;
@@ -798,7 +802,8 @@ sealed partial class OrbitSession
                 if (owner.islandCountdown.State != CountdownState.Ready) showTimer?.Invoke();
                 else
                 {
-                    if (!owner.settings.IslandPrioritizeCalls || owner.localCall is null || showChats?.Invoke() != true)
+                    if (!owner.settings.IslandPrioritizeCalls ||
+                        (owner.localCall is null && !owner.DirectState.HasCall) || showChats?.Invoke() != true)
                         showHome?.Invoke();
                     refreshVisibleShortcuts?.Invoke();
                 }

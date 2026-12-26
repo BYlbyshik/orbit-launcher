@@ -9,7 +9,7 @@ namespace Orbit;
 
 sealed record MobileCallInfo(Guid? Id, string Phase, string Title, bool CanMute = false, bool Muted = false,
     bool CanMoveAudio = false, bool PhoneAudio = false, MobileCallParticipant[]? Participants = null, Guid? AudioRevision = null,
-    string? Speaker = null, [property: System.Text.Json.Serialization.JsonIgnore] Guid? AudioDevice = null)
+    string? Speaker = null, [property: System.Text.Json.Serialization.JsonIgnore] Guid? AudioDevice = null, bool Direct = false)
 {
     // Recheck audio permission after dispatch. Only the phone carrying the call gets the volume roster.
     internal MobileCallInfo ForPhone(MobileDevice device, MobileCallCommand request)
@@ -173,12 +173,13 @@ sealed partial class OrbitSession
         ? new(call.SessionId, call.CallPhase, call.DockTitle, call.HasMedia, call.MicMuted, call.CanMoveAudio, call.PhoneAudio,
             call.PhoneAudio ? call.PhoneParticipants() : null, call.AudioRevision, showSpeaker ? call.PhoneSpeaker : null,
             call.PhoneAudioDevice)
-        : mobileDialing is { } name ? new(null, "dialing", name) : null;
+        : DirectPhoneSnapshot() ?? (mobileDialing is { } name ? new(null, "dialing", name) : null);
 
     void PublishMobileIncomingCall()
     {
         var call = localCall;
-        mobileHost?.SetIncomingCall(call is { Ringing: true } ? new(call.SessionId, "ringing", call.DockTitle) : null);
+        mobileHost?.SetIncomingCall(call is { Ringing: true } ? new(call.SessionId, "ringing", call.DockTitle) :
+            call is null && DirectState.Ringing ? DirectPhoneSnapshot() : null);
     }
 
     internal async Task<MobileCallResult> DispatchMobileCall(MobileHost host, MobileCallCommand request,
@@ -205,7 +206,7 @@ sealed partial class OrbitSession
             }
             if (request.Kind == "call-start")
             {
-                if (localCall is not null || mobileDialing is not null || findingDirectCall || findingGroupCall)
+                if (localCall is not null || DirectState.HasCall || mobileDialing is not null || findingDirectCall || findingGroupCall)
                     return new MobileCallResult("busy", MobileCallSnapshot());
 
                 var service = localChat;
@@ -219,6 +220,7 @@ sealed partial class OrbitSession
                 _ = DialMobileCall(request.Conversation!, Available);
                 return new MobileCallResult("accepted", MobileCallSnapshot());
             }
+            if (localCall is null && DirectState.HasCall) return ControlDirectFromPhone(request);
             if (localCall is not { } current || current.SessionId != request.CallId)
                 return new MobileCallResult("changed", MobileCallSnapshot());
 

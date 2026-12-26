@@ -4,6 +4,12 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 36 with Android Preview 33
+
+In the [local direct preview](../Transport/README.md), **Выбрать файл** opens a camera, gallery and original-file chooser. Check the preview and tap **Прикрепить фото**, then **Предложить**. The receiver can decline before the image is sent. The original-file option retains metadata. The camera and gallery options produce a smaller JPEG without EXIF.
+
+When the phone controls a PC, **Открыть на ПК** displays the incoming direct call on that computer. The PC user accepts there. The launcher, widgets, island and Game Mode share the call status. Control access on the phone still requires pairing and permission. Opening a separate direct chat on the phone starts an independent session.
+
 ## Desktop Preview 35 with Android Preview 32
 
 The [direct session guide](../Transport/README.md) covers the optional Transport build, consent flow and local tests. Use **Прямая связь** for a new direct session. Use **Локальные чаты** for existing contacts. The assistant still acts through the PC. The direct panel has its own device identity and asks for a fresh verification code. The optional IP link is limited to the two participants.

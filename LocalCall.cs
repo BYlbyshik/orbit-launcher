@@ -39,6 +39,11 @@ sealed partial class OrbitSession
                 else if (!background) OpenTrackedCall(current);
                 return;
             }
+            if (DirectState.HasCall)
+            {
+                if (!background && allowed is null) Report("Сначала завершите звонок в прямой связи.");
+                return;
+            }
             var proposed = Guid.NewGuid();
             if (room is null)
             {
@@ -100,6 +105,8 @@ sealed partial class OrbitSession
     async Task StartOutgoingCall(LocalMessenger service, ChatContact? target, ChatGroup? room, Guid session,
         bool joiningGroup, Guid? rejoiningDirect = null, bool background = false)
     {
+        // A direct call may have arrived while finding an existing room.
+        if (DirectState.HasCall) return;
         var call = new LocalCall(service, target, room, session, incoming: false, CallClosed, joiningGroup, rejoiningDirect);
         TrackCall(call);
         call.Show(showWindow: !background, keepInBackground: background);
@@ -138,7 +145,7 @@ sealed partial class OrbitSession
                 ? service.Profile.Groups.FirstOrDefault(group => group.Id == id && group.State == ChatGroupState.Joined)
                 : null;
             if (signal.Group.HasValue && room is null) return;
-            if (localCall is not null)
+            if (localCall is not null || DirectState.HasCall)
             {
                 _ = service.SendCall(contact.Id, signal.Session, ChatCallAction.End, null, CancellationToken.None, signal.Group);
                 return;
@@ -156,6 +163,7 @@ sealed partial class OrbitSession
         call.DockChanged -= CallDockChanged;
         call.SpeakerChanged -= RefreshConsoleSpeaker;
         localCall = null;
+        transportWindow?.RefreshMediaAccess();
         CallDockChanged();
         if (call.FailureMessage is { } problem) gameConsole?.ReportConsoleChat(problem);
     }

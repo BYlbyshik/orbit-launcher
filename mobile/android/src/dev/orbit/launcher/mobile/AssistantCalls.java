@@ -270,6 +270,8 @@ final class AssistantCalls {
                 (voice.microphoneOpen() ? "Микрофон телефона включён" : "Микрофон телефона выключен")
                 : "Orbit повторит попытку автоматически."
                 : acting ? "Передаём команду…" : voice.connecting() ? "Подключаем звук телефона…" : feedback;
+        if (note.isEmpty() && call != null && call.optBoolean("direct") && "ringing".equals(type()))
+            note = "Для ответа подтвердите звонок в окне Orbit на компьютере.";
         MobileCallSheet.setLabel(notice, note);
         notice.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
 
@@ -281,7 +283,8 @@ final class AssistantCalls {
         primary.setEnabled(!acting && !denied && (offline ? !reading : !moving));
         primary.setAlpha(primary.isEnabled() ? 1f : .45f);
         String micDevice = voice.connected() ? " телефона" : call != null && call.optBoolean("phoneAudio") ? "" : " ПК";
-        String primaryLabel = offline ? "Повторить" : ringing ? "Ответить" : idle ? "Позвонить с ПК" :
+        String primaryLabel = offline ? "Повторить" : ringing ?
+                (call.optBoolean("direct") ? "Открыть на ПК" : "Ответить") : idle ? "Позвонить с ПК" :
                 call != null && call.optBoolean("muted") ? "Включить микрофон" : "Выключить микрофон";
         MobileCallSheet.setLabel(primary, primaryLabel);
         primary.setContentDescription(offline || ringing || idle ? primaryLabel : primaryLabel + micDevice);

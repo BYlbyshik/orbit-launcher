@@ -34,7 +34,7 @@ sealed partial class OrbitSession
 
     bool CanCallFromWidget(string source) =>
         localChat is { } service && !service.IsBlocked(source) && FindChatTarget(service, source) is not null &&
-        (ChatWidgetCall(source) is not null || localCall is null && service.Listening);
+        (ChatWidgetCall(source) is not null || localCall is null && !DirectState.HasCall && service.Listening);
 
     async Task CallFromWidget(string source)
     {

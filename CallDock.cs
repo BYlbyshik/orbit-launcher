@@ -29,7 +29,7 @@ sealed partial class OrbitSession
         menu.Opened += (_, _) =>
         {
             menu.Items.Clear();
-            menu.Tag = localCall?.Buttons;
+            menu.Tag = DisplayedCall;
             if (localCall is { } call)
             {
                 var displayed = call.Buttons;
@@ -51,6 +51,21 @@ sealed partial class OrbitSession
                 AddMenu(menu, displayed.Ringing ? "Отклонить звонок" : "Завершить звонок", () => Current()?.Shutdown());
                 menu.Items.Add(new Separator());
             }
+            else if (DirectState is { HasCall: true } link)
+            {
+                var snapshot = DisplayedCall;
+                void Run(string action)
+                {
+                    if (snapshot == DisplayedCall) DirectControl(link.Key, action);
+                }
+                AddMenu(menu, link.Ringing ? "Открыть для ответа" : "Открыть звонок", () => Run("open"));
+                if (link.CanMute && !(link.Paused && link.Muted))
+                    AddMenu(menu, link.Muted ? "Включить микрофон" : "Выключить микрофон",
+                        () => Run(link.Muted ? "unmute" : "mute"));
+                AddMenu(menu, link.Ringing ? "Отклонить звонок" : "Завершить звонок",
+                    () => Run(link.Ringing ? "decline" : "end"));
+                menu.Items.Add(new Separator());
+            }
             if (TransportWindow.Available) AddMenu(menu, "Прямая связь", OpenMessenger);
             AddMenu(menu, TransportWindow.Available ? "Локальные чаты" : "Открыть чаты", ChatFromMenu);
             AddMenu(menu, "Настройки голоса", OpenVoiceSettings);
@@ -61,6 +76,7 @@ sealed partial class OrbitSession
     void TrackCall(LocalCall call)
     {
         localCall = call;
+        transportWindow?.RefreshMediaAccess();
         call.DockChanged += CallDockChanged;
         call.SpeakerChanged += RefreshConsoleSpeaker;
         CallDockChanged();
@@ -68,7 +84,8 @@ sealed partial class OrbitSession
 
     void CallDockChanged()
     {
-        Volatile.Write(ref mobileCallStatus, localCall?.DockStatus ?? "Нет звонка");
+        Volatile.Write(ref mobileCallStatus, localCall?.DockStatus ??
+            (DirectState.HasCall ? DirectStatus(DirectState) : "Нет звонка"));
         PublishMobileIncomingCall();
         if (localCall?.HasMedia == true) voiceSettingsWindow?.Close();
         RefreshChatEntry();
@@ -104,17 +121,24 @@ sealed partial class OrbitSession
         if (chatEntry is not { } entry) return;
         var (button, icon, caption, badge) = entry;
         var call = localCall;
-        if (button.ContextMenu is { IsOpen: true } menu && !Equals(menu.Tag, call?.Buttons))
+        var direct = DirectState;
+        var displayed = DisplayedCall;
+        if (button.ContextMenu is { IsOpen: true } menu && !Equals(menu.Tag, displayed))
             menu.IsOpen = false;
-        icon.Text = call is null ? "\uE8BD" : "\uE717";
-        icon.Foreground = call is not null || dockUnread > 0 ? Accent : Text;
-        caption.Text = call is null ? Ui("Чаты", "Chats") : Ui("Звонок", "Call");
-        badge.Text = call?.Ringing == true ? "●" : dockUnread > 99 ? "99+" : dockUnread > 0 ? dockUnread.ToString() : "";
+        int unread = dockUnread + direct.Unread;
+        bool live = call is not null || direct.HasCall;
+        icon.Text = live ? "\uE717" : "\uE8BD";
+        icon.Foreground = live || unread > 0 ? Accent : Text;
+        caption.Text = live ? Ui("Звонок", "Call") : Ui("Чаты", "Chats");
+        badge.Text = displayed.Ringing ? "●" : unread > 99 ? "99+" : unread > 0 ? unread.ToString() : "";
         badge.Visibility = badge.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        string destination = TransportWindow.Available && dockUnread == 0 ? "Прямая связь" : "Чаты";
-        string info = call is null ? (chatHotkey ? destination + " · " + ChatHotkeyLabel() : destination) :
-            call.DockStatus + " · " + call.DockTitle + (call.MicMuted ? " · микрофон выключен" : "");
-        if (dockUnread > 0) info += " · непрочитанных: " + dockUnread;
+        string destination = TransportWindow.Available && (direct.Unread > 0 || dockUnread == 0) ? "Прямая связь" : "Чаты";
+        string info = call is not null ? call.DockStatus + " · " + call.DockTitle +
+            (call.MicMuted ? " · микрофон выключен" : "") : direct.HasCall ?
+            DirectTitle(direct) + " · " + DirectDescription(direct) :
+            chatHotkey ? destination + " · " + ChatHotkeyLabel() : destination;
+        if (direct.Unread > 0) info += " · прямая связь +" + direct.Unread;
+        if (dockUnread > 0) info += " · локальные чаты +" + dockUnread;
         button.ToolTip = info;
         AutomationProperties.SetName(button, info);
     }
@@ -123,7 +147,8 @@ sealed partial class OrbitSession
     {
         if (localCall is not { } call)
         {
-            if (dockUnread > 0) ChatFromMenu();
+            if (DirectState is { HasCall: true } link) DirectControl(link.Key, "open");
+            else if (dockUnread > 0 && DirectState.Unread == 0) ChatFromMenu();
             else OpenMessenger();
             return;
         }
@@ -139,7 +164,8 @@ sealed partial class OrbitSession
 
     void ChatHotkeyPressed()
     {
-        if (localCall is { Ringing: true } call) OpenTrackedCall(call);
+        if (localCall is { } call) OpenTrackedCall(call);
+        else if (DirectState is { HasCall: true } link) DirectControl(link.Key, "open");
         else OpenMessenger();
     }
 

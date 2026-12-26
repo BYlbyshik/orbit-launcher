@@ -1,6 +1,7 @@
 package dev.orbit.launcher.mobile;
 
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Color;
 import android.graphics.ImageFormat;
@@ -34,7 +35,8 @@ import java.util.function.Consumer;
 
 /** Local-only preview. The call receives a facing direction only after explicit confirmation. */
 final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextureListener, DisplayManager.DisplayListener {
-    private final MainActivity owner;
+    private final Activity owner;
+    private final PhotoControls style;
     private final Consumer<Boolean> publish;
     private final Consumer<byte[]> snapshot;
     private ImageReader stills;
@@ -57,47 +59,48 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
         this(owner, publish, null);
     }
 
-    static CallCameraPicker forPhoto(MainActivity owner, Consumer<byte[]> snapshot) {
+    static CallCameraPicker forPhoto(Activity owner, Consumer<byte[]> snapshot) {
         return new CallCameraPicker(owner, null, snapshot);
     }
 
-    private CallCameraPicker(MainActivity owner, Consumer<Boolean> publish, Consumer<byte[]> snapshot) {
+    private CallCameraPicker(Activity owner, Consumer<Boolean> publish, Consumer<byte[]> snapshot) {
         super(owner);
         this.snapshot = snapshot;
         this.owner = owner;
+        style = new PhotoControls(owner);
         this.publish = publish;
         manager = owner.getSystemService(CameraManager.class);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        root = owner.column();
+        root = style.column();
         root.setPadding(dp(12), dp(12), dp(12), dp(12));
-        root.setBackground(owner.shape(0xFF142C34, 24, MainActivity.STROKE));
+        root.setBackground(style.shape(owner instanceof MainActivity ? 0xFF142C34 : 0xFF211B25, 24, MainActivity.STROKE));
         root.setGravity(Gravity.CENTER_VERTICAL);
         stage = new FrameLayout(owner);
-        stage.setBackground(owner.shape(0xFF0F2129, 17, 0));
+        stage.setBackground(style.shape(0xFF0F2129, 17, 0));
         stage.setClipToOutline(true);
         root.addView(stage);
         preview = new TextureView(owner);
         preview.setSurfaceTextureListener(this);
         stage.addView(preview, new FrameLayout.LayoutParams(-1, -1));
-        var privateTag = owner.label("Видно только вам", 12, MainActivity.PAPER, true);
+        var privateTag = style.label("Видно только вам", 12, MainActivity.PAPER, true);
         privateTag.setTextColor(Color.WHITE);
-        privateTag.setBackground(owner.shape(0xC0111E27, 14, 0));
+        privateTag.setBackground(style.shape(0xC0111E27, 14, 0));
         privateTag.setPadding(dp(12), dp(6), dp(12), dp(6));
         var badge = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         badge.topMargin = dp(10);
         stage.addView(privateTag, badge);
-        buttons = owner.column();
-        label = owner.label("", 16, MainActivity.PAPER, true);
+        buttons = style.column();
+        label = style.label("", 16, MainActivity.PAPER, true);
         label.setGravity(Gravity.CENTER);
-        owner.add(buttons, label, 8);
-        swap = owner.button("Сменить камеру", false, view -> {
+        style.add(buttons, label, 8);
+        swap = style.button("Сменить камеру", false, view -> {
             rear = !rear;
             open();
         });
-        owner.add(buttons, swap, 10);
-        start = owner.button(snapshot == null ? "Начать показ" : "Сделать снимок", true, view -> {
+        style.add(buttons, swap, 10);
+        start = style.button(snapshot == null ? "Начать показ" : "Сделать снимок", true, view -> {
             if (snapshot != null && camera == null) {
                 // A failed camera session can be handed to the system camera by explicit choice.
                 dismiss();
@@ -112,15 +115,15 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
             // Wait for Camera2 to release the device before WebRTC takes it.
             camera.close();
         });
-        owner.add(buttons, start, 8);
+        style.add(buttons, start, 8);
         start.setEnabled(false);
         start.setAlpha(.45f);
-        owner.add(buttons, owner.button("Отмена", false, view -> dismiss()), 8);
+        style.add(buttons, style.button("Отмена", false, view -> dismiss()), 8);
         root.addView(buttons);
         setContentView(root);
     }
 
-    private int dp(int value) { return owner.dp(value); }
+    private int dp(int value) { return style.dp(value); }
 
     void resize() {
         var config = owner.getResources().getConfiguration();
@@ -131,8 +134,8 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
         var controls = new LinearLayout.LayoutParams(wide ? dp(202) : -1, -2);
         if (wide) controls.leftMargin = dp(12);
         buttons.setLayoutParams(controls);
-        getWindow().setLayout(owner.rawDp(Math.min(config.screenWidthDp - 20, wide ? 740 : 440)),
-                owner.rawDp(Math.min(config.screenHeightDp - 24, wide ? 430 : 680)));
+        getWindow().setLayout(style.rawDp(Math.min(config.screenWidthDp - 20, wide ? 740 : 440)),
+                style.rawDp(Math.min(config.screenHeightDp - 24, wide ? 430 : 680)));
         preview.post(this::transform);
     }
 
@@ -185,7 +188,7 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
         if (attempt != epoch) return;
         release();
         label.setText("Камера недоступна");
-        if (snapshot != null) {
+        if (snapshot != null && owner instanceof MainActivity) {
             start.setText("Системная камера");
             start.setAlpha(1f);
             start.setEnabled(true);

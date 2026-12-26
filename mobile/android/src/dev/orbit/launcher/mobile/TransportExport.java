@@ -24,6 +24,8 @@ final class TransportExport {
     private final TransportActivity owner;
     private final AtomicBoolean exporting = new AtomicBoolean();
     private ValueCallback<Uri[]> selection;
+    private TransportPhoto photo;
+    private int photoTicket;
     private volatile boolean closed;
     private byte[] receiving, writing;
     private int cursor;
@@ -126,9 +128,32 @@ final class TransportExport {
             return;
         }
         selection = callback;
+        // The text inputs are for invitation and answer codes only.
+        for (String type : request.getAcceptTypes()) {
+            if ("text/plain".equals(type) || ".txt".equals(type)) { openDocument(); return; }
+        }
+        photo = new TransportPhoto(owner, this, ++photoTicket);
+        photo.choose();
+    }
+
+    void photoDone(TransportPhoto source, boolean ordinaryFile) {
+        if (photo != source) return;
+        photo = null;
+        if (ordinaryFile && !closed && owner.visible()) { openDocument(); return; }
+        var callback = selection;
+        selection = null;
+        if (callback != null) callback.onReceiveValue(null);
+    }
+
+    void permission(boolean granted) { if (photo != null) photo.permission(granted); }
+    void background() { if (photo != null) photo.background(); }
+    void resize() { if (photo != null) photo.resize(); }
+
+    private void openDocument() {
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
         try { owner.startActivityForResult(pick, OPEN_DOCUMENT); }
         catch (RuntimeException unavailable) {
+            var callback = selection;
             selection = null;
             callback.onReceiveValue(null);
             owner.notice("Нет приложения для выбора файлов.");
@@ -139,7 +164,9 @@ final class TransportExport {
         Uri chosen = result == Activity.RESULT_OK && data != null && !closed ? data.getData() : null;
         boolean valid = chosen != null && "content".equals(chosen.getScheme()) && chosen.getAuthority() != null &&
                 !chosen.getAuthority().startsWith(owner.getPackageName() + ".");
-        if (request == OPEN_DOCUMENT && selection != null) {
+        if (request == TransportPhoto.PICK && photo != null) {
+            photo.picked(result, valid ? chosen : null);
+        } else if (request == OPEN_DOCUMENT && selection != null && photo == null) {
             var callback = selection;
             selection = null;
             callback.onReceiveValue(valid && owner.visible() ? new Uri[] { chosen } : null);
@@ -163,6 +190,7 @@ final class TransportExport {
 
     synchronized void close() {
         closed = true;
+        if (photo != null) photo.finish(false);
         clearIncoming();
         if (writing != null) { release(writing); writing = null; }
         if (selection != null) { selection.onReceiveValue(null); selection = null; }

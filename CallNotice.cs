@@ -14,6 +14,7 @@ sealed partial class OrbitSession
 {
     Window? incomingCallNotice;
     LocalCall? dismissedNoticeFor;
+    CallButtonState noticeOwner;
 
     void DismissIncomingCallNotice(LocalCall call)
     {
@@ -25,21 +26,25 @@ sealed partial class OrbitSession
     void RefreshIncomingCallNotice()
     {
         var call = localCall;
-        if (call?.Ringing != true) dismissedNoticeFor = null;
-        if (call?.Ringing != true || exiting || preview || ReferenceEquals(dismissedNoticeFor, call) ||
-            gameConsole?.IsConsoleForeground == true || !settings.CallNotifications ||
-            fullscreen && !settings.CallNotificationsInFullscreen)
+        var direct = DirectState;
+        bool localRinging = call is { Ringing: true } && !ReferenceEquals(dismissedNoticeFor, call);
+        bool directRinging = call is null && direct.Ringing && dismissedDirectKey != direct.Key &&
+            transportWindow?.IsActive != true;
+        bool show = (localRinging || directRinging) && !exiting && !preview &&
+            gameConsole?.IsConsoleForeground != true && settings.CallNotifications &&
+            (!fullscreen || settings.CallNotificationsInFullscreen);
+        if (!show || noticeOwner != DisplayedCall)
         {
             var notice = incomingCallNotice;
             incomingCallNotice = null;
             notice?.Close();
-            return;
         }
-
-        if (incomingCallNotice is null) ShowIncomingCallNotice(call);
+        if (!show || incomingCallNotice is not null) return;
+        noticeOwner = DisplayedCall;
+        ShowIncomingCallNotice(call, direct, noticeOwner);
     }
 
-    void ShowIncomingCallNotice(LocalCall call)
+    void ShowIncomingCallNotice(LocalCall? call, TransportState direct, CallButtonState owner)
     {
         nint anchor = Native.GetForegroundWindow();
         var notice = new Window
@@ -57,7 +62,13 @@ sealed partial class OrbitSession
         var header = new DockPanel();
         body.Children.Add(header);
 
-        var dismiss = Button(Glyph("\uE8BB", 10, Muted), () => DismissIncomingCallNotice(call), Brushes.Transparent);
+        bool Current() => incomingCallNotice == notice && owner == DisplayedCall && owner.Ringing;
+        var dismiss = Button(Glyph("\uE8BB", 10, Muted), () =>
+        {
+            if (!Current()) return;
+            if (call is not null) DismissIncomingCallNotice(call);
+            else DismissDirectNotice(direct.Key);
+        }, Brushes.Transparent);
         dismiss.Padding = new Thickness(5);
         dismiss.Width = dismiss.Height = 27;
         dismiss.VerticalAlignment = VerticalAlignment.Top;
@@ -68,15 +79,15 @@ sealed partial class OrbitSession
         var icon = Panel(Chrome(ThemeTone.Selected, "#735275A7"), 13);
         icon.Width = icon.Height = 42;
         icon.Margin = new Thickness(0, 0, 10, 0);
-        icon.Child = Glyph("\uE717", 19, OrbitPalette.Accent);
+        icon.Child = Glyph(call is null && direct.Video ? "\uE714" : "\uE717", 19, OrbitPalette.Accent);
         DockPanel.SetDock(icon, Dock.Left);
         header.Children.Add(icon);
 
         var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var caller = Label(call.DockTitle, 15, Text, true);
+        var caller = Label(call?.DockTitle ?? DirectTitle(direct), 15, Text, true);
         caller.TextTrimming = TextTrimming.CharacterEllipsis;
         identity.Children.Add(caller);
-        var caption = Label(call.IncomingCaption, 11, Muted);
+        var caption = Label(call?.IncomingCaption ?? "Входящий звонок · подтвердите в окне", 11, Muted);
         caption.TextTrimming = TextTrimming.CharacterEllipsis;
         identity.Children.Add(caption);
         header.Children.Add(identity);
@@ -85,12 +96,22 @@ sealed partial class OrbitSession
         actions.ColumnDefinitions.Add(new ColumnDefinition());
         actions.ColumnDefinitions.Add(new ColumnDefinition());
         body.Children.Add(actions);
-        var answer = Button(Label("Ответить", 12, Dark, true), async () => await call.Answer(), OrbitPalette.Accent);
+        var answer = Button(Label(call is null ? "Открыть" : "Ответить", 12, Dark, true), async () =>
+        {
+            if (!Current()) return;
+            if (call is null) DirectControl(direct.Key, "open");
+            else await call.Answer();
+        }, OrbitPalette.Accent);
         answer.MinHeight = 32;
         answer.Margin = new Thickness(0, 0, 4, 0);
         answer.Focusable = false;
         actions.Children.Add(answer);
-        var decline = Button(Label("Отклонить", 12, Text), call.Shutdown, Chrome(ThemeTone.Control, "#50476285"));
+        var decline = Button(Label("Отклонить", 12, Text), () =>
+        {
+            if (!Current()) return;
+            if (call is null) DirectControl(direct.Key, "decline");
+            else call.Shutdown();
+        }, Chrome(ThemeTone.Control, "#50476285"));
         decline.MinHeight = 32;
         decline.Margin = new Thickness(4, 0, 0, 0);
         decline.Focusable = false;
