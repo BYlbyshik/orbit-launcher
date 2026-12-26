@@ -16,7 +16,7 @@ try {
     $payload = Join-Path (Join-Path $PSScriptRoot 'artifacts') $payloadName
     $configuration = if ($Game) { 'GamePreview' } elseif ($Mobile) { 'MobilePreview' } else { 'NetworkPreview' }
     $entryPoint = if ($Game) { 'ORBIT_GAME_PREVIEW' } elseif ($Mobile) { 'ORBIT_MOBILE_PREVIEW' } else { 'ORBIT_NETWORK_PREVIEW' }
-    $gamePreview = if ($Desktop) { 25 } else { 18 }
+    $gamePreview = if ($Desktop) { 26 } else { 18 }
     $baseVersion = if ($Desktop) { '3.0.3' } else { '3.0.0' }
     $filename = if ($Game) { "Orbit-Game-Mode-Preview.$gamePreview-x64.exe" } elseif ($Mobile) { 'Orbit-Mobile-Assistant-Windows-x64.exe' } else { 'Orbit-2.1-Network-Test-x64.exe' }
     if ($Desktop) {

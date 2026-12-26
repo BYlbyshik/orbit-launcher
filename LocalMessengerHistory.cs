@@ -11,6 +11,45 @@ sealed partial class LocalMessenger
     const int RemovedHistoryLimit = 4096;
     int removedFileCursor;
 
+    // A mobile request belongs to exactly one kind of outgoing message. Incoming IDs
+    // are chosen by peers and must never block a local submission.
+    internal static bool ConflictingSubmission(ChatProfile profile, Guid id, ChatCacheKind? kind) =>
+        profile.DeletedSubmissions.Contains(id) ||
+        (kind.HasValue && profile.Messages.Any(row => row.Outgoing && row.Id == id)) ||
+        profile.Attachments.Any(row => row.Outgoing && row.BatchId == id && (!kind.HasValue || row.CacheKind != kind));
+
+    static ChatProfile RememberTrimmedSubmissions(ChatProfile before, ChatProfile next)
+    {
+        // Explicit deletions already record their IDs. Keep automatic eviction and
+        // its retry protection in the same profile write, including on delivery.
+        if (next.HistoryRevision != before.HistoryRevision) return next;
+        bool messages = before.Messages.Length >= HistoryLimit && !ReferenceEquals(before.Messages, next.Messages);
+        bool files = before.Attachments.Length > FileHistoryLimit - PendingFileLimit &&
+            !ReferenceEquals(before.Attachments, next.Attachments);
+        if (!messages && !files) return next;
+
+        var removed = new HashSet<Guid>();
+        if (messages)
+        {
+            foreach (var row in before.Messages)
+                if (row.Outgoing) removed.Add(row.Id);
+            foreach (var row in next.Messages)
+                if (row.Outgoing) removed.Remove(row.Id);
+        }
+        if (files)
+        {
+            // A group upload is still replayable while any recipient's copy remains.
+            foreach (var row in before.Attachments)
+                if (row.Outgoing && row.CachedMedia && row.BatchId is Guid id) removed.Add(id);
+            foreach (var row in next.Attachments)
+                if (row.Outgoing && row.BatchId is Guid id) removed.Remove(id);
+        }
+        return removed.Count == 0 ? next : next with
+        {
+            DeletedSubmissions = RememberRemoval(next.DeletedSubmissions, removed, RemovedHistoryLimit)
+        };
+    }
+
     internal void DeleteMessage(ChatMessage message)
     {
         Change(profile =>

@@ -4,6 +4,24 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 26 and Android Preview 24
+
+The assistant saves outgoing chat messages before sending them. Reconnect to the paired PC and open **Chats** to resume after Android stops Orbit. The first successful chat read unlocks the queue. Closing Orbit does not start a background service. An unsent draft still belongs to the current session.
+
+The outgoing strip shows when Orbit is saving a message. After the save finishes, the same request ID, recipient, caption and contents survive an Android process restart. Up to 32 unconfirmed submissions and three attachments can be pending. Tap an item for details. Opening its cancellation dialog pauses scheduled retries for that item. An item held after a permanent failure or older than 24 hours waits for a manual retry. A phone storage error leaves the item in memory for retry while the app stays open.
+
+The Android Keystore protects the queue metadata, including text and file names. Attachments use private, backup-excluded app storage. A large file moves from temporary storage without a second copy. Inline attachments load one at a time. Regular files resume at the offset returned by the PC while the partial upload exists. Photos, inline audio and voice notes restart from the beginning. A receipt means the PC accepted the item. File delivery still requires consent from the recipient.
+
+The queue follows the same pairing across IP changes. Forgetting the PC or receiving a panel with chat disabled clears pending sends. With both new builds, the PC also changes a chat permission ID on reauthorization. Even if the phone was offline for both changes, it drops messages saved under the old permission. Older PCs cannot signal a permission change that happened entirely offline. Existing clients can still use the original protocol.
+
+Windows retains the last 4,096 removed submission IDs, including those evicted automatically. For a group attachment this happens after the last outgoing copy leaves history. The guard survives a PC restart. A very old request can fall outside this window.
+
+### Restart and permission tests
+
+Build the isolated pair with `./Build-Network-Preview.ps1 -Desktop` and `./mobile/android/Build-Preview.ps1 -Isolated`. Run `./tests/Check-MobileUpload.ps1` for the TLS checks, permission changes and history trimming.
+
+On a disposable Android 14 emulator at the pairing screen, install the isolated APK and the test picker described below. Run `./tests/Check-GameMobile.ps1 -Isolated -ChatOutbox -ChatFileProvider -OutboxRestart -Serial emulator-5554` using the emulator's serial. This stops **only the isolated preview package** four times. It checks a file interrupted at 1 MiB, a text with three lost receipts, a revoked chat permission visible to the phone and a revocation followed by reauthorization entirely offline. Both permission tests send a fresh message and check that the old one never retries. The optional synthetic voice check requires the audio-disabled test emulator described below.
+
 ## Desktop Preview 25 and Android Preview 23
 
 Use the two isolated builds together for resumable uploads from the assistant. Build them with `./Build-Network-Preview.ps1 -Desktop` and `./mobile/android/Build-Preview.ps1 -Isolated`. Neither changes the production update channel.
@@ -14,7 +32,7 @@ Send a file, then type another message in the same chat. Text can reach the reci
 
 Orbit keeps one text operation and one attachment operation in flight. Within each conversation, texts keep their order and attachments keep theirs. When a reply is lost, the phone reuses the request ID for two quick retries. After a network failure it can try once more when the paired PC successfully serves a chat read. A failed item stays available for manual retry. A blocked chat does not hold up the corresponding queue in another conversation.
 
-The phone holds up to 32 unconfirmed submissions in memory. Up to three attachments can be staged across drafts and pending sends. These limits apply to queued items, not file size. Pending assistant submissions are not durable across Android process death. After acceptance, the PC owns the outbox. The standalone client stores accepted messages in its own local database. Removing chat access clears pending assistant data when the phone learns of the revocation.
+Android Preview 23 held up to 32 unconfirmed submissions in memory, including at most three attachments across drafts and pending sends. These limits apply to queued items, not file size. Android Preview 24 adds durable storage for submitted assistant messages. After acceptance, the PC owns the outbox. The standalone client stores accepted messages in its own local database.
 
 ### File recovery and consent
 

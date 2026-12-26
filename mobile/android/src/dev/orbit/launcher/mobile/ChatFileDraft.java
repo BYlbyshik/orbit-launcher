@@ -17,7 +17,7 @@ final class ChatFileDraft {
     final File source;
     final long length;
 
-    private ChatFileDraft(String name, String digest, File source, long length) {
+    ChatFileDraft(String name, String digest, File source, long length) {
         this.name = name;
         this.digest = digest;
         this.source = source;

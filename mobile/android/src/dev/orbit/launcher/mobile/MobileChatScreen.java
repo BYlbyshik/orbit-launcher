@@ -52,7 +52,9 @@ final class MobileChatScreen {
     private final ExecutorService reads = Executors.newSingleThreadExecutor();
     private final ExecutorService textWrites = Executors.newSingleThreadExecutor();
     private final ExecutorService mediaWrites = Executors.newSingleThreadExecutor();
-    private final ChatSendQueue<Draft> outbox = new ChatSendQueue<>();
+    private ChatSendQueue<ChatSubmission> outbox = new ChatSendQueue<>();
+    private final AssistantOutbox journal;
+    private boolean restoring, chatVerified;
     private final ExecutorService writes = Executors.newSingleThreadExecutor();
     private final ExecutorService mediaReads = Executors.newSingleThreadExecutor();
     private final LruCache<String, Bitmap> inlinePhotos = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
@@ -121,14 +123,31 @@ final class MobileChatScreen {
         standalone = link instanceof LanMessenger ? (LanMessenger) link : null;
         localOptions = standalone == null ? null : new LanChatOptions(owner, standalone, this::localChanged);
         voicePlayer = new ChatVoicePlayer(owner);
+        journal = link instanceof OrbitLink ? new AssistantOutbox(owner, (OrbitLink) link) : null;
         if (standalone != null) standalone.observeMessages(() -> ui.post(messageChange));
+        if (journal != null) {
+            restoring = true;
+            journal.restore(recovery -> {
+                if (closed) return;
+                restoring = false;
+                outbox = recovery.queue;
+                updateComposer();
+                paintPending();
+                if (recovery.incomplete) android.widget.Toast.makeText(activity,
+                        "Часть исходящих сообщений не удалось восстановить.", android.widget.Toast.LENGTH_LONG).show();
+                else if (recovery.revoked) android.widget.Toast.makeText(activity,
+                        "Доступ к чатам выдавался заново. Прежние отправки отменены.", android.widget.Toast.LENGTH_LONG).show();
+                if (chatVerified) { dispatch(false); dispatch(true); }
+            });
+        }
     }
 
     void changeLink(OrbitLink value) {
         // A recovery address belongs to the same pinned PC. Never move a pending draft to a new pairing.
         if (!(link instanceof OrbitLink)) return;
         var previous = (OrbitLink) link;
-        if (!previous.pin.equalsIgnoreCase(value.pin) || !previous.device.equals(value.device) || !previous.key.equals(value.key)) {
+        if (!previous.pin.equalsIgnoreCase(value.pin) || !previous.device.equals(value.device) ||
+                !previous.key.equals(value.key) || !previous.chatGrant.equals(value.chatGrant)) {
             denied.run();
             return;
         }
@@ -164,7 +183,10 @@ final class MobileChatScreen {
         history.clear();
         mediaWrites.shutdownNow();
         if (link instanceof OrbitLink) ((OrbitLink) link).interruptFile();
-        for (var row : outbox.pending(null)) { outbox.complete(row); row.payload.discard(); }
+        for (var row : outbox.pending(null)) {
+            outbox.complete(row);
+            if (journal == null) row.payload.discard();
+        }
         for (var draft : drafts.values()) draft.discard();
         drafts.clear();
         acknowledged.clear();
@@ -375,7 +397,7 @@ final class MobileChatScreen {
 
     private void updateComposer() {
         if (conversation == null || send == null) return;
-        boolean writable = conversation.optBoolean("canSend");
+        boolean writable = !restoring && conversation.optBoolean("canSend");
         boolean busy = preparingAttachment || recording != null;
         input.setEnabled(writable && recording == null);
         var draft = drafts.get(conversation.optString("id"));
@@ -762,7 +784,9 @@ final class MobileChatScreen {
     private boolean accept(JSONObject response, String expected) {
         String state = response.optString("state");
         if (expected.equals(state)) {
-            if (standalone == null && outbox.reconnected()) {
+            boolean firstRead = !chatVerified;
+            chatVerified = true;
+            if (journal != null && (outbox.reconnected() || firstRead)) {
                 dispatch(false);
                 dispatch(true);
             }
@@ -918,7 +942,7 @@ final class MobileChatScreen {
     }
 
     private void sendDraft() {
-        if (!active || closed || conversation == null || !conversation.optBoolean("canSend")) return;
+        if (!active || closed || restoring || conversation == null || !conversation.optBoolean("canSend")) return;
         String id = conversation.optString("id");
         var draft = drafts.get(id);
         if (draft == null || preparingAttachment || recording != null || !draft.hasAttachment() && draft.text.trim().isEmpty() ||
@@ -930,13 +954,9 @@ final class MobileChatScreen {
         if ("draft".equals(voicePlaybackKey)) stopVoicePlayback();
         // Keep the text watcher attached to the empty draft. A delayed ACK must never clear
         // text the user has typed since tapping Send, even after rotating or reopening a chat.
-        var submitted = new Draft();
-        submitted.text = draft.text.trim();
-        submitted.photo = draft.photo;
-        submitted.voice = draft.voice;
-        submitted.audio = draft.audio;
-        submitted.file = draft.file;
-        if (outbox.add(id, submitted, submitted.hasAttachment()) == null) {
+        var submitted = new ChatSubmission(draft.text.trim(), draft.photo, draft.voice, draft.audio, draft.file);
+        var item = outbox.add(id, submitted, submitted.hasAttachment());
+        if (item == null) {
             setNotice("Дождитесь отправки предыдущих вложений.");
             return;
         }
@@ -948,48 +968,92 @@ final class MobileChatScreen {
         attachmentNotice = "";
         setNotice("");
         updateComposer();
-        dispatch(submitted.hasAttachment());
+        enqueue(item);
+    }
+
+    private void enqueue(ChatSendQueue.Item<ChatSubmission> item) {
+        if (journal == null) { dispatch(item.media); return; }
+        if (!outbox.stage(item)) return;
+        paintPending();
+        journal.stage(item, error -> {
+            if (closed) return;
+            outbox.staged(item, error);
+            dispatch(item.media);
+        });
+    }
+
+    private void removeSubmission(ChatSendQueue.Item<ChatSubmission> item) {
+        if (journal == null) {
+            if (outbox.discard(item)) item.payload.discard();
+            dispatch(item.media);
+            return;
+        }
+        if (!outbox.stage(item)) return;
+        paintPending();
+        journal.remove(item, removed -> {
+            if (closed) return;
+            if (removed) outbox.complete(item);
+            else outbox.staged(item, "Не удалось убрать сообщение. Проверьте хранилище телефона.");
+            dispatch(item.media);
+        });
     }
 
     private void dispatch(boolean media) {
-        if (closed) return;
+        if (closed || restoring || journal != null && !chatVerified) return;
         var item = outbox.start(media, SystemClock.elapsedRealtime());
         paintPending();
         if (item == null) return;
         var current = link;
+        var kind = item.payload.kind;
+        if (kind == Kind.PHOTO && !photoAvailable() || kind == Kind.FILE && !filesAvailable() ||
+                (kind == Kind.VOICE || kind == Kind.AUDIO) && !soundAvailable()) {
+            submitted(item, "unsupported", null);
+            return;
+        }
         (media ? mediaWrites : textWrites).execute(() -> {
             try {
                 var response = send(current, item);
-                ui.post(() -> submitted(item, response.optString("state"), null));
+                String state = response.optString("state");
+                ui.post(() -> {
+                    // A late rejection from the old address must not tear down the new route.
+                    if (current != link && "denied".equals(state)) submitted(item, "", new IOException());
+                    else submitted(item, state, null);
+                });
             } catch (Exception error) {
                 ui.post(() -> submitted(item, "", error));
             }
         });
     }
 
-    private JSONObject send(ChatBackend current, ChatSendQueue.Item<Draft> item) throws Exception {
-        var draft = item.payload;
-        String id = item.chat, text = draft.text, request = item.request;
-        if (draft.voice != null) return current.sendSound(id, text, request, draft.voice, null);
-        if (draft.audio != null) return current.sendSound(id, text, request, draft.audio.bytes, draft.audio.name);
-        if (draft.photo != null) return current.sendPhoto(id, text, request, draft.photo.jpeg);
-        if (draft.file == null) return current.sendText(id, text, request);
+    private JSONObject send(ChatBackend current, ChatSendQueue.Item<ChatSubmission> item) throws Exception {
+        var message = item.payload;
+        String id = item.chat, text = message.text, request = item.request;
+        if (message.kind == null) return current.sendText(id, text, request);
+        if (message.kind == Kind.VOICE) return current.sendSound(id, text, request, message.bytes(), null);
+        if (message.kind == Kind.AUDIO) return current.sendSound(id, text, request, message.bytes(), message.name);
+        if (message.kind == Kind.PHOTO) return current.sendPhoto(id, text, request, message.bytes());
+        var file = message.file();
+        if (file == null || !file.source.isFile() || file.source.length() != file.length)
+            throw new IllegalStateException("Вложение недоступно. Прикрепите его заново.");
         if (current instanceof OrbitLink) {
-            return ((OrbitLink) current).sendFile(id, text, request, draft.file, bytes -> ui.post(() -> {
+            return ((OrbitLink) current).sendFile(id, text, request, file, bytes -> ui.post(() -> {
                 if (closed || !item.sending()) return;
                 item.sent = bytes;
                 if (active) paintPending();
             }));
         }
-        return current.sendFile(id, text, request, draft.file);
+        return current.sendFile(id, text, request, file);
     }
 
-    private void submitted(ChatSendQueue.Item<Draft> item, String state, Exception error) {
+    private void submitted(ChatSendQueue.Item<ChatSubmission> item, String state, Exception error) {
         if (closed) return;
         if ("denied".equals(state)) { denied.run(); return; }
         if ("queued".equals(state)) {
             outbox.complete(item);
-            item.payload.discard();
+            if (journal == null) item.payload.discard();
+            else journal.remove(item, removed -> {
+                if (!closed && !removed) setNotice("ПК принял сообщение. Не удалось очистить локальную копию.");
+            });
             if (conversation != null && item.chat.equals(conversation.optString("id"))) {
                 setNotice("");
                 if (list != null) list.setSelection(Math.max(0, adapter.getCount() - 1));
@@ -998,32 +1062,37 @@ final class MobileChatScreen {
         } else {
             boolean network = standalone == null && error instanceof IOException &&
                     !(error instanceof javax.net.ssl.SSLHandshakeException);
-            boolean retry = network || standalone == null && "busy".equals(state) && item.payload.file != null;
-            String reason = "no-space".equals(state) ? "На ПК недостаточно места для файла." :
+            boolean retry = network || standalone == null && "busy".equals(state) && item.payload.file() != null;
+            String reason = "unsupported".equals(state) ? "На ПК отключён этот тип вложений." :
+                    "invalid".equals(state) ? "ПК отклонил сообщение. Возможно, оно уже удалено." :
+                    "no-space".equals(state) ? "На ПК недостаточно места для файла." :
                     "busy".equals(state) ? "Отправка временно недоступна." :
                     error instanceof IllegalStateException && error.getMessage() != null ? error.getMessage() :
                     standalone == null ? "ПК не подтвердил отправку." : "Не удалось сохранить сообщение.";
             long delay = outbox.fail(item, reason, retry, SystemClock.elapsedRealtime(), network);
             if (delay > 0) ui.postDelayed(() -> dispatch(item.media), delay);
+            else if (journal != null && !item.waitingForPc()) journal.hold(item.request);
         }
         dispatch(item.media);
     }
 
-    private String pendingLabel(ChatSendQueue.Item<Draft> row) {
-        var draft = row.payload;
-        String title = draft.file != null ? draft.file.name : draft.audio != null ? draft.audio.name :
-                draft.voice != null ? "Голосовое сообщение" : draft.photo != null ? "Фото" : draft.text;
+    private String pendingLabel(ChatSendQueue.Item<ChatSubmission> row) {
+        var message = row.payload;
+        String title = message.kind == Kind.PHOTO ? "Фото" : message.kind == Kind.VOICE ? "Голосовое сообщение" :
+                message.hasAttachment() ? message.name : message.text;
+        if (row.staging()) return "Сохраняем  ·  " + title;
         if (row.waitingForPc()) return "Ждём подключения к ПК  ·  " + title;
         if (row.error != null) return "Нет подтверждения  ·  " + title;
         if (row.retrying()) return "Повторяем отправку  ·  " + title;
         if (!row.sending()) return "В очереди  ·  " + title;
-        if (draft.file != null && draft.file.length > 0 && standalone == null) {
-            return (row.sent == draft.file.length ? "Проверка" : (int)(row.sent * 100d / draft.file.length) + "%") + "  ·  " + title;
+        var file = message.file();
+        if (file != null && file.length > 0 && standalone == null) {
+            return (row.sent == file.length ? "Проверка" : (int)(row.sent * 100d / file.length) + "%") + "  ·  " + title;
         }
         return (standalone == null ? "На ПК" : "Сохранение") + "  ·  " + title;
     }
 
-    private List<ChatSendQueue.Item<Draft>> pendingRows() {
+    private List<ChatSendQueue.Item<ChatSubmission>> pendingRows() {
         return outbox.pending(conversation == null ? null : conversation.optString("id"));
     }
 
@@ -1049,20 +1118,24 @@ final class MobileChatScreen {
                 .setNegativeButton("Закрыть", null).show();
     }
 
-    private void inspect(ChatSendQueue.Item<Draft> item) {
+    private void inspect(ChatSendQueue.Item<ChatSubmission> item) {
         if (closed || !pendingRows().contains(item)) return;
         String title = pendingLabel(item);
         var prompt = new AlertDialog.Builder(activity).setTitle("Исходящие")
                 .setMessage(item.error == null ? title : title + "\n\n" + item.error)
                 .setNegativeButton("Закрыть", null);
-        if (item.error != null) prompt.setPositiveButton("Повторить", (dialog, which) -> {
-            if (!closed && outbox.retry(item)) dispatch(item.media);
+        if (!item.staging() && !item.sending()) {
+            outbox.inspecting(item, true);
+            prompt.setOnDismissListener(dialog -> {
+                outbox.inspecting(item, false);
+                if (!closed) dispatch(item.media);
+            });
+        }
+        if (!item.staging() && item.error != null) prompt.setPositiveButton("Повторить", (dialog, which) -> {
+            if (!closed && outbox.retry(item)) enqueue(item);
         });
-        if (!item.sending()) prompt.setNeutralButton("Убрать из очереди", (dialog, which) -> {
-            if (!closed && outbox.discard(item)) {
-                item.payload.discard();
-                dispatch(item.media);
-            }
+        if (!item.staging() && !item.sending()) prompt.setNeutralButton("Убрать из очереди", (dialog, which) -> {
+            if (!closed) removeSubmission(item);
         });
         prompt.show();
     }

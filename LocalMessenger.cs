@@ -565,6 +565,7 @@ sealed partial class LocalMessenger : IDisposable
             updated = !ReferenceEquals(next, profile);
             if (updated)
             {
+                next = RememberTrimmedSubmissions(profile, next);
                 var previousAttachments = profile.Attachments;
                 ChatIdentity.ReplaceFile(profilePath, JsonSerializer.SerializeToUtf8Bytes(next));
                 Volatile.Write(ref profile, next);

@@ -37,14 +37,31 @@ final class OrbitLink implements ChatBackend {
     final String device;
     final String key;
     final String invite;
+    final String chatGrant;
 
     private OrbitLink(String host, int port, String pin, String device, String key, String invite) {
+        this(host, port, pin, device, key, invite, "");
+    }
+
+    private OrbitLink(String host, int port, String pin, String device, String key, String invite, String chatGrant) {
         this.host = host;
         this.port = port;
         this.pin = pin;
         this.device = device;
         this.key = key;
         this.invite = invite;
+        this.chatGrant = chatGrant;
+    }
+
+    // Keep an immutable authorization snapshot for the lifetime of a chat screen.
+    // Calls and the remote panel continue to use their existing connection.
+    OrbitLink forChats(JSONObject panel) {
+        return new OrbitLink(host, port, pin, device, key, null, grantOf(panel));
+    }
+
+    static String grantOf(JSONObject panel) {
+        // Existing Windows pairings predate grants and migrate to Guid.Empty.
+        return panel.optString("chatGrant", "00000000-0000-0000-0000-000000000000");
     }
 
     private static final class Invitation {
@@ -386,6 +403,7 @@ final class OrbitLink implements ChatBackend {
 
     private MediaReply exchange(String kind, JSONObject data, byte[] upload, String download, Socket connection, int timeout,
                                 FileExchange file) throws Exception {
+        if (!chatGrant.isEmpty() && kind.startsWith("chat-")) data.put("chatGrant", chatGrant);
         byte[] message = data.put("version", 1).put("kind", kind).put("device", device)
                 .put("key", key).toString().getBytes(StandardCharsets.UTF_8);
         var context = SSLContext.getInstance("TLS");

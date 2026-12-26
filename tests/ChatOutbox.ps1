@@ -6,6 +6,57 @@ function Send-OrbitChatText([string]$Text) {
     Tap-OrbitControl (Find-OrbitControl 'Отправить сообщение')
 }
 
+function Assert-OrbitRestrictedPanel {
+    # Both the loading and authenticated empty panel have a refresh button.
+    # Check the server-backed placeholder and absence of Chats in one snapshot.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $screen = @(Read-OrbitScreen)
+        if ($screen.text -contains 'Панель телефона' -and $screen.text -contains 'Обновить' -and
+            $screen.text -contains 'Выберите приложения или показатели в настройках Orbit на ПК.') {
+            if ($screen.text -contains 'Чаты' -or $screen.'content-desc' -contains 'Чаты') {
+                throw 'Chats remained visible on the authenticated restricted panel.'
+            }
+            return
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($clock.Elapsed.TotalSeconds -lt 36)
+    throw 'The preview did not fetch a fresh panel with chat access disabled.'
+}
+
+function Restart-OrbitChatPreview([ValidateSet('file','text','withdraw','offline')][string]$Stage) {
+    # This fixture is destructive only to the running test process. Keep its
+    # private data, pairing, staged file and request IDs across launches.
+    if (!$OutboxRestart -or !$ChatOutbox -or !$ChatFileProvider -or !$Isolated -or
+        $package -ne 'dev.orbit.launcher.mobile.preview' -or
+        $Serial -notmatch '^(emulator-|127\.0\.0\.1:)\d+$' -or
+        (Invoke-OrbitEmulator shell getprop ro.kernel.qemu) -ne '1') {
+        throw 'Refusing to restart anything except the isolated Orbit emulator preview.'
+    }
+    $beforePid = Invoke-OrbitEmulator shell pidof dev.orbit.launcher.mobile.preview
+    if ($beforePid -notmatch '^\d+$') { throw 'Expected one running Orbit preview.' }
+    Invoke-OrbitEmulator shell am force-stop dev.orbit.launcher.mobile.preview
+    if ((Invoke-OrbitEmulator shell 'if pidof dev.orbit.launcher.mobile.preview >/dev/null; then echo running; else echo stopped; fi') -ne 'stopped') {
+        throw "Orbit preview did not stop at $Stage."
+    }
+    Set-OrbitMarker "$Stage-stopped"
+    Wait-OrbitMarker "$Stage-interrupted"
+    Invoke-OrbitEmulator shell am start -n dev.orbit.launcher.mobile.preview/.MainActivity | Out-Null
+    if ($Stage -eq 'withdraw') {
+        Assert-OrbitRestrictedPanel
+        Set-OrbitMarker 'withdraw-reopened'
+        Wait-OrbitMarker 'chat-restored'
+        Tap-OrbitControl (Find-OrbitControl 'Обновить')
+    }
+    Tap-OrbitControl (Find-OrbitControl 'Чаты')
+    Tap-OrbitControl (Find-OrbitControl 'Mira')
+    $null = Find-OrbitControl 'Сообщение'
+    $afterPid = Invoke-OrbitEmulator shell pidof dev.orbit.launcher.mobile.preview
+    if ($afterPid -notmatch '^\d+$' -or $afterPid -eq $beforePid) { throw 'The preview process did not change.' }
+    if ($Stage -ne 'withdraw') { Set-OrbitMarker "$Stage-reopened" }
+    Write-Output "Android preview resumed the paired chat in a new process at $Stage."
+}
+
 function Select-OrbitTestDocument {
     # Standard emulator builds use DocumentsUI. A stripped Android test
     # image may supply its own one-file ACTION_OPEN_DOCUMENT handler instead.
@@ -68,9 +119,29 @@ try {
     Wait-OrbitMarker 'paused'
     Send-OrbitChatText 'during'
     Wait-OrbitMarker 'text-arrived'
+    if ($OutboxRestart) { Restart-OrbitChatPreview 'file' }
     Wait-OrbitMarker 'delivered'
     Send-OrbitChatText 'after'
+    if ($OutboxRestart) {
+        Wait-OrbitMarker 'lost-reply-3'
+        Restart-OrbitChatPreview 'text'
+        foreach ($check in @(
+            @{ Stage = 'withdraw'; Old = 'withdrawn'; Fresh = 'fresh' }
+            @{ Stage = 'offline'; Old = 'offlineold'; Fresh = 'offlinenew' }
+        )) {
+            Wait-OrbitMarker ($check.Stage + '-ready')
+            Send-OrbitChatText $check.Old
+            Wait-OrbitMarker ($check.Stage + '-held')
+            Restart-OrbitChatPreview $check.Stage
+            Send-OrbitChatText $check.Fresh
+            $null = Find-OrbitControl $check.Fresh
+            Set-OrbitMarker ($check.Fresh + '-visible')
+        }
+    }
     Wait-OrbitMarker 'passed'
+    if ($OutboxRestart) {
+        Write-Output 'Revocation passed with a restricted panel and a fully offline permission change. Neither pending text retried and both fresh texts reached the peer once.'
+    }
     $offset = Get-Content -LiteralPath (Join-Path $work 'delivered') -Raw
     Write-Output "Android chat passed. Delivered text during upload, resumed at $offset bytes, confirmed consent, 8 MiB exact bytes and one message after losing three receipts."
 } finally {

@@ -18,7 +18,7 @@ namespace Orbit;
 sealed record MobileShortcut(Guid Id, Item App);
 sealed record MobileDevice(Guid Id, string Name, DateTimeOffset PairedAt, bool CanLaunch, bool CanReadMetrics = false, bool CanUseChats = false,
     bool CanControlCalls = false, bool CanUseCallAudio = false, bool CanUseCallVideo = false, bool CanShareCallScreen = false,
-    bool CanControlMusic = false);
+    bool CanControlMusic = false, Guid ChatGrant = default);
 sealed record MobilePairRequest(Guid Id, string Name, string Comparison, DateTimeOffset ExpiresAt);
 sealed record MobileLaunchRequest(Guid Device, Guid Shortcut, Guid RequestId, Guid? ResumeRevision = null);
 enum MobileLaunchOutcome { Accepted, Forbidden, Unavailable, Busy }
@@ -49,7 +49,7 @@ sealed partial class MobileHost : IDisposable
         Dictionary<string, int>? VoiceVolumes = null, Guid MediaId = default, string? Media = null,
         string? FileName = null, Guid CallRevision = default, long FileOffset = 0, bool StreamFile = false, bool ScreenAudio = false, bool ScreenDemand = false,
         Guid PanelRevision = default, Guid? GameRevision = null, Guid? VideoTarget = null, Guid? AudioRevision = null,
-        string? FileDigest = null);
+        string? FileDigest = null, Guid? ChatGrant = null);
     sealed record GameActivity(Guid Revision, Guid? Shortcut, bool Starting);
     sealed record Tile(Guid Id, string Title, string? Icon, string? ImAction = null);
     sealed record LayoutTile(Guid Id, int Columns, int Rows, string? Title = null, string? Unit = null);
@@ -65,7 +65,7 @@ sealed partial class MobileHost : IDisposable
         bool CanUseChatSound = false, bool CanWatchCalls = false, Guid? CallRevision = null,
         bool CanUseChatFiles = false, long? FileLength = null, string? FileDigest = null, byte[]? FileData = null, bool PhoneScreenAudio = false, bool PhoneScreenDemand = false,
         Guid? PanelRevision = null, GameActivity? Game = null, MobileVideoSource[]? VideoSources = null,
-        long? FileOffset = null);
+        long? FileOffset = null, Guid? ChatGrant = null);
 
     readonly object gate = new();
     readonly SemaphoreSlim requestSlots = new(MaximumConnections, MaximumConnections);
@@ -405,7 +405,7 @@ sealed partial class MobileHost : IDisposable
             if (devices.Length >= DeviceLimit && !devices.Any(entry => entry.Device.Id == id))
                 throw new InvalidOperationException("Сначала отключите одно из подключённых устройств.");
             var device = new MobileDevice(id, waiting.Request.Name, DateTimeOffset.UtcNow, allowLaunch, allowMetrics, allowChat,
-                allowCalls, allowCallAudio, allowCallVideo, allowCallScreen, allowMusic);
+                allowCalls, allowCallAudio, allowCallVideo, allowCallScreen, allowMusic, allowChat ? Guid.NewGuid() : default);
             SaveDevices(devices.Where(entry => entry.Device.Id != id).Append(new SavedDevice(device, waiting.KeyHash)).ToArray());
             ClearLaunchRequests(id);
             ClearCallRequests(id);
@@ -447,7 +447,8 @@ sealed partial class MobileHost : IDisposable
         {
             if (closed || !devices.Any(entry => entry.Device.Id == id && entry.Device.CanUseChats != allowed)) return;
             SaveDevices(devices.Select(entry => entry.Device.Id == id
-                ? entry with { Device = entry.Device with { CanUseChats = allowed } } : entry).ToArray());
+                ? entry with { Device = entry.Device with { CanUseChats = allowed, ChatGrant = allowed ? Guid.NewGuid() : default } }
+                : entry).ToArray());
             if (!allowed) ClearUploads(id);
         }
         Changed?.Invoke();
@@ -648,7 +649,7 @@ sealed partial class MobileHost : IDisposable
         Portrait: Layout(portrait, device.CanReadMetrics), Landscape: Layout(landscape, device.CanReadMetrics),
         CanReadMetrics: device.CanReadMetrics, CanUseChats: device.CanUseChats, CanSendPhotos: device.CanUseChats,
         CanDeleteMessages: openChat is not null && device.CanUseChats, CanUseChatSound: openChat is not null && device.CanUseChats,
-        CanUseChatFiles: openChat is not null && device.CanUseChats,
+        CanUseChatFiles: openChat is not null && device.CanUseChats, ChatGrant: device.CanUseChats ? device.ChatGrant : null,
         CanControlMusic: device.CanControlMusic,
         CanControlCalls: dispatchCall is not null && device.CanControlCalls,
         CanWatchCalls: dispatchCall is not null && device.CanControlCalls,
@@ -687,10 +688,15 @@ sealed partial class MobileHost : IDisposable
         }
     }
 
+    // A grant scopes queued messages to one continuous permission period. Older
+    // clients omit the field, while an explicit empty ID belongs to an old profile.
+    bool ChatPermitted(Command command, string digest) => !closed && devices.Any(entry =>
+        entry.Device.Id == command.Device && entry.Device.CanUseChats &&
+        (command.ChatGrant is null || command.ChatGrant == entry.Device.ChatGrant) && MatchesSecret(entry.KeyHash, digest));
+
     async Task<Reply> HandleChat(Command command, string digest, CancellationToken token)
     {
-        bool Permitted() => !closed && devices.Any(entry => entry.Device.Id == command.Device &&
-            entry.Device.CanUseChats && MatchesSecret(entry.KeyHash, digest));
+        bool Permitted() => ChatPermitted(command, digest);
 
         lock (gate)
             if (!Permitted()) return new Reply("denied");
@@ -732,7 +738,7 @@ sealed partial class MobileHost : IDisposable
                 if (command.RequestId == Guid.Empty || command.Text is not { Length: > 0 and <= LocalMessenger.MessageLimit } text)
                     return new Reply("invalid");
                 Guid id = MobileChats.MessageId(command.Device, command.RequestId);
-                if (uploads.ContainsKey(id) || service.Profile.Attachments.Any(row => row.Outgoing && row.BatchId == id))
+                if (uploads.ContainsKey(id) || LocalMessenger.ConflictingSubmission(service.Profile, id, null))
                     return new Reply("invalid");
                 if (!service.Profile.Messages.Any(message => message.Outgoing && message.Id == id) &&
                     !TakeChatBudget(command.Device)) return new Reply("busy");

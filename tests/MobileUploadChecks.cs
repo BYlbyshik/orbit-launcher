@@ -27,6 +27,38 @@ sealed partial class MobileHost
     }
 }
 
+// Populate only the boundary rows, then let the production append/trim code
+// retire them. No network peer or user history is needed to fill the limits.
+sealed partial class LocalMessenger
+{
+    internal void TrimForCheck(Guid text, Guid file, Guid groupBatch, ChatAttachment sample)
+    {
+        var stamp = DateTimeOffset.UnixEpoch;
+        ChatMessage Incoming() => new(Guid.NewGuid(), sample.Peer, "incoming", stamp, false, true);
+        ChatAttachment Received() => new(Guid.NewGuid(), sample.Peer, "received.bin", 1, sample.Digest,
+            stamp.AddSeconds(1), false, ChatFileState.Complete);
+        var retired = sample with { Id = Guid.NewGuid(), BatchId = file, Path = null, Stamp = stamp,
+            State = ChatFileState.Complete };
+        var first = retired with { Id = Guid.NewGuid(), BatchId = groupBatch, GroupId = Guid.NewGuid() };
+        var last = first with { Id = Guid.NewGuid(), Peer = "second", State = ChatFileState.Offered };
+        Change(p => p with
+        {
+            Messages = p.Messages.Select(row => row.Id == text ? row with { Delivered = true } : row)
+                .Concat(Enumerable.Range(0, HistoryLimit - 1).Select(_ => Incoming())).ToArray(),
+            Attachments = new[] { retired, first, last }
+                .Concat(Enumerable.Range(0, FileHistoryLimit - PendingFileLimit).Select(_ => Received()))
+                .Concat(p.Attachments).ToArray()
+        });
+        Change(p => Append(p, Incoming()));
+        Change(p => AppendAttachments(p, new[] { Received() }));
+        if (Profile.DeletedSubmissions.Contains(groupBatch) ||
+            Profile.Attachments.Single(row => row.BatchId == groupBatch) != last)
+            throw new InvalidOperationException("a partially delivered group was retired");
+        Change(p => ReplaceAttachment(p, last with { State = ChatFileState.Complete }));
+        Change(p => AppendAttachments(p, new[] { Received() }));
+    }
+}
+
 static class MobileUploadChecks
 {
     static async Task<int> Main()
@@ -68,9 +100,10 @@ static class MobileUploadChecks
         using var peer = new LocalMessenger(Path.GetFullPath("peer"), Certificate(), () => new[] { IPAddress.Loopback }, 0);
         peer.Enable(true);
         chat.AddContact(peer.ContactCode());
+        var activeChat = chat;
         using var host = new MobileHost(Path.GetFullPath("phone"), IPAddress.Loopback,
             (_, _, _) => Task.FromResult(MobileLaunchOutcome.Forbidden), port: 0, testIdentity: Certificate(),
-            openChat: (_, _) => Task.FromResult<LocalMessenger?>(chat));
+            openChat: (_, _) => Task.FromResult<LocalMessenger?>(activeChat));
         string code = host.NewInvitation();
         using var inviteInfo = JsonDocument.Parse(Convert.FromBase64String(code[(code.IndexOf(':') + 1)..]));
         string invite = inviteInfo.RootElement.GetProperty("invite").GetString()!;
@@ -81,14 +114,15 @@ static class MobileUploadChecks
         new Random(11).NextBytes(body);
         string digest = Convert.ToHexString(SHA256.HashData(body));
 
-        async Task<SslStream> Connect(object request)
+        async Task<SslStream> Connect(object request, MobileHost? endpoint = null)
         {
+            endpoint ??= host;
             var client = new TcpClient();
             try
             {
-                await client.ConnectAsync(host.Address.Address, host.Address.Port, token);
+                await client.ConnectAsync(endpoint.Address.Address, endpoint.Address.Port, token);
                 var stream = new SslStream(client.GetStream(), false, (_, cert, _, _) =>
-                    cert != null && ChatIdentity.Fingerprint(cert) == host.Fingerprint);
+                    cert != null && ChatIdentity.Fingerprint(cert) == endpoint.Fingerprint);
                 await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost" }, token);
                 byte[] data = JsonSerializer.SerializeToUtf8Bytes(request);
                 byte[] header = new byte[4];
@@ -114,13 +148,29 @@ static class MobileUploadChecks
 
         await Expect(new { version = 1, kind = "begin", device, key, invite, name = "Fixture" }, "pending");
         Check(host.Approve(device, allowLaunch: false, allowChat: true), "pair approval");
+        async Task<Guid?> PanelGrant(MobileHost? endpoint = null)
+        {
+            using var stream = await Connect(new { version = 1, kind = "panel", device, key }, endpoint);
+            var panel = await Read(stream, token);
+            Check(State(panel) == "panel", "panel unavailable");
+            return panel.TryGetProperty("chatGrant", out var grant) ? grant.GetGuid() : null;
+        }
+        static object WithGrant(object request, Guid grant)
+        {
+            var fields = JsonSerializer.SerializeToNode(request)!.AsObject();
+            fields["chatGrant"] = grant;
+            return fields;
+        }
+        var originalGrant = await PanelGrant() ?? throw new InvalidOperationException("missing chat grant");
+        Check(originalGrant != Guid.Empty, "new pair did not get a fresh grant");
         object FileRequest(Guid requestId, string? fileDigest, string text = "Снимок") =>
             new { version = 1, kind = "chat-file", device, key, requestId, fileDigest,
                 fileName = "fixture.bin", length = body.Length, text, conversation = peer.Id };
 
-        async Task<SslStream> Upload(Guid id, int expected, string? hash)
+        async Task<SslStream> Upload(Guid id, int expected, string? hash, Guid? grant = null)
         {
-            var stream = await Connect(FileRequest(id, hash));
+            var request = FileRequest(id, hash);
+            var stream = await Connect(grant.HasValue ? WithGrant(request, grant.Value) : request);
             var reply = await Read(stream, token);
             Check(State(reply) == "upload", "expected upload, got " + State(reply));
             int position = reply.TryGetProperty("fileOffset", out var value) ? value.GetInt32() : 0;
@@ -169,15 +219,25 @@ static class MobileUploadChecks
         await Interrupt(bad);
         host.SetChatPermission(device, false);
         await Expect(FileRequest(bad, digest), "denied");
+        Check(await PanelGrant() is null && host.Devices.Single().ChatGrant == Guid.Empty, "revoked grant exposed");
         Check(Blobs() == 1, "paused transfer survived revocation");
         host.SetChatPermission(device, true);
-        using (var active = await Upload(bad, 0, digest))
+        var renewed = await PanelGrant() ?? throw new InvalidOperationException("missing renewed grant");
+        Check(renewed != originalGrant && renewed != Guid.Empty, "grant not rotated after permission change");
+        await Expect(WithGrant(TextRequest(Guid.NewGuid()), originalGrant), "denied");
+        await Expect(WithGrant(FileRequest(first, digest), originalGrant), "denied");
+        await Expect(WithGrant(FileRequest(first, digest), renewed), "queued");
+        using (var active = await Upload(bad, 0, digest, renewed))
         {
             await active.WriteAsync(body.AsMemory(0, mb), token);
             host.SetChatPermission(device, false);
             host.SetChatPermission(device, true);
+            Check(State(await Read(active, token)) == "denied", "active transfer missed a brief revocation");
             await Wait(() => host.UploadCount(false) == 0);
         }
+        var current = await PanelGrant() ?? throw new InvalidOperationException("missing current grant");
+        host.SetChatPermission(device, true);
+        Check(current != renewed && await PanelGrant() == current, "redundant permission change rotated a grant");
         Check(Blobs() == 1 && chat.Profile.Attachments.Length == 1, "active transfer survived revocation");
         Console.WriteLine("Digest, metadata, expiry and permission checks passed.");
 
@@ -186,11 +246,67 @@ static class MobileUploadChecks
             await legacy.WriteAsync(body, token);
             Check(State(await Read(legacy, token)) == "queued", "legacy upload");
         }
+        object TextRequest(Guid requestId) => new { version = 1, kind = "chat-send", device, key,
+            requestId, text = "retry", conversation = peer.Id };
+        object PhotoRequest(Guid requestId) => new { version = 1, kind = "chat-photo", device, key,
+            requestId, length = 16384, conversation = peer.Id };
+        object SoundRequest(Guid requestId, string media) => new { version = 1, kind = "chat-sound", device, key,
+            requestId, media, length = 16384, fileName = "fixture.mp3", conversation = peer.Id };
+        Guid textRequest = Guid.NewGuid(), fileRequest = Guid.NewGuid(), groupBatch = Guid.NewGuid();
+        Guid textId = MobileChats.MessageId(device, textRequest), fileId = MobileChats.MessageId(device, fileRequest);
+        var pending = chat.QueueMessage(peer.Id, "pending");
+        chat.QueueMessage(peer.Id, "retry", textId);
+        await Expect(WithGrant(TextRequest(textRequest), renewed), "denied");
+        await Expect(WithGrant(TextRequest(textRequest), Guid.Empty), "denied");
+        await Expect(WithGrant(PhotoRequest(textRequest), renewed), "denied");
+        await Expect(WithGrant(SoundRequest(textRequest, "voice"), renewed), "denied");
+        await Expect(WithGrant(TextRequest(textRequest), current), "queued");
+        await Expect(TextRequest(textRequest), "queued");
+        await Expect(TextRequest(first), "invalid");
+        await Expect(PhotoRequest(first), "invalid");
+        await Expect(PhotoRequest(textRequest), "invalid");
+        await Expect(SoundRequest(textRequest, "voice"), "invalid");
+        await Expect(SoundRequest(textRequest, "audio"), "invalid");
+        await Expect(FileRequest(textRequest, null), "invalid");
+        await Expect(FileRequest(textRequest, digest), "invalid");
+
+        chat.TrimForCheck(textId, fileId, groupBatch, offer);
+        chat.Dispose();
+        using var reopened = new LocalMessenger(profile, Certificate(), () => new[] { IPAddress.Loopback }, 0);
+        activeChat = reopened;
+        Check(reopened.Profile.DeletedSubmissions.ToHashSet().SetEquals(new[] { textId, fileId, groupBatch }) &&
+            reopened.Profile.Messages.Any(row => row.Id == pending.Id && row.Waiting) &&
+            !reopened.Profile.Messages.Any(row => row.Id == textId) &&
+            !reopened.Profile.Attachments.Any(row => row.BatchId == fileId || row.BatchId == groupBatch),
+            "lost or incorrect retirement records after restart");
+        await Expect(TextRequest(textRequest), "invalid");
+        await Expect(PhotoRequest(fileRequest), "invalid");
+        await Expect(SoundRequest(fileRequest, "voice"), "invalid");
+        await Expect(SoundRequest(fileRequest, "audio"), "invalid");
+        await Expect(FileRequest(fileRequest, null), "invalid");
+        await Expect(FileRequest(fileRequest, digest), "invalid");
+        await Expect(FileRequest(first, digest), "queued");
+        Console.WriteLine("Cross-kind retries, eviction, group copies and restart replay protection passed.");
         for (int i = 0; i < 5; i++)
             await Interrupt(Guid.NewGuid(), Math.Min(i, 3));
         Check(Blobs() == 6, "four paused uploads should remain alongside the two queued files");
         host.Dispose();
-        Check(Blobs() == 2 && chat.Profile.Attachments.Length == 2, "cleanup touched queued attachments");
+        Check(Blobs() == 2 && reopened.Profile.Attachments.Count(row => row.Pending) == 2, "cleanup touched queued attachments");
         Console.WriteLine("Legacy upload, bounded staging and shutdown cleanup passed.");
+        using var restarted = new MobileHost(Path.GetFullPath("phone"), IPAddress.Loopback,
+            (_, _, _) => Task.FromResult(MobileLaunchOutcome.Forbidden), port: 0, testIdentity: Certificate());
+        Check(restarted.Devices.Single().ChatGrant == current, "chat grant lost on restart");
+        string oldFolder = Path.GetFullPath("old-pair");
+        Directory.CreateDirectory(oldFolder);
+        var oldPair = new { device = new { id = device, name = "Old fixture", pairedAt = DateTimeOffset.UtcNow,
+            canLaunch = false, canUseChats = true }, keyHash = Convert.ToHexString(SHA256.HashData(Convert.FromHexString(key))) };
+        File.WriteAllBytes(Path.Combine(oldFolder, "devices.json"), JsonSerializer.SerializeToUtf8Bytes(new[] { oldPair }));
+        using var oldHost = new MobileHost(oldFolder, IPAddress.Loopback,
+            (_, _, _) => Task.FromResult(MobileLaunchOutcome.Forbidden), port: 0, testIdentity: Certificate(),
+            openChat: (_, _) => Task.FromResult<LocalMessenger?>(reopened));
+        Check(await PanelGrant(oldHost) == Guid.Empty, "old profile not assigned the explicit empty grant");
+        using var list = await Connect(new { version = 1, kind = "chat-list", device, key, chatGrant = Guid.Empty }, oldHost);
+        Check(State(await Read(list, token)) == "chats", "empty grant rejected on an old profile");
+        Console.WriteLine("Permission rotation, live revocation, legacy commands, old profiles and grant persistence passed.");
     }
 }

@@ -95,8 +95,8 @@ sealed partial class LocalMessenger
         bool queued = false;
         Change(profile =>
         {
-            if (submission is Guid request && profile.DeletedSubmissions.Contains(request))
-                throw new InvalidOperationException("Вложение уже удалено.");
+            if (submission is Guid request && ConflictingSubmission(profile, request, cache))
+                throw new InvalidOperationException("Вложение уже удалено или запрос занят другим сообщением.");
             if (submission.HasValue && profile.Attachments.FirstOrDefault(row => row.Outgoing &&
                 row.BatchId == submission) is { } known)
             {

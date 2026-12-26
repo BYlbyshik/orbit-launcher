@@ -9,6 +9,7 @@ param(
     [switch]$PhoneViewer,
     [switch]$DirectPhone,
     [switch]$ChatOutbox,
+    [switch]$OutboxRestart,
     [switch]$ChatFileProvider,
     [switch]$SyntheticVoiceDraft,
     [switch]$AllowEmulatorProjection,
@@ -19,6 +20,9 @@ param(
     [switch]$Screenshots
 )
 $ErrorActionPreference = 'Stop'
+if ($OutboxRestart -and (!$Isolated -or !$ChatOutbox -or !$ChatFileProvider)) {
+    throw 'Use -OutboxRestart only with -Isolated -ChatOutbox -ChatFileProvider on an empty emulator.'
+}
 if ($ChatFileProvider -and !$ChatOutbox) { throw 'Use -ChatFileProvider only with the disposable outbox fixture.' }
 if ($SyntheticVoiceDraft -and !$ChatOutbox) { throw 'Use -SyntheticVoiceDraft only with -ChatOutbox and host audio disabled.' }
 if ($ChatOutbox -and (!$Isolated -or $PhoneViewer -or $DirectPhone -or $ImLauncher)) {
@@ -113,13 +117,14 @@ function Save-OrbitViewer([string]$Name) {
 }
 function Wait-OrbitMarker([string]$Name) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    $limit = if ($OutboxRestart) { 40 } else { 24 }
     $path = Join-Path $work $Name
     while (!(Test-Path -LiteralPath $path) -or !(Get-Item -LiteralPath $path).Length) {
         $errors = Join-Path $work 'errors.txt'
         if (($DirectPhone -or $ChatOutbox) -and (Test-Path -LiteralPath $errors) -and (Get-Item -LiteralPath $errors).Length) {
             throw (Get-Content -LiteralPath $errors -Raw)
         }
-        if ($clock.Elapsed.TotalSeconds -gt 24) {
+        if ($clock.Elapsed.TotalSeconds -gt $limit) {
             Get-Content -LiteralPath (Join-Path $work 'errors.txt')
             throw "Timed out waiting for $Name"
         }
@@ -159,6 +164,7 @@ try {
     if ($PhoneRestart) { Set-OrbitMarker 'restart-app' }
     if ($Speaker) { Set-OrbitMarker 'speaker-test' }
     if ($SyntheticVoiceDraft) { Set-OrbitMarker 'voice-draft' }
+    if ($OutboxRestart) { Set-OrbitMarker 'outbox-restart' }
     Set-OrbitMarker 'approve'
     Wait-OrbitMarker 'paired'
     if ($ChatOutbox) {

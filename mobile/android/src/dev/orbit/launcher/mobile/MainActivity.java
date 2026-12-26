@@ -135,12 +135,14 @@ public final class MainActivity extends Activity {
         draw();
         run(store::load, restored -> {
             link = restored;
+            if (restored == null) AssistantOutbox.purge(this, null);
             busy = false;
             draw();
             if (getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
             else if (link != null) refresh();
         }, failure -> {
             store.forget();
+            AssistantOutbox.purge(this, null);
             busy = false;
             feedback = "Сохранённое подключение недоступно. Привяжите телефон заново.";
             draw();
@@ -1056,7 +1058,9 @@ public final class MainActivity extends Activity {
 
     private void useAddress(OrbitLink next, JSONObject response) {
         stopPresence();
-        if (link != next && assistantChat != null) assistantChat.changeLink(next);
+        if (assistantChat != null && panel != null && !OrbitLink.grantOf(panel).equals(OrbitLink.grantOf(response)))
+            discardAssistantChat();
+        if (link != next && assistantChat != null) assistantChat.changeLink(next.forChats(response));
         link = next;
         setPanel(response);
         pcOnline = true;
@@ -1202,7 +1206,7 @@ public final class MainActivity extends Activity {
 
     private void openChats() {
         if (link == null || panel == null || !panel.optBoolean("canUseChats")) return;
-        if (assistantChat == null) assistantChat = new MobileChatScreen(this, link, this::leaveChats, this::chatsDenied);
+        if (assistantChat == null) assistantChat = new MobileChatScreen(this, link.forChats(panel), this::leaveChats, this::chatsDenied);
         chatVisible = true;
         ui.removeCallbacks(checkMetrics);
         stopPresence();
@@ -1377,8 +1381,12 @@ public final class MainActivity extends Activity {
         draw();
     }
 
+    private boolean chatQueueCleared;
+
     private void discardAssistantChat() {
         if (assistantChat != null) assistantChat.close();
+        if (!chatQueueCleared) AssistantOutbox.purge(this, link);
+        chatQueueCleared = true;
         assistantChat = null;
         chatVisible = false;
     }
@@ -1465,6 +1473,7 @@ public final class MainActivity extends Activity {
     private void setPanel(JSONObject next) {
         // Revocation also applies to a chat left behind the remote or the local client.
         if (next == null || !next.optBoolean("canUseChats")) discardAssistantChat();
+        else chatQueueCleared = false;
         accessRevoked = false;
         panel = next;
         gameTiles.clear();
@@ -1510,7 +1519,7 @@ public final class MainActivity extends Activity {
 
     private void forget() {
         new AlertDialog.Builder(this).setTitle("Забыть этот компьютер?")
-                .setMessage("Для нового подключения потребуется подтверждение на ПК.")
+                .setMessage("Очередь неотправленных сообщений этого ПК будет удалена. Для нового подключения потребуется подтверждение.")
                 .setNegativeButton("Отмена", null).setPositiveButton("Забыть", (dialog, button) -> {
                     stopRecovery();
                     stopPresence();
@@ -1519,6 +1528,7 @@ public final class MainActivity extends Activity {
                     readingViews.clear();
                     ui.removeCallbacks(checkMetrics);
                     io.execute(store::forget);
+                    discardAssistantChat();
                     link = null;
                     setPanel(null);
                     busy = false;

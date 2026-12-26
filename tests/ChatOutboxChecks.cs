@@ -19,16 +19,60 @@ static class ChatOutboxChecks
     static long interruptedAt;
     static int uploads;
     static int textAttempts;
+    sealed record Revocation(string Stage, string Old, string Fresh)
+    {
+        internal int Attempts;
+    }
+
+    static readonly Revocation[] revocations =
+    {
+        new("withdraw", "withdrawn", "fresh"),
+        new("offline", "offlineold", "offlinenew")
+    };
     static Guid lastRequest;
+    static bool restart;
+
+    static async Task WaitForStop(string stage)
+    {
+        long until = Environment.TickCount64 + 18000;
+        while (!File.Exists(stage + "-stopped"))
+        {
+            if (File.Exists("cancel") || Environment.TickCount64 >= until)
+            {
+                Mark("restart-expired", stage);
+                throw new EndOfStreamException("Emulator did not stop at " + stage);
+            }
+            await Task.Delay(40).ConfigureAwait(false);
+        }
+    }
+
+    // Drop only the initial attempt *before* Process can persist it. Any replay
+    // reaches the normal access/queue checks and independently fails the count.
+    internal static async Task<bool> WithdrawBeforeProcess(string? text)
+    {
+        var check = revocations.FirstOrDefault(row => row.Old == text);
+        if (!restart || check == null || Interlocked.Increment(ref check.Attempts) != 1) return false;
+        Mark(check.Stage + "-held");
+        await WaitForStop(check.Stage).ConfigureAwait(false);
+        Mark(check.Stage + "-intercepted");
+        return true;
+    }
 
     // The PC has already stored the text. Suppress the initial ACK and both quick retries,
     // requiring the phone to resume only when an authenticated chat read succeeds.
-    internal static bool LoseReceipt(Guid request)
+    internal static async Task<bool> LoseReceipt(Guid request)
     {
         int attempt = Interlocked.Increment(ref textAttempts);
         if (attempt == 1) lastRequest = request;
         if (attempt <= 3) Mark("lost-reply-" + attempt);
         else Mark("reply-recovered", request == lastRequest ? "same-id" : "different-id");
+        // Hold the final unanswered submission until the old process has
+        // actually disappeared. It must not be able to retry before restart.
+        if (restart && attempt == 3)
+        {
+            await WaitForStop("text").ConfigureAwait(false);
+            Mark("text-interrupted");
+        }
         return attempt <= 3;
     }
 
@@ -63,9 +107,16 @@ static class ChatOutboxChecks
         Mark("offset-" + attempt, offset.ToString());
     }
 
-    internal static async Task Checkpoint(long position, Stream connection)
+    internal static void UploadPaused()
     {
-        if (position < 1024 * 1024 || Interlocked.CompareExchange(ref interruptedAt, position, 0) != 0) return;
+        if (restart) Mark("file-interrupted");
+    }
+
+    internal static async Task<int> Checkpoint(long position, int count, Stream connection)
+    {
+        const int boundary = 1024 * 1024;
+        if (position < boundary) return Math.Min(count, boundary - (int)position);
+        if (Interlocked.CompareExchange(ref interruptedAt, position, 0) != 0) return count;
         Mark("paused", position.ToString());
         // Keep the first upload pending until a separate text has reached
         // the second local peer. Limit the wait to less than the read timeout.
@@ -73,13 +124,14 @@ static class ChatOutboxChecks
         while (!File.Exists("text-arrived") && !File.Exists("cancel") && Environment.TickCount64 < until)
             await Task.Delay(50).ConfigureAwait(false);
         if (!File.Exists("text-arrived")) Mark("upload-pause-expired");
+        if (restart) await WaitForStop("file").ConfigureAwait(false);
         connection.Dispose();
         throw new EndOfStreamException("Synthetic upload interruption");
     }
 
     internal static async Task Run()
     {
-        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(8));
         async Task Until(Func<bool> ready, string checkpoint)
         {
             while (!ready())
@@ -110,6 +162,7 @@ static class ChatOutboxChecks
         var pending = host.Pending!;
         Mark("comparison", pending.Comparison);
         await Until(() => File.Exists("approve"), "comparison");
+        restart = File.Exists("outbox-restart");
         Require(host.Approve(pending.Id, allowLaunch: false, allowChat: true), "approval");
         await Until(() => host.PhoneOnline(pending.Id), "phone online");
         Mark("paired");
@@ -139,7 +192,8 @@ static class ChatOutboxChecks
         await Until(() => peer.Profile.Attachments.Any(f => !f.Outgoing && f.Name == Name), "file offer");
         string offset = await File.ReadAllTextAsync("offset-2");
         Require(!File.Exists("upload-pause-expired"), "text was not delivered while upload was paused");
-        Require(uploads == 2 && offset == interruptedAt.ToString(), "resumed offset differs from accepted bytes");
+        Require(uploads == 2 && interruptedAt == 1024 * 1024 && offset == interruptedAt.ToString() &&
+            File.ReadAllText("offset-1") == "0", "resumed offset differs from accepted bytes");
         var offer = peer.Profile.Attachments.Single(f => f.Name == Name);
         Require(offer.State == ChatFileState.Offered && offer.Path == null && peer.FileProgress(offer.Id) == 0,
             "no payload before consent");
@@ -151,6 +205,12 @@ static class ChatOutboxChecks
         Mark("delivered", offset);
         await Until(() => Received("after"), "text after recovery");
         await Until(() => File.Exists("reply-recovered"), "text receipt after losing three replies");
+        if (restart)
+        {
+            await Until(() => File.Exists("text-reopened"), "second restart in the original chat");
+            Require(!File.Exists("restart-expired") && File.Exists("file-reopened") &&
+                File.Exists("file-interrupted") && File.Exists("text-interrupted"), "relaunch checkpoints");
+        }
         await Task.Delay(800);
         Require(textAttempts == 4 && File.ReadAllText("reply-recovered") == "same-id", "retry ID changed");
         string[] texts = { "before", "during", "after" };
@@ -159,6 +219,37 @@ static class ChatOutboxChecks
             pc.Profile.Attachments.Count(f => f.Name == Name) == 1 &&
             peer.Profile.Attachments.Count(f => f.Name == Name) == 1 && uploads == 2,
             "duplicate submission, wrong order or extra upload");
+        if (restart)
+        {
+            foreach (var check in revocations)
+            {
+                string stage = check.Stage;
+                Mark(stage + "-ready");
+                await Until(() => File.Exists(stage + "-intercepted"), "stopped before storing " + check.Old);
+                Require(!pc.Profile.Messages.Any(m => m.Text == check.Old) && !Received(check.Old),
+                    check.Old + " reached storage before revocation");
+                host.SetChatPermission(pending.Id, false);
+                // In the offline case the process stays stopped until both
+                // changes are committed. It never observes a denied panel.
+                if (stage == "offline") host.SetChatPermission(pending.Id, true);
+                Mark(stage + "-interrupted");
+                await Until(() => File.Exists(stage + "-reopened"), stage + " relaunch");
+                Require(Volatile.Read(ref check.Attempts) == 1, "replay at startup: " + check.Old);
+                if (stage == "withdraw")
+                {
+                    host.SetChatPermission(pending.Id, true);
+                    Mark("chat-restored");
+                }
+                await Until(() => Received(check.Fresh) && File.Exists(check.Fresh + "-visible"),
+                    "new text after permission restored: " + check.Fresh);
+                texts = texts.Append(check.Fresh).ToArray();
+                Require(Volatile.Read(ref check.Attempts) == 1 &&
+                    !revocations.Any(row => Volatile.Read(ref row.Attempts) > 1) &&
+                    pc.Profile.Messages.Where(m => m.Outgoing).Select(m => m.Text).SequenceEqual(texts) &&
+                    peer.Profile.Messages.Where(m => !m.Outgoing).Select(m => m.Text).SequenceEqual(texts),
+                    stage + " revoked submission was replayed or new text was duplicated");
+            }
+        }
         host.Revoke(pending.Id);
         Mark("passed");
     }

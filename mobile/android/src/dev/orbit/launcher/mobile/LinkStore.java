@@ -57,7 +57,7 @@ final class LinkStore {
 
     void forget() { preferences.edit().remove("connection").remove("iv").apply(); }
 
-    private SecretKey key(boolean create) throws Exception {
+    static SecretKey key(boolean create) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         if (store.containsAlias(ALIAS)) return (SecretKey) store.getKey(ALIAS, null);

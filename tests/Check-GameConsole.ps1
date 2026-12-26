@@ -72,9 +72,12 @@ if ($ChatOutbox) {
     # Inject a pause and one broken socket only into this throwaway Windows host.
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ChatOutboxChecks.cs') -Destination $code
     Set-FixtureSource 'GameConsoleChecks.cs' 'await session.CheckAndroidRemote();' 'await ChatOutboxChecks.Run();'
-    Set-FixtureSource 'MobileHost.cs' 'else if (command.Kind == "wallpaper")' 'else if (command.Kind == "chat-send" && command.Text == "after") { var receipt = await Process(command, source, budget.Token).ConfigureAwait(false); if (ChatOutboxChecks.LoseReceipt(command.RequestId)) return; await WriteReply(tls, receipt, budget.Token).ConfigureAwait(false); } else if (command.Kind == "wallpaper")'
+    Set-FixtureSource 'MobileHost.cs' 'else if (command.Kind == "wallpaper")' 'else if (command.Kind == "chat-send" && command.Text == "after") { var receipt = await Process(command, source, budget.Token).ConfigureAwait(false); if (await ChatOutboxChecks.LoseReceipt(command.RequestId).ConfigureAwait(false)) return; await WriteReply(tls, receipt, budget.Token).ConfigureAwait(false); } else if (command.Kind == "wallpaper")'
+    Set-FixtureSource 'MobileHost.cs' 'else if (command.Kind == "wallpaper")' 'else if (command.Kind == "chat-send" && await ChatOutboxChecks.WithdrawBeforeProcess(command.Text).ConfigureAwait(false)) return; else if (command.Kind == "wallpaper")'
     Set-FixtureSource 'MobileChatMedia.cs' 'long offset = upload.Stream.Position;' 'long offset = upload.Stream.Position; ChatOutboxChecks.BeginUpload(offset);'
-    Set-FixtureSource 'MobileChatMedia.cs' 'int count = (int)Math.Min(buffer.Length, file.Length - upload.Stream.Position);' 'await ChatOutboxChecks.Checkpoint(upload.Stream.Position, connection).ConfigureAwait(false); int count = (int)Math.Min(buffer.Length, file.Length - upload.Stream.Position);'
+    $chunk = 'int count = (int)Math.Min(buffer.Length, file.Length - upload.Stream.Position);'
+    Set-FixtureSource 'MobileChatMedia.cs' $chunk ($chunk + ' count = await ChatOutboxChecks.Checkpoint(upload.Stream.Position, count, connection).ConfigureAwait(false);')
+    Set-FixtureSource 'MobileChatMedia.cs' 'PauseUpload(id, upload);' '{ PauseUpload(id, upload); ChatOutboxChecks.UploadPaused(); }'
 }
 if ($Steam) {
     # Redirect both the catalog scan and square icons. A missing fixture must never fall back to Steam's registry path.

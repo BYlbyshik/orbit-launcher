@@ -37,6 +37,33 @@ final class ChatSendQueueChecks {
         for (int i = ChatSendQueue.MEDIA_LIMIT; i < ChatSendQueue.CAPACITY; i++)
             check(queue.add("team", "text", false) != null, "text slot");
         check(queue.full() && queue.add("other", "overflow", false) == null, "bounded pending drafts");
-        System.out.println("Chat outbox: parallel lanes, ordering, retry identity, cancellation, stale dialogs and limits passed.");
+        var saved = new ChatSendQueue<String>();
+        var staging = saved.add("team", "one", false);
+        check(saved.stage(staging) && !saved.discard(staging), "cannot remove a row during disk write");
+        var later = saved.add("team", "two", false);
+        var independent = saved.add("other", "other", false);
+        check(saved.start(false, 0) == independent && saved.complete(independent), "only this chat waits for storage");
+        saved.staged(staging, null);
+        check(saved.start(false, 0) == staging, "saved row sent first");
+        saved.fail(staging, "timeout", true, 0, true);
+        saved.inspecting(staging, true);
+        check(saved.start(false, 601) == null, "cancel dialog prevents background retry");
+        saved.inspecting(staging, false);
+        check(saved.start(false, 601) == staging, "retry after dismiss");
+        saved.fail(staging, "timeout", true, 601, true);
+        check(saved.start(false, 2401) == staging, "third attempt");
+        saved.fail(staging, "timeout", true, 2401, true);
+        check(staging.waitingForPc() && saved.stage(staging), "cancel while offline");
+        saved.staged(staging, "remove failed");
+        check(!saved.reconnected() && saved.start(false, 3000) == null, "failed cancellation never auto-retries");
+        check(saved.discard(staging) && saved.start(false, 3000) == later, "next row unblocked");
+        var restored = new ChatSendQueue<String>();
+        var original = restored.restore(later.chat, later.payload, later.media, later.request, null);
+        check(restored.restore(later.chat, later.payload, later.media, later.request, null) == null, "duplicate ignored");
+        check(restored.start(false, 0) == original && original.request.equals(later.request), "original request after restart");
+        var held = restored.restore("team", "file", true, file.request, "manual");
+        check(restored.start(true, 0) == null && !restored.reconnected() && restored.retry(held) &&
+            restored.start(true, 0) == held, "manual hold survives restart");
+        System.out.println("Chat outbox: lanes, persistence, retry identity, cancellation, stale dialogs and limits passed.");
     }
 }

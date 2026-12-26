@@ -21,8 +21,8 @@ sealed partial class LocalMessenger
         ChatMessage message = new(retryId ?? Guid.NewGuid(), conversation, text, DateTimeOffset.UtcNow, true, false);
         Change(value =>
         {
-            if (retryId is Guid request && value.DeletedSubmissions.Contains(request))
-                throw new InvalidOperationException("Сообщение уже удалено.");
+            if (retryId is Guid request && ConflictingSubmission(value, request, null))
+                throw new InvalidOperationException("Сообщение уже удалено или запрос занят другим вложением.");
             if (retryId.HasValue && value.Messages.FirstOrDefault(row => row.Outgoing && row.Id == retryId) is { } queued)
             {
                 if (queued.Conversation != conversation || queued.Text != text)

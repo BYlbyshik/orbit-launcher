@@ -16,19 +16,22 @@ final class ChatSendQueue<T> {
         final boolean media;
         private int attempts;
         private boolean running;
+        private boolean staging;
+        private boolean inspecting;
         private boolean awaitingConnection;
         private long next;
         String error;
         long sent;
 
-        private Item(String chat, T payload, boolean media) {
+        private Item(String chat, T payload, boolean media, String request) {
             this.chat = chat;
             this.payload = payload;
             this.media = media;
-            request = UUID.randomUUID().toString();
+            this.request = request;
         }
 
         boolean sending() { return running; }
+        boolean staging() { return staging; }
         boolean waitingForPc() { return awaitingConnection; }
         boolean retrying() { return attempts > 0 && !running && error == null; }
     }
@@ -40,11 +43,33 @@ final class ChatSendQueue<T> {
     boolean full() { return rows.size() >= CAPACITY; }
 
     Item<T> add(String chat, T payload, boolean media) {
+        return restore(chat, payload, media, UUID.randomUUID().toString(), null);
+    }
+
+    Item<T> restore(String chat, T payload, boolean media, String request, String error) {
         if (full() || media && mediaCount >= MEDIA_LIMIT) return null;
-        var item = new Item<>(chat, payload, media);
+        for (var existing : rows) if (existing.request.equals(request)) return null;
+        var item = new Item<>(chat, payload, media, request);
+        item.error = error;
         rows.add(item);
         if (media) mediaCount++;
         return item;
+    }
+
+    boolean stage(Item<T> item) {
+        if (item.running || item.staging || !rows.contains(item)) return false;
+        item.awaitingConnection = false;
+        item.staging = true;
+        return true;
+    }
+
+    // Do not start a timed retry behind a dialog that still offers cancellation.
+    void inspecting(Item<T> item, boolean value) { item.inspecting = value; }
+
+    void staged(Item<T> item, String error) {
+        if (!item.staging) return;
+        item.staging = false;
+        item.error = error;
     }
 
     List<Item<T>> pending(String chat) {
@@ -62,7 +87,7 @@ final class ChatSendQueue<T> {
             if (row.media != media) continue;
             if (row.running) return null;
             if (next != null) continue;
-            if (row.error != null || row.next > now) {
+            if (row.staging || row.inspecting || row.error != null || row.next > now) {
                 if (held == null) held = new HashSet<>();
                 held.add(row.chat);
             } else if (held == null || !held.contains(row.chat)) next = row;
@@ -81,7 +106,7 @@ final class ChatSendQueue<T> {
     }
 
     boolean discard(Item<T> item) {
-        return !item.running && complete(item);
+        return !item.running && !item.staging && complete(item);
     }
 
     long fail(Item<T> item, String reason, boolean transientFailure, long now, boolean networkFailure) {
@@ -111,7 +136,7 @@ final class ChatSendQueue<T> {
     }
 
     boolean retry(Item<T> item) {
-        if (!rows.contains(item) || item.error == null) return false;
+        if (!rows.contains(item) || item.staging || item.error == null) return false;
         item.attempts = 0;
         item.awaitingConnection = false;
         item.next = 0;

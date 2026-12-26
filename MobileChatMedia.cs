@@ -78,7 +78,7 @@ sealed partial class MobileHost
     {
         upload = null;
         var profile = service.Profile;
-        if (profile.DeletedSubmissions.Contains(id) || profile.Messages.Any(row => row.Outgoing && row.Id == id))
+        if (LocalMessenger.ConflictingSubmission(profile, id, ChatCacheKind.File))
             return "invalid";
         if (!MobileChats.CanSendMedia(service, file.Conversation)) return "unavailable";
         if (profile.Attachments.FirstOrDefault(row => row.Outgoing && row.BatchId == id) is { } sent)
@@ -175,8 +175,7 @@ sealed partial class MobileHost
         }
 
         string secretHash = Convert.ToHexString(SHA256.HashData(Convert.FromHexString(command.Key!)));
-        bool Permitted() => !closed && devices.Any(entry => entry.Device.Id == command.Device &&
-            entry.Device.CanUseChats && MatchesSecret(entry.KeyHash, secretHash));
+        bool Permitted() => ChatPermitted(command, secretHash);
         bool granted;
         lock (gate) granted = Permitted();
         if (!granted)
@@ -247,7 +246,9 @@ sealed partial class MobileHost
                 }
                 string readiness;
                 lock (gate)
-                    readiness = !Permitted() ? "denied" : uploads.ContainsKey(submission) ? "busy" :
+                    readiness = !Permitted() ? "denied" :
+                        LocalMessenger.ConflictingSubmission(service.Profile, submission, kind) ? "invalid" :
+                        uploads.ContainsKey(submission) ? (file ? "busy" : "invalid") :
                         !MobileChats.CanSendMedia(service, conversation) ? "unavailable" :
                         TakeChatBudget(command.Device) ? "upload" : "busy";
                 long length = command.Length;
@@ -288,7 +289,9 @@ sealed partial class MobileHost
                 lock (gate)
                 {
                     budget.Token.ThrowIfCancellationRequested();
-                    result = Permitted() ? "queued" : "denied";
+                    result = !Permitted() ? "denied" :
+                        LocalMessenger.ConflictingSubmission(service.Profile, submission, kind) ? "invalid" :
+                        uploads.ContainsKey(submission) ? (file ? "busy" : "invalid") : "queued";
                     if (result == "queued")
                         service.QueueChatMedia(conversation, staged, name!, length, digest, command.Text, kind, submission);
                 }
@@ -401,6 +404,14 @@ sealed partial class MobileHost
                     return MobileChats.Attachment(service, conversation, item.Id, kind) == item ? null : "unavailable";
                 }
             }
+        }
+        catch (OperationCanceledException) when (!sendingBody && !stop.IsCancellationRequested && !StillPermitted())
+        {
+            // Revocation cancels the resumable upload's read budget. A short,
+            // independent write lets the phone discard the stale submission.
+            using var reply = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            reply.CancelAfter(TimeSpan.FromSeconds(2));
+            await WriteReply(connection, new Reply("denied"), reply.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or
             InvalidDataException or FormatException or NotSupportedException or ArgumentException or
