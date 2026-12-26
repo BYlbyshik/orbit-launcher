@@ -1,0 +1,224 @@
+using System;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace Orbit;
+
+internal sealed record GroupStatus
+{
+    public string Room { get; init; } = "";
+    public string Self { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Alias { get; init; } = "";
+    public string Address { get; init; } = "";
+    public string Error { get; init; } = "";
+    public string Stun { get; init; } = "";
+    public bool Share { get; init; }
+    public bool Founder { get; init; }
+    public bool Starting { get; init; }
+    public bool Active { get; init; }
+    public bool Ready { get; init; }
+    public bool Joining { get; init; }
+    public GroupMember[] Members { get; init; } = [];
+    public GroupText[] Messages { get; init; } = [];
+    public GroupHint[] Hints { get; init; } = [];
+    public GroupPending? Pending { get; init; }
+    public bool Established => Room.Length != 0 && Self.Length != 0 && !Joining;
+    public override string ToString() => nameof(GroupStatus);
+}
+
+internal sealed record GroupText
+{
+    public string ID { get; init; } = "";
+    public string Peer { get; init; } = "";
+    public string Ticket { get; init; } = "";
+    public string Text { get; init; } = "";
+    public override string ToString() => nameof(GroupText);
+}
+
+internal sealed record GroupMember
+{
+    public string ID { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Address { get; init; } = "";
+    public string Phase { get; init; } = "";
+    public string Ticket { get; init; } = "";
+    public string Binding { get; init; } = "";
+    public bool Founder { get; init; }
+    public bool Allowed { get; init; }
+    public bool Remote { get; init; }
+    public bool Linked { get; init; }
+    public bool Active { get; init; }
+    public ulong Tx { get; init; }
+    public ulong Rx { get; init; }
+    public override string ToString() => nameof(GroupMember);
+}
+
+internal sealed record GroupPending
+{
+    public string Ticket { get; init; } = "";
+    public string Peer { get; init; } = "";
+    public string Session { get; init; } = "";
+    public string Code { get; init; } = "";
+    public string Verify { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Stage { get; init; } = "";
+    public int Seconds { get; init; }
+    public bool Local { get; init; }
+    public bool Remote { get; init; }
+    public bool Capable { get; init; }
+    public override string ToString() => nameof(GroupPending);
+}
+
+internal sealed record GroupHint
+{
+    public string ID { get; init; } = "";
+    public string Alias { get; init; } = "";
+    public byte Slot { get; init; }
+    public bool Share { get; init; }
+}
+
+internal sealed partial class GroupNetworkWindow : Window
+{
+    readonly DispatcherTimer meshPoll = new(DispatcherPriority.Background);
+    readonly SemaphoreSlim meshGate = new(1, 1);
+    readonly HttpClient meshClient = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, UseProxy = false
+    }) { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 1024 * 1024 };
+    GroupStatus mesh = new();
+    TransportSession? meshHost;
+    string? meshEndpoint;
+    bool meshClosed, meshLoaded, manualBusy;
+    partial void MeshUpdated(GroupStatus status);
+    partial void MeshStopped();
+    partial void MeshManual(string action, string peer);
+    partial void OpenNetworkCoordination();
+
+    internal GroupNetworkWindow(FontFamily font)
+    {
+        FontFamily = font;
+        BuildMeshWindow();
+        meshPoll.Tick += (_, _) => PollMesh();
+        Closed += (_, _) =>
+        {
+            meshClosed = true;
+            meshPoll.Stop();
+            meshHost?.Stop();
+            meshClient.Dispose();
+            MeshStopped();
+            meshEndpoint = null;
+            mesh = new();
+        };
+    }
+
+    internal void Present()
+    {
+        if (meshClosed) return;
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        if (meshLoaded) DrawMesh();
+        StartHidden();
+    }
+
+    // Starting the local coordinator never starts an adapter or opens a window.
+    internal async void StartHidden()
+    {
+        if (meshClosed || meshHost != null) return;
+        var host = meshHost = new TransportSession(group: true);
+        var address = await host.Ready;
+        if (meshClosed) return;
+        if (address != null)
+        {
+            meshEndpoint = address.Root + "group";
+            PollMesh();
+            await host.Ended;
+        }
+        if (meshClosed) return;
+        meshPoll.Stop();
+        meshEndpoint = null;
+        meshLoaded = false;
+        MeshStopped();
+        MeshUnavailable("Сетевой модуль остановлен. Закройте это окно и откройте сеть заново.");
+    }
+
+    async void PollMesh()
+    {
+        meshPoll.Stop();
+        if (meshClosed || meshEndpoint == null) return;
+        if (meshGate.CurrentCount != 0) await MeshCommand("");
+        if (meshClosed || meshEndpoint == null) return;
+        meshPoll.Interval = TimeSpan.FromMilliseconds(mesh.Pending != null ? 520 :
+            IsVisible && WindowState != WindowState.Minimized ? 1250 : 2400);
+        meshPoll.Start();
+    }
+
+    // Commands share a single ordered queue. Preserve the room and ticket seen by
+    // the originating control, even if an earlier response changes the screen.
+    async Task<GroupStatus?> MeshCommand(string action, string code = "", string peer = "",
+        string ticket = "", string session = "", string alias = "", string name = "", bool share = false, string stun = "")
+    {
+        Dispatcher.VerifyAccess();
+        if (meshClosed || meshEndpoint == null) return null;
+        string room = mesh.Room;
+        await meshGate.WaitAsync();
+        try
+        {
+            if (meshClosed || meshEndpoint == null || mesh.Room != room) return null;
+            using var request = new HttpRequestMessage(action == "" ? HttpMethod.Get : HttpMethod.Post, meshEndpoint);
+            if (action != "")
+            {
+                request.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    Action = action, Room = room, Code = code, Peer = peer, Ticket = ticket,
+                    Session = session, Alias = alias, Name = name, Share = share, Stun = stun
+                }));
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            }
+            using var response = await meshClient.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            var state = JsonSerializer.Deserialize<GroupStatus>(await response.Content.ReadAsByteArrayAsync());
+            if (meshClosed || meshEndpoint == null || state == null) return null;
+            mesh = state with { Members = state.Members ?? [], Hints = state.Hints ?? [], Messages = state.Messages ?? [] };
+            meshLoaded = true;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException or ObjectDisposedException)
+        {
+            if (!meshClosed && meshEndpoint != null) MeshNotice("Нет ответа от сетевого модуля. Проверяем связь…");
+            return null;
+        }
+        finally { meshGate.Release(); }
+
+        var current = mesh;
+        if (IsVisible && WindowState != WindowState.Minimized) DrawMesh();
+        MeshUpdated(current);
+        return current;
+    }
+
+    async void ManualMesh(string action, string code = "", string peer = "", string ticket = "",
+        string session = "", string alias = "", string name = "", bool share = false, string stun = "")
+    {
+        if (!meshLoaded || meshClosed || manualBusy) return;
+        manualBusy = true;
+        meshBody.IsEnabled = false;
+        try
+        {
+            MeshManual(action, peer);
+            var result = await MeshCommand(action, code.Trim(), peer, ticket, session, alias.Trim(), name.Trim(), share, stun.Trim());
+            if (result != null && result.Error.Length == 0 && action is "create" or "leave" or "answer" or "settings" or "cancel")
+                MeshPage("home");
+        }
+        finally
+        {
+            manualBusy = false;
+            meshBody.IsEnabled = true;
+        }
+    }
+}

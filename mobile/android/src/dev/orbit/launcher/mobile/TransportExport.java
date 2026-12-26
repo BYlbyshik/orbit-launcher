@@ -26,12 +26,30 @@ final class TransportExport {
     private ValueCallback<Uri[]> selection;
     private TransportPhoto photo;
     private int photoTicket;
+    private final TransportBulk bulk;
     private volatile boolean closed;
     private byte[] receiving, writing;
     private int cursor;
     private String filename;
 
-    TransportExport(TransportActivity owner) { this.owner = owner; }
+    TransportExport(TransportActivity owner) {
+        this.owner = owner;
+        bulk = new TransportBulk(owner);
+    }
+
+    @JavascriptInterface public void bulkChoose(String session) {
+        if (closed || session == null || session.length() > 256) return;
+        owner.runOnUiThread(() -> {
+            if (!closed && !exporting.get() && selection == null) bulk.choose(session, null);
+        });
+    }
+
+    @JavascriptInterface public void bulkAccept(String session, String id) {
+        if (closed || session == null || session.length() > 256 || id == null || !id.matches("[0-9a-f]{32}")) return;
+        owner.runOnUiThread(() -> {
+            if (!closed && !exporting.get() && selection == null) bulk.choose(session, id);
+        });
+    }
 
     @JavascriptInterface public void connectNetwork(String session) {
         if (closed || session == null || session.isEmpty() || session.length() > 256) return;
@@ -102,7 +120,7 @@ final class TransportExport {
     private boolean create(String name, String type, byte[] bytes) {
         if (!exporting.compareAndSet(false, true)) { Arrays.fill(bytes, (byte)0); return false; }
         owner.runOnUiThread(() -> {
-            if (closed || !owner.visible() || selection != null) { release(bytes); return; }
+            if (closed || !owner.visible() || selection != null || bulk.busy()) { release(bytes); return; }
             writing = bytes;
             Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType(type).putExtra(Intent.EXTRA_TITLE, name);
@@ -122,7 +140,7 @@ final class TransportExport {
     }
 
     void choose(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams request) {
-        if (closed || !owner.visible() || exporting.get() || selection != null ||
+        if (closed || !owner.visible() || exporting.get() || selection != null || bulk.busy() ||
                 request.getMode() != WebChromeClient.FileChooserParams.MODE_OPEN) {
             callback.onReceiveValue(null);
             return;
@@ -139,10 +157,12 @@ final class TransportExport {
     void photoDone(TransportPhoto source, boolean ordinaryFile) {
         if (photo != source) return;
         photo = null;
-        if (ordinaryFile && !closed && owner.visible()) { openDocument(); return; }
+        boolean original = ordinaryFile && !closed && owner.visible();
+        if (original && !source.streaming) { openDocument(); return; }
         var callback = selection;
         selection = null;
         if (callback != null) callback.onReceiveValue(null);
+        if (original) bulk.choose(source.session, null);
     }
 
     void permission(boolean granted) { if (photo != null) photo.permission(granted); }
@@ -164,6 +184,7 @@ final class TransportExport {
         Uri chosen = result == Activity.RESULT_OK && data != null && !closed ? data.getData() : null;
         boolean valid = chosen != null && "content".equals(chosen.getScheme()) && chosen.getAuthority() != null &&
                 !chosen.getAuthority().startsWith(owner.getPackageName() + ".");
+        if (bulk.result(request, result, valid ? chosen : null)) return;
         if (request == TransportPhoto.PICK && photo != null) {
             photo.picked(result, valid ? chosen : null);
         } else if (request == OPEN_DOCUMENT && selection != null && photo == null) {
@@ -190,6 +211,7 @@ final class TransportExport {
 
     synchronized void close() {
         closed = true;
+        bulk.close();
         if (photo != null) photo.finish(false);
         clearIncoming();
         if (writing != null) { release(writing); writing = null; }

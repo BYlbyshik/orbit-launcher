@@ -1,0 +1,577 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+type groupIdentity struct {
+	ID    string
+	Alias string
+	Slot  byte
+	Share bool
+}
+type groupProfile struct {
+	Stun                string `json:",omitempty"`
+	Room, Name, Founder string
+	Subnet              byte
+	Self                groupIdentity
+	Members             []groupIdentity
+}
+type groupCard struct {
+	Extended            bool `json:",omitempty"`
+	Room, Name, Founder string
+	Subnet              byte
+	Sender              groupIdentity
+	Used                []byte
+	Code                string
+}
+type groupRequest struct {
+	Stun                                                   string
+	Action, Name, Alias, Code, Room, Ticket, Peer, Session string
+	Share                                                  bool
+}
+type groupMemberView struct {
+	ID, Ticket, Name, Address, Phase, Binding string
+	Founder, Allowed, Remote, Linked, Active  bool
+	Tx, Rx                                    uint64
+}
+type groupPending struct {
+	Ticket, Peer, Session, Code, Verify, Name, Stage string
+	Seconds                                          int
+	Local, Remote, Capable                           bool
+}
+type groupView struct {
+	Messages                                         []groupText
+	Stun                                             string
+	Room, Self, Name, Alias, Address, Error          string
+	Share, Founder, Starting, Active, Ready, Joining bool
+	Members                                          []groupMemberView
+	Hints                                            []groupIdentity
+	Pending                                          *groupPending
+}
+type groupService struct {
+	messages                        []groupText
+	mu                              sync.Mutex
+	closed, loaded, joining, broken bool
+	folder                          string
+	profile                         groupProfile
+	peers                           map[string]*groupPeer
+	hints                           map[string]groupIdentity
+	pending                         *groupPeer
+	device                          *groupDevice
+	issue                           string
+	open                            deviceFactory
+}
+
+type groupPeer struct {
+	sentText, receivedText          groupTextWindow
+	binding                         string
+	id, expected                    string
+	remote                          groupIdentity
+	engine                          *Engine
+	link                            *ipLink
+	pipe                            *groupPipe
+	born                            time.Time
+	hello, mine, theirs, up, routed bool
+	token, other                    string
+	tx, rx                          uint64
+}
+
+func validGroupID(s string) bool {
+	if len(s) != 24 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+func groupLabel(s string) bool {
+	if s == "" || strings.TrimSpace(s) != s || utf8.RuneCountInString(s) > 30 {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
+}
+func (id groupIdentity) valid() bool {
+	return validGroupID(id.ID) && groupLabel(id.Alias) && id.Slot > 0 && id.Slot <= groupMax
+}
+
+// A remote invitation can describe the ICE mode, never the STUN endpoint.
+func validGroupStun(uri string) bool {
+	if uri == "" {
+		return true
+	}
+	if len(uri) > 280 || !strings.HasPrefix(uri, "stun:") {
+		return false
+	}
+	host, port, err := net.SplitHostPort(uri[5:])
+	if err != nil || len(host) == 0 || len(host) > 253 || len(port) == 0 || len(port) > 5 {
+		return false
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || number == 0 {
+		return false
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Zone() == "" && !ip.IsUnspecified() && !ip.IsMulticast()
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+func (p groupProfile) config(answer bool) Config {
+	cfg := Config{Mode: "direct-rtc", Count: 1, Compact: true}
+	if p.Stun != "" {
+		cfg.Mode = directSTUNMode
+		cfg.Stun = p.Stun
+		cfg.ExtendedICE = answer
+	}
+	return cfg
+}
+func (g *groupService) modeMatches(c groupCard, local string) bool {
+	if c.Extended == (local != "") {
+		return true
+	}
+	g.issue = "Разные режимы подключения. Оба участника должны выбрать прямую связь либо указать свою службу STUN. Затем обменяйтесь новыми кодами."
+	return false
+}
+func (p groupProfile) valid() bool {
+	if !validGroupStun(p.Stun) {
+		return false
+	}
+	if !validGroupID(p.Room) || !validGroupID(p.Founder) || !groupLabel(p.Name) || !p.Self.valid() || p.Subnet == 0 || p.Subnet == 255 {
+		return false
+	}
+	ids := map[string]bool{p.Self.ID: true}
+	slots := map[byte]bool{p.Self.Slot: true}
+	for _, id := range p.Members {
+		if !id.valid() || ids[id.ID] || slots[id.Slot] {
+			return false
+		}
+		ids[id.ID] = true
+		slots[id.Slot] = true
+	}
+	return true
+}
+func (g *groupService) load() {
+	if g.loaded {
+		return
+	}
+	g.loaded = true
+	if g.open == nil {
+		g.open = platformGroupAdapter
+	}
+	g.peers = make(map[string]*groupPeer)
+	g.hints = make(map[string]groupIdentity)
+	b, err := os.ReadFile(filepath.Join(g.folder, "mesh.json"))
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil || len(b) > 131072 || json.Unmarshal(b, &g.profile) != nil || !g.profile.valid() {
+		g.profile = groupProfile{}
+		g.broken = true
+		g.issue = "Не удалось прочитать профиль сети. Файл сохранён без изменений."
+	}
+}
+func (g *groupService) save(profile groupProfile) bool {
+	if g.broken || !profile.valid() {
+		return false
+	}
+	data, err := json.Marshal(profile)
+	if err != nil {
+		return false
+	}
+	filename := filepath.Join(g.folder, "mesh.json")
+	temp := filename + "." + unique(6) + ".tmp"
+	if os.WriteFile(temp, data, 0600) != nil || os.Rename(temp, filename) != nil {
+		os.Remove(temp)
+		g.issue = "Не удалось сохранить профиль сети."
+		return false
+	}
+	g.profile = profile
+	g.joining = false
+	return true
+}
+
+func (g *groupService) close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = true
+	g.disconnect()
+}
+func (g *groupService) disconnect() {
+	g.messages = nil
+	g.stopDevice()
+	for _, p := range g.peers {
+		g.drop(p)
+	}
+	g.pending = nil
+}
+func (g *groupService) drop(p *groupPeer) {
+	g.unbind(p)
+	delete(g.peers, p.id)
+	if p == g.pending {
+		g.pending = nil
+		if g.joining {
+			g.profile = groupProfile{}
+			g.joining = false
+		}
+	}
+	if p.engine != nil {
+		go p.engine.command("clear", Config{}, "")
+	}
+}
+func (g *groupService) memberAllowed(i groupIdentity) bool {
+	if !i.valid() || i.ID == g.profile.Self.ID || i.Slot == g.profile.Self.Slot {
+		return false
+	}
+	for _, m := range g.profile.Members {
+		if (m.ID == i.ID) != (m.Slot == i.Slot) {
+			return false
+		}
+	}
+	return true
+}
+func (g *groupService) remember(p *groupPeer) bool {
+	if !g.memberAllowed(p.remote) {
+		return false
+	}
+	next := g.profile
+	next.Members = nil
+	for _, m := range g.profile.Members {
+		if m.ID != p.remote.ID {
+			next.Members = append(next.Members, m)
+		}
+	}
+	next.Members = append(next.Members, p.remote)
+	if !g.save(next) {
+		return false
+	}
+	delete(g.hints, p.remote.ID)
+	return true
+}
+func (g *groupService) member(id string) *groupPeer {
+	for _, p := range g.peers {
+		if p.remote.ID == id {
+			return p
+		}
+	}
+	return nil
+}
+
+func (g *groupService) card(raw string) string {
+	if !strings.HasPrefix(raw, "ORB3.") && !strings.HasPrefix(raw, "ANS3.") {
+		return ""
+	}
+	p := g.profile
+	c := groupCard{Room: p.Room, Name: p.Name, Founder: p.Founder, Subnet: p.Subnet, Sender: p.Self, Code: raw, Extended: p.Stun != ""}
+	var used [256]bool
+	for _, m := range p.Members {
+		used[m.Slot] = true
+	}
+	for _, m := range g.hints {
+		used[m.Slot] = true
+	}
+	for slot := byte(1); slot <= groupMax; slot++ {
+		if used[slot] {
+			c.Used = append(c.Used, slot)
+		}
+	}
+	b, _ := json.Marshal(c)
+	prefix := "OG3."
+	if strings.HasPrefix(raw, "ANS3.") {
+		prefix = "GA3."
+	}
+	return prefix + base64.RawURLEncoding.EncodeToString(b)
+}
+func readGroupCard(raw string, offer bool) (groupCard, bool) {
+	prefix, inside := "GA3.", "ANS3."
+	if offer {
+		prefix, inside = "OG3.", "ORB3."
+	}
+	var c groupCard
+	if !strings.HasPrefix(raw, prefix) || len(raw) > 28000 {
+		return c, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw[len(prefix):])
+	if err != nil || json.Unmarshal(b, &c) != nil || len(c.Code) > 15000 || !strings.HasPrefix(c.Code, inside) ||
+		!c.Sender.valid() || !validGroupID(c.Room) || !validGroupID(c.Founder) || !groupLabel(c.Name) || c.Subnet == 0 || c.Subnet == 255 {
+		return c, false
+	}
+	return c, true
+}
+func (g *groupService) compatible(c groupCard) bool {
+	p := g.profile
+	if p.Room != c.Room || p.Subnet != c.Subnet || p.Founder != c.Founder || !g.memberAllowed(c.Sender) || g.member(c.Sender.ID) != nil {
+		g.issue = "Проверьте сеть и адрес. Нельзя заменить активного участника или занять уже известный адрес."
+		return false
+	}
+	return true
+}
+
+func (g *groupService) startPeer(r groupRequest) bool {
+	if g.pending != nil {
+		return false
+	}
+	var id groupIdentity
+	var msg string
+	if r.Peer != "" {
+		known := false
+		for _, m := range g.profile.Members {
+			if m.ID == r.Peer {
+				known = true
+				break
+			}
+		}
+		if !known || g.member(r.Peer) != nil {
+			return false
+		}
+	}
+	if r.Action == "answer" {
+		c, ok := readGroupCard(r.Code, true)
+		if !ok || (r.Peer != "" && c.Sender.ID != r.Peer) {
+			return false
+		}
+		local := g.profile.Stun
+		if g.profile.Room == "" {
+			local = r.Stun
+		}
+		if !g.modeMatches(c, local) {
+			return false
+		}
+		if g.profile.Room == "" {
+			if !groupLabel(r.Alias) {
+				return false
+			}
+			var taken [256]bool
+			taken[c.Sender.Slot] = true
+			for _, slot := range c.Used {
+				taken[slot] = true
+			}
+			var slot byte
+			for n := byte(1); n <= groupMax; n++ {
+				if !taken[n] {
+					slot = n
+					break
+				}
+			}
+			if slot == 0 {
+				g.issue = "В этой сети нет свободных адресов."
+				return false
+			}
+			g.profile = groupProfile{Stun: r.Stun, Room: c.Room, Name: c.Name, Founder: c.Founder, Subnet: c.Subnet, Self: groupIdentity{unique(12), r.Alias, slot, r.Share}}
+			g.joining = true
+		}
+		if !g.compatible(c) {
+			return false
+		}
+		id = c.Sender
+		msg = c.Code
+	} else if g.profile.Room == "" {
+		return false
+	}
+	p := &groupPeer{id: unique(12), expected: r.Peer, engine: newEngine(unique(8)), born: time.Now(), remote: id}
+	cfg := g.profile.config(r.Action == "answer")
+	if p.engine.command(r.Action, cfg, msg) != nil {
+		if g.joining {
+			g.profile = groupProfile{}
+			g.joining = false
+		}
+		return false
+	}
+	g.peers[p.id] = p
+	g.pending = p
+	return true
+}
+
+type groupConfirm struct{ ok bool }
+
+func (*groupConfirm) Header() http.Header         { return make(http.Header) }
+func (*groupConfirm) Write(b []byte) (int, error) { return len(b), nil }
+func (w *groupConfirm) WriteHeader(code int)      { w.ok = code == http.StatusNoContent }
+
+func (g *groupService) action(r groupRequest) bool {
+	if g.broken || g.closed || r.Room != g.profile.Room {
+		return false
+	}
+	g.issue = ""
+	if !validGroupStun(r.Stun) {
+		g.issue = "Укажите адрес своей службы STUN в формате stun:имя:порт или отключите STUN."
+		return false
+	}
+	if (r.Action == "confirm" || r.Action == "allow") && r.Peer != "" && (g.pending == nil || g.pending.remote.ID != r.Peer) {
+		return false
+	}
+	switch r.Action {
+	case "create":
+		if g.profile.Room != "" || !groupLabel(r.Name) || !groupLabel(r.Alias) {
+			return false
+		}
+		id := groupIdentity{unique(12), r.Alias, 1, r.Share}
+		room := unique(12)
+		a, _ := hex.DecodeString(room)
+		return g.save(groupProfile{Stun: r.Stun, Room: room, Name: r.Name, Founder: id.ID, Subnet: 1 + a[0]%254, Self: id})
+	case "offer", "answer":
+		return g.startPeer(r)
+	case "finish":
+		p := g.pending
+		if p == nil || p.id != r.Ticket || p.remote.ID != "" {
+			return false
+		}
+		c, ok := readGroupCard(r.Code, false)
+		if !ok || (r.Peer != "" && r.Peer != c.Sender.ID) || (p.expected != "" && p.expected != c.Sender.ID) || !g.modeMatches(c, g.profile.Stun) || !g.compatible(c) || p.engine.command("finish", Config{}, c.Code) != nil {
+			return false
+		}
+		p.remote = c.Sender
+		return true
+	case "confirm":
+		p := g.pending
+		if p == nil || p.id != r.Ticket || r.Session == "" || !p.checks(r.Session, false) {
+			return false
+		}
+		req, _ := http.NewRequest("POST", "/extensions", strings.NewReader("{\"Lane\":\"confirm\",\"Data\":{}}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Orbit-Session", r.Session)
+		var w groupConfirm
+		p.engine.extHTTP(&w, req)
+		return w.ok
+	case "cancel":
+		if g.pending == nil || g.pending.id != r.Ticket {
+			return false
+		}
+		g.drop(g.pending)
+		return true
+	case "allow":
+		p := g.pending
+		if p == nil || p.id != r.Ticket || !p.hello || p.mine || p.pipe == nil || p.pipe.ctx.Err() != nil || p.token != r.Session || !p.checks("", true) {
+			return false
+		}
+		if !p.send("allow", nil) {
+			return false
+		}
+		p.mine = true
+		g.consent(p)
+		return true
+	case "text":
+		return g.sendText(r)
+	case "bind":
+		p := g.member(r.Peer)
+		return p.connected() && p.id == r.Ticket && p.checks("", true) && validGroupBinding(r.Code) && p.enqueue(groupNotice{Kind: "coord1", Binding: r.Code})
+	case "start":
+		return g.startDevice()
+	case "stop":
+		g.stopDevice()
+		return true
+	case "disconnect", "forget":
+		p := g.member(r.Peer)
+		if p != nil {
+			if p.id != r.Ticket {
+				return false
+			}
+			g.drop(p)
+		}
+		if r.Action == "disconnect" {
+			return p != nil
+		}
+		next := g.profile
+		next.Members = nil
+		for _, m := range g.profile.Members {
+			if m.ID != r.Peer {
+				next.Members = append(next.Members, m)
+			}
+		}
+		if !g.save(next) {
+			return false
+		}
+		g.forgetTexts(r.Peer)
+		return true
+	case "settings":
+		if g.profile.Room == "" || g.joining || g.pending != nil || !groupLabel(r.Alias) {
+			return false
+		}
+		next := g.profile
+		next.Stun = r.Stun
+		next.Self.Alias = r.Alias
+		next.Self.Share = r.Share
+		if !g.save(next) {
+			return false
+		}
+		for _, p := range g.peers {
+			if p.connected() {
+				p.send("profile", &next.Self)
+			}
+		}
+		return true
+	case "leave":
+		if g.profile.Room == "" {
+			return false
+		}
+		g.disconnect()
+		if err := os.Remove(filepath.Join(g.folder, "mesh.json")); err != nil && !os.IsNotExist(err) {
+			return false
+		}
+		g.profile = groupProfile{}
+		g.hints = make(map[string]groupIdentity)
+		return true
+	}
+	return false
+}
+
+func (g *groupService) serve(w http.ResponseWriter, r *http.Request) {
+	if platformGroupAdapter == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var input groupRequest
+	if r.Method == "POST" {
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32768))
+		if r.Header.Get("Content-Type") != "application/json" || err != nil || json.Unmarshal(b, &input) != nil {
+			w.WriteHeader(400)
+			return
+		}
+	} else if r.Method != "GET" {
+		w.WriteHeader(405)
+		return
+	}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		w.WriteHeader(410)
+		return
+	}
+	g.load()
+	if r.Method == "POST" && !g.action(input) {
+		if g.issue == "" {
+			g.issue = "Проверьте код, срок приглашения и состояние соединения."
+		}
+	}
+	state := g.view()
+	g.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(state)
+}

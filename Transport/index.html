@@ -237,6 +237,39 @@ details .stack { gap:8px; padding-top:8px }
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important }
 }
+#bulkPanel {background:linear-gradient(130deg,#fff3f70a,transparent),#211b25da;border:1px solid var(--line);border-radius:20px;padding:15px;display:grid;gap:12px;min-width:0}
+#bulkPanel[data-phase=incoming] {border-color:#ff7798aa;background:linear-gradient(120deg,#521f36,#2e1b28)}
+#bulkPanel [data-file] {overflow-wrap:anywhere;line-height:1.4;font-weight:600;min-width:0}
+#bulkPanel progress {display:block;width:100%;height:7px;accent-color:var(--pink)}
+#bulkPanel select,#orbitCall select {background:#302534;color:var(--text);border:1px solid var(--line);border-radius:12px;padding:8px 10px;font:inherit;max-width:100%}
+#bulkPanel .minor {line-height:1.45}
+#bulkRate {font-variant-numeric:tabular-nums}
+#bulkPanel .bulkHead {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#bulkPanel .bulkHead h3 {font-size:16px;margin:0}
+#bulkPanel button {min-height:40px}
+#bulkPanel .bulkHead button {font-size:14px;padding:8px 11px}
+#bulkPanel details {font-size:13px}
+#bulkLimit {margin-top:8px}
+#bulkPanel[data-phase=received] #bulkStatus,#bulkPanel[data-phase=sent] #bulkStatus{color:#8debc4}
+#bulkPanel .bulkError {color:var(--amber);font-size:13px}
+#bulkPanel summary {color:var(--muted)}
+#bulkPanel bdi {unicode-bidi:isolate}
+#bulkPanel [data-file] {max-width:100%}
+#bulkPanel {grid-template-columns:minmax(0,1fr)}
+#bulkPanel select:focus-visible {outline:2px solid var(--pink);outline-offset:3px}
+#shareBar {display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+#desktopShareHint,#shareReading {color:var(--muted);font-size:13px;line-height:1.55;margin-top:8px}
+#shareReading {color:#8debc4;font-variant-numeric:tabular-nums}
+#orbitCall #callRemote {object-fit:contain}
+#orbitCall.viewing #callStage {position:fixed;inset:5vh 5vw;width:90vw;height:90vh;max-height:none;z-index:90;overflow:hidden;border:1px solid var(--line);border-radius:18px;box-shadow:0 0 0 120vmax #06060cde}
+#orbitCall.viewing #callRemote {width:100%;height:100%;max-height:none;object-fit:contain}
+#orbitCall.viewing #callLocal {display:none}
+#shareClose {position:absolute;right:14px;top:14px;z-index:2;background:#14111edb}
+#orbitCall #callConsent,#orbitCall .ocButtons {flex-wrap:wrap}
+#orbitCall.viewing {transform:none;backdrop-filter:none}
+#orbitCall .ocHead {flex-wrap:wrap}
+#orbitCall {min-width:0}
+#orbitCall .ocButtons {min-width:0}
 </style>
 </head>
 <body>
@@ -357,6 +390,36 @@ details .stack { gap:8px; padding-top:8px }
     </section>
     <section id="orbitCall" class="hide"></section>
     <p id="retained" class="minor hide">Файл сохранён в памяти. Скачайте его или удалите перед новой передачей.</p>
+    <section id="bulkPanel" class="hide" aria-label="Передача файла">
+      <div class="bulkHead">
+        <h3 id="bulkTitle">Передача файла</h3>
+        <button id="bulkChoose" class="primary" type="button" disabled>Выбрать оригинал</button>
+      </div>
+      <bdi id="bulkName" data-file></bdi>
+      <progress id="bulkProgress" class="hide" max="1" value="0" aria-label="Передано"></progress>
+      <div class="row spread wrap">
+        <span class="minor" id="bulkStatus" role="status"></span>
+        <span class="minor" id="bulkRate"></span>
+      </div>
+      <div id="bulkError" class="bulkError hide" role="alert"></div>
+      <div id="bulkActions" class="row wrap hide">
+        <button id="bulkOffer" class="primary hide">Предложить</button>
+        <button id="bulkAccept" class="primary hide" disabled>Принять и сохранить…</button>
+        <button id="bulkCancel" class="danger hide">Отменить</button>
+      </div>
+      <details>
+        <summary>Скорость отправки</summary>
+        <select id="bulkLimit" aria-label="Скорость отправки">
+          <option value="0">Без ограничения</option>
+          <option value="256">256 КиБ/с</option>
+          <option value="1024">1 МиБ/с</option>
+          <option value="4096">4 МиБ/с</option>
+          <option value="16384">16 МиБ/с</option>
+        </select>
+        <p class="minor">Если во время игры или демонстрации растёт задержка, уменьшите скорость отправки. Лимит действует до конца сеанса.</p>
+      </details>
+    </section>
+    <p class="minor hide" id="bulkLegacy">Собеседник поддерживает только вложения до 16 МиБ. Для больших файлов обновите оба приложения.</p>
     <section id="orbitFiles" class="hide"></section>
   </section>
   <section class="glass stack hide" id="chatPanel">
@@ -809,6 +872,82 @@ function verify(t,v3,legacy) {
     : legacy?'Ждём поддержки сверки на втором устройстве. Проверьте версию Orbit у друга.'
     : 'Проверяем возможности устройства друга…');
 }
+let bulkLast='', bulkSample=null;
+function bulkBytes(n) {
+  const scale=['Б','КиБ','МиБ','ГиБ','ТиБ','ПиБ','ЭиБ'];
+  let u=0;
+  while(n>=1024&&u<scale.length-1) { n/=1024; u++; }
+  return (u?n.toFixed(n>=100?0:1):String(n))+' '+scale[u];
+}
+function bulkAction(op) {
+  const b=view.Bulk;
+  if(!b||!onlineV3||session!==b.Session||!b.Capable||busy||lost) return;
+  return action('bulk',()=>post('bulk',{Action:op,ID:b.ID,Limit:Number(byId('bulkLimit').value)},b.Session));
+}
+byId('bulkOffer').onclick=()=>bulkAction('offer');
+byId('bulkCancel').onclick=()=>bulkAction('cancel');
+byId('bulkLimit').onchange=()=>bulkAction('limit');
+function renderBulk(b) {
+  const enabled=!!(onlineV3&&session&&b?.Capable&&b.Session===session);
+  show('bulkPanel',enabled);
+  show('bulkLegacy',onlineV3&&!enabled);
+  if(!enabled) {
+    bulkLast=''; bulkSample=null;
+    for(const id of ['bulkChoose','bulkAccept']) {
+      const btn=byId(id); btn.disabled=true;
+      btn.dataset.session=btn.dataset.id=btn.dataset.name='';
+    }
+    put('bulkName',''); put('bulkRate',''); put('bulkError','');
+    return;
+  }
+  const p=b.Phase,incoming=p==='incoming',chosen=p==='chosen',offered=p==='offered';
+  const active=p==='sending'||p==='receiving',waiting=chosen||offered||incoming;
+  const done=p==='sent'||p==='received';
+  const idle=!waiting&&!active&&p!=='saving';
+  const key=b.Session+'-'+b.ID+'-'+p;
+  const panel=byId('bulkPanel');
+  panel.dataset.phase=p;
+  const choose=byId('bulkChoose'),accept=byId('bulkAccept');
+  for(const entry of [choose,accept]) {
+    const receiving=entry===accept;
+    const visible=receiving?incoming:idle;
+    show(entry.id,visible);
+    entry.disabled=!visible||!b.Ready;
+    entry.dataset.session=visible?b.Session:'';
+    entry.dataset.id=receiving&&visible?b.ID:'';
+    entry.dataset.name=receiving&&visible?b.Name:'';
+  }
+  byId('bulkOffer').disabled=!chosen||!b.Ready;
+  byId('bulkLimit').disabled=!b.Ready;
+  if(document.activeElement!==byId('bulkLimit')) byId('bulkLimit').value=String(b.Limit);
+  show('bulkOffer',chosen);
+  show('bulkActions',waiting||active); show('bulkCancel',waiting||active);
+  put('bulkCancel',incoming?'Отклонить':'Отменить');
+  put('bulkTitle',incoming?'Вам предлагают файл':active?(p==='sending'?'Отправка':'Получение'):'Передача файла');
+  show('bulkName',!!b.Name);
+  put('bulkName',b.Name?b.Name+' · '+bulkBytes(b.Size):'');
+  show('bulkProgress',active||p==='saving');
+  byId('bulkProgress').value=b.Size>0?Math.min(1,b.Done/b.Size):0;
+  const status=active?bulkBytes(b.Done)+' из '+bulkBytes(b.Size):
+    ({chosen:'Получатель увидит имя и размер. Передача начнётся после согласия.',
+      offered:'Ждём согласия получателя',incoming:'Выберите место сохранения, чтобы начать приём.',
+      saving:'Проверяем запись на диск…',received:'Файл сохранён · SHA-256 совпадает',
+      sent:'Получатель подтвердил сохранение и SHA-256',cancelled:'Передача отменена',
+      failed:'Передача не завершена'})[p]||'Любой размер · запись на диск после согласия';
+  put('bulkStatus',!b.Ready&&!idle?'Пауза · ждём связь':status);
+  show('bulkError',!!b.Error); put('bulkError',b.Error||'');
+  if(key!==bulkLast||!active||!b.Ready) {bulkSample=null;put('bulkRate','')}
+  if(active&&b.Ready) {
+    const now=Date.now();
+    if(bulkSample&&now-bulkSample.at>=900) {
+      put('bulkRate',bulkBytes(Math.round(Math.max(0,b.Done-bulkSample.bytes)*1000/(now-bulkSample.at)))+'/с');
+      bulkSample=null;
+    }
+    if(!bulkSample) bulkSample={at:now,bytes:b.Done};
+  }
+  if(key!==bulkLast&&(incoming||chosen)) panel.scrollIntoView({block:'nearest'});
+  bulkLast=key;
+}
 function render(v,x,t,legacy) {
   view=v; lost=false;
   diagnostics();
@@ -843,6 +982,7 @@ function render(v,x,t,legacy) {
   show('heldArea',onlineV3&&!!v.Held);
   if(v.Held) put('heldText','Сообщений без подтверждения · '+v.Held);
   show('orbitCall',onlineV3);
+  renderBulk(v.Bulk);
   const retained=byId('ofSave')?.dataset.retain==='yes';
   show('retained',retained&&!onlineV3);
   show('orbitFiles',onlineV3||retained);

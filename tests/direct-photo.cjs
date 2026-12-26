@@ -86,3 +86,30 @@ assert.deepEqual(selected[0].body, bytes);
 assert.equal(selected[0].type, 'image/jpeg');
 assert.equal(selected[0].name, 'Orbit-photo.jpg');
 console.log('Android photo staging passed: limits, busy, cancellation, hidden UI, changed peer, exact single selection.');
+
+const native = [];
+window.OrbitExport = {
+  bulkChoose: session => native.push(['choose', session]),
+  bulkAccept: (session, id) => native.push(['accept', session, id])
+};
+const action = { id: 'bulkChoose', dataset: {session: 'session', id: '', name: '../untrusted'} };
+const click = isTrusted => listeners.click({isTrusted, target: {closest: () => action}});
+click(false);
+document.hidden = true;
+click(true);
+document.hidden = false;
+action.disabled = true;
+click(true);
+action.disabled = false;
+click(true);
+action.id = 'bulkAccept';
+click(true);
+action.dataset.id = '../bad-name';
+click(true);
+action.dataset.id = 'a'.repeat(32);
+action.hidden = true;
+click(true);
+action.hidden = false;
+click(true);
+assert.deepEqual(native, [['choose', 'session'], ['accept', 'session', 'a'.repeat(32)]]);
+console.log('Android bulk picker passed: trusted buttons only, no filename or path forwarded.');

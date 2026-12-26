@@ -4,6 +4,12 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 37 with Android Preview 34
+
+Both devices can offer original files without the legacy attachment size ceiling. Select **Выбрать оригинал** and approve a location on the receiver. The preview and camera paths still prepare a small attachment. Android may ask to stage a local copy if the storage provider cannot report the size. It tries to remove or truncate unfinished documents. Check the destination if the provider refuses cleanup.
+
+The [Windows group network](../Transport/README.md#orbit-network-on-windows) and its optional bot settings are currently desktop features. A standalone phone keeps its own one-to-one direct connection and the optional two-device IP link.
+
 ## Desktop Preview 36 with Android Preview 33
 
 In the [local direct preview](../Transport/README.md), **Выбрать файл** opens a camera, gallery and original-file chooser. Check the preview and tap **Прикрепить фото**, then **Предложить**. The receiver can decline before the image is sent. The original-file option retains metadata. The camera and gallery options produce a smaller JPEG without EXIF.

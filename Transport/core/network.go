@@ -33,6 +33,7 @@ type portIP struct {
 	inbound chan []byte
 }
 type ipLink struct {
+	group                               *groupPipe
 	mu                                  sync.Mutex
 	ctx                                 context.Context
 	online                              time.Time
@@ -131,6 +132,10 @@ func (e *Engine) networkCommand(session, cmd string, open deviceFactory) bool {
 	return false
 }
 func (l *ipLink) reset(notify bool) {
+	if l.group != nil {
+		l.group.stop()
+		l.group = nil
+	}
 	if notify && (l.local != "" || l.remote != "") {
 		select {
 		case l.commands <- "off":
@@ -216,6 +221,9 @@ func (l *ipLink) attach(p *portIP, open deviceFactory) {
 func (l *ipLink) valid(f frameIP) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.group != nil {
+		return f.owner == l.group.lease && l.group.ctx.Err() == nil
+	}
 	if l.port != f.owner || !l.ready() || !l.remoteUp {
 		return false
 	}
@@ -233,6 +241,10 @@ func (l *ipLink) receive(s string, verified bool) {
 		return
 	}
 	if !l.capable || !verified {
+		return
+	}
+	if l.group != nil {
+		l.group.receive(s)
 		return
 	}
 	if s == "off" {

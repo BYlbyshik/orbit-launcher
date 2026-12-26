@@ -1208,6 +1208,12 @@ sealed partial class OrbitSession
             groupOptions.Visibility = group is { State: ChatGroupState.Joined } ? Visibility.Visible : Visibility.Collapsed;
             groupActions.Items.Clear();
             invitation.Children.Clear();
+            if (TransportWindow.Available && contact!=null && !blocked && service.Listening && !connected)
+            {
+                var bridge=Button(Label("Нет связи? Пригласить в сеть Orbit…",12,Accent,true),OpenGroupNetwork);
+                bridge.ToolTip="Прямой чат по LAN и VPN останется доступен. Для удалённого подключения откройте «Координация».";
+                invitation.Children.Add(bridge);
+            }
             if (group is { State: ChatGroupState.Joined })
             {
                 if (group.Owner == service.Id)

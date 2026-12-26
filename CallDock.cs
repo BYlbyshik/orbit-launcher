@@ -67,6 +67,7 @@ sealed partial class OrbitSession
                 menu.Items.Add(new Separator());
             }
             if (TransportWindow.Available) AddMenu(menu, "Прямая связь", OpenMessenger);
+            if (TransportWindow.Available) AddMenu(menu, "Сеть Orbit", OpenGroupNetwork);
             AddMenu(menu, TransportWindow.Available ? "Локальные чаты" : "Открыть чаты", ChatFromMenu);
             AddMenu(menu, "Настройки голоса", OpenVoiceSettings);
         };

@@ -56,6 +56,7 @@ static class TransportChecks
                 typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                     .SetValue(null, Path.Combine(Environment.CurrentDirectory, "synthetic-profile"));
                 MenuTheme.Install(app);
+                await NetworkBotChecks.Run();
                 await TransportWindow.RunChecks();
                 Step("PASS");
                 result = 0;
@@ -115,6 +116,84 @@ sealed partial class TransportWindow
         File.WriteAllBytes(name + ".png", buffer.ToArray());
     }
 
+    static void CheckPickerPolicy()
+    {
+        Step("Check native F2 identity, safe suggested names and UTF-8 stdin framing");
+        string doc = new string('b', 32), pair = new string('c', 24), id = new string('1', 32);
+        string choose = $"bulk1|{doc}|4|choose|{pair}||";
+        string accept = $"bulk1|{doc}|4|accept|{pair}|{id}|";
+        var source = TransportFileChoice.Parse(choose, doc)!;
+        var target = TransportFileChoice.Parse(accept + "Отпуск 🌊.mp4", doc)!;
+        Verify(source is { Link: 4, Accept: false } && target is { Link: 4, Accept: true, SuggestedName: "Отпуск 🌊.mp4" });
+        Verify(TransportFileChoice.Parse(choose, id) == null);
+        foreach (var invalid in new[] { choose + "path", choose.Replace("choose", "accept"),
+            choose.Replace(pair, "123"), accept.Replace(id, "AB"), accept.Replace("accept", "choose"),
+            choose.Replace("|4|", "|-1|"), accept + "bad|name", accept.Replace(pair, pair.ToUpperInvariant()) })
+            Verify(TransportFileChoice.Parse(invalid, doc) == null);
+        foreach (var unsafeName in new[] { @"..\target", @"C:\file.txt", @"\\host\secret", "a/b", "LPT2.dat",
+            "x:y", "CON", "a.lnk", "malicious.url", "trailing.", "trailing ", "a\u202eb.txt", "a\nb", "" })
+            Verify(TransportFileChoice.Parse(accept + unsafeName, doc)!.SuggestedName == "Orbit-файл.bin");
+        foreach (var unsafePath in new[] { @"\\host\file", @"C:\temp\file:stream", @"C:\temp\..\file",
+            "relative", @"\\.\NUL", @"C:\", "C:\\a\nb", "C:/junk" })
+            Verify(target!.Encode(unsafePath, true) == null);
+
+        const string example = @"C:\isolated\Файл 5 GiB 🌊.mp4";
+        foreach (var choice in new[] { source!, target! })
+        foreach (bool overwrite in new[] { true, false })
+        {
+            byte[] line = choice.Encode(example, overwrite)!;
+            Verify(line[^1] == '\n' && Array.IndexOf(line, (byte)'\n') == line.Length - 1);
+            using var json = System.Text.Json.JsonDocument.Parse(line);
+            var data = json.RootElement;
+            Verify(data.GetProperty("Action").GetString() == (choice.Accept ? "accept" : "choose") &&
+                data.GetProperty("Session").GetString() == pair &&
+                data.GetProperty("ID").GetString() == (choice.Accept ? id : "") &&
+                data.GetProperty("Path").GetString() == example &&
+                data.GetProperty("Overwrite").GetBoolean() == (choice.Accept && overwrite));
+        }
+        Step("Only an active, verified call can reach the system capture picker");
+        var call = new TransportState("key", true, "connected", false, false, true, false, 0);
+        Verify(MayShareScreen(call, true, true, true));
+        Verify(!MayShareScreen(call, false, true, true) && !MayShareScreen(call, true, false, true) &&
+            !MayShareScreen(call, true, true, false) && !MayShareScreen(call with { Paused = true }, true, true, true) &&
+            !MayShareScreen(call with { Verified = false }, true, true, true) &&
+            !MayShareScreen(call with { Phase = "ringing" }, true, true, true));
+    }
+
+    async Task CheckPickerGestures(CoreWebView2 browser)
+    {
+        Step("Ignore synthetic file button clicks, hidden pickers and stale pair selection");
+        bool requested = false;
+        browser.WebMessageReceived += (_, args) =>
+        {
+            if (args.WebMessageAsJson.StartsWith("\"bulk1|", StringComparison.Ordinal)) requested = true;
+        };
+        int old = link;
+        await browser.ExecuteScriptAsync("""
+            (()=>{
+              const pair='a'.repeat(24);
+              window.__testView(pair);
+              for(const id of ['bulkChoose','bulkAccept']) {
+                const b=document.createElement('button');
+                b.id=id; b.type='button'; b.dataset.session=pair;
+                b.dataset.id=id==='bulkChoose'?'':'1'.repeat(32);
+                b.dataset.name='demo.txt';
+                document.body.prepend(b);
+                b.click();
+                b.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+                b.remove();
+              }
+            })();
+            """);
+        await Until(() => Task.FromResult(link > old && State.Verified));
+        var active = session!;
+        var stale = TransportFileChoice.Parse($"bulk1|{active.PickerTag}|{old}|choose|{new string('a', 24)}||", active.PickerTag)!;
+        var current = TransportFileChoice.Parse($"bulk1|{active.PickerTag}|{link}|choose|{new string('a', 24)}||", active.PickerTag)!;
+        ChooseFile(active, stale, () => true);
+        ChooseFile(active, current, () => false);
+        Verify(!prompting && !requested && await browser.ExecuteScriptAsync("window.__smokeErrors===0") == "true");
+    }
+
     static void CheckRules()
     {
         const string host = "http://127.0.0.1:4141";
@@ -124,6 +203,8 @@ sealed partial class TransportWindow
         foreach (var bad in new[] { root.Replace("127.0.0.1", "localhost"), root.Replace("127.0.0.1", "user@127.0.0.1"),
             root.Replace(":4141", ":0"), root[..^1], root + "?other", root.Replace("aaaa", "zzzz") })
             Verify(TransportAddress.Parse(bad) == null);
+        Verify(address!.Allows("POST", root + "bulk") && !address.Allows("GET", root + "bulk") &&
+            !address.Allows("POST", root + "bulk?path=x") && !address.Allows("POST", root + "group"));
         string blob = "blob:" + host + "/" + Guid.NewGuid().ToString();
         Verify(address!.Allows("GET", blob) && !address.Allows("POST", blob) && !address.OwnsBlob(blob + "?file"));
         Verify(!address.Allows("GET", root + "command") && !address.Allows("POST", root + "state") &&
@@ -253,6 +334,7 @@ sealed partial class TransportWindow
     {
         Step("Check endpoint, method, origin and blob constraints");
         CheckRules();
+        CheckPickerPolicy();
         Step("Prepare damaged cache in disposable profile");
         Verify(Available);
         using var binary = typeof(TransportSession).Assembly.GetManifestResourceStream(TransportSession.Resource)!;
@@ -336,6 +418,7 @@ sealed partial class TransportWindow
             Verify(await Js("window.__smokePage && window.__smokeErrors===0 && !!window.OrbitTransport"));
             SingleChild(false);
             await window.CheckDirectControls(browser);
+            await window.CheckPickerGestures(browser);
             await OrbitSession.CheckDirectControls(window, browser);
             Step("Cancel another startup while the first session owns the profile");
             var pending = new TransportSession();

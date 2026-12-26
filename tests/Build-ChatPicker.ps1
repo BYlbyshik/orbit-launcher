@@ -1,11 +1,15 @@
 # Disposable API 34 emulators without DocumentsUI only. Install manually with adb install -t.
 # This script builds the fixture only. It never contacts a device.
+# -Transport uses a 17 MiB + 257 byte pipe. In its private fixture files
+# directory, marker files unknown-size, deny-save and regular-output exercise
+# unknown stream lengths, picker cancellation and rollback on a seekable target.
 # In the picker's own external files directory, qr.png overrides the gallery
 # fixture until removed. export-status.txt records only the binary test verdict.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Output,
-    [string]$Sdk = $env:ANDROID_SDK_ROOT
+    [string]$Sdk = $env:ANDROID_SDK_ROOT,
+    [switch]$Transport
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,8 +62,11 @@ import java.nio.*;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 final class Payload {
-    static final int SIZE = 8 * 1024 * 1024;
-    static final String HASH = "b04913bce07c1cb1665d33808f99711da3875a97df4baa6366d7102d03224790";
+    static final boolean LARGE = /*TRANSPORT*/false;
+    static final int SIZE = LARGE ? 17 * 1024 * 1024 + 257 : 8 * 1024 * 1024;
+    static final String HASH = LARGE
+            ? "ec14aecef5f9700ff6f311645482b24b82b14bb8d92f10ebf95ffafbe2de5bea"
+            : "b04913bce07c1cb1665d33808f99711da3875a97df4baa6366d7102d03224790";
 
     static String hex(byte[] digest) {
         var hash = new StringBuilder();
@@ -84,7 +91,7 @@ final class Payload {
                 int i = start + j;
                 chunk[j] = (byte)((i * 31 + (i >> 8) * 11 + (i >> 16) * 7) & 255);
             }
-            stream.write(chunk);
+            stream.write(chunk, 0, Math.min(chunk.length, SIZE - start));
         }
     }
 }
@@ -115,6 +122,11 @@ public final class Picker extends Activity {
     private static final Uri AUDIO = Uri.parse(BASE + "OrbitTest.wav");
     private static final Uri QR = Uri.parse(BASE + "qr.png");
     private static final Uri EXPORT = Uri.parse(BASE + "export/" + NAME);
+
+    private static boolean fixture(Context context, String flag) {
+        File folder = context.getExternalFilesDir(null);
+        return Payload.LARGE && folder != null && new File(folder, flag).isFile();
+    }
 
     private static String type(Uri uri) {
         if (ITEM.equals(uri) || EXPORT.equals(uri)) return MIME;
@@ -181,7 +193,7 @@ public final class Picker extends Activity {
                 if (item != null) setResult(RESULT_OK, new Intent().setDataAndType(item, type(item))
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
             } else if (Intent.ACTION_CREATE_DOCUMENT.equals(request.getAction()) && MIME.equals(mime)
-                    && NAME.equals(request.getStringExtra(Intent.EXTRA_TITLE)) && report(this, "PENDING")) {
+                    && !fixture(this, "deny-save") && NAME.equals(request.getStringExtra(Intent.EXTRA_TITLE)) && report(this, "PENDING")) {
                 setResult(RESULT_OK, new Intent().setDataAndType(EXPORT, MIME)
                         .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
             }
@@ -208,7 +220,7 @@ public final class Picker extends Activity {
                     AUDIO.equals(uri) ? Audio.WAV.length : source != null ? source.length() : 0;
             for (String column : columns) {
                 if (OpenableColumns.DISPLAY_NAME.equals(column)) row.add(uri.getLastPathSegment());
-                else if (OpenableColumns.SIZE.equals(column)) row.add(size);
+                else if (OpenableColumns.SIZE.equals(column)) row.add(ITEM.equals(uri) && fixture(getContext(), "unknown-size") ? null : Long.valueOf(size));
                 else row.add(null);
             }
             return cursor;
@@ -218,6 +230,13 @@ public final class Picker extends Activity {
             check(uri);
             if (EXPORT.equals(uri)) {
                 if (!"wt".equals(mode) && !"w".equals(mode)) throw new FileNotFoundException();
+                if (fixture(getContext(), "regular-output")) {
+                    File folder = getContext().getExternalFilesDir(null);
+                    if (folder == null) throw new FileNotFoundException();
+                    return ParcelFileDescriptor.open(new File(folder, "synthetic-output.bin"),
+                            ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_WRITE_ONLY |
+                            ParcelFileDescriptor.MODE_TRUNCATE);
+                }
                 return receive();
             }
             if (!"r".equals(mode)) throw new FileNotFoundException();
@@ -273,13 +292,11 @@ import java.security.*;
 
 final class Verify {
     public static void main(String[] args) throws Exception {
-        var stream = new ByteArrayOutputStream();
-        Payload.send(stream);
-        var digest = MessageDigest.getInstance("SHA-256").digest(stream.toByteArray());
-        var hash = Payload.hex(digest);
-        if (stream.size() != 8388608 || !Payload.HASH.equals(hash))
-            throw new AssertionError("Wrong binary fixture");
-        System.out.println("OrbitTest.bin: " + stream.size() + " bytes, SHA-256 " + hash);
+        var digest = MessageDigest.getInstance("SHA-256");
+        try (var stream = new DigestOutputStream(OutputStream.nullOutputStream(), digest)) { Payload.send(stream); }
+        var hash = Payload.hex(digest.digest());
+        if (!Payload.HASH.equals(hash)) throw new AssertionError("Wrong binary fixture");
+        System.out.println("OrbitTest.bin: " + Payload.SIZE + " bytes, SHA-256 " + hash);
         var wave = java.nio.ByteBuffer.wrap(Payload.silence()).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         if (wave.capacity() != 96044 || wave.getInt(24) != 16000 || wave.getInt(40) != 96000)
             throw new AssertionError("Wrong audio fixture");
@@ -289,6 +306,10 @@ final class Verify {
 }
 '@ | Set-Content -LiteralPath "$work/Verify.java" -Encoding ASCII
 
+if ($Transport) {
+    $payload = Join-Path $work 'Payload.java'
+    [IO.File]::WriteAllText($payload, [IO.File]::ReadAllText($payload).Replace('/*TRANSPORT*/false', 'true'))
+}
 Invoke-PickerTool javac @('--release','11','-classpath',$androidJar,'-d',"$work/classes","$work/Payload.java","$work/Picker.java")
 Invoke-PickerTool javac @('--release','11','-classpath',"$work/classes",'-d',"$work/check","$work/Verify.java")
 Invoke-PickerTool java @('-classpath',"$work/check;$work/classes",'dev.orbit.test.chatpicker.Verify')

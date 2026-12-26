@@ -24,11 +24,19 @@ type panel struct {
 	server  *http.Server
 	url     string
 	muPanel sync.Mutex
+	group   groupService
 	closed  bool
 }
 
 func (p *panel) shutdown() {
 	p.server.Close()
+	p.group.close()
+	p.mu.Lock()
+	b := p.bulk
+	p.mu.Unlock()
+	if b != nil {
+		b.shutdown()
+	}
 	p.muPanel.Lock()
 	defer p.muPanel.Unlock()
 	p.closed = true
@@ -96,9 +104,11 @@ func (p *panel) safeState(knownChat string) []byte {
 	return pack(struct {
 		View
 		ChatRevision string
-	}{v, revision})
+		Bulk         BulkState
+	}{v, revision, p.bulkSnapshotLocked()})
 }
-func startPanel(dir string) (*panel, error) {
+func startPanel(dir string) (*panel, error) { return startPanelMode(dir, false) }
+func startPanelMode(dir string, groupOnly bool) (*panel, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -131,6 +141,7 @@ func startPanel(dir string) (*panel, error) {
 	origin := "http://" + host
 	prefix := "/" + unique(24) + "/"
 	p := &panel{Engine: newEngine(string(b)), url: origin + prefix}
+	if groupOnly { p.group.folder=dir }
 	server := &http.Server{ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	p.server = server
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +154,14 @@ func startPanel(dir string) (*panel, error) {
 		path, ok := strings.CutPrefix(r.URL.EscapedPath(), prefix)
 		if !ok || r.Host != host || r.URL.RawQuery != "" || r.URL.IsAbs() || r.Header.Get("Origin") != "" && r.Header.Get("Origin") != origin || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			http.NotFound(w, r)
+			return
+		}
+		if groupOnly {
+			if path == "group" {
+				p.group.serve(w, r)
+			} else {
+				http.NotFound(w, r)
+			}
 			return
 		}
 		session := r.Header.Get("X-Orbit-Session")
@@ -184,7 +203,18 @@ func startPanel(dir string) (*panel, error) {
 			http.Error(w, "Проверьте размер", 400)
 			return
 		}
-		var action struct{ Action string }
+		var action struct {
+			Action, ID string
+			Limit      int
+		}
+		if path == "bulk" {
+			if json.Unmarshal(body, &action) == nil && p.bulkCommand(session, action.Action, action.ID, action.Limit) {
+				w.WriteHeader(204)
+			} else {
+				http.Error(w, "Transfer unavailable", 409)
+			}
+			return
+		}
 		if path == "command" && p.commandHTTP(body, session) || path == "network" && json.Unmarshal(body, &action) == nil && p.networkCommand(session, action.Action, platformAdapter) {
 			w.WriteHeader(204)
 			return

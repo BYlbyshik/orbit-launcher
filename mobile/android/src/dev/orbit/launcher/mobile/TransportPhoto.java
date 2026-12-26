@@ -32,7 +32,8 @@ final class TransportPhoto {
     private final TransportActivity activity;
     private final TransportExport host;
     private final PhotoControls style;
-    private final String session;
+    final String session;
+    final boolean streaming;
     private final int ticket;
     private Dialog sheet;
     private CallCameraPicker camera;
@@ -46,6 +47,7 @@ final class TransportPhoto {
         this.host = host;
         this.ticket = ticket;
         this.session = session();
+        streaming = TransportBulk.supported(session);
         style = new PhotoControls(activity);
     }
 
@@ -96,7 +98,9 @@ final class TransportPhoto {
 
     void choose() {
         if (!valid()) return;
-        var body = panel("Добавить вложение", "До 16 МиБ. Передача начнётся после согласия собеседника.");
+        var body = panel("Добавить вложение", streaming
+                ? "Фото до 16 МиБ. Для больших файлов и оригиналов выберите «Файл»."
+                : "До 16 МиБ. Передача начнётся после согласия собеседника.");
         style.add(body, style.button("Галерея", true, v -> pick()), 16);
         style.add(body, style.button("Камера", false, v -> requestCamera()), 8);
         style.add(body, style.button("Файл", false, v -> { if (valid()) finish(true); }), 8);

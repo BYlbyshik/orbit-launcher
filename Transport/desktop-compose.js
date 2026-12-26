@@ -99,7 +99,15 @@
       if (!incoming?.length) return; // Normal text paste is unchanged.
       event.preventDefault();
       if (incoming.length !== 1) return note('Вставьте один файл за раз.');
-      if (incoming[0].size > 16 * 1024 * 1024) return note('Выберите один файл до 16 МиБ.');
+      if (incoming[0].size > 16 * 1024 * 1024) {
+        const original = get('bulkChoose');
+        if (original && !original.disabled) {
+          original.scrollIntoView({block:'nearest'});
+          original.focus();
+          return note('Для большого файла нажмите «Выбрать оригинал».');
+        }
+        return note('Для большого файла нужен свободный канал передачи на двух обновлённых устройствах.');
+      }
       const input = get('ofInput');
       if (!available() || !input || document.hidden)
         return note('Дождитесь готовности канала или завершите текущую передачу.');

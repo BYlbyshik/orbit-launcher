@@ -1,16 +1,21 @@
 // Installed by the desktop host in its single, navigation-locked top-level document.
-// No protocol tokens, message bodies, identities or signal payloads cross WebView2.
+// The status channel has no personal data. Native F2 choices carry session and
+// transfer IDs for validation. No file paths or file bytes are passed to this page.
 (() => {
   'use strict';
   if (window !== window.top || !/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\/$/i.test(location.href)) return;
   const host = window.chrome?.webview;
   if (!host) return;
+  const send = host.postMessage.bind(host);
 
   document.addEventListener('DOMContentLoaded', () => {
     const card = document.getElementById('orbitCall');
     const bridge = window.orbitBridge;
     if (!card || typeof bridge !== 'function') return;
     const button = name => card.querySelector('#call' + name);
+    const style=document.createElement('style');
+    style.textContent='#bulkPanel:not(.hide) ~ #orbitFiles:has(#ofChoose:not([hidden])){display:none!important}';
+    document.head.append(style);
     const mic = button('Mic');
     const usable = b => !!b && !b.disabled && !b.hidden;
     const phaseOf = value => {
@@ -48,7 +53,7 @@
       const flags = (verified ? 1 : 0) | (verified && (paused || raw === 'reconnecting') ? 2 : 0) |
         (muted ? 4 : 0) | (canMute ? 8 : 0) | (current && card.dataset.media === 'video' ? 16 : 0);
       const packet = ['direct1',link,generation,phase,flags,received].join('|');
-      if (packet !== last) { last = packet; host.postMessage(packet); }
+      if (packet !== last) { last = packet; send(packet); }
       return {phase,canMute,muted};
     }
     const observer = new MutationObserver(snapshot);
@@ -82,11 +87,46 @@
       return result;
     };
 
+    // Only the two native F2 pickers can request a file. The handler never
+    // sees the path selected by the user. Programmatic clicks have no effect.
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || event.button !== 0 || !foreground || !verified || paused ||
+          document.hidden || !navigator.userActivation?.isActive || !document.hasFocus()) return;
+      const target = event.target.closest?.('button');
+      if (!target || target !== document.getElementById(target.id) || target.matches(':disabled') ||
+          target.closest('[inert]') || !target.getClientRects().length) return;
+      // The paperclip and old Choose button now open the same native picker
+      // when the verified peer advertises streaming. Pasting an image still
+      // uses the small in-memory preview and never opens a native dialog.
+      const native = document.getElementById('bulkChoose');
+      const shortcut = (target.id === 'directAttach' || target.id === 'ofChoose') &&
+          native && !document.getElementById('bulkPanel')?.classList.contains('hide');
+      const button = shortcut ? native : target;
+      if (shortcut) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (native.disabled) {
+          document.getElementById('bulkPanel')?.scrollIntoView({block:'nearest'});
+          return;
+        }
+      }
+      if (!button || (button.id !== 'bulkChoose' && button.id !== 'bulkAccept') ||
+          button !== document.getElementById(button.id) || button.matches(':disabled') ||
+          button.closest('[inert]') || !button.getClientRects().length) return;
+      const accept = button.id === 'bulkAccept';
+      const {session,id = '',name = ''} = button.dataset;
+      if (session !== pair || !/^[0-9a-f]{24}$/.test(session) ||
+          (accept ? !/^[0-9a-f]{32}$/.test(id) : id !== '')) return;
+      const leaf = accept && name.length <= 180 && !/[\\/:*?"<>|\u0000-\u001f]/.test(name) ? name : '';
+      send('bulk1|__ORBIT_PICKER__|' + link + '|' + (accept ? 'accept' : 'choose') +
+        '|' + session + '|' + id + '|' + leaf);
+    }, true);
+
     // Accepting calls or switching on local capture needs a real interaction
     // inside the visible document. The control channel cannot request either.
     card.addEventListener('click', event => {
       const id = event.target.closest('button')?.id;
-      if (!['callAccept','callAudio','callVideo','callCamera'].includes(id)) return;
+      if (!['callAccept','callAudio','callVideo','callCamera','callDesk','callListen','callShare'].includes(id)) return;
       if (!mediaAvailable || !foreground || document.hidden || !event.isTrusted) {
         event.preventDefault();
         event.stopImmediatePropagation();

@@ -46,6 +46,17 @@
     },
     cancel(id) { if (pending?.id === id) reset(); }
   };
+  // Only actual clicks on the two native streaming actions may open Android's
+  // document picker. Names, file sizes and session state come from the core.
+  document.addEventListener('click', event => {
+    if (!event.isTrusted || document.hidden || !window.OrbitExport) return;
+    const button = event.target.closest?.('button');
+    if (!button || button.disabled || button.hidden) return;
+    const {session, id} = button.dataset;
+    if (!session || session.length > 256) return;
+    if (button.id === 'bulkChoose' && !id) window.OrbitExport.bulkChoose(session);
+    if (button.id === 'bulkAccept' && /^[a-f0-9]{32}$/.test(id)) window.OrbitExport.bulkAccept(session, id);
+  });
   window.addEventListener('pagehide', reset);
   document.addEventListener('visibilitychange', () => { if (document.hidden) reset(); });
 })();

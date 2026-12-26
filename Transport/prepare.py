@@ -23,14 +23,28 @@ def verified(path, digest):
 # engine, crypto, ORB2/3 negotiation, RTC, F1 and C1 in the private package.
 AFTER = {
     "engine.go": {
-        41: "lan *ipLink; chatRevision uint64",
+        41: "lan *ipLink; bulk *bulkLink; chatRevision uint64",
         74: "e.chatRevision++",
         81: "e.chatRevision++",
         287: """link := newLink(ctx, p.ID, side)
             defer link.close()
+            bulk := newBulk(ctx)
+            defer bulk.shutdown()
         """,
-        316: "e.lan = nil",
+        316: "e.lan = nil; e.bulk=nil",
+        435: """var bulkData,bulkControls <-chan bulkMessage
+        if enabled && !up.IsZero() && pausedAt.IsZero() && ext.ready() {
+            bulkControls=bulk.ctrl
+            if len(activeOut)==0 && len(extra)==0 && len(link.outbound)==0 &&
+                (w.buffered==nil || w.buffered()<192*1024) {bulkData=bulk.data}
+        }""",
         436: """
+        case ctl := <-bulkControls:
+            if err:=send("file2",ctl.id,ctl.body);err!=nil {return finish(err)}
+        case payload := <-bulkData:
+            if bulk.validPacket(payload) {
+                if err:=send("file2",payload.id,payload.body);err!=nil {return finish(err)}
+            }
         case ctl := <-link.commands:
             if enabled && !up.IsZero() {
                 if err := send("lan1",p.ID,ctl); err != nil {return finish(err)}
@@ -40,13 +54,26 @@ AFTER = {
                 if err := send("lan1",p.ID,frame.body); err != nil {return finish(err)}
             }
         """,
-        521: """case "lan1":
+        521: """case "file2":
+            if enabled && !up.IsZero() && ext.Capable {
+                if v.Text=="cap" && v.ID==p.ID {
+                    bulk.mu.Lock(); bulk.view.Capable=true; bulk.mu.Unlock()
+                } else if ext.ready() {
+                    bulk.receive(v.ID,v.Text)
+                }
+            }
+        case "lan1":
             if enabled && v.ID==p.ID && !up.IsZero() && ext.Capable {
                 link.receive(v.Text,ext.ready())
             }
         """,
-        569: "e.lan = link; link.online = up",
-        577: 'if err == nil {err = send("lan1",p.ID,"cap")}',
+        # Freeze the initial verification code at welcome. The public panel
+        # only populates its display copy. Mesh compares the live code against
+        # this independent session snapshot and refuses any later mismatch.
+        568: "if enabled && ext!=nil && ext.Verify==\"\" && e.view.Verify!=\"\" { ext.Verify=e.view.Verify }",
+        569: "e.lan = link; link.online = up; e.bulk=bulk",
+        577: 'if err == nil {err = send("lan1",p.ID,"cap")}; if err==nil {err=send("file2",p.ID,"cap")}',
+        650: "bulk.tick(now)",
         599: "if !enabled || up.IsZero() || !link.trusted(ext) {continue}",
         662: "link.withdraw()",
     },
@@ -69,6 +96,28 @@ def prepare(archive, target, driver):
             if name not in assets and not name.endswith(".go"):
                 continue
             data = src.read(entry)
+            if name == "call.js":
+                # Keep the C1 offer shape and the existing permission / track
+                # teardown paths. An optional video transceiver may start empty.
+                rows = data.decode("utf8").splitlines()
+                for pos in (326, 330, 336):
+                    if "video(c)" not in rows[pos - 1]:
+                        raise ValueError("Unexpected video source hook")
+                    rows[pos - 1] = rows[pos - 1].replace("video(c)", "(video(c) && !c.orbitNoCamera)", 1)
+                hooks = {
+                    83: "orbitScreen.draw();",
+                    184: "orbitScreen.retire(c);",
+                    289: """if (current(c) && obj.type==='offer' && c.orbitNoCamera) {
+                      const link=c.pc.getTransceivers().find(t=>t.receiver.track.kind==='video');
+                      if(link) link.direction='sendrecv';
+                    }""",
+                    311: "if(c.orbitSharing) orbitScreen.retire(c);",
+                    352: "if(c.orbitNoCamera && c.caller) pc.addTransceiver('video',{direction:'sendrecv'});",
+                    424: (HERE / "screen.js").read_text(encoding="utf-8"),
+                }
+                for pos, value in sorted(hooks.items(), reverse=True):
+                    rows.insert(pos, value)
+                data = ("\n".join(rows) + "\n").encode()
             if name in AFTER:
                 rows = data.decode("utf8").splitlines()
                 for pos, value in sorted(AFTER[name].items(), reverse=True):

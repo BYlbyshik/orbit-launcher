@@ -2,6 +2,33 @@
 
 **Прямая связь** is the one-to-one messenger in the local Transport previews. The Windows entry is in the main menu and the chat shortcut. On Android, open **Прямая связь** from the connection screen, standalone chat list or the remote menu. A direct session on a phone uses that phone's identity, including when opened from the remote.
 
+## Orbit network on Windows
+
+Desktop Preview 37 adds **Сеть Orbit** to the launcher. Ordinary LAN chat works on an existing reachable network without setup here. If a local contact appears unavailable, the invitation shortcut opens network setup. A contact label or IP does not identify a bot. Orbit never silently migrates that conversation.
+
+1. Choose **Создать сеть**. The first pair can exchange the private OG3 invitation and GA3 answer as text or files. For an invitation through bots, see below.
+2. Compare all three groups of the code with the other person. Each side must confirm and grant the direct link. Invite other PCs individually. A suggestion from another member carries no trust. A and B can both know C without gaining access to each other.
+3. **Чат** on a member opens a short private conversation on that verified connection. It works with the virtual adapter off. Text is kept in memory, up to 64 entries per peer and 512 overall. A send result indicates queue acceptance only.
+4. To play over IP, enable the adapter on each PC and use the peer's displayed address. Windows may ask for elevation. Only approved direct peers receive individual IPv4 host routes. Services listening there may become reachable. Keep the firewall enabled. An enabled adapter can remain idle with no routes during outages and regain routes as trusted connections return. Turn it off to stop IP access.
+5. **Свернуть в фон** keeps the window's service alive. **Закрыть и отключить** ends this run. Leaving the network in its settings removes the local membership and coordination profile. Direct connections between other members survive.
+
+A local profile keeps the network ID, device ID, names and virtual addresses. One profile holds one network with at most 250 address slots. Independently allocated conflicting slots prevent joining that pair. The limit is a format bound, not a measured concurrency target. There is no central directory, broadcast discovery over the adapter, exit node, guaranteed NAT traversal or traffic relay. You can opt into your own STUN service in network settings. Choose matching discovery modes on the two PCs. STUN learns your requesting IP. Android still has the two-party IP link described below.
+
+### Optional private bot coordination
+
+- Off by default. In **Сеть Orbit → Координация**, use a different dedicated Telegram bot per PC. In BotFather enable [Bot-to-Bot Communication Mode](https://core.telegram.org/bots/features#bot-to-bot-communication) on both. Enter only your own bot token on its PC. Do not copy tokens to friends or issues. Orbit refuses an existing webhook or a conflicting update consumer.
+- **Already connected**. Choose **Привязать** on both machines while the verified direct session is live. Both devices must acknowledge fresh requests. The long-term pair of independent directional keys travels directly.
+- **First meeting**. The host shares the numeric bot ID shown in **Первое знакомство**. The guest enters that ID, selects **Скопировать одноразовый контакт** and passes the OC1 card privately to the host through a trusted channel outside the bots. Treat this code as a secret. It contains temporary keys, expires after ten minutes and requires the guest to keep the service running. Clear the clipboard after use. The host pastes it into **Пригласить в мою сеть** and sends the invitation. The guest may decline. Accepting starts a direct connection. Compare codes independently before granting access. Both sides then exchange fresh persistent binding keys over the verified connection.
+- **Reconnect**. With the window running, approved pairs can exchange new connection details and compare the session proof automatically. Launch with Orbit is a separate choice. This cannot start an OS adapter. Pause, disconnect, revoke the binding or forget the bot from its settings. Revoking a binding stops future coordination. Disconnect separately to end an active direct link.
+- **Backup text**. Both users must opt in per peer. When the direct link is down, use the explicit bot send action in that member's chat. There is no automatic forwarding from the LAN messenger. A short message is at most 1000 UTF-16 units. The receiver ignores old envelopes after three minutes and rejects repeats. Keep both clocks accurate. A successful Bot API request gives no guarantee that the other person received or read a message.
+- The integration encrypts invitation data, replies, verification signals and optional backup text with AES-256-GCM. The Telegram service can observe bot identities, timing, message sizes and transport headers. Calls, files and IP packets never use the bots. The Windows user profile protects saved credentials, binding keys and counters via DPAPI. This preview has no independent security audit. It does not protect against a compromised endpoint or provide a ratchet for old bot ciphertext.
+
+## Streaming files and screen sharing
+
+Use **Выбрать оригинал** on both current builds, or the Windows paperclip. F2 offers a filename and 64-bit size. **Принять и сохранить…** opens the destination picker before the source stream starts. The sender reads 24 KiB blocks with at most 16 unacknowledged blocks. An optional bandwidth setting leaves room for calls. The receiver checks the length and SHA-256 digest before completing the file. The file system, storage provider, disk space and connection still impose practical limits. A lost session requires a fresh offer. A brief interruption in a surviving session can recover. On Android a provider without a known size may require a temporary local copy. Cancellation depends on the provider's delete and truncation support.
+
+On Windows, choose **Экран** and let the peer answer with **Принять без камеры**. Then choose **Показать экран** and select a source in the system picker. The 720p30, 1080p30 and 1080p60 presets request quality from WebRTC. Monitor the actual outgoing resolution and rate in the call. Audio uses the microphone. This path does not capture desktop sound.
+
 ## Direct calls and attachments
 
 In Desktop Preview 36, the launcher footer, call widget, island, Game Mode and a paired assistant follow the same direct call. Minimize the direct window to keep the current session on Windows. Closing it ends the session. The footer badge counts incoming messages when the window is inactive. The context menu keeps **Локальные чаты** available. Only the current session can handle its controls. An active local call takes priority.
@@ -10,20 +37,20 @@ In Desktop Preview 36, the launcher footer, call widget, island, Game Mode and a
 
 - On Windows, use the paperclip or paste a single file or screenshot in the message field with Ctrl+V. Preview local PNG, JPEG or WebP images and cancel without sending. Windows sends the original file, which may contain metadata.
 - On Android Preview 33, choose **Выбрать файл**, then **Галерея** or **Камера**. Review the shot and select **Прикрепить фото**. Orbit prepares a JPEG without EXIF, up to 1600 pixels on the long edge and 2 MiB. Choose **Файл** for the original, including any metadata.
-- **Предложить** shares the offered name, size and digest. The receiver has to accept before transfer starts. The 16 MiB limit applies to this direct profile. **Сохранить** is a separate action.
+- The F1 preview path for small attachments, paste and legacy clients retains its 16 MiB ceiling. **Предложить** shares name, size and digest. After acceptance use **Сохранить**. For larger originals select the F2 path above.
 
 ## Connect
 
 1. On either device choose **Создать**. Choose **Чат и звонки** for a conversation or **Общая сеть** to also invite a peer to a point-to-point IP link. You can add the IP link during a conversation.
 2. Share the temporary invitation privately. On the other device choose **Принять**, paste the invitation or load its text file, then send the response back. Enter that response on the first device.
 3. Compare **all three groups** of the verification code over a channel you already trust. If they differ, cancel. Each person must verify before the two current clients allow text, files, media or network access.
-4. An incoming file needs acceptance before transfer. Use **Сохранить** to write the received file to a location you select. A delivery acknowledgement means that the other application received the message. It says nothing about whether a person read it.
+4. An incoming file needs acceptance before transfer. For F1 use **Сохранить** to write the received file to a location you select. A delivery acknowledgement means that the other application received the message. It says nothing about whether a person read it.
 
 Use the default addresses-only profile on a shared LAN. If addresses from the two devices cannot reach each other, both people can select the STUN profile and enter a service they trust. The service learns the requesting address. Invitations and responses contain connection data. Never post them in an issue. There is no automatic relay or guarantee of a path between arbitrary providers.
 
 The **Orbit 2.3** option creates an older invitation. A peer without modern extensions can exchange text after manual verification. A failure to negotiate modern extensions on a modern invitation never unlocks the legacy option.
 
-## Optional IP link
+## Optional IP link in a one-to-one call or chat
 
 A conversation can stay open while either participant leaves the IP link. First both people must explicitly grant consent. Then each person connects their device. Windows asks to start a separate elevated adapter process. Android asks for VPN permission and shows a foreground notification. Review your current VPN before proceeding. A phone may disconnect its previous VPN when you accept.
 
@@ -32,7 +59,7 @@ Use the **peer's virtual address** for a direct game connection. Services listen
 - Each verified session derives two temporary IPv4 addresses. Each operating system gets one peer route (`/32`), MTU 1280. No default gateway, DNS replacement, subnet advertising or automatic firewall changes.
 - The additional capability uses its own versioned messages over the established pair. Both endpoints must advertise support. Grants are per pair. A fresh activation binds packets to both consent tokens.
 - Only peer-to-peer IPv4 TCP, UDP and ICMP packets pass the address and size checks. Fragmented packets and source-routing options are rejected. Bounded queues drop packets under congestion. This preview uses the existing reliable transport, so packet loss can delay later game traffic.
-- Scope is two devices and direct IP entry. Broadcast game discovery, multicast, multi-peer routing, subnet sharing, exit nodes and always-on connectivity are outside this preview.
+- This conversation link covers two devices and direct IP entry. For multiple Windows devices open the separate network above.
 
 ## Data and recovery
 
@@ -67,7 +94,13 @@ node tests/direct-photo.cjs
 python -B tests/transport_pair.py --orbit $hostImage --reference $reference3 --reference23 $reference23
 python -B tests/transport_web.py $hostImage --max-file
 python -B tests/transport_recovery.py
+python -B tests/transport_mesh.py $hostImage
+python -B tests/transport_bulk.py $hostImage --ui
+python -B tests/transport_screen.py $hostImage
+./tests/Check-Coordination.ps1
 ```
+
+The mesh test runs three separate local hosts. The coordination test uses two hosts with a synthetic HTTP broker and no real Telegram accounts. File checks use temporary data. The screen test decodes synthetic canvas frames on the receiving peer. These checks do not measure carrier NAT, VPN drivers, the live Telegram service or real gameplay performance.
 
 The pair test creates temporary profiles. The optional reference arguments point to authorized local headless builds. The recovery test uses psutil to pause only the second temporary child, then resumes it in a finally block. The web test needs Python Playwright and its Chromium installation. It uses synthetic inputs and muted playback. The Go adapter tests use in-memory devices and a local pipe. These commands do not grant VPN permission, run UAC or change system routing.
 

@@ -1,9 +1,9 @@
 package main
 
 import (
+	"bufio"
 	_ "embed"
 	"fmt"
-	"io"
 	"os"
 )
 
@@ -15,14 +15,21 @@ func main() {
 	if handleAdapterArgs() {
 		return
 	}
-	if len(os.Args) != 1 {
+	groupOnly := len(os.Args) == 2 && os.Args[1] == "--group"
+	if !groupOnly && len(os.Args) != 1 {
 		os.Exit(2)
 	}
-	p, err := startPanel(".")
+	p, err := startPanelMode(".", groupOnly)
 	if err != nil {
 		os.Exit(1)
 	}
 	defer p.shutdown()
 	fmt.Println(p.url)
-	io.Copy(io.Discard, os.Stdin)
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 4096), 256*1024)
+	for scanner.Scan() {
+		if !groupOnly {
+			p.pickedFile(scanner.Bytes())
+		}
+	}
 }

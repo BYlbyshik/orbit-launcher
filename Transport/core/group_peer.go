@@ -1,0 +1,354 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Each pair is established and approved separately. Its member ID is a
+// routing hint, never a credential. A confirmed call/chat cannot join here.
+type groupNotice struct {
+	Kind, Room, From, To string
+	Who                  *groupIdentity
+	Binding              string
+}
+
+func validGroupBinding(s string) bool {
+	if len(s) == 0 || len(s) > 512 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *groupPeer) connected() bool {
+	return p != nil && p.pipe != nil && p.pipe.ctx.Err() == nil && p.hello && p.mine && p.theirs
+}
+
+// Caller holds e.mu. The welcome snapshot and current display must agree,
+// including on a delayed click after the last poll.
+func groupCodeMatches(e *Engine) bool {
+	return e != nil && e.view.Online && !e.view.Paused && e.ext != nil &&
+		e.ext.Session != "" && e.ext.Verify != "" && e.ext.Verify == e.view.Verify
+}
+
+func (p *groupPeer) checks(session string, bound bool) bool {
+	if p == nil || p.engine == nil {
+		return false
+	}
+	e := p.engine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !groupCodeMatches(e) {
+		return false
+	}
+	if bound {
+		return e.ext.ready() && e.lan == p.link && p.pipe != nil && p.pipe.ctx.Err() == nil
+	}
+	return e.ext.Session == session && e.ext.Capable
+}
+
+// The engine lock also covers reading the code and attaching the link.
+func (g *groupService) bind(p *groupPeer, l *ipLink) {
+	if p.pipe != nil || !groupCodeMatches(p.engine) || !p.engine.ext.ready() || l == nil || p.engine.lan != l {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.ctx.Err() != nil || !l.capable || l.group != nil || l.port != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(l.ctx)
+	q := &groupPipe{ctx: ctx, stop: cancel, lease: &portIP{}, control: make(chan string, 16), data: make(chan string, 32), texts: make(chan string, groupTextBurst)}
+	p.pipe = q
+	p.link = l
+	l.group = q
+	p.token = unique(12)
+	go g.runPeer(p, q)
+}
+func (g *groupService) unbind(p *groupPeer) {
+	if p.pipe == nil {
+		return
+	}
+	g.route(p, false)
+	p.link.mu.Lock()
+	if p.link.group == p.pipe {
+		p.link.group = nil
+	}
+	p.pipe.stop()
+	p.link.mu.Unlock()
+	p.binding = ""
+	p.pipe = nil
+}
+func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
+	pulse := time.NewTicker(time.Second)
+	defer pulse.Stop()
+	for {
+		var notice groupNotice
+		var frame, textFrame string
+		var tick bool
+		select {
+		case <-q.ctx.Done():
+		case body := <-q.control:
+			if json.Unmarshal([]byte(body), &notice) != nil {
+				continue
+			}
+		case frame = <-q.data:
+		case textFrame = <-q.texts:
+		case <-pulse.C:
+			tick = true
+		}
+		g.mu.Lock()
+		if g.closed || p.pipe != q {
+			g.mu.Unlock()
+			return
+		}
+		if q.ctx.Err() != nil {
+			g.issue = "Прямая связь прервана. Обменяйтесь новыми кодами с этим участником."
+			g.drop(p)
+			g.mu.Unlock()
+			return
+		}
+		switch {
+		case tick:
+			if p.connected() {
+				pulse.Stop()
+			}
+			if !p.hello {
+				g.greet(p, "hello")
+			}
+			if !p.connected() && time.Since(p.born) > 10*time.Minute {
+				g.drop(p)
+			}
+		case textFrame != "":
+			g.receiveText(p, textFrame)
+		case frame != "":
+			g.receiveIP(p, frame)
+		default:
+			g.notice(p, notice)
+		}
+		g.mu.Unlock()
+	}
+}
+
+func (p *groupPeer) enqueue(n groupNotice) bool {
+	if p.pipe == nil || p.pipe.ctx.Err() != nil {
+		return false
+	}
+	n.From = p.token
+	n.To = p.other
+	b, err := json.Marshal(n)
+	if err != nil || len(b) > 1900 {
+		return false
+	}
+	select {
+	case p.link.commands <- "g1:" + string(b):
+		return true
+	default:
+		return false
+	}
+}
+func (p *groupPeer) send(kind string, id *groupIdentity) bool {
+	return p.enqueue(groupNotice{Kind: kind, Who: id})
+}
+func (g *groupService) greet(p *groupPeer, kind string) {
+	p.enqueue(groupNotice{Kind: kind, Room: g.profile.Room, Who: &g.profile.Self})
+}
+func (g *groupService) notice(p *groupPeer, n groupNotice) {
+	if !validGroupID(n.From) || p.other != "" && p.other != n.From {
+		return
+	}
+	if n.Kind == "hello" || n.Kind == "welcome" {
+		if n.Room != g.profile.Room || n.Who == nil || *n.Who != p.remote || n.Kind == "welcome" && n.To != p.token {
+			g.issue = "Сведения в приглашении не совпадают. Создайте новое приглашение."
+			g.drop(p)
+			return
+		}
+		p.other = n.From
+		p.hello = true
+		if n.Kind == "hello" {
+			g.greet(p, "welcome")
+		}
+		return
+	}
+	if !p.hello || n.From != p.other || n.To != p.token {
+		return
+	}
+	if n.Kind == "allow" {
+		p.theirs = true
+		g.consent(p)
+		return
+	}
+	if !p.connected() {
+		return
+	}
+	switch n.Kind {
+	case "coord1":
+		if validGroupBinding(n.Binding) {
+			p.binding = n.Binding
+		}
+	case "up":
+		p.up = true
+		g.route(p, g.device != nil && g.device.dev != nil)
+	case "down":
+		p.up = false
+		g.route(p, false)
+	case "profile":
+		if n.Who != nil && n.Who.valid() && p.remote.ID == n.Who.ID && p.remote.Slot == n.Who.Slot && p.remote != *n.Who {
+			p.remote = *n.Who
+			g.remember(p)
+		}
+	case "hint":
+		// Only consented, directly known neighbours are advertised, never
+		// forwarded addresses or an automatic trust relationship.
+		if n.Who != nil && n.Who.Share && g.memberAllowed(*n.Who) && len(g.hints) < groupMax {
+			for _, m := range g.profile.Members {
+				if m.ID == n.Who.ID {
+					return
+				}
+			}
+			g.hints[n.Who.ID] = *n.Who
+		}
+	}
+}
+func (g *groupService) consent(p *groupPeer) {
+	if g.pending != p || !p.connected() {
+		return
+	}
+	if !p.checks("", true) || !g.remember(p) {
+		g.drop(p)
+		return
+	}
+	g.pending = nil
+	if g.device != nil && g.device.dev != nil {
+		p.send("up", nil)
+		g.route(p, p.up)
+	}
+	for _, other := range g.peers {
+		if other == p || !other.connected() {
+			continue
+		}
+		if p.remote.Share {
+			other.send("hint", &p.remote)
+		}
+		if other.remote.Share {
+			p.send("hint", &other.remote)
+		}
+	}
+}
+
+func (g *groupService) progress(p *groupPeer) *groupPending {
+	v := &groupPending{Ticket: p.id, Peer: p.remote.ID, Name: p.remote.Alias, Stage: "preparing"}
+	if v.Peer == "" {
+		v.Peer = p.expected
+	}
+	e := p.engine
+	e.mu.Lock()
+	running, online, paused := e.view.Running, e.view.Online, e.view.Paused
+	mismatch := online && e.ext != nil && e.ext.Verify != "" && e.ext.Verify != e.view.Verify
+	if groupCodeMatches(e) {
+		v.Stage = "verify"
+		v.Session = e.ext.Session
+		v.Verify = e.ext.Verify
+		v.Local = e.ext.LocalOK
+		v.Remote = e.ext.RemoteOK
+		v.Capable = e.ext.Capable
+		if e.ext.ready() && e.lan != nil && !paused {
+			g.bind(p, e.lan)
+		}
+	}
+	e.mu.Unlock()
+	if mismatch {
+		g.issue = "Код сверки изменился. Подключение отменено."
+		g.drop(p)
+		return nil
+	}
+	if !running && time.Since(p.born) > time.Second || paused || time.Since(p.born) > 10*time.Minute {
+		g.issue = "Приглашение больше не действует. Создайте новое."
+		g.drop(p)
+		return nil
+	}
+	if p.hello {
+		v.Stage = "allow"
+		v.Local = p.mine
+		v.Remote = p.theirs
+		v.Session = p.token
+	} else if !online {
+		info := e.directInfo()
+		if (info.Stage == "offer" || info.Stage == "answer") && info.Code != "" {
+			v.Code = g.card(info.Code)
+			if v.Code == "" {
+				g.issue = "Нужен компактный код Orbit 3."
+				g.drop(p)
+				return nil
+			}
+			v.Stage = info.Stage
+			v.Seconds = int(info.RemainingSeconds)
+		}
+	}
+	return v
+}
+func (g *groupService) view() groupView {
+	var pending *groupPending
+	if g.pending != nil {
+		pending = g.progress(g.pending)
+	}
+	profile := g.profile
+	v := groupView{Messages: append([]groupText{}, g.messages...), Stun: profile.Stun, Room: profile.Room, Self: profile.Self.ID, Name: profile.Name, Alias: profile.Self.Alias, Share: profile.Self.Share, Error: g.issue,
+		Founder: profile.Room != "" && profile.Self.ID == profile.Founder, Joining: g.joining, Pending: pending}
+	if profile.Room == "" {
+		return v
+	}
+	if g.device != nil {
+		v.Active = g.device.dev != nil
+		v.Starting = !v.Active
+	}
+	v.Members = []groupMemberView{}
+	v.Hints = []groupIdentity{}
+	v.Address = groupIP(profile.Subnet, profile.Self.Slot).String()
+	for _, m := range profile.Members {
+		row := groupMemberView{ID: m.ID, Name: m.Alias, Address: groupIP(profile.Subnet, m.Slot).String(), Phase: "offline", Founder: m.ID == profile.Founder}
+		if p := g.member(m.ID); p != nil && p.connected() {
+			row.Ticket = p.id
+			row.Binding = p.binding
+			row.Phase = "linked"
+			row.Linked = true
+			row.Remote = p.up
+			row.Active = p.routed
+			row.Tx = p.tx
+			row.Rx = p.rx
+			v.Ready = true
+		}
+		v.Members = append(v.Members, row)
+	}
+	for _, hint := range g.hints {
+		if g.member(hint.ID) == nil {
+			v.Hints = append(v.Hints, hint)
+		}
+	}
+	sort.Slice(v.Hints, func(i, j int) bool { return v.Hints[i].ID < v.Hints[j].ID })
+	return v
+}
+
+// A lease belongs to a verified direct edge, not to the entire room.
+func (g *groupService) peerAt(slot byte) *groupPeer {
+	for _, p := range g.peers {
+		if p.remote.Slot == slot && p.connected() {
+			return p
+		}
+	}
+	return nil
+}
+func (p *groupPeer) wire(payload string) string {
+	return "g1:d" + p.token + "." + p.other + "." + payload
+}
+func (p *groupPeer) unwrap(encoded string) (string, bool) {
+	return strings.CutPrefix(encoded, p.other+"."+p.token+".")
+}

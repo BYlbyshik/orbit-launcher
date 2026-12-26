@@ -263,6 +263,7 @@ sealed partial class OrbitSession : IDisposable
             ScheduleWidgetTimer(paused: false);
             if (!desktopPreview) updateTimer.Start();
             steamTimer.Start();
+            RestoreGroupNetwork();
             MaintainWindows();
             if (DesktopWorkPaused) desktop.SetSuspended(true);
             desktop.Refresh();
@@ -1099,13 +1100,14 @@ sealed partial class OrbitSession : IDisposable
             caption.TextTrimming = TextTrimming.CharacterEllipsis;
             var tabLabel = new DockPanel();
             var tabIcon = Glyph(id == FavoritesPage ? "\uE735" : id == LocalChatPage ? "\uE8BD" :
-                section is null ? "\uE7FC" : "\uE8B7", 13, current ? Accent : Muted);
+                id == GroupNetworkPage ? "\uE968" : section is null ? "\uE7FC" : "\uE8B7", 13, current ? Accent : Muted);
             tabIcon.Margin = new Thickness(0, 0, 7, 0);
             tabLabel.Children.Add(tabIcon);
             tabLabel.Children.Add(caption);
             var button = Button(tabLabel, () =>
             {
                 if (id == LocalChatPage) { OpenMessenger(); return; }
+                if (id == GroupNetworkPage) { OpenGroupNetwork(); return; }
                 if (page == id && query.Length == 0) { search?.Focus(); return; }
                 page = id;
                 query = "";
@@ -1983,6 +1985,7 @@ sealed partial class OrbitSession : IDisposable
             if (hotkeyRegistered) Native.UnregisterHotKey(source.Handle, 1);
             if (desktopGameShortcut is not null) Native.UnregisterHotKey(source.Handle, DesktopGames);
         }
+        groupNetworkWindow?.Close();
         transportWindow?.Close();
         StopChatPresence();
         WatchMobileNetwork(false);

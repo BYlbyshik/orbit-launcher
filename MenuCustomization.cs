@@ -25,6 +25,7 @@ sealed partial class OrbitSession
         foreach (var section in settings.Sections) yield return (SectionPage(section), section.Title, section);
         yield return ("Steam", Ui("Steam", "Game Library"), null);
         yield return (LocalChatPage, TransportWindow.Available ? Ui("Прямая связь", "Direct link") : Ui("Чаты", "Chats"), null);
+        if (TransportWindow.Available) yield return (GroupNetworkPage, Ui("Сеть Orbit", "Orbit Network"), null);
     }
 
     (Window Dialog, StackPanel Body) CreateEditor(string title, double width = 490)

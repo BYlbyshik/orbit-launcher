@@ -6,7 +6,10 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -50,25 +53,149 @@ sealed class TransportAddress
         return (method, address[Root.Length..]) switch
         {
             ("GET", "" or "state" or "exchange" or "extensions" or "network" or "licenses") => true,
-            ("POST", "command" or "extensions" or "network") => true,
+            ("POST", "command" or "extensions" or "network" or "bulk") => true,
             _ => false
         };
+    }
+}
+
+// A file choice is issued only from a trusted gesture in the current document.
+// Data supplied by the page can suggest a leaf name, never a path or a folder.
+sealed class TransportFileChoice
+{
+    internal int Link { get; }
+    internal bool Accept { get; }
+    internal string SuggestedName { get; }
+    readonly string session, id;
+
+    TransportFileChoice(int link, bool accept, string session, string id, string name)
+    {
+        Link = link;
+        Accept = accept;
+        this.session = session;
+        this.id = id;
+        SuggestedName = SafeName(name) ? name : "Orbit-файл.bin";
+    }
+
+    static bool LowerHex(string value, int length) =>
+        value.Length == length && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    static bool SafeName(string name)
+    {
+        if (name.Length is 0 or > 180 || name != name.Trim() || name[0] == '.' || name[^1] == '.' ||
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            name.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format)) return false;
+        string stem = name.Split('.')[0].TrimEnd().ToUpperInvariant();
+        if (stem is "CON" or "NUL" or "AUX" or "PRN" or "CONIN$" or "CONOUT$" ||
+            (stem.Length == 4 && stem[..3] is "COM" or "LPT" && "0123456789¹²³".Contains(stem[^1]))) return false;
+        return Path.GetExtension(name).ToLowerInvariant() is not (".lnk" or ".url" or ".scf");
+    }
+
+    internal static TransportFileChoice? Parse(string? packet, string document)
+    {
+        if (packet is not { Length: > 0 and <= 360 } || document.Length != 32) return null;
+        string[] fields = packet.Split('|');
+        if (fields.Length != 7 || fields[0] != "bulk1" || fields[1] != document ||
+            !int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out int link) ||
+            !LowerHex(fields[4], 24)) return null;
+        bool accept = fields[3] == "accept";
+        if (accept ? !LowerHex(fields[5], 32) : fields[3] != "choose" || fields[5] != "" || fields[6] != "")
+            return null;
+        return new(link, accept, fields[4], fields[5], fields[6]);
+    }
+
+    internal byte[]? Encode(string selectedPath, bool overwrite)
+    {
+        // Never allow an implicit network share, device namespace, stream name or
+        // directory traversal. The only caller passes the native dialog result.
+        if (selectedPath.Length is < 4 or > 8192 || !char.IsAsciiLetter(selectedPath[0]) ||
+            selectedPath[1] != ':' || selectedPath[2] != '\\' ||
+            selectedPath.AsSpan(3).IndexOfAny(':', '/', '\0') >= 0 ||
+            selectedPath.Any(char.IsControl) || Path.GetFileName(selectedPath).Length == 0 ||
+            Path.GetFullPath(selectedPath) != selectedPath) return null;
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Action = Accept ? "accept" : "choose", Session = session, ID = id, Path = selectedPath,
+            Overwrite = Accept && overwrite
+        });
+        Array.Resize(ref payload, payload.Length + 1);
+        payload[^1] = (byte)'\n';
+        return payload;
     }
 }
 
 sealed class TransportSession
 {
     internal const string Resource = "Orbit.Transport.Host";
+    internal string PickerTag { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
     // A close and immediate reopen must never have two writers in the same profile.
-    static readonly SemaphoreSlim writer = new(1, 1);
+    static readonly SemaphoreSlim directWriter = new(1, 1), groupWriter = new(1, 1);
+    static readonly object imageLock = new();
+    readonly SemaphoreSlim writer;
+    readonly bool group;
+    readonly Channel<byte[]> input = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
+    {
+        SingleReader = true, SingleWriter = true, AllowSynchronousContinuations = false
+    });
     readonly CancellationTokenSource stop = new();
     readonly TaskCompletionSource<TransportAddress?> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task<TransportAddress?> Ready => ready.Task;
     internal Task Ended { get; }
-    internal TransportSession() => Ended = Task.Run(Run);
+    internal TransportSession(bool group = false)
+    {
+        this.group = group;
+        writer = group ? groupWriter : directWriter;
+        Ended = Task.Run(Run);
+    }
     internal void Stop() => stop.Cancel();
 
+    internal bool Submit(TransportFileChoice choice, string selectedPath, bool overwrite)
+    {
+        if (group || stop.IsCancellationRequested || Ended.IsCompleted ||
+            !Ready.IsCompletedSuccessfully || Ready.Result == null) return false;
+        byte[]? frame = choice.Encode(selectedPath, overwrite);
+        if (frame == null) return false;
+        if (input.Writer.TryWrite(frame)) return true;
+        CryptographicOperations.ZeroMemory(frame);
+        return false;
+    }
+
+    // One writer, one pending choice at most. A slow reader must neither block
+    // the WPF dispatcher nor keep the child alive indefinitely during shutdown.
+    async Task Pump(StreamWriter destination)
+    {
+        try
+        {
+            await foreach (var frame in input.Reader.ReadAllAsync(stop.Token).ConfigureAwait(false))
+            {
+                try
+                {
+                    stop.Token.ThrowIfCancellationRequested();
+                    await destination.BaseStream.WriteAsync(frame.AsMemory(), stop.Token).ConfigureAwait(false);
+                    await destination.BaseStream.FlushAsync(stop.Token).ConfigureAwait(false);
+                }
+                finally { CryptographicOperations.ZeroMemory(frame); }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            stop.Cancel();
+        }
+        finally
+        {
+            input.Writer.TryComplete();
+            while (input.Reader.TryRead(out var frame)) CryptographicOperations.ZeroMemory(frame);
+            try { destination.Close(); } catch (IOException) { }
+        }
+    }
+
     internal static FileStream OpenVerified(string cache, Stream source)
+    {
+        // Both profiles can start at once and share the same verified executable.
+        lock (imageLock) return OpenImage(cache, source);
+    }
+
+    static FileStream OpenImage(string cache, Stream source)
     {
         byte[] expected = SHA256.HashData(source);
         string directory = Path.Combine(cache, Convert.ToHexString(expected));
@@ -100,9 +227,9 @@ sealed class TransportSession
         return Verify() ?? throw new InvalidDataException();
     }
 
-    static Process Launch(CancellationToken token)
+    Process Launch(CancellationToken token)
     {
-        string folder = Path.Combine(Catalog.Data, "Transport");
+        string folder = Path.Combine(Catalog.Data, group ? "group-network" : "Transport");
         Directory.CreateDirectory(folder);
         using var source = typeof(TransportSession).Assembly.GetManifestResourceStream(Resource) ?? throw new FileNotFoundException();
         using var binary = OpenVerified(Path.Combine(Catalog.Data, "Cache", "Transport"), source);
@@ -111,6 +238,7 @@ sealed class TransportSession
         return Process.Start(new ProcessStartInfo(binary.Name)
         {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = folder,
+            StandardInputEncoding = new UTF8Encoding(false), Arguments = group ? "--group" : "",
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
         }) ?? throw new InvalidOperationException();
     }
@@ -123,6 +251,7 @@ sealed class TransportSession
             await writer.WaitAsync(stop.Token).ConfigureAwait(false);
             held = true;
             using var process = Launch(stop.Token);
+            var pump = Pump(process.StandardInput);
             try
             {
                 _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
@@ -136,7 +265,7 @@ sealed class TransportSession
             finally
             {
                 // EOF is the host's normal shutdown. Only end our own unresponsive child.
-                try { process.StandardInput.Close(); } catch (IOException) { }
+                input.Writer.TryComplete();
                 if (!process.HasExited)
                 {
                     try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
@@ -146,6 +275,7 @@ sealed class TransportSession
                         await process.WaitForExitAsync().ConfigureAwait(false);
                     }
                 }
+                await pump.ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
@@ -438,7 +568,8 @@ sealed class TransportWindow : Window
             if (session != active) return;
             using var script = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Bridge")
                 ?? throw new FileNotFoundException());
-            await page.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(script.ReadToEnd());
+            await page.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                script.ReadToEnd().Replace("__ORBIT_PICKER__", active.PickerTag, StringComparison.Ordinal));
             if (session != active) return;
             using var composer = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Compose")
                 ?? throw new FileNotFoundException());
@@ -483,7 +614,17 @@ sealed class TransportWindow : Window
         browser.WebMessageReceived += (_, args) =>
         {
             if (!Live() || args.Source != endpoint.Root) return;
-            try { ReadStatus(args.TryGetWebMessageAsString()); }
+            try
+            {
+                string? packet = args.TryGetWebMessageAsString();
+                if (packet?.StartsWith("bulk1|", StringComparison.Ordinal) == true)
+                {
+                    if (UserHere() && TransportFileChoice.Parse(packet, active.PickerTag) is { } choice)
+                        ChooseFile(active, choice, UserHere);
+                    return;
+                }
+                ReadStatus(packet);
+            }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or COMException) { }
         };
         bool loading = false;
@@ -524,8 +665,10 @@ sealed class TransportWindow : Window
             if (session != active || active.Ended.IsCompleted || !endpoint.Allows(args.Request.Method, args.Request.Uri))
                 args.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Blocked", "");
         };
+        // A successful check only permits the built-in screen/window picker.
+        // Never preselect a capture source or suppress its consent UI.
         browser.ScreenCaptureStarting += (_, args) =>
-            args.Cancel = !UserHere() || !MediaAvailable || args.OriginalSourceFrameInfo?.Source != endpoint.Root;
+            args.Cancel = !MayShareScreen(State, UserHere(), MediaAvailable, args.OriginalSourceFrameInfo?.Source == endpoint.Root);
         browser.PermissionRequested += (_, args) =>
         {
             args.SavesInProfile = false;
@@ -579,12 +722,48 @@ sealed class TransportWindow : Window
         browser.Navigate(endpoint.Root);
     }
 
+    static bool MayShareScreen(TransportState state, bool userHere, bool mediaAvailable, bool localDocument) =>
+        userHere && localDocument && mediaAvailable &&
+        state is { Verified: true, Phase: "connected", Paused: false };
+
+    void ChooseFile(TransportSession active, TransportFileChoice choice, Func<bool> userHere)
+    {
+        bool Current() => session == active && link == choice.Link && userHere() &&
+            State is { Verified: true, Paused: false };
+        if (prompting || !Current()) return;
+        // Don't enter modal UI from the WebView callback. The pair can change
+        // while the native file chooser runs its nested dispatcher loop.
+        Ask(null, () =>
+        {
+            if (!Current()) return;
+            FileDialog picker = choice.Accept
+                ? new SaveFileDialog { Title = "Сохранить файл от собеседника", FileName = choice.SuggestedName,
+                    OverwritePrompt = false }
+                : new OpenFileDialog { Title = "Выбрать файл для передачи", CheckFileExists = true, Multiselect = false };
+            picker.AddExtension = false;
+            picker.CheckPathExists = true;
+            picker.DereferenceLinks = false;
+            picker.RestoreDirectory = true;
+            picker.ValidateNames = true;
+            picker.Filter = "Все файлы|*.*";
+            if (picker.ShowDialog(this) != true || !Current()) return;
+            // Bind replacement consent to the same selection and pair. A file
+            // that appears after this check must never gain implicit consent.
+            bool overwrite = choice.Accept && File.Exists(picker.FileName);
+            if (overwrite && (!Confirm("Файл с таким именем уже существует. Заменить его после успешного завершения передачи?") ||
+                !Current())) return;
+            if (!active.Submit(choice, picker.FileName, overwrite))
+                MessageBox.Show(this, "Не удалось передать выбор. Выберите локальный файл и повторите попытку.",
+                    Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        });
+    }
+
     bool Confirm(string message) => MessageBox.Show(this, message, Title, MessageBoxButton.YesNo,
         MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     // Leave the WebView2 callback before entering a native dialog. A combined
     // audio/video request can enqueue two independent permissions.
-    void Ask(CoreWebView2Deferral deferral, Action decide)
+    void Ask(CoreWebView2Deferral? deferral, Action decide)
     {
         requests.Enqueue(() =>
         {
@@ -593,7 +772,7 @@ sealed class TransportWindow : Window
                 IOException or UnauthorizedAccessException) { }
             finally
             {
-                try { deferral.Complete(); }
+                try { deferral?.Complete(); }
                 catch (Exception ex) when (ex is InvalidOperationException or COMException) { }
             }
         });

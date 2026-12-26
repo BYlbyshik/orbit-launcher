@@ -2,13 +2,15 @@
 
 The [direct session integration](../Transport/README.md) is available from Desktop Preview 35 and Android Preview 32 when built with the private Transport 3.0 distribution. It handles a verified pair, consent-based file transfers, voice and video, and an optional IP link between the two participants. A failed direct session never redirects messages into the older messenger.
 
+Desktop Preview 37 and Android Preview 34 add streamed originals in the direct session. Windows also has screen sharing and an independent [multi-PC network with optional coordination](../Transport/README.md#orbit-network-on-windows). Each network pair has its own approvals and transport session. Group IP links and short private network chats do not migrate existing group calls, the local conversation database or mobile assistant credentials. Bot coordination and backup text are separate opt-ins. The integration does not install a server.
+
 The map below covers the existing v1 paths. Standalone phones have their own contacts and history. The paired assistant uses the PC's identity and permissions. Groups, contact history and the PC assistant retain these paths during migration.
 
 Windows paths start at the repository root. Android class names refer to [the mobile Java package](../mobile/android/src/dev/orbit/launcher/mobile). Android scripts live in [mobile assets](../mobile/android/assets).
 
 ## Direct profile and migration boundary
 
-The local Windows 36 and Android 33 previews implement the one-to-one profile from specification 0.2. The desktop controls and phone remote observe the active call. They do not merge the peer list or transfer the direct identity. A call button can open an incoming PC call without granting access to the camera. The game island, widget, footer and remote discard controls for a previous call. The Android direct camera path also checks the session before attaching the image.
+Starting with Windows 36 and Android 33, the previews implement the one-to-one profile from specification 0.2. The desktop controls and phone remote observe the active call. They do not merge the peer list or transfer the direct identity. A call button can open an incoming PC call without granting access to the camera. The game island, widget, footer and remote discard controls for a previous call. The Android direct camera path also checks the session before attaching the image.
 
 ```text
 Lead                       Manual exchange                     Peer

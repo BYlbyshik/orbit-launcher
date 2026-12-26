@@ -170,7 +170,7 @@ public final class TransportActivity extends Activity {
                 boolean post = "POST".equals(request.getMethod());
                 if (request.isForMainFrame() && read && action.isEmpty()) return null;
                 if (!request.isForMainFrame() && (read && ("state".equals(action) || "exchange".equals(action) || "licenses".equals(action)) ||
-                        post && "command".equals(action) || (read || post) &&
+                        post && ("command".equals(action) || "bulk".equals(action)) || (read || post) &&
                         ("extensions".equals(action) || "network".equals(action)))) return null;
             }
             return new WebResourceResponse("text/plain", "utf-8", 403, "Blocked", Collections.emptyMap(),

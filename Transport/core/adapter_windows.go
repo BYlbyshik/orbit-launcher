@@ -35,10 +35,13 @@ const adapterSwitch = "--orbit-local-adapter"
 var errAdapter = errors.New("Orbit: adapter unavailable")
 
 // No user-supplied interface, routes, paths or executable arguments cross
-// the privilege boundary. Only the subnet byte and one endpoint bit vary.
+// the privilege boundary. Group addresses have a separate, bounded encoding.
 type adapterPair struct{ local, peer netip.Addr }
 
 func decodeAdapterPair(b [2]byte) (adapterPair, error) {
+	if b[1] > 3 {
+		return decodeGroupAdapter(b)
+	}
 	if b[0] == 0 || b[0] == 255 || (b[1] != 1 && b[1] != 2) {
 		return adapterPair{}, errAdapter
 	}
@@ -53,6 +56,14 @@ func encodeAdapterPair(local, peer string) ([2]byte, error) {
 	}
 	ip := a.As4()
 	b := [2]byte{ip[2], ip[3]}
+	if ip[1] == groupOctet {
+		if ip[3] == 0 || ip[3] > groupMax || local != peer {
+			return [2]byte{}, errAdapter
+		}
+		b[1] = ip[3] + 3
+	} else if ip[1] != 214 || ip[3] > 2 {
+		return [2]byte{}, errAdapter
+	}
 	pair, err := decodeAdapterPair(b)
 	if err != nil || local != pair.local.String() || peer != pair.peer.String() {
 		return [2]byte{}, errAdapter
@@ -416,6 +427,7 @@ func loadAdapterDLL() (windows.Handle, func(), error) {
 }
 
 type windowsAdapter struct {
+	index                                        uint32
 	cleanup                                      func()
 	handle, session                              uintptr
 	ready                                        windows.Handle
@@ -487,25 +499,33 @@ func startWindowsAdapter(ctx context.Context, pair adapterPair) (*windowsAdapter
 	if err = configureAdapter(ctx, index, pair); err != nil {
 		return nil, err
 	}
+	d.index = index
 	ok = true
 	return d, nil
 }
 
 func adapterCommands(index uint32, pair adapterPair) [][]string {
 	id := strconv.FormatUint(uint64(index), 10)
-	return [][]string{
+	commands := [][]string{
 		{"interface", "ipv4", "set", "subinterface", "interface=" + id, "mtu=" + strconv.Itoa(ipMTU), "store=active"},
 		{"interface", "ipv4", "add", "address", "name=" + id, "address=" + pair.local.String(), "mask=255.255.255.255", "store=active"},
-		{"interface", "ipv4", "add", "route", "prefix=" + pair.peer.String() + "/32", "interface=" + id, "store=active"},
 	}
+	for _, peer := range adapterPeers(pair) {
+		commands = append(commands, []string{"interface", "ipv4", "add", "route", "prefix=" + peer.String() + "/32", "interface=" + id, "store=active"})
+	}
+	return commands
 }
 
 func configureAdapter(ctx context.Context, index uint32, pair adapterPair) error {
+	return runAdapterCommands(ctx, adapterCommands(index, pair))
+}
+
+func runAdapterCommands(ctx context.Context, commands [][]string) error {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
 	}
-	for _, args := range adapterCommands(index, pair) {
+	for _, args := range commands {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -556,7 +576,7 @@ func (d *windowsAdapter) readPackets(ctx context.Context, pipe io.Writer, stop w
 			adapterCopy.Call(uintptr(unsafe.Pointer(&packet[0])), src, uintptr(size))
 		}
 		syscall.SyscallN(d.release, d.session, src)
-		if valid && allowIPv4(packet[:size], pair.local, pair.peer) {
+		if valid && adapterAllows(pair, packet[:size], true) {
 			if _, err := writeAdapterPacket(pipe, packet[:size]); err != nil {
 				return
 			}
@@ -584,7 +604,7 @@ func runAdapterBroker(pipe *os.File, pair adapterPair) {
 		var packet [ipMTU]byte
 		for {
 			n, err := readAdapterPacket(pipe, packet[:])
-			if err != nil || !allowIPv4(packet[:n], pair.peer, pair.local) {
+			if err != nil {
 				return
 			}
 			if device == nil {
@@ -594,7 +614,13 @@ func runAdapterBroker(pipe *os.File, pair adapterPair) {
 					return
 				}
 			}
-			if ctx.Err() != nil || !device.inject(packet[:n]) {
+			if packet[0] == 0 {
+				if !device.changeGroupRoute(ctx, pair, packet[:n]) {
+					return
+				}
+				continue
+			}
+			if ctx.Err() != nil || !adapterAllows(pair, packet[:n], false) || !device.inject(packet[:n]) {
 				return
 			}
 		}

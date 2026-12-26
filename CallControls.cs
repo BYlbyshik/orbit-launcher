@@ -259,6 +259,7 @@ sealed partial class OrbitSession
         page.Unloaded += (_, _) => WatchChatPresence(watch, false);
         var chatActions = new ContextMenu { Placement = PlacementMode.Bottom };
         if (TransportWindow.Available) AddMenu(chatActions, "Прямая связь", () => { dismiss(); OpenMessenger(); });
+        if (TransportWindow.Available) AddMenu(chatActions, "Сеть Orbit", () => { dismiss(); OpenGroupNetwork(); });
         AddMenu(chatActions, TransportWindow.Available ? "Локальные чаты" : "Открыть чаты",
             () => { dismiss(); ChatFromMenu(); });
         AddMenu(chatActions, "Выбрать избранные чаты…", EditIslandChats);
