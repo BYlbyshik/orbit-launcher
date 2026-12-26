@@ -53,6 +53,13 @@ static class GameConsoleChecks
             {
                 typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                     .SetValue(null, Path.GetFullPath("profile"));
+                if (args is ["--boards"])
+                {
+                    MenuTheme.Install(application);
+                    await GameConsoleWindow.CheckBoards();
+                    exitCode = 0;
+                    return;
+                }
                 if (args is ["--frame-timing"])
                 {
                     MenuTheme.Install(application);

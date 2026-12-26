@@ -49,7 +49,7 @@ final class AssistantVoice {
         final String bridge = UUID.randomUUID().toString();
         final boolean withVideo, withScreen, withScreenAudio, withScreenDemand;
         WebView view;
-        boolean videoAllowed, camera, viewing, changingVideo, requestedCamera, requestedViewing;
+        boolean videoAllowed, camera, rearCamera, viewing, changingVideo, requestedCamera, requestedViewing;
         int videoRevision, screenRevision, projectionSequence;
         Map<String, VideoSourcePicker.Feed> sources;
         String target;
@@ -445,6 +445,12 @@ final class AssistantVoice {
         if (projection != null) projection.stop();
     }
 
+    void startCamera(boolean rear) {
+        if (!canUseVideo()) return;
+        current.rearCamera = rear;
+        setVideo(true, viewing());
+    }
+
     void setVideo(boolean camera, boolean viewing) {
         setVideo(camera, viewing, viewing && current != null ? current.target : null);
     }
@@ -512,7 +518,7 @@ final class AssistantVoice {
         viewing &= session.requestedViewing;
         if (session.camera != camera) {
             session.camera = camera;
-            session.view.evaluateJavascript("cameraOrbitVoice(" + camera + ")", null);
+            session.view.evaluateJavascript("cameraOrbitVoice(" + camera + "," + session.rearCamera + ")", null);
         }
         if (session.viewing != viewing) {
             session.viewing = viewing;

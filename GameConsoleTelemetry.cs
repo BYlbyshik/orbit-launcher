@@ -37,14 +37,35 @@ sealed record GameConsoleMeterLayout(GameConsoleMeter[] Cards, int IntervalSecon
     }
 }
 
-sealed class GameConsoleTelemetryOptions
+class GameConsoleMeterSets
 {
     public bool BackgroundCharts { get; set; }
     public Dictionary<GameConsolePreset, GameConsoleMeterLayout> Presets { get; set; } = new();
-    public Dictionary<string, GameConsolePreset> Games { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     internal GameConsoleMeterLayout Layout(GameConsolePreset preset) =>
         (Presets?.GetValueOrDefault(preset) ?? GameConsoleMeterLayout.Defaults(preset)).Normalize();
+
+    internal Dictionary<GameConsolePreset, GameConsoleMeterLayout> CopyLayouts() =>
+        Enum.GetValues<GameConsolePreset>().ToDictionary(preset => preset, Layout);
+}
+
+sealed class GameConsoleTelemetryOptions : GameConsoleMeterSets, System.Text.Json.Serialization.IJsonOnDeserialized
+{
+    public Dictionary<string, GameConsolePreset> Games { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, GameConsoleMeterSets> Profiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Games = (Games ?? new()).DistinctBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
+        Profiles = (Profiles ?? new()).Where(p => p.Value is not null && Games.ContainsKey(p.Key))
+            .DistinctBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    // Existing 3.0 assignments select a named shared preset until the first private edit.
+    internal GameConsoleMeterSets For(string? key) =>
+        key is not null && Profiles.TryGetValue(key, out var saved) ? saved : this;
 
     internal bool TryGamePreset(string? key, out GameConsolePreset preset)
     {
@@ -63,6 +84,9 @@ sealed partial class GameConsoleWindow
     bool liveBackground, sampling, meterEditorOpen, editingBackground, editingForGame;
     string? editingGame;
     GameConsolePreset editingPreset;
+    sealed record MeterDraft(GameConsolePreset Selected, bool Background, Dictionary<GameConsolePreset, GameConsoleMeterLayout> Layouts);
+    MeterDraft? otherDraft;
+    GameConsolePreset SharedPreset => Enum.IsDefined(settings.GameConsolePreset) ? settings.GameConsolePreset : GameConsolePreset.Balanced;
     MeterPicker meterPicker;
     Dictionary<GameConsolePreset, GameConsoleMeterLayout> drafts = new();
     MeterReading[] readings = Array.Empty<MeterReading>();
@@ -103,22 +127,22 @@ sealed partial class GameConsoleWindow
 
     void ApplyPreset()
     {
-        var fallback = Enum.IsDefined(settings.GameConsolePreset) ? settings.GameConsolePreset : GameConsolePreset.Balanced;
         bool assigned = telemetry.TryGamePreset(SelectedProfileKey, out var selected);
-        var preset = assigned ? selected : fallback;
-        var next = telemetry.Layout(preset);
+        var preset = assigned ? selected : SharedPreset;
+        var scope = assigned ? telemetry.For(SelectedProfileKey) : telemetry;
+        var next = scope.Layout(preset);
         selectedPresetName = PresetName(preset);
         FitMeterStrip();
         PresetButton.ToolTip = assigned ? "Показатели для выбранной игры" : "Настроить показатели";
         AutomationProperties.SetName(PresetButton, $"Настроить показатели · {PresetName(preset)}");
-        if (liveLayout is { } current && liveBackground == telemetry.BackgroundCharts &&
+        if (liveLayout is { } current && liveBackground == scope.BackgroundCharts &&
             current.IntervalSeconds == next.IntervalSeconds && current.HistoryMinutes == next.HistoryMinutes &&
             current.Cards.SequenceEqual(next.Cards)) return;
 
         var old = readings;
         bool reuse = liveLayout is { } before && before.IntervalSeconds == next.IntervalSeconds && before.HistoryMinutes == next.HistoryMinutes;
         liveLayout = next;
-        liveBackground = telemetry.BackgroundCharts;
+        liveBackground = scope.BackgroundCharts;
         readings = next.Cards.Select(card =>
         {
             var monitor = (reuse ? old.FirstOrDefault(row => row.Card.Metric == card.Metric && row.Card.Source == card.Source)?.Monitor : null)
@@ -207,7 +231,7 @@ sealed partial class GameConsoleWindow
         int wide = readings.Count(row => row.Card.Wide);
         double requested = (wide * 181 + (readings.Length - wide) * 112) * consoleTextScale;
         // Account for an already visible scrollbar while the WPF wrap panel remeasures.
-        double fit = Math.Clamp((room - 16 - 7 * readings.Length) / requested, .73, 1);
+        double fit = Math.Clamp((room - 16 - 7 * readings.Length) / requested, .73, 1.3);
         Resources["ConsoleWideMeterWidth"] = Math.Floor(181 * consoleTextScale * fit);
         Resources["ConsoleMeterWidth"] = Math.Floor(112 * consoleTextScale * fit);
         Resources["ConsoleMeterViewportHeight"] = Math.Ceiling(79 * consoleTextScale) + 5;
@@ -298,12 +322,13 @@ sealed partial class GameConsoleWindow
         if (meterEditorOpen) { CloseMeterEditor(); return; }
         CloseQueue(returnFocus: false);
         CloseChatPanel(returnFocus: false);
-        drafts = Enum.GetValues<GameConsolePreset>().ToDictionary(preset => preset, telemetry.Layout);
         editingGame = SelectedProfileKey;
         editingForGame = telemetry.TryGamePreset(editingGame, out editingPreset);
-        if (!editingForGame)
-            editingPreset = Enum.IsDefined(settings.GameConsolePreset) ? settings.GameConsolePreset : GameConsolePreset.Balanced;
-        editingBackground = telemetry.BackgroundCharts;
+        if (!editingForGame) editingPreset = SharedPreset;
+        var scope = editingForGame ? telemetry.For(editingGame) : telemetry;
+        drafts = scope.CopyLayouts();
+        editingBackground = scope.BackgroundCharts;
+        otherDraft = null;
         meterPicker = MeterPicker.Cards;
         meterEditorOpen = true;
         RunProfileButton.IsEnabled = false;
@@ -379,7 +404,8 @@ sealed partial class GameConsoleWindow
         MeterStyleOptions.Visibility = cards ? Visibility.Visible : Visibility.Collapsed;
         MeterListTitle.Text = meterPicker switch
         {
-            MeterPicker.Add => "Добавить показатель", MeterPicker.Source => "Выбрать источник", _ => "Показатели в наборе"
+            MeterPicker.Add => "Добавить показатель", MeterPicker.Source => "Выбрать источник", _ =>
+                editingForGame && Library.SelectedItem is GameConsoleEntry entry ? $"Только для игры · {entry.Name}" : "Общие показатели"
         };
         MeterDoneButton.IsEnabled = cards;
         MeterUpButton.IsEnabled = selected && index > 0;
@@ -525,8 +551,14 @@ sealed partial class GameConsoleWindow
     void TogglePresetScope(object sender, RoutedEventArgs e)
     {
         if (editingGame is null) return;
+        var previous = new MeterDraft(editingPreset, editingBackground, drafts);
+        var next = otherDraft ?? (editingForGame
+            ? new MeterDraft(SharedPreset, telemetry.BackgroundCharts, telemetry.CopyLayouts())
+            : new MeterDraft(editingPreset, editingBackground, drafts.ToDictionary(d => d.Key, d => d.Value.Normalize())));
+        otherDraft = previous;
         editingForGame = !editingForGame;
-        PaintMeterEditor(MeterEditorList.SelectedIndex);
+        (editingPreset, editingBackground, drafts) = (next.Selected, next.Background, next.Layouts);
+        PaintMeterEditor();
     }
 
     void ResetMeterPreset(object sender, RoutedEventArgs e)
@@ -538,14 +570,22 @@ sealed partial class GameConsoleWindow
     void CommitMeterPreset(object sender, RoutedEventArgs e)
     {
         if (!meterEditorOpen || meterPicker != MeterPicker.Cards) return;
-        telemetry.BackgroundCharts = editingBackground;
-        telemetry.Presets = drafts.ToDictionary(draft => draft.Key, draft => draft.Value.Normalize());
-        telemetry.Games ??= new(StringComparer.OrdinalIgnoreCase);
-        if (editingForGame && editingGame is { } key) telemetry.Games[key] = editingPreset;
+        var layouts = drafts.ToDictionary(draft => draft.Key, draft => draft.Value.Normalize());
+        if (editingForGame && editingGame is { } key)
+        {
+            telemetry.Profiles[key] = new GameConsoleMeterSets { BackgroundCharts = editingBackground, Presets = layouts };
+            telemetry.Games[key] = editingPreset;
+        }
         else
         {
+            telemetry.BackgroundCharts = editingBackground;
+            telemetry.Presets = layouts;
             settings.GameConsolePreset = editingPreset;
-            if (editingGame is not null) telemetry.Games.Remove(editingGame);
+            if (editingGame is not null)
+            {
+                telemetry.Games.Remove(editingGame);
+                telemetry.Profiles.Remove(editingGame);
+            }
         }
         save();
         ApplyPreset();

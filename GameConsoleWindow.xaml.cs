@@ -76,6 +76,7 @@ sealed partial class GameConsoleWindow : Window
         ConfigurePlayer();
         ConfigureThread();
         ShowCategory(GameConsoleKind.Steam);
+        boardClockTimer.Tick += (_, _) => RefreshBoardClock();
         sampler.Tick += (_, _) => Sample();
         controller.Tick += (_, _) => PollController();
         searchDelay.Tick += (_, _) =>
@@ -159,7 +160,9 @@ sealed partial class GameConsoleWindow : Window
     internal void Present()
     {
         gameIsland?.Close();
+        bool entering = !IsVisible || WindowState == WindowState.Minimized;
         bool home = !IsVisible && settings.GameQuickHome;
+        if (entering) AnimateConsoleEntry(home || QuickOpen);
         if (!IsVisible) Show();
         WindowState = WindowState.Normal;
         Activate();
@@ -289,6 +292,7 @@ sealed partial class GameConsoleWindow : Window
     void StopWindow()
     {
         closed = true;
+        boardClockTimer.Stop();
         gameIsland?.Close();
         PauseThread();
         ReleaseThreadMedia();
@@ -334,6 +338,7 @@ sealed partial class GameConsoleWindow : Window
         if (changed) gameIsland?.Close();
         if (changed && active) firstMeterDeadline = Environment.TickCount64 + 250;
         consoleActive = active;
+        RefreshBoardClock();
         if (active) ResumeLibrary();
         else if (changed) PauseLibrary();
         if (changed) ConfigureIslandHotkey();

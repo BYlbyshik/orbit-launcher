@@ -131,6 +131,7 @@ final class LanCalls implements AutoCloseable {
             if (current != null && current.state == State.RINGING) show();
             return;
         }
+        if (sheet != null) sheet.closeCameraPreview();
         if (current == null || current.screenPrompt) return;
         if (current.state == State.RINGING && availableInBackground()) updateIncomingNotice();
         else if (!holdsNetwork()) finish("Звонок завершён.", true);
@@ -737,11 +738,16 @@ final class LanCalls implements AutoCloseable {
         session.cameraPending = true;
         paint();
         activity.requestCallMedia(Manifest.permission.CAMERA, allowed -> {
-            if (session != current || !foreground) return;
             session.cameraPending = false;
-            session.camera = allowed;
-            session.media.camera(allowed);
+            if (session != current || !foreground || sheet == null) return;
             if (!allowed) feedback = "Разрешите доступ к камере в настройках Android.";
+            else sheet.previewCamera(rear -> {
+                if (session != current || !foreground || sheet == null || session.media == null) return;
+                session.camera = true;
+                session.media.camera(true, rear);
+                feedback = "";
+                paint();
+            });
             paint();
         });
     }
@@ -926,7 +932,7 @@ final class LanCalls implements AutoCloseable {
         boolean group = call != null && call.room != null;
         boolean media = call != null && call.everConnected;
         var sources = feeds(call);
-        if (!foreground || !media) closePicker();
+        if (!foreground || !media) { closePicker(); sheet.closeCameraPreview(); }
         if (picker != null) picker.update(sources);
         var selected = call == null ? null : sources.get(call.watching);
         if (call != null && call.watching != null && selected == null) {

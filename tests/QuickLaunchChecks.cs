@@ -109,6 +109,104 @@ sealed partial class GameConsoleWindow
         Console.WriteLine($"Art: {count * cost / 1048576} MiB decoded, {usage.Bytes / 1048576.0:F1} MiB held by cache, cancellation and LRU passed.");
     }
 
+    internal static async Task CheckBoards()
+    {
+        static void Check(bool ok, string step)
+        {
+            if (!ok) throw new InvalidOperationException("Board: " + step);
+        }
+        var state = new Preferences { GameConsoleTheme = GameConsoleTheme.Violet, ContinuousMonitoring = false };
+        var cover = File.Exists("fixture-cover.png") ? Path.GetFullPath("fixture-cover.png") : null;
+        var entries = new[] { "Перигей", "Ледяное море", "Вне орбиты", "Свет маяка", "Кварц", "Лира", "Плато", "Азимут", "Океан" }
+            .Select((title, i) => new GameConsoleEntry("fixture-" + i, title, "В библиотеке", GameConsoleKind.Steam,
+                new Item(title, "steam://rungameid/99999" + i, cover))).ToArray();
+        var board = new MobileBoardPreview(445, _ => { });
+        var cells = new[] { new MobilePanelCell(Guid.NewGuid(), 2, 1, WidgetMetric.Gpu),
+            new MobilePanelCell(Guid.NewGuid(), 2, 1, WidgetMetric.Cpu), new MobilePanelCell(Guid.NewGuid(), 1, 1, WidgetMetric.Memory),
+            new MobilePanelCell(Guid.NewGuid(), 1, 2, WidgetMetric.DiskActive), new MobilePanelCell(Guid.NewGuid(), 2, 2, WidgetMetric.DiskUsed) };
+        var size = new Size(840, 445);
+        for (int scale = 85; scale <= 125; scale += 5)
+        {
+            board.Render(true, cells, new System.Collections.Generic.Dictionary<Guid, Item>(), scale);
+            board.Measure(size);
+            board.Arrange(new Rect(size));
+            board.UpdateLayout();
+            void Verify(DependencyObject node)
+            {
+                if (node is Button { Content: Border card } tile)
+                    Check(Math.Abs(tile.ActualWidth - card.ActualWidth) < 1 && Math.Abs(tile.ActualHeight - card.ActualHeight) < 1,
+                        "phone widget fills the selectable tile");
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++) Verify(VisualTreeHelper.GetChild(node, i));
+            }
+            Verify(board);
+            if (scale != 100) continue;
+            var bitmap = new RenderTargetBitmap(840, 445, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(board);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var target = File.Create("board.png");
+            encoder.Save(target);
+        }
+
+        var window = new GameConsoleWindow(0, state, _ => Task.CompletedTask, _ => { }, () => { }, () => Catalog.Save(state),
+            new AuraMusicBridge(Directory.CreateDirectory("fixture-player").FullName), new AppAudioSession(() => null))
+        { ShowActivated = false, Opacity = 0, ShowInTaskbar = false, IsHitTestVisible = false };
+        window.Activated += (_, _) => window.controller.Stop();
+        try
+        {
+            window.Show();
+            window.controller.Stop();
+            window.Width = 1280;
+            window.Height = 720;
+            window.UpdateLayout();
+            window.SetEntries(entries);
+            window.ShowCategory(GameConsoleKind.Steam);
+            var e = new RoutedEventArgs();
+            string key = window.SelectedProfileKey!;
+            window.OpenMeterEditor(window, e);
+            window.TogglePresetScope(window, e);
+            window.CycleMeterInterval(window, e);
+            window.ToggleBackgroundHistory(window, e);
+            window.ChangeMeterWidth(window, e);
+            window.CommitMeterPreset(window, e);
+            var persisted = Catalog.Load().GameConsoleTelemetry!;
+            Check(persisted.For(key.ToUpperInvariant()).Layout(GameConsolePreset.Balanced) is
+                { IntervalSeconds: 5, Cards: [{ Wide: true }, ..] } && persisted.For(key).BackgroundCharts, "game profile persisted");
+            Check(!persisted.BackgroundCharts && persisted.Layout(GameConsolePreset.Balanced).IntervalSeconds == 2, "shared profile changed");
+            window.OpenMeterEditor(window, e);
+            window.TogglePresetScope(window, e);
+            Check(window.drafts[window.editingPreset].IntervalSeconds == 2 && !window.editingBackground, "shared draft");
+            window.TogglePresetScope(window, e);
+            Check(window.drafts[window.editingPreset].IntervalSeconds == 5 && window.editingBackground, "private draft");
+            window.CancelMeterEditor(window, e);
+            window.Library.SelectedIndex = 1;
+            Check(window.liveLayout?.IntervalSeconds == 2 && !window.liveBackground, "profile leaked into second game");
+            window.Library.SelectedIndex = 0;
+            Check(window.liveLayout?.IntervalSeconds == 5, "return to profile");
+            window.OpenMeterEditor(window, e);
+            window.TogglePresetScope(window, e);
+            window.CommitMeterPreset(window, e);
+            Check(!Catalog.Load().GameConsoleTelemetry!.Profiles.ContainsKey(key), "return to shared settings");
+            window.appearance = window.appearance with { Picture = cover };
+            window.FitLayout();
+            if (cover != null) await GameConsoleChecks.Until(() => window.BoardPhoto.Background is ImageBrush);
+            window.AnimateConsoleEntry(false);
+            await Task.Delay(540);
+            foreach (var (w, h) in new[] { (3440, 1440), (1920,1080), (1280,720), (800,540) })
+            {
+                await window.CaptureQuick("console-" + w, w, h);
+                Check(window.HeroCard.ActualHeight > 70 && window.LibraryCard.ActualHeight > 70, "cards at " + w);
+                Check(window.ConsoleShell.ActualWidth <= 1561, "center width at " + w);
+                Check(window.BoardClock.ActualWidth > 0 || w < 1000, "clock at " + w);
+            }
+            window.ToggleBoardSize(window, e);
+            await window.CaptureQuick("wide", 3440, 1440);
+            Check(window.ConsoleShell.ActualWidth > 3000, "full width");
+            Console.WriteLine("Phone preview, profile isolation, clock, photo and responsive console checks passed.");
+        }
+        finally { window.Close(); }
+    }
+
     internal static async Task CheckQuickLaunch(bool screenshots)
     {
         static void Check(bool ok, string step)

@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -75,6 +76,11 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private final Set<SSLSocket> sockets = ConcurrentHashMap.newKeySet();
     private final java.util.concurrent.ExecutorService acceptors = Executors.newCachedThreadPool();
     private final ThreadPoolExecutor clients = new ThreadPoolExecutor(0, 4, 20, TimeUnit.SECONDS, new SynchronousQueue<>());
+    // Three recipients can progress independently. The fourth slot dispatches new work.
+    private final ScheduledThreadPoolExecutor deliveries = new ScheduledThreadPoolExecutor(4);
+    private final Set<String> sendingTo = new HashSet<>();
+    private boolean scanQueued, rescan;
+    private volatile Runnable onMessages;
     private final ScheduledThreadPoolExecutor routeWorker = new ScheduledThreadPoolExecutor(1);
     private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1);
     private final ScheduledThreadPoolExecutor attachmentWorker = new ScheduledThreadPoolExecutor(1);
@@ -100,6 +106,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         }
         preferences = context.getSharedPreferences("standalone-chat", Context.MODE_PRIVATE);
         enabled = preferences.getBoolean("network", false);
+        deliveries.setKeepAliveTime(20, TimeUnit.SECONDS);
+        deliveries.allowCoreThreadTimeOut(true);
         routeWorker.setRemoveOnCancelPolicy(true);
         attachmentWorker.setRemoveOnCancelPolicy(true);
         deadlines.setRemoveOnCancelPolicy(true);
@@ -330,6 +338,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         contacts.put(imported.id, imported);
         forgotRetries(imported.id);
         if (!imported.blocked) nameDue.put(imported.id, 0L);
+        wakeOutbox();
     }
 
     synchronized void alias(String id, String alias) throws Exception {
@@ -439,6 +448,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             }
             store.enqueue(chat, id(), id, text, peers, skipped);
         }
+        wakeOutbox();
         return state("queued");
     }
 
@@ -584,29 +594,70 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         return state("read");
     }
 
+    void observeMessages(Runnable listener) { onMessages = listener; }
+
+    private void messagesChanged() {
+        var notify = onMessages;
+        if (notify != null) notify.run();
+    }
+
+    private synchronized void wakeOutbox() {
+        if (!listening() || closed || sendingTo.size() >= 3) return;
+        if (scanQueued) { rescan = true; return; }
+        scanQueued = true;
+        deliveries.execute(this::dispatchMessages);
+    }
+
+    private void dispatchMessages() {
+        try {
+            // SQLite exposes the oldest undelivered row per recipient and conversation.
+            for (var message : store.pending()) {
+                synchronized (this) {
+                    if (!listening() || closed || sendingTo.size() >= 3) return;
+                    String key = message.peer + "/" + message.conversation;
+                    if (retryDue.getOrDefault(key, 0L) > SystemClock.elapsedRealtime() ||
+                            permitted(message.peer) == null || !sendingTo.add(message.peer)) continue;
+                    deliveries.execute(() -> deliverMessage(message, key));
+                }
+            }
+        } finally {
+            synchronized (this) {
+                scanQueued = false;
+                if (rescan) { rescan = false; wakeOutbox(); }
+            }
+        }
+    }
+
+    private void deliverMessage(LanChatStore.Pending pending, String key) {
+        try {
+            var peer = permitted(pending.peer);
+            if (!listening() || peer == null || !store.stillPending(pending)) return;
+            var request = frame(pending.group == null ? "text" : "group-text", pending.id, pending.text);
+            if (pending.group != null) request.put("GroupId", pending.group);
+            String receipt = exchange(peer, request);
+            if ("ack".equals(receipt) || pending.group != null && "group-declined".equals(receipt)) {
+                store.delivered(pending, "group-declined".equals(receipt));
+                retryDue.remove(key);
+                messagesChanged();
+            } else if (networkOn()) retryDue.put(key, SystemClock.elapsedRealtime() + DELIVERY_RETRY);
+        } catch (Exception error) {
+            if (networkOn()) retryDue.put(key, SystemClock.elapsedRealtime() + DELIVERY_RETRY);
+        } finally {
+            synchronized (this) {
+                sendingTo.remove(pending.peer);
+                wakeOutbox();
+            }
+        }
+    }
+
     private void tick() {
         if (!networkOn()) return;
         try {
             refreshListeners();
             if (!listening()) return;
             long now = SystemClock.elapsedRealtime();
-            int attempts = deliverInvitation(now);
-            for (var pending : store.pending()) {
-                if (!networkOn() || attempts == 3) break;
-                String key = pending.peer + "/" + pending.conversation;
-                if (retryDue.getOrDefault(key, 0L) > now) continue;
-                var peer = permitted(pending.peer);
-                if (peer == null || !store.stillPending(pending)) continue;
-                attempts++;
-                var request = frame(pending.group == null ? "text" : "group-text", pending.id, pending.text);
-                if (pending.group != null) request.put("GroupId", pending.group);
-                String receipt = exchange(peer, request);
-                if ("ack".equals(receipt) || pending.group != null && "group-declined".equals(receipt)) {
-                    store.delivered(pending, "group-declined".equals(receipt));
-                    retryDue.remove(key);
-                } else retryDue.put(key, SystemClock.elapsedRealtime() + DELIVERY_RETRY);
-            }
-            if (attempts == 3) return;
+            wakeOutbox();
+            if (deliverInvitation(now)) wakeOutbox();
             for (var entry : nameDue.entrySet()) {
                 if (!networkOn() || entry.getValue() > now) continue;
                 var peer = permitted(entry.getKey());
@@ -619,7 +670,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         }
     }
 
-    private int deliverInvitation(long now) throws Exception {
+    private boolean deliverInvitation(long now) throws Exception {
         for (var invitation : store.invitations()) {
             var peer = permitted(invitation.peer);
             String key = invitation.peer + "/invite/" + invitation.group.id;
@@ -629,10 +680,12 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             if ("ack".equals(exchange(peer, request))) {
                 store.invited(invitation);
                 retryDue.remove(key);
-            } else retryDue.put(key, SystemClock.elapsedRealtime() + DELIVERY_RETRY);
-            return 1;
+                return true;
+            }
+            retryDue.put(key, SystemClock.elapsedRealtime() + DELIVERY_RETRY);
+            break;
         }
-        return 0;
+        return false;
     }
 
     private boolean networkOn() { return active && enabled && !closed; }
@@ -701,6 +754,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         try (SSLSocket connection = socket) {
             if (!networkOn()) return;
             deadline = deadlines.schedule(() -> closeSocket(socket), 5, TimeUnit.SECONDS);
+            connection.setTcpNoDelay(true);
             connection.setSoTimeout(2500);
             connection.startHandshake();
             String peer = fingerprint(connection);
@@ -770,6 +824,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                     return room.state == LanGroup.LEFT ? frame("group-declined", id, null) : null;
                 if (!admit(incoming, peer, 12, 10000)) return frame("rate-limited", id, null);
                 store.receive(conversation, peer, id, text);
+                messagesChanged();
             }
         } else if (!"ping".equals(kind)) return null;
         remember(peer, source, frame);
@@ -1102,8 +1157,9 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private JSONObject exchangeFrame(LanContact peer, JSONObject request, byte[] payload, long until,
                                      List<LanContact.Route> candidates, File file) throws Exception {
         String kind = request.optString("Kind");
-        // Mutually authenticated call exchanges must retain the local certificate across connection attempts.
-        boolean freshHandshake = payload != null || file != null || "call-v2".equals(kind) || "group-call-state".equals(kind);
+        // Some Android TLS providers omit the local certificate on a resumed session.
+        boolean freshHandshake = payload != null || file != null || "call-v2".equals(kind) || "group-call-state".equals(kind)
+                || "text".equals(kind) || "group-text".equals(kind) || "group-invite".equals(kind);
         for (var route : candidates) {
             long remaining = until - SystemClock.elapsedRealtime();
             if (remaining <= 0 || !networkOn() || permitted(peer.id) == null) return null;
@@ -1116,6 +1172,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 SSLSocket connection = socket;
                 deadline = deadlines.schedule(() -> closeSocket(connection), Math.min(4200, remaining), TimeUnit.MILLISECONDS);
                 socket.setEnabledProtocols(protocols(socket.getSupportedProtocols()));
+                socket.setTcpNoDelay(true);
                 socket.setSoTimeout(2100);
                 socket.connect(new InetSocketAddress(route.address, route.port), (int)Math.min(1300, remaining));
                 socket.startHandshake();
@@ -1240,6 +1297,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (work != null) work.cancel(true);
         if (attachmentWork != null) attachmentWork.cancel(true);
         stopNetwork();
+        onMessages = null;
+        deliveries.shutdownNow();
         routeWorker.shutdownNow();
         attachmentWorker.shutdownNow();
         acceptors.shutdownNow();

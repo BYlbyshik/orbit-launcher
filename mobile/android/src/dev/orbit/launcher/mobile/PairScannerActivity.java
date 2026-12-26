@@ -13,6 +13,7 @@ import android.graphics.Paint;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -30,7 +31,6 @@ import android.view.Gravity;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -127,11 +127,13 @@ public final class PairScannerActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        getSystemService(DisplayManager.class).registerDisplayListener(displayChanges, ui);
         startCamera();
     }
 
     @Override protected void onPause() {
         foreground = false;
+        getSystemService(DisplayManager.class).unregisterDisplayListener(displayChanges);
         closeCamera();
         super.onPause();
     }
@@ -154,6 +156,16 @@ public final class PairScannerActivity extends Activity {
     }
 
     private boolean cameraAllowed() { return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
+
+    // A 180° rotation need not resize the TextureView or trigger a configuration change.
+    private final DisplayManager.DisplayListener displayChanges = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { }
+        @Override public void onDisplayRemoved(int id) { }
+        @Override public void onDisplayChanged(int id) {
+            var display = preview.getDisplay();
+            if (foreground && display != null && display.getDisplayId() == id) transformPreview();
+        }
+    };
 
     private final TextureView.SurfaceTextureListener texture = new TextureView.SurfaceTextureListener() {
         @Override public void onSurfaceTextureAvailable(SurfaceTexture available, int width, int height) { startCamera(); }
@@ -203,7 +215,7 @@ public final class PairScannerActivity extends Activity {
     private static Size scanSize(Size[] sizes) {
         if (sizes == null || sizes.length == 0) throw new IllegalStateException("Missing camera stream");
         return Arrays.stream(sizes).min(Comparator.comparingLong(size ->
-                Math.abs((long)size.getWidth() * size.getHeight() - 640 * 480) +
+                Math.abs((long)size.getWidth() * size.getHeight() - 1280 * 720) +
                         (size.getWidth() > 1280 || size.getHeight() > 1280 ? 2_000_000L : 0L))).orElseThrow();
     }
 
@@ -256,17 +268,14 @@ public final class PairScannerActivity extends Activity {
 
     private void transformPreview() {
         if (previewSize == null || preview.getWidth() == 0 || preview.getHeight() == 0) return;
-        var manager = getSystemService(WindowManager.class);
-        @SuppressWarnings("deprecation") int rotation = manager.getDefaultDisplay().getRotation();
-        int angle = (sensorAngle - rotation * 90 + 360) % 360;
-        float width = preview.getWidth(), height = preview.getHeight();
-        float bufferWidth = previewSize.getWidth(), bufferHeight = previewSize.getHeight();
-        boolean sideways = angle == 90 || angle == 270;
-        float scale = Math.max(width / (sideways ? bufferHeight : bufferWidth),
-                height / (sideways ? bufferWidth : bufferHeight));
+        var display = preview.getDisplay();
+        if (display == null) return;
+        int width = preview.getWidth(), height = preview.getHeight();
+        var crop = new PairPreview(width, height, previewSize.getWidth(), previewSize.getHeight(),
+                sensorAngle, display.getRotation());
         var transform = new Matrix();
-        transform.setScale(bufferWidth * scale / width, bufferHeight * scale / height, width / 2, height / 2);
-        transform.postRotate(angle, width / 2, height / 2);
+        transform.setScale(crop.scaleX, crop.scaleY, width / 2f, height / 2f);
+        transform.postRotate(crop.rotation, width / 2f, height / 2f);
         preview.setTransform(transform);
     }
 

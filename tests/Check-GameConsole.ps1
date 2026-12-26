@@ -1,5 +1,5 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
-    [switch]$QuickScreens, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming, [switch]$PhoneViewer)
+    [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming, [switch]$PhoneViewer)
 $ErrorActionPreference = 'Stop'
 if ($PhoneViewer) { $GameChat = $true }
 $root = Split-Path -Parent $PSScriptRoot
@@ -97,6 +97,11 @@ if ($QuickScreens) {
     $mode += '--quick-screens'
     if ($FixtureCover) { Copy-Item -LiteralPath $FixtureCover -Destination (Join-Path $work 'fixture-cover.png') }
     Write-Output "Quick launch screenshots: $work"
+}
+if ($Boards) {
+    $mode = @('--boards')
+    if ($FixtureCover) { Copy-Item -LiteralPath $FixtureCover -Destination (Join-Path $work 'fixture-cover.png') }
+    Write-Output "Board checks: $work"
 }
 if ($Audio) { $mode += '--check-audio' }
 if ($InspectAura) { $mode += '--inspect-aura' }

@@ -28,7 +28,10 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.GridLayout;
+import android.widget.FrameLayout;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
@@ -85,7 +88,7 @@ public final class MainActivity extends Activity {
     private boolean closing;
     private TextView status, connectionStatus;
     private Boolean pcOnline;
-    private final HashMap<String, ReadingView> readingViews = new HashMap<>();
+    private final HashMap<String, MobileWidgetCard> readingViews = new HashMap<>();
     private final HashMap<String, Runnable> gameTiles = new HashMap<>();
     private boolean accessRevoked;
     private String gameRevision, gameShortcut;
@@ -216,14 +219,73 @@ public final class MainActivity extends Activity {
         return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
     }
 
+    @SuppressWarnings("deprecation")
     private void syncBars() {
-        int flags = landscape() && !chatVisible && !localVisible ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE : 0;
+        boolean wide = landscape() && !chatVisible && !localVisible;
         var look = appearance.style();
-        if (look.headerText() != PAPER && flags == 0) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        getWindow().setStatusBarColor(look.background);
-        getWindow().setNavigationBarColor(look.background);
-        getWindow().getDecorView().setSystemUiVisibility(flags);
+        var window = getWindow();
+        if (Build.VERSION.SDK_INT >= 28) {
+            var params = window.getAttributes();
+            int mode = !wide ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT :
+                    Build.VERSION.SDK_INT >= 30 ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS :
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            if (params.layoutInDisplayCutoutMode != mode) {
+                params.layoutInDisplayCutoutMode = mode;
+                window.setAttributes(params);
+            }
+        }
+        window.setStatusBarColor(wide ? Color.TRANSPARENT : look.background);
+        window.setNavigationBarColor(wide ? Color.TRANSPARENT : look.background);
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setNavigationBarContrastEnforced(!wide);
+            window.setStatusBarContrastEnforced(!wide);
+        }
+        boolean light = !wide && look.headerText() != PAPER && look.headerText() != Color.WHITE;
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(!wide);
+            var controller = window.getDecorView().getWindowInsetsController();
+            if (controller == null) return;
+            int contrast = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            controller.setSystemBarsAppearance(light ? contrast : 0, contrast);
+            if (wide) {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+            } else {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_DEFAULT);
+                controller.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            int flags = wide ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION : 0;
+            if (light) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            window.getDecorView().setSystemUiVisibility(flags);
+        }
+    }
+
+    private void padBoard(LinearLayout board) {
+        if (!landscape()) {
+            board.setPadding(dp(19), dp(17), dp(19), 0);
+            return;
+        }
+        // The wallpaper goes underneath the camera cutout. Only the controls need safe insets.
+        int side = dp(14), top = dp(6), bottom = dp(4);
+        board.setPadding(side, top, side, bottom);
+        board.setOnApplyWindowInsetsListener((view, insets) -> {
+            int left = side, right = side, above = top, below = bottom;
+            if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+                var cutout = insets.getDisplayCutout();
+                left = Math.max(left, cutout.getSafeInsetLeft() + dp(4));
+                right = Math.max(right, cutout.getSafeInsetRight() + dp(4));
+                above = Math.max(above, cutout.getSafeInsetTop());
+                below = Math.max(below, cutout.getSafeInsetBottom());
+            }
+            if (Build.VERSION.SDK_INT >= 30)
+                below = Math.max(below, insets.getInsets(WindowInsets.Type.ime()).bottom);
+            view.setPadding(left, above, right, below);
+            return insets;
+        });
     }
 
     private void syncCallControls() {
@@ -409,8 +471,7 @@ public final class MainActivity extends Activity {
         }
         var backdrop = new LinearLayout(this);
         backdrop.setOrientation(LinearLayout.VERTICAL);
-        int margin = dp(landscape() ? 20 : 19);
-        backdrop.setPadding(margin, dp(landscape() ? 10 : 17), margin, 0);
+        padBoard(backdrop);
         showThemedRoot(backdrop);
 
         var header = new LinearLayout(this);
@@ -442,6 +503,13 @@ public final class MainActivity extends Activity {
                 var openChats = button("Чаты", false, view -> openChats());
                 header.addView(openChats, new LinearLayout.LayoutParams(dp(62), dp(44)));
             }
+            if (landscape() && canControlMusic()) {
+                var music = button("♫", false, view -> openMusicRemote());
+                music.setContentDescription("Музыка на ПК");
+                var position = new LinearLayout.LayoutParams(dp(46), dp(44));
+                position.setMargins(dp(6), 0, dp(6), 0);
+                header.addView(music, position);
+            }
             addCallButton(header, null, null);
             var options = button("⋯", false, view -> options(view));
             options.setContentDescription("Действия с подключением");
@@ -466,7 +534,7 @@ public final class MainActivity extends Activity {
         backdrop.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         if (link != null) {
             drawPanel(scroll);
-            if (canControlMusic()) {
+            if (!landscape() && canControlMusic()) {
                 var music = button("♪  Музыка на ПК", false, view -> openMusicRemote());
                 var footer = new LinearLayout.LayoutParams(-1, dp(42));
                 footer.setMargins(0, dp(5), 0, dp(6));
@@ -580,32 +648,48 @@ public final class MainActivity extends Activity {
         }
         if (!enabled && !apps.isEmpty())
             add(body, label("Запуск приложений отключён на ПК.", 12, MUTED, false), 3);
-        var grid = new GridLayout(this);
-        grid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
-        grid.setUseDefaultMargins(false);
+        var grid = new FrameLayout(this);
         body.addView(grid, new LinearLayout.LayoutParams(-1, -2));
-        int width = getResources().getDisplayMetrics().widthPixels - dp(landscape() ? 40 : 38);
-        int columns = Math.max(2, Math.min(landscape() ? 6 : 4, width / dp(105)));
-        int gap = dp(8);
-        int cell = Math.max(dp(54), (width - columns * gap) / columns);
-        grid.setColumnCount(columns);
-        var placement = new MobileGrid(columns);
-        for (int i = 0; i < layout.length(); i++) {
-            JSONObject tile = layout.optJSONObject(i);
-            if (tile == null) continue;
-            String id = tile.optString("id");
-            if (id.isEmpty()) continue;
-            JSONObject app = apps.get(id);
-            if (app == null && !tile.has("title")) continue;
-            MobileGrid.Slot slot = placement.add(tile.optInt("columns", 1), tile.optInt("rows", 1));
-            View card = app == null ? metricCard(id, tile) : appCard(id, app, enabled, cell * slot.rows);
-            var position = new GridLayout.LayoutParams(GridLayout.spec(slot.row, slot.rows),
-                    GridLayout.spec(slot.column, slot.columns));
-            position.width = cell * slot.columns + gap * (slot.columns - 1);
-            position.height = cell * slot.rows + gap * (slot.rows - 1);
-            position.setMargins(0, 0, gap, gap);
-            grid.addView(card, position);
-        }
+        // Use the real width after insets, even in split-screen and on reverse rotation.
+        final JSONArray cells = layout;
+        int viewId = panelDraw;
+        grid.addOnLayoutChangeListener((board, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            int width = r - l;
+            if (width <= 0 || width == oldR - oldL || viewId != panelDraw) return;
+            grid.post(() -> {
+                if (!grid.isAttachedToWindow() || grid.getWidth() != width || panelDraw != viewId) return;
+                grid.removeAllViews();
+                readingViews.clear();
+                gameTiles.clear();
+                int columns = Math.max(2, Math.min(landscape() ? 6 : 4, width / dp(105)));
+                int gap = dp(8);
+                int pitch = (width + gap) / columns;
+                var placement = new MobileGrid(columns);
+                for (int i = 0; i < cells.length(); i++) {
+                    JSONObject tile = cells.optJSONObject(i);
+                    if (tile == null) continue;
+                    String id = tile.optString("id");
+                    if (id.isEmpty()) continue;
+                    JSONObject app = apps.get(id);
+                    if (app == null && !tile.has("title")) continue;
+                    var slot = placement.add(tile.optInt("columns", 1), tile.optInt("rows", 1));
+                    int w = pitch * slot.columns - gap, h = pitch * slot.rows - gap;
+                    View card;
+                    if (app != null) card = appCard(id, app, enabled, h);
+                    else {
+                        var widget = new MobileWidgetCard(this, appearance.style(), tile, w, h);
+                        readingViews.put(id, widget);
+                        card = widget;
+                    }
+                    var position = new FrameLayout.LayoutParams(w, h);
+                    position.leftMargin = slot.column * pitch;
+                    position.topMargin = slot.row * pitch + dp(6);
+                    position.bottomMargin = gap;
+                    grid.addView(card, position);
+                }
+                scheduleMetrics(0);
+            });
+        });
         String scene = (landscape() ? "wide:" : "tall:") + interfaceScale() + ":" + layout;
         if (!scene.equals(lastBoard)) {
             lastBoard = scene;
@@ -616,7 +700,6 @@ public final class MainActivity extends Activity {
                         .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
             }
         }
-        scheduleMetrics(0);
     }
 
     private boolean motionEnabled() {
@@ -707,23 +790,6 @@ public final class MainActivity extends Activity {
         if (paint != null) paint.run();
     }
 
-    private View metricCard(String id, JSONObject tile) {
-        var card = column();
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(10), dp(5), dp(9), dp(5));
-        card.setBackground(shape(0xFF1E4243, 18, STROKE));
-        var title = label(tile.optString("title"), 11, PAPER, true);
-        title.setMaxLines(2);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        card.addView(title);
-        boolean numeric = tile.has("unit");
-        var value = label("—", numeric ? 22 : 14, MINT, true);
-        value.setMaxLines(numeric ? 1 : 2);
-        value.setEllipsize(TextUtils.TruncateAt.END);
-        add(card, value, 4);
-        readingViews.put(id, new ReadingView(value, tile.optString("unit")));
-        return card;
-    }
 
     private void scheduleMetrics(long delay) {
         ui.removeCallbacks(checkMetrics);
@@ -760,32 +826,19 @@ public final class MainActivity extends Activity {
                         if (field == null) continue;
                         updated.add(id);
                         double number = item.optDouble("value", Double.NaN);
-                        field.label.setText(Double.isFinite(number)
-                                ? numberFormat(number, field.unit) + " " + field.unit : item.optString("text", "—"));
+                        field.update(number, item.optString("text", "—"));
                     }
-                    readingViews.forEach((id, field) -> { if (!updated.contains(id)) field.label.setText("—"); });
+                    readingViews.forEach((id, field) -> { if (!updated.contains(id)) field.clear(); });
                 }
             }
             scheduleMetrics(view == panelDraw ? 3200 : 0);
         }, error -> {
             readingMetrics = false;
-            if (view == panelDraw) readingViews.values().forEach(field -> field.label.setText("—"));
+            if (view == panelDraw) readingViews.values().forEach(MobileWidgetCard::clear);
             scheduleMetrics(4200);
         });
     }
 
-    private static String numberFormat(double amount, String unit) {
-        var format = java.text.NumberFormat.getNumberInstance();
-        format.setMaximumFractionDigits("%".equals(unit) || amount >= 100 ? 0 : 1);
-        return format.format(amount);
-    }
-
-    private static final class ReadingView {
-        final TextView label;
-        final String unit;
-
-        ReadingView(TextView label, String unit) { this.label = label; this.unit = unit; }
-    }
 
     private View appIcon(String encoded, String title, String id) {
         if (!encoded.isEmpty() && encoded.length() <= 3600) {

@@ -55,11 +55,11 @@ sealed class MobileBoardPreview : Border
         int Dp(int value) => (int)Math.Round(value * factor, MidpointRounding.AwayFromZero);
         int gap = Dp(8);
         int width = landscape ? 760 : 390;
-        int inset = Dp(landscape ? 20 : 19);
+        int inset = Dp(landscape ? 14 : 19);
         int screenHeight = landscape ? 390 : 735;
         int available = width - 2 * inset;
         int columns = Math.Clamp(available / Dp(105), 2, landscape ? 6 : 4);
-        int unit = Math.Max(Dp(54), (available - columns * gap) / columns);
+        int unit = Math.Max(Dp(54), (available + gap) / columns - gap);
         var outline = new Border
         {
             Width = width + 15, Height = screenHeight + 15,
@@ -79,7 +79,7 @@ sealed class MobileBoardPreview : Border
             layers.Children.Add(new Border { CornerRadius = new CornerRadius(25),
                 Background = new SolidColorBrush(background with { A = shade }), IsHitTestVisible = false });
         }
-        var content = new DockPanel { Margin = new Thickness(inset, Dp(landscape ? 10 : 17), inset, Dp(9)) };
+        var content = new DockPanel { Margin = new Thickness(inset, Dp(landscape ? 6 : 17), inset, Dp(9)) };
         layers.Children.Add(content);
         screen.Child = layers;
         var top = new DockPanel { Height = Dp(landscape ? 47 : 54), Margin = new Thickness(0, 0, 0, Dp(6)) };
@@ -112,11 +112,14 @@ sealed class MobileBoardPreview : Border
         {
             var slot = placement.Add(cell.Columns, cell.Rows);
             var (tileWidth, tileHeight) = (slot.Columns * (unit + gap) - gap, slot.Rows * (unit + gap) - gap);
-            var card = cell.IsWidget ? Widget(cell, factor, colors) : App(cell, apps, tileHeight, factor, colors);
+            var card = cell.IsWidget ? Widget(cell, tileWidth, tileHeight, factor, colors) : App(cell, apps, tileHeight, factor, colors);
             FrameworkElement tile = card;
             if (select is not null)
             {
-                tile = Button(card, () => select(cell.Id), Brushes.Transparent, new Thickness(0));
+                var button = Button(card, () => select(cell.Id), Brushes.Transparent, new Thickness(0));
+                button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                button.VerticalContentAlignment = VerticalAlignment.Stretch;
+                tile = button;
                 var title = cell.IsWidget ? cell.Title : apps[cell.Id].Name;
                 tile.ToolTip = title;
                 System.Windows.Automation.AutomationProperties.SetName(tile, title);
@@ -276,21 +279,84 @@ sealed class MobileBoardPreview : Border
         return frame;
     }
 
-    static Border Widget(MobilePanelCell cell, double scale, BoardColors colors)
+    static Border Widget(MobilePanelCell cell, double width, double height, double scale, BoardColors colors)
     {
-        var frame = Panel(colors.WidgetSurface, 18, new Thickness(10, 5, 9, 5), colors.Edge);
+        bool percent = WidgetMetrics.IsPercent(cell.Metric);
+        bool wide = width >= height * 1.5 && width >= 158 * scale;
+        bool large = height >= 176 * scale;
+        bool roomy = width >= 170 * scale;
+        bool ring = percent && (wide || large);
+        double edge = (roomy ? 14 : 9) * scale;
+        var surface = ((SolidColorBrush)colors.WidgetSurface).Color;
+        var accent = ((SolidColorBrush)colors.Accent).Color;
+        var ink = TextColor(surface);
+        var tint = new SolidColorBrush(VisibleAccent(accent, surface, ink));
+        var gradient = new LinearGradientBrush(surface, Blend(surface, accent, .085) with { A = surface.A },
+            new Point(0, 1), new Point(1, 0));
+        var frame = Panel(gradient, 18 * scale, new Thickness(edge, 6 * scale, edge, 6 * scale), colors.Edge);
+        var layout = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
         var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var title = Label(cell.Title, 11 * scale, colors.Paper, true);
+        var (name, badge, reading) = cell.Metric switch
+        {
+            WidgetMetric.Cpu => ("Процессор", "CPU", 36),
+            WidgetMetric.Gpu => ("Видеокарта", "GPU", 68),
+            WidgetMetric.Memory => ("Память", "RAM", 52),
+            WidgetMetric.DiskUsed => ("Диск занят", "Диск", 74),
+            _ => (cell.Title, "Диск", 24)
+        };
+        var title = Label(name, (roomy ? 13 : 11) * scale, new SolidColorBrush(ink), true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
+        if (!roomy && height >= 100 * scale) { title.TextWrapping = TextWrapping.Wrap; title.MaxHeight = 30 * scale; }
         stack.Children.Add(title);
         var sample = cell.Status == MobileStatusWidget.Aura ? "AURA · пауза" :
             cell.Status == MobileStatusWidget.Call ? "Нет звонка" :
-            WidgetMetrics.IsPercent(cell.Metric) ? "36 %" : $"12 {WidgetMetrics.Unit(cell.Metric)}".TrimEnd();
-        var value = Label(sample, (cell.IsMetric ? 21 : 14) * scale, colors.Accent, true);
-        value.Margin = new Thickness(0, 4, 0, 0);
-        value.TextTrimming = TextTrimming.CharacterEllipsis;
-        stack.Children.Add(value);
-        frame.Child = stack;
+            percent ? $"{reading}%" : $"12 {WidgetMetrics.Unit(cell.Metric)}".TrimEnd();
+        double font = !cell.IsMetric ? (roomy ? 17 : 14) : percent ? (roomy ? 32 : 24) : (roomy ? 24 : 17);
+        var value = Label(sample, font * scale, tint, true);
+        value.Margin = new Thickness(0, 3 * scale, 0, 0);
+        if (large && !wide) title.TextAlignment = value.TextAlignment = TextAlignment.Center;
+        if (cell.IsMetric) stack.Children.Add(new Viewbox { Child = value, StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = large && !wide ? HorizontalAlignment.Center : HorizontalAlignment.Left });
+        else { value.TextWrapping = TextWrapping.Wrap; value.TextTrimming = TextTrimming.CharacterEllipsis; stack.Children.Add(value); }
+        var track = tint.Clone();
+        track.Opacity = .17;
+        if (ring)
+        {
+            double side = Math.Min((wide ? 70 : roomy ? 92 : 64) * scale,
+                Math.Min(width - 2 * edge - 2, height - (wide ? 28 : 88) * scale));
+            var dial = new Grid { Width = side, Height = side, HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = wide ? new Thickness(6 * scale, 0, 0, 0) : new Thickness(0, 0, 0, 10 * scale) };
+            double line = side * .09, r = (side - line) / 2, angle = reading * Math.PI / 50;
+            var arc = new StreamGeometry();
+            using (var path = arc.Open())
+            {
+                path.BeginFigure(new Point(side / 2, line / 2), false, false);
+                path.ArcTo(new Point(side / 2 + r * Math.Sin(angle), side / 2 - r * Math.Cos(angle)),
+                    new Size(r, r), 0, reading > 50, SweepDirection.Clockwise, true, false);
+            }
+            arc.Freeze();
+            dial.Children.Add(new System.Windows.Shapes.Ellipse { Stroke = track, StrokeThickness = line });
+            dial.Children.Add(new System.Windows.Shapes.Path { Data = arc, Stroke = tint, StrokeThickness = line,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+            var mark = Label(badge, side * .19, tint, true);
+            mark.HorizontalAlignment = HorizontalAlignment.Center;
+            dial.Children.Add(mark);
+            DockPanel.SetDock(dial, wide ? Dock.Right : Dock.Top);
+            layout.Children.Add(dial);
+        }
+        else if (percent)
+        {
+            var bar = Panel(track, 4);
+            bar.Height = 5 * scale;
+            bar.Margin = new Thickness(0, 7 * scale, 0, 0);
+            var fill = Panel(tint, 4);
+            fill.HorizontalAlignment = HorizontalAlignment.Left;
+            fill.Width = (width - 2 * edge - 2) * reading / 100;
+            bar.Child = fill;
+            stack.Children.Add(bar);
+        }
+        layout.Children.Add(stack);
+        frame.Child = layout;
         return frame;
     }
 

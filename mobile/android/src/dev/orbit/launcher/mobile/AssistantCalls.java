@@ -45,6 +45,7 @@ final class AssistantCalls {
         screenAllowed = allowScreen;
         screenAudio = allowScreen && allowScreenAudio;
         screenDemand = allowScreen && allowScreenDemand;
+        if (sheet != null && (changed || !visible || !allowVideo)) sheet.closeCameraPreview();
         if (changed || !voiceAllowed || !foreground && !backgroundAudio() && !voice.screenFlow()) voice.stop();
         else {
             if (minimized) voice.suspendVideo();
@@ -199,6 +200,7 @@ final class AssistantCalls {
         audio.setText(voice.active() ? voice.connected() ? "Звук на ПК" : "Отменить перенос" : "Звук на телефоне");
         audio.setContentDescription(voice.connected() ? "Вернуть звук на ПК" : audio.getText());
         participants.setVisibility(showVolumes ? View.VISIBLE : View.GONE);
+        if (!voice.canUseVideo()) sheet.closeCameraPreview();
         camera.setVisibility(voice.canUseVideo() ? View.VISIBLE : View.GONE);
         camera.setText(voice.camera() ? "Выключить камеру" : "Включить камеру");
         camera.setContentDescription(voice.camera() ? "Выключить камеру телефона" : "Включить камеру телефона");
@@ -251,7 +253,11 @@ final class AssistantCalls {
         String currentCall = voice.callId();
         activity.requestCallMedia(android.Manifest.permission.CAMERA, allowed -> {
             if (closed || !foreground || sheet == null || !currentCall.equals(voice.callId()) || !voice.canUseVideo()) return;
-            if (allowed) { feedback = ""; voice.setVideo(true, voice.viewing()); }
+            if (allowed) sheet.previewCamera(rear -> {
+                if (closed || !foreground || sheet == null || !currentCall.equals(voice.callId()) || !voice.canUseVideo()) return;
+                feedback = "";
+                voice.startCamera(rear);
+            });
             else { feedback = "Разреши Orbit доступ к камере телефона."; paint(); }
         });
     }

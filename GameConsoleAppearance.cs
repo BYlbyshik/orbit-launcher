@@ -21,7 +21,8 @@ sealed record GameConsoleAppearance(GameConsoleLayout Layout = GameConsoleLayout
     GameConsoleAccent AccentSource = GameConsoleAccent.Theme, string CustomAccent = "#A6E5FF",
     int Glow = 55, int Scale = 100, int SafeArea = 0, bool Motion = true,
     GameConsoleBackdrop Backdrop = GameConsoleBackdrop.Matte,
-    GameIslandEdge IslandEdge = GameIslandEdge.Top, int IslandSeconds = 10)
+    GameIslandEdge IslandEdge = GameIslandEdge.Top, int IslandSeconds = 10,
+    bool FullWidth = false, bool ShowClock = true, string? Picture = null)
 {
     internal GameConsoleAppearance Normalize() => this with
     {
@@ -31,6 +32,7 @@ sealed record GameConsoleAppearance(GameConsoleLayout Layout = GameConsoleLayout
         Backdrop = Enum.IsDefined(Backdrop) ? Backdrop : GameConsoleBackdrop.Matte,
         AccentSource = Enum.IsDefined(AccentSource) ? AccentSource : GameConsoleAccent.Theme,
         CustomAccent = Visuals.ReadThemeColor(CustomAccent) is { } color ? OrbitSession.Hex(color) : "#A6E5FF",
+        Picture = Picture is { Length: > 0 and <= 1024 } ? Picture : null,
         Glow = Math.Clamp(Glow, 0, 100),
         Scale = Math.Clamp(Scale, 85, 140),
         SafeArea = Math.Clamp(SafeArea, 0, 6)

@@ -28,6 +28,20 @@ final class MobileCallSheet {
     private final LinearLayout header;
     private final TextView expand, source;
     private boolean enlarged;
+    private CallCameraPicker cameraPicker;
+
+    void previewCamera(java.util.function.Consumer<Boolean> publish) {
+        if (cameraPicker != null || !dialog.isShowing()) return;
+        var picker = new CallCameraPicker(activity, publish);
+        cameraPicker = picker;
+        picker.setOnDismissListener(ignored -> { if (cameraPicker == picker) cameraPicker = null; });
+        picker.show();
+    }
+
+    void closeCameraPreview() {
+        if (cameraPicker != null) cameraPicker.dismiss();
+        cameraPicker = null;
+    }
 
     private static Drawable symbol(MainActivity owner, String name, int size, int tint) {
         int id = owner.getResources().getIdentifier("orbit_" + name, "drawable", owner.getPackageName());
@@ -64,7 +78,7 @@ final class MobileCallSheet {
         this.activity = activity;
         dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setOnDismissListener(ignored -> dismissed.run());
+        dialog.setOnDismissListener(ignored -> { closeCameraPreview(); dismissed.run(); });
 
         var root = activity.column();
         root.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -210,6 +224,7 @@ final class MobileCallSheet {
     }
 
     void resize() {
+        if (cameraPicker != null) cameraPicker.resize();
         Window window = dialog.getWindow();
         if (window == null) return;
         var configuration = activity.getResources().getConfiguration();

@@ -24,6 +24,16 @@ sealed partial class GameConsoleWindow
         double side = customInset ? width * inset : Math.Max(width < 1080 ? 18 : 36, width * inset);
         double top = customInset ? height * inset : Math.Max(width < 1080 ? 14 : 24, height * inset);
         double bottom = customInset ? height * inset : Math.Max(width < 1080 ? 12 : 22, height * inset);
+        // Keep mouse travel independent of monitor width. TV mode retains its full-size shelf.
+        if (!tv && !appearance.FullWidth)
+        {
+            double density = Math.Sqrt(appearance.Scale / 100d);
+            double frameWidth = Math.Clamp(height * 1.65, 1280, 1560 * density);
+            side = Math.Max(side, (width - frameWidth) * .5);
+            double vertical = (height - 960 * density) * .5;
+            top = Math.Max(top, vertical);
+            bottom = Math.Max(bottom, vertical);
+        }
         ConsoleShell.Margin = new Thickness(side, top, side, bottom);
         PhoneLayer.Margin = ConsoleShell.Margin;
         WindowLayer.Margin = ConsoleShell.Margin;
@@ -43,6 +53,7 @@ sealed partial class GameConsoleWindow
         double scale = Math.Round(Math.Min(appearance.Scale / 100d * (tv ? 1.13 : 1), shortScreen ? 1.22 : 1.58), 2);
         double interior = Math.Max(0, width - 2 * side);
         FitConsoleSizes(scale, shelf, height);
+        FitBoardWidgets(interior, scale);
         bool compactHeader = shelf && height < 780 || height < 620;
         HeaderActions.MaxWidth = interior * (interior < 860 ? .74 : .66);
         OrbitBrand.Visibility = compactHeader || interior < 740 ? Visibility.Collapsed : Visibility.Visible;
@@ -68,7 +79,8 @@ sealed partial class GameConsoleWindow
         if (appearanceOnly) LibraryCard.Visibility = Visibility.Collapsed;
         else if (appearanceOpen) LibraryCard.Visibility = Visibility.Visible;
 
-        double heroWeight = appearance.Layout == GameConsoleLayout.Library ? 1 : 2;
+        double heroWeight = appearance.Layout == GameConsoleLayout.Library ? 1 :
+            !appearance.FullWidth && !tv && interior >= 1110 ? 1.48 : 2;
         double libraryWeight = appearance.Layout == GameConsoleLayout.Library ? 1.42 : 1;
         HeroColumn.Width = new GridLength(editorOnly ? 0 : stacked ? 1 : heroWeight, GridUnitType.Star);
         LibraryColumn.Width = sidePanel && !stacked && !editorOnly && width < 1310
@@ -108,8 +120,12 @@ sealed partial class GameConsoleWindow
         HeroKind.Visibility = height >= (inline ? 90 : 182 * scale) ? Visibility.Visible : Visibility.Collapsed;
         HeroDetail.Visibility = height >= (inline ? 125 : 218) * scale ? Visibility.Visible : Visibility.Collapsed;
         bool wrap = !inline && height >= (showIcon ? 395 : 320) * scale;
-        double text = Math.Clamp(Math.Min((ActualWidth * (televisionShelf ? .032 : .037)) * scale,
-            height * (inline ? .36 : .235)), 22, 78);
+        double frame = Math.Max(0, ActualWidth - ConsoleShell.Margin.Left - ConsoleShell.Margin.Right);
+        bool focused = !televisionShelf && !appearance.FullWidth;
+        HeroActionBox.HorizontalAlignment = focused && !inline && width >= 660
+            ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        double text = Math.Clamp(Math.Min((frame * (televisionShelf ? .032 : .037)) * scale,
+            height * (inline ? .36 : .235)), 22, focused ? 54 : 78);
         HeroTitle.FontSize = text;
         HeroTitle.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
         HeroTitle.MaxHeight = Math.Ceiling(text * (wrap ? 2.67 : 1.4));
@@ -129,7 +145,7 @@ sealed partial class GameConsoleWindow
             }) Resources["Console" + key] = Math.Round(size * scale, 1);
         }
         if (!shelf) return;
-        int tileHeight = (int)Math.Clamp(height * .155, 94, 155);
+        int tileHeight = (int)Math.Clamp(height * .145, 94, 140);
         Resources["ConsoleTileTextSize"] = Math.Round(Math.Min(18 * scale, tileHeight * .185), 1);
         Resources["ConsoleTileDetail"] = tileHeight >= 100 * scale ? Visibility.Visible : Visibility.Collapsed;
         int tileWidth = (int)Math.Clamp(tileHeight * 1.62 * Math.Sqrt(scale), 148, 260);

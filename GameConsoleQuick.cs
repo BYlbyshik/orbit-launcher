@@ -332,8 +332,9 @@ sealed partial class GameConsoleWindow
         if (quickQuery != null) { quickFocusPending |= focus; return; }
         double w = QuickStage.ActualWidth, h = QuickStage.ActualHeight;
         double scale = Math.Clamp(consoleTextScale, .88, 1.48);
-        int cols = Math.Clamp((int)Math.Round(w / (315 * scale)), 2, 6);
-        int rows = Math.Clamp((int)Math.Round(h / Math.Max(154, w / cols * .67)), 1, 4);
+        bool compact = !appearance.FullWidth && appearance.Layout != GameConsoleLayout.Television && w >= 1040;
+        int cols = Math.Clamp((int)Math.Round(w / ((compact ? 246 : 315) * scale)), 2, compact ? 7 : 6);
+        int rows = Math.Clamp((int)Math.Round(h / Math.Max(compact ? 134 : 154, w / cols * .67)), 1, compact ? 5 : 4);
         double cellHeight = Math.Min(h / rows, w / cols * .8);
         quickCapacity = cols * rows;
         quickPage = quickIndex / quickCapacity;

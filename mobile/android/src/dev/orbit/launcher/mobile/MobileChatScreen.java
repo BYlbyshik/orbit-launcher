@@ -50,6 +50,7 @@ final class MobileChatScreen {
     private final Runnable denied;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService reads = Executors.newSingleThreadExecutor();
+    private final ExecutorService textWrites = Executors.newSingleThreadExecutor();
     private final ExecutorService writes = Executors.newSingleThreadExecutor();
     private final ExecutorService mediaReads = Executors.newSingleThreadExecutor();
     private final LruCache<String, Bitmap> inlinePhotos = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
@@ -100,6 +101,12 @@ final class MobileChatScreen {
 
     private boolean exportingFile;
 
+    private boolean refreshAfterRead;
+    private final Runnable messageChange = () -> {
+        if (!active || closed) return;
+        if (polling) refreshAfterRead = true;
+        else schedule(0);
+    };
     private final Runnable poll = () -> refresh();
     private final Runnable acknowledge = () -> markVisible();
     private final Runnable voiceClock = () -> refreshRecording();
@@ -112,6 +119,7 @@ final class MobileChatScreen {
         standalone = link instanceof LanMessenger ? (LanMessenger) link : null;
         localOptions = standalone == null ? null : new LanChatOptions(owner, standalone, this::localChanged);
         voicePlayer = new ChatVoicePlayer(owner);
+        if (standalone != null) standalone.observeMessages(() -> ui.post(messageChange));
     }
 
     void changeLink(OrbitLink value) {
@@ -148,6 +156,8 @@ final class MobileChatScreen {
         drafts.clear();
         acknowledged.clear();
         reads.shutdownNow();
+        if (standalone != null) standalone.observeMessages(null);
+        textWrites.shutdownNow();
         writes.shutdownNow();
         mediaReads.shutdownNow();
         inlinePhotos.evictAll();
@@ -564,7 +574,10 @@ final class MobileChatScreen {
 
     private void schedule(long delay) {
         ui.removeCallbacks(poll);
-        if (active && !closed) ui.postDelayed(poll, delay);
+        if (active && !closed) {
+            if (!polling && refreshAfterRead) { refreshAfterRead = false; delay = 0; }
+            ui.postDelayed(poll, delay);
+        }
     }
 
     private void refresh() {
@@ -899,11 +912,29 @@ final class MobileChatScreen {
         String request = draft.request;
         int view = viewGeneration;
         var current = link;
+        // Clear a submitted local text immediately so fast typing starts a new message.
+        boolean localText = standalone != null && !draft.hasAttachment();
+        if (localText) {
+            input.setText("");
+            // Preserve enough room to restore the submitted text if storage fails.
+            input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(Math.max(0, 1999 - text.length())) });
+        }
+        Runnable restore = () -> {
+            if (!localText) return;
+            if (input != null) input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(2000) });
+            String next = draft.text;
+            draft.text = next.isEmpty() ? text : text + "\n" + next;
+            draft.request = next.isEmpty() ? request : "";
+            if (conversation != null && id.equals(conversation.optString("id")) && input != null) {
+                input.setText(draft.text);
+                input.setSelection(input.length());
+            }
+        };
         sending = true;
         attachmentNotice = "";
         updateComposer();
         setNotice(standalone == null ? "Отправляем на ПК…" : "Сохраняем сообщение…");
-        run(writes, () -> {
+        run(localText ? textWrites : writes, () -> {
             if (voice != null) return current.sendSound(id, text, request, voice, null);
             if (audio != null) return current.sendSound(id, text, request, audio.bytes, audio.name);
             if (photo != null) return current.sendPhoto(id, text, request, photo.jpeg);
@@ -912,6 +943,8 @@ final class MobileChatScreen {
         }, response -> {
             sending = false;
             String state = response.optString("state");
+            if (!"queued".equals(state)) restore.run();
+            else if (localText && input != null) input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(2000) });
             if ("denied".equals(state)) { denied.run(); return; }
             if ("queued".equals(state)) {
                 if (photo != null && draft.photo == photo) draft.photo = null;
@@ -927,7 +960,7 @@ final class MobileChatScreen {
                     setNotice(standalone == null ? "Сохранено в очереди ПК." : "Сохранено в локальной очереди.");
                     if (list != null) list.setSelection(Math.max(0, adapter.getCount() - 1));
                 }
-                schedule(0);
+                messageChange.run();
             } else if (view == viewGeneration && "no-space".equals(state)) {
                 setNotice("На ПК недостаточно места для файла.");
             } else if (view == viewGeneration) setNotice("busy".equals(state) ?
@@ -936,6 +969,7 @@ final class MobileChatScreen {
             updateComposer();
         }, failure -> {
             sending = false;
+            restore.run();
             if (view == viewGeneration) setNotice(standalone == null ? "Ответ ПК не получен. Нажмите отправку ещё раз." :
                     failure instanceof IllegalStateException ? failure.getMessage() : "Не удалось сохранить сообщение. Черновик сохранён.");
             updateComposer();

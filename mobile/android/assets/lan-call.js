@@ -347,7 +347,7 @@ function shareScreen(on, audio) {
   refresh();
 }
 
-async function useCamera(on) {
+async function useCamera(on, rear = false) {
   const attempt = ++cameraRevision;
   if (!on) {
     camera?.getTracks().forEach(track => track.stop());
@@ -356,10 +356,11 @@ async function useCamera(on) {
   } else {
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio:false, video:{ facingMode:'user',
+      stream = await navigator.mediaDevices.getUserMedia({ audio:false, video:{ facingMode:{ exact: rear ? 'environment' : 'user' },
         width:{ideal:960,max:1280}, height:{ideal:540,max:720}, frameRate:{ideal:24,max:30} } });
       if (attempt !== cameraRevision) { stream.getTracks().forEach(track => track.stop()); return; }
       camera = stream;
+      byId('self').style.transform = rear ? 'none' : '';
       byId('self').srcObject = stream;
       void byId('self').play().catch(() => {});
     } catch {

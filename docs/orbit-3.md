@@ -20,11 +20,21 @@ Choose **Проверить сейчас**, then **Скачать** when a newer
 4. Use **Выбрать плитки** to choose shortcuts. Under **Настроить раскладку**, arrange and resize tiles separately for each orientation. Turn the phone sideways to use the landscape controller.
 5. For a call, enable call controls, audio and video on the PC. In the phone's call panel choose **Звук на телефоне**. Tap **Видео** to select a camera or a shared screen. Tap the name in the top left to switch sources. **Звук на ПК** moves audio back.
 
+Turn the phone sideways for an edge-to-edge board. The Windows layout editor shows sample values. The phone shows the readings sent by the PC. A wide CPU, GPU or memory tile includes a circular gauge. A compact tile uses a short bar.
+
+![Landscape board with fictional shortcuts and example readings](screenshots/mobile-board.png)
+
 ## Use local chats without a PC
 
 Choose **Локальные чаты → Настройки → Локальная сеть**. Each phone has its own identity and local history. Exchange **Мой код** with someone you trust and use **Добавить** on both devices. A contact code contains network addresses. Keep it private.
 
 Use **+** for photos and files, or tap the microphone to record a voice message. The other person can accept or decline. Use the handset in a conversation for personal and group calls. In a direct call, tap the video label to choose a camera or screen. **Сетка камер** is available with multiple cameras. **Скрыть видео** and **Скрыть показ** leave voice connected. Background call notifications are optional. [More on chats and calls](local-chat.md)
+
+With networking enabled, new text messages go straight to the delivery queue. Offline messages stay on the phone for the next connection. The app preserves message order per recipient and conversation.
+
+## Choose a camera in a call
+
+In either mode, tap **Enable camera** and allow camera access. The first view is private. Tap **Switch camera** to change between front and rear when both are available. Choose **Start sharing** to send video or **Cancel** to leave the call audio-only. To change lenses while publishing, stop the camera and open the preview again.
 
 ## Game Mode (Beta)
 
@@ -38,6 +48,10 @@ Choose **Игры** or press **Ctrl+Alt+F9**. Start with a borderless game if yo
 | Ctrl+Alt+Shift+G | Leave Game Mode |
 
 Use **Оформление → Тема и вид** for presets, including **Рубин**, **Аметист** and **Обсидиан**. Open **Палитра** to tune nine individual colors per theme. The phone can follow the PC or use a local wallpaper and palette.
+
+Under **Appearance → Theme and layout**, switch between a centered board and full width. You can show the clock and pick a local photo. Save to keep the changes. TV layout uses the full width. To turn off the entry animation, disable animations in Appearance.
+
+Choose **Metrics → For this game** to save independent presets, sampling intervals and chart history for a game or pack. Switching back to the shared set and saving removes that game's overrides. You can cancel before saving.
 
 ## Feedback
 

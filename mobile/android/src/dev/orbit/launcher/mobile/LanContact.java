@@ -43,10 +43,11 @@ final class LanContact {
 
     LanContact refreshed(String value, long next, Route learned) {
         List<Route> addresses = routes;
-        if (learned != null && !routes.contains(learned)) {
-            addresses = new ArrayList<>();
-            addresses.add(learned);
-            addresses.addAll(routes.subList(0, Math.min(routes.size(), ROUTE_LIMIT - 1)));
+        if (learned != null && (routes.isEmpty() || !routes.get(0).equals(learned))) {
+            addresses = new ArrayList<>(routes);
+            addresses.remove(learned);
+            addresses.add(0, learned);
+            if (addresses.size() > ROUTE_LIMIT) addresses.remove(ROUTE_LIMIT);
         }
         if (next <= revision || !validName(value)) { value = name; next = revision; }
         if (next == revision && addresses == routes) return this;

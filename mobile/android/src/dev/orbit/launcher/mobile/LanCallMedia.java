@@ -124,9 +124,11 @@ final class LanCallMedia implements AutoCloseable {
     void level(int link, int value) { run("level(" + link + "," + value + ")"); }
     void drop(int link) { run("drop(" + link + ")"); }
 
-    void camera(boolean value) {
+    void camera(boolean value) { camera(value, false); }
+
+    void camera(boolean value, boolean rear) {
         camera = value;
-        run("useCamera(" + value + ")");
+        run("useCamera(" + value + "," + rear + ")");
     }
 
     void share(ScreenProjectionService.Share value) {

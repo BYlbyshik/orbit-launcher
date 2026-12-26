@@ -107,7 +107,7 @@ function muteOrbitVoice(muted) {
   for (const track of microphone?.getAudioTracks() ?? []) track.enabled = !muted;
 }
 
-async function cameraOrbitVoice(on) {
+async function cameraOrbitVoice(on, rear = false) {
   if (!cameraSender) return;
   const revision = ++cameraRevision;
   if (!on) {
@@ -121,7 +121,7 @@ async function cameraOrbitVoice(on) {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: false, video: { facingMode: 'user', width: { ideal: 1280, max: 1280 },
+      audio: false, video: { facingMode: { exact: rear ? 'environment' : 'user' }, width: { ideal: 1280, max: 1280 },
         height: { ideal: 720, max: 720 }, frameRate: { ideal: 24, max: 30 } }
     });
     if (revision !== cameraRevision) {
@@ -134,6 +134,7 @@ async function cameraOrbitVoice(on) {
     await cameraSender.replaceTrack(track);
     if (revision !== cameraRevision) return;
     track.addEventListener('ended', () => { if (revision === cameraRevision) report('camera-error'); }, { once: true });
+    selfView.style.transform = rear ? 'none' : '';
     selfView.srcObject = stream;
     selfView.toggleAttribute('data-live', true);
     void selfView.play().catch(() => {});
