@@ -6,7 +6,7 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ## Install
 
-Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlbyshik/orbit-launcher/releases/latest) and run it on Windows 10 version 2004 or later, or Windows 11 x64. The installer includes the .NET Desktop Runtime and installs for the current user. Choose an installation folder and optional desktop shortcut on the setup screen. You can enable launch at sign-in during setup or through **Settings → System → Launch with Windows**. Running setup again upgrades Orbit in the registered folder and keeps your settings. Starting with 1.5.2, **Settings → Updates** checks stable GitHub Releases and offers manual installation or optional automatic installation. Orbit verifies the downloaded installer against the SHA-256 digest published by GitHub before launching it.
+Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlbyshik/orbit-launcher/releases/latest) and run it on Windows 10 version 2004 or later, or Windows 11 x64. The installer includes the .NET Desktop Runtime and installs for the current user. Choose an installation folder and optional desktop shortcut on the setup screen. You can enable launch at sign-in during setup or through **Settings → System → Launch with Windows**. Running setup again upgrades Orbit in the registered folder and keeps your settings. Starting with 1.5.2, **Settings → Updates** checks versioned GitHub Releases, including previews and offers manual installation or optional automatic installation. Orbit verifies the downloaded installer against the SHA-256 digest published by GitHub before launching it.
 
 ## Make it yours
 
@@ -32,6 +32,12 @@ Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlb
 
 The screenshots use fictional shortcuts, original artwork, and synthetic performance data. They are rendered from a separate English documentation preview. The current application UI uses Russian.
 
+## Direct chat and Orbit Network
+
+Official 3.0.3 packages include **Прямая связь**. Pair two Windows or Android devices using a private invitation and response. Compare the three code groups before approving. Send messages, make voice and video calls, offer files and optionally share a two-device IP link. Keep using **Локальные чаты** for existing LAN or VPN conversations and groups.
+
+Windows also includes **Сеть Orbit** for multiple PCs. Approve each direct connection, then enable the virtual adapter only if you need IP access. Optional Telegram bots can coordinate invitations and reconnection. Backup text needs separate approval from each participant. Android currently supports the two-device link. [Read the connection and privacy guide](Transport/README.md).
+
 ## Orbit Mobile
 
 [Download the Android APK](https://github.com/BYlbyshik/orbit-launcher/releases/latest/download/Orbit-Mobile.apk) for Android 8 or later. Pair it with Windows to use the phone as a remote, or choose **Local chats** for a separate identity. No Orbit account is required.
@@ -50,6 +56,8 @@ Press **Ctrl+Alt+F9** or choose **Games** in the footer. Launch a Steam game, an
 ![Game Mode on an 800 × 540 display with a photo, clock and five metrics](docs/screenshots/game-widgets.png)
 
 ## Build from source
+
+The standard build includes LAN messaging, the mobile assistant and Game Mode. Official packages additionally include the compiled Transport 3.0 module. The [integration](Transport/README.md#local-build) is in this repository. The network engine source and build inputs are private.
 
 On Windows with the .NET 8 SDK installed:
 

@@ -3,6 +3,7 @@ param(
     [string]$RuntimeVersion = '8.0.34',
     [string]$ApplicationPayload,
     [string]$OutputPath,
+    [switch]$WithTransport,
     [switch]$TestBuild
 )
 
@@ -38,6 +39,17 @@ try {
         '-p:DebugType=None'
     )
 
+    if ($WithTransport) {
+        if ($ApplicationPayload) { throw 'Use -WithTransport when building the application, not with a supplied payload.' }
+        $hostPath = Join-Path $PSScriptRoot 'artifacts/transport/OrbitTransport.exe'
+        if (!(Test-Path -LiteralPath $hostPath -PathType Leaf)) {
+            throw 'Build the Windows module with Transport/Build-Core.ps1 -Desktop before packaging.'
+        }
+        $properties += '-p:OrbitTransport=true'
+    } else {
+        $properties += '-p:OrbitTransport=false'
+    }
+    $properties += '-p:IncludeSourceRevisionInInformationalVersion=false'
     if ($ApplicationPayload) {
         $app = (Get-Item -LiteralPath $ApplicationPayload).FullName
     } else {

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [switch]$Desktop, [switch]$Android, [switch]$Test,
+    [switch]$Desktop, [switch]$Android, [switch]$Test, [switch]$AllAndroidAbis,
     [string]$Archive, [string]$WintunArchive, [string]$Ndk, [string]$GoPath
 )
 $ErrorActionPreference = 'Stop'
@@ -61,7 +61,9 @@ try {
             Invoke-OrbitGo mod edit '-replace=github.com/wlynxg/anet=./compat'
             $env:GOOS='android'
             $env:CGO_ENABLED='1'
-            foreach ($target in 'arm64:arm64-v8a:aarch64','amd64:x86_64:x86_64') {
+            $targets = @('arm64:arm64-v8a:aarch64','amd64:x86_64:x86_64')
+            if ($AllAndroidAbis) { $targets += 'arm:armeabi-v7a:armv7a','386:x86:i686' }
+            foreach ($target in $targets) {
                 $arch,$abi,$triple = $target.Split(':')
                 $env:GOARCH=$arch
                 $env:CC='"'+$cc+'" --target='+$triple+'-linux-android26'

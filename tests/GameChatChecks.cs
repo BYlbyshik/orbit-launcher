@@ -129,6 +129,12 @@ sealed partial class LocalMessenger
 
 sealed partial class LocalCall
 {
+    internal void CloseWidgetFixture()
+    {
+        sendEnd = false;
+        Shutdown();
+    }
+
     internal void CheckPendingJoin(LocalCall previous, string peer)
     {
         if (previous.session != session || previous.memberInstance == memberInstance || pendingJoins?.Count != 2)
@@ -230,6 +236,10 @@ sealed partial class OrbitSession
                 await phone.CheckDialCancellation(a, b.Id, room.Conversation,
                     () => mobileDialing == null && !findingDirectCall && !findingGroupCall && localCall == null, limit.Token);
                 AssertChat(invites == 0, "cancelled assistant search sent a call invitation");
+                await CheckChatWidgetCalls(a, b.Id, null);
+                await CheckChatWidgetCalls(a, b.Id, room);
+                AssertChat(invites == 0, "late widget action started another call");
+                Console.WriteLine("Chat widgets: personal and group dial, late menu answer, mouse and pinned island Space passed.");
             }
             finally { restoreB(); restoreC(); }
         }
@@ -618,6 +628,82 @@ sealed partial class OrbitSession
         panel.Close();
         Console.WriteLine("In-call group messaging, offline queue, single delivery after reconnection and block passed.");
         Console.WriteLine("Personal incoming, explicit answer, consent for file, stale call controls and hangup passed.");
+    }
+
+    async Task CheckChatWidgetCalls(LocalMessenger service, string peer, ChatGroup? room)
+    {
+        var caller = service.Profile.Contacts.Single(contact => contact.Id == peer);
+        string source = room?.Conversation ?? peer;
+        string title = room?.Name ?? caller.DisplayName;
+        var oldPins = settings.IslandChatPins;
+        settings.IslandChatPins = new() { source };
+        var options = new MenuWidget { Kind = MenuWidgetKind.LocalChat, Source = source, ChatQuickCall = true };
+        var widget = ChatWidget(options, () => { });
+        int dismissals = 0, lookups = 0;
+        var pins = IslandChatPage(() => dismissals++);
+        var host = new Window { Width = 450, Height = 400, Content = new StackPanel { Children = { widget, pins } } };
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.HoldDialLookup = _ => { ++lookups; return pending.Task; };
+        MenuItem AnswerMenu()
+        {
+            var menu = new ContextMenu();
+            AddChatWidgetActions(menu, new MenuWidget { Kind = MenuWidgetKind.LocalChat, Source = source });
+            menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+            var item = menu.Items.OfType<MenuItem>().Single();
+            AssertChat(item.IsEnabled && Equals(item.Header, "Ответить"), "widget answer not offered");
+            return item;
+        }
+        LocalCall Invite(Guid session)
+        {
+            // Only the call state and real WPF controls participate, with no unsolicited
+            // notification, media capture, real input or message to another client.
+            localCall = new LocalCall(service, caller, room, session, incoming: true, _ => localCall = null);
+            RenderChatPresence();
+            return localCall;
+        }
+        try
+        {
+            ShowCallFixture(host);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var quick = CallButton(widget, "Позвонить");
+            var pin = CallButton(pins, "Позвонить · " + title);
+            GameConsoleWindow.PressChat(quick);
+            AssertChat(lookups == 1, "fresh quick call did not start a search");
+
+            var first = Invite(Guid.NewGuid());
+            pending.TrySetResult();
+            await GameConsoleChecks.Until(() => !findingDirectCall && !findingGroupCall);
+            AssertChat(first.Ringing && Equals(quick.ToolTip, "Ответить") && Equals(pin.ToolTip, "Ответить · " + title),
+                "late dial search answered the incoming call");
+            var ended = AnswerMenu();
+            var replaced = AnswerMenu();
+            CallMouse(widget, UIElement.PreviewMouseLeftButtonDownEvent);
+            var pinRow = (FrameworkElement)pin.Parent;
+            CallSpace(pinRow, UIElement.PreviewKeyDownEvent);
+            first.CloseWidgetFixture();
+            RenderChatPresence();
+            AssertChat(localCall == null && Equals(quick.ToolTip, "Позвонить"), "missed widget hangup");
+            ended.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            AssertChat(lookups == 1 && localCall == null, "stale answer started an outgoing call");
+
+            // The same group session may invite us again after leaving.
+            var second = Invite(room == null ? Guid.NewGuid() : first.SessionId);
+            replaced.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            GameConsoleWindow.PressChat(quick);
+            CallMouse(widget, UIElement.MouseLeftButtonUpEvent);
+            GameConsoleWindow.PressChat(pin);
+            CallSpace(pinRow, UIElement.KeyUpEvent);
+            AssertChat(second.Ringing && localCall == second && dismissals == 0 && lookups == 1,
+                "held quick action accepted a new personal or group invitation");
+        }
+        finally
+        {
+            pending.TrySetResult();
+            service.HoldDialLookup = null;
+            localCall?.CloseWidgetFixture();
+            host.Close();
+            settings.IslandChatPins = oldPins;
+        }
     }
 
     // Routed events only. No input is sent to the desktop.

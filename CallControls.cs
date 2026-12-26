@@ -184,7 +184,7 @@ sealed partial class OrbitSession
         };
         scroll.Resources[typeof(ScrollBar)] = ScrollbarStyle;
         page.Children.Add(scroll);
-        var rendered = new Dictionary<string, (TextBlock Name, TextBlock Presence, Button Open, Button Call)>();
+        var rendered = new Dictionary<string, (TextBlock Name, TextBlock Presence, Button Open, Button Call, CallPress Press)>();
         string[] previous = Array.Empty<string>();
 
         void Render()
@@ -209,11 +209,11 @@ sealed partial class OrbitSession
                 foreach (var (id, _) in favorites)
                 {
                     var row = new DockPanel { Margin = new Thickness(0, 0, 3, 3) };
+                    var press = new CallPress(row);
                     var call = CallAction("\uE717", "Позвонить", async () =>
                     {
-                        if (!CanCallFromWidget(id)) return;
-                        dismiss();
-                        await CallFromWidget(id);
+                        if (settings.IslandChatPins.Contains(id) && press.Matches(ChatWidgetCall(id)?.Buttons ?? default))
+                            await CallFromWidget(id, press.Displayed, dismiss);
                     });
                     call.VerticalAlignment = VerticalAlignment.Center;
                     DockPanel.SetDock(call, Dock.Right);
@@ -230,7 +230,7 @@ sealed partial class OrbitSession
                     open.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                     row.Children.Add(open);
                     rows.Children.Add(row);
-                    rendered.Add(id, (name, status, open, call));
+                    rendered.Add(id, (name, status, open, call, press));
                 }
             }
 
@@ -241,6 +241,7 @@ sealed partial class OrbitSession
                 int unread = service!.Profile.UnreadCounts.GetValueOrDefault(id);
                 int online = target.Peers.Count(service.Online);
                 var call = ChatWidgetCall(id);
+                row.Press.Displayed = call?.Buttons ?? default;
                 row.Name.Text = target.Name + (unread == 0 ? "" : unread > 99 ? " · 99+" : " · " + unread);
                 row.Presence.Text = service.IsBlocked(id) ? "Контакт заблокирован" :
                     call?.DockStatus ?? (!service.Listening ? "Сеть недоступна" :

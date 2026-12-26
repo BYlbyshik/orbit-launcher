@@ -1,10 +1,10 @@
 # Orbit Direct
 
-**Прямая связь** is the one-to-one messenger in the local Transport previews. The Windows entry is in the main menu and the chat shortcut. On Android, open **Прямая связь** from the connection screen, standalone chat list or the remote menu. A direct session on a phone uses that phone's identity, including when opened from the remote.
+**Прямая связь** is the one-to-one messenger in the official Orbit 3.0.3 packages. The Windows entry is in the main menu and the chat shortcut. On Android, open **Прямая связь** from the connection screen, standalone chat list or the remote menu. A direct session on a phone uses that phone's identity, including when opened from the remote.
 
 ## Orbit network on Windows
 
-Desktop Preview 37 adds **Сеть Orbit** to the launcher. Ordinary LAN chat works on an existing reachable network without setup here. If a local contact appears unavailable, the invitation shortcut opens network setup. A contact label or IP does not identify a bot. Orbit never silently migrates that conversation.
+Open **Сеть Orbit** from the Windows launcher. Ordinary LAN chat works on an existing reachable network without setup here. If a local contact appears unavailable, the invitation shortcut opens network setup. A contact label or IP does not identify a bot. Orbit never silently migrates that conversation.
 
 1. Choose **Создать сеть**. The first pair can exchange the private OG3 invitation and GA3 answer as text or files. For an invitation through bots, see below.
 2. Compare all three groups of the code with the other person. Each side must confirm and grant the direct link. Invite other PCs individually. A suggestion from another member carries no trust. A and B can both know C without gaining access to each other.
@@ -21,7 +21,7 @@ A local profile keeps the network ID, device ID, names and virtual addresses. On
 - **First meeting**. The host shares the numeric bot ID shown in **Первое знакомство**. The guest enters that ID, selects **Скопировать одноразовый контакт** and passes the OC1 card privately to the host through a trusted channel outside the bots. Treat this code as a secret. It contains temporary keys, expires after ten minutes and requires the guest to keep the service running. Clear the clipboard after use. The host pastes it into **Пригласить в мою сеть** and sends the invitation. The guest may decline. Accepting starts a direct connection. Compare codes independently before granting access. Both sides then exchange fresh persistent binding keys over the verified connection.
 - **Reconnect**. With the window running, approved pairs can exchange new connection details and compare the session proof automatically. Launch with Orbit is a separate choice. This cannot start an OS adapter. Pause, disconnect, revoke the binding or forget the bot from its settings. Revoking a binding stops future coordination. Disconnect separately to end an active direct link.
 - **Backup text**. Both users must opt in per peer. When the direct link is down, use the explicit bot send action in that member's chat. There is no automatic forwarding from the LAN messenger. A short message is at most 1000 UTF-16 units. The receiver ignores old envelopes after three minutes and rejects repeats. Keep both clocks accurate. A successful Bot API request gives no guarantee that the other person received or read a message.
-- The integration encrypts invitation data, replies, verification signals and optional backup text with AES-256-GCM. The Telegram service can observe bot identities, timing, message sizes and transport headers. Calls, files and IP packets never use the bots. The Windows user profile protects saved credentials, binding keys and counters via DPAPI. This preview has no independent security audit. It does not protect against a compromised endpoint or provide a ratchet for old bot ciphertext.
+- The integration encrypts invitation data, replies, verification signals and optional backup text with AES-256-GCM. The Telegram service can observe bot identities, timing, message sizes and transport headers. Calls, files and IP packets never use the bots. The Windows user profile protects saved credentials, binding keys and counters via DPAPI. This integration has no independent security audit. It does not protect against a compromised endpoint or provide a ratchet for old bot ciphertext.
 
 ## Streaming files and screen sharing
 
@@ -31,17 +31,17 @@ On Windows, choose **Экран** and let the peer answer with **Принять 
 
 ## Direct calls and attachments
 
-In Desktop Preview 36, the launcher footer, call widget, island, Game Mode and a paired assistant follow the same direct call. Minimize the direct window to keep the current session on Windows. Closing it ends the session. The footer badge counts incoming messages when the window is inactive. The context menu keeps **Локальные чаты** available. Only the current session can handle its controls. An active local call takes priority.
+The launcher footer, call widget, island, Game Mode and a paired assistant follow the same direct call. Minimize the direct window to keep the current session on Windows. Closing it ends the session. The footer badge counts incoming messages when the window is inactive. The context menu keeps **Локальные чаты** available. Only the current session can handle its controls. An active local call takes priority.
 
 **Открыть на ПК** on the phone brings up the PC call for a local answer. Accept camera and microphone access on the PC. A phone with call control permission can decline, mute or end the PC call. The assistant does not receive direct chat history or verification codes.
 
-With Desktop Preview 38 and Mobile Preview 35, choose **Звук на телефоне** in the assistant after the PC call connects. Give the paired device call and audio permission first. A video call can use the phone camera or screen with separate grants. Sharing the screen replaces the camera image. Direct calls carry microphone audio only. The PC must stay connected. Return with **Звук на ПК** or **Вернуть звук на ПК**. The PC microphone stays muted until you turn it on again. Revocation and a missed phone heartbeat release the bridge. A standalone direct session on Android still uses the phone's own identity.
+In 3.0.3 choose **Звук на телефоне** in the assistant after the PC call connects. Give the paired device call and audio permission first. A video call can use the phone camera or screen with separate grants. Sharing the screen replaces the camera image. Direct calls carry microphone audio only. The PC must stay connected. Return with **Звук на ПК** or **Вернуть звук на ПК**. The PC microphone stays muted until you turn it on again. Revocation and a missed phone heartbeat release the bridge. A standalone direct session on Android still uses the phone's own identity.
 
 - In a verified direct conversation with no active call or F1 transfer, press the microphone beside the message. Stop, listen, then discard or choose **Предложить**. The recipient can decline before any recording bytes are sent. A draft lasts up to three minutes and 8 MiB in memory. Hiding the window during capture cancels recording. Recording needs WebM support in the installed WebView.
 - Use **Открыть фото** or **Прослушать** to preview a received F1 image or audio file after acceptance and verification. Playback requires an explicit action. Clear removes the in-memory copy. Streamed F2 originals are saved separately.
 
 - On Windows, use the paperclip or paste a single file or screenshot in the message field with Ctrl+V. Preview local PNG, JPEG or WebP images and cancel without sending. Windows sends the original file, which may contain metadata.
-- On Android Preview 33, choose **Выбрать файл**, then **Галерея** or **Камера**. Review the shot and select **Прикрепить фото**. Orbit prepares a JPEG without EXIF, up to 1600 pixels on the long edge and 2 MiB. Choose **Файл** for the original, including any metadata.
+- On Android, choose **Выбрать файл**, then **Галерея** or **Камера**. Review the shot and select **Прикрепить фото**. Orbit prepares a JPEG without EXIF, up to 1600 pixels on the long edge and 2 MiB. Choose **Файл** for the original, including any metadata.
 - The F1 preview path for small attachments, paste and legacy clients retains its 16 MiB ceiling. **Предложить** shares name, size and digest. After acceptance use **Сохранить**. For larger originals select the F2 path above.
 
 ## Connect
@@ -63,7 +63,7 @@ Use the **peer's virtual address** for a direct game connection. Services listen
 
 - Each verified session derives two temporary IPv4 addresses. Each operating system gets one peer route (`/32`), MTU 1280. No default gateway, DNS replacement, subnet advertising or automatic firewall changes.
 - The additional capability uses its own versioned messages over the established pair. Both endpoints must advertise support. Grants are per pair. A fresh activation binds packets to both consent tokens.
-- Only peer-to-peer IPv4 TCP, UDP and ICMP packets pass the address and size checks. Fragmented packets and source-routing options are rejected. Bounded queues drop packets under congestion. This preview uses the existing reliable transport, so packet loss can delay later game traffic.
+- Only peer-to-peer IPv4 TCP, UDP and ICMP packets pass the address and size checks. Fragmented packets and source-routing options are rejected. Bounded queues drop packets under congestion. The IP link uses the existing reliable transport, so packet loss can delay later game traffic.
 - This conversation link covers two devices and direct IP entry. For multiple Windows devices open the separate network above.
 
 ## Data and recovery
@@ -86,7 +86,7 @@ Windows prerequisites include the Orbit .NET 8 build prerequisites, Python 3, Go
 ./mobile/android/Build-Preview.ps1 -Isolated -WithTransport -CheckState -Sdk $sdk -QrLibrary $qr
 ```
 
-With the default private paths, `./Build-Network-Preview.ps1 -Desktop -WithTransport` also builds the Windows host. Plain `-Desktop` and plain Android `-Isolated` omit the native modules. The Android Transport option requires an isolated preview.
+With the default private paths, `./Build-Network-Preview.ps1 -Desktop -WithTransport` also builds the Windows host. Plain `-Desktop` and plain Android `-Isolated` omit the native modules. Official releases use `./Build-Installer.ps1 -WithTransport` and `./mobile/android/Build-Preview.ps1 -Release -WithTransport -CheckState` with the release signing configuration. Add `-AllAndroidAbis` to the core build for the universal APK. Signed upgrades use the original Android package ID and signing lineage. Never use a preview signing key as a replacement for the release identity.
 
 ## Reproduction on a Windows test machine
 

@@ -12,7 +12,7 @@ $null = New-Item -ItemType Directory -Path $work
 $package = 'dev.orbit.launcher.mobile'
 $target = if ($Isolated) { "$package.preview" } else { $package }
 $checks = 'LinkStoreChecks', 'ChatSendQueueChecks', 'LanTransferWatchChecks', 'LanCallRecoveryChecks',
-    'LanDeliveryRetryChecks', 'LanGroupJoinRetryChecks'
+    'LanDeliveryRetryChecks', 'LanGroupJoinRetryChecks', 'MobileReleaseChecks'
 $files = foreach ($name in $checks) {
     $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "$name.java"))
     $source = Join-Path $work "$name.java"

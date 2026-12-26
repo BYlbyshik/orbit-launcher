@@ -111,6 +111,14 @@ static class GameConsoleChecks
                     exitCode = 0;
                     return;
                 }
+                if (args is ["--game-player"])
+                {
+                    MenuTheme.Install(application);
+                    await GameConsoleWindow.CheckPlayerSeek();
+                    await GameConsoleWindow.CheckQuickVolumePad();
+                    exitCode = 0;
+                    return;
+                }
                 if (args is ["--covers"])
                 {
                     MenuTheme.Install(application);

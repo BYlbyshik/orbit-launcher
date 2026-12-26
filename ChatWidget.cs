@@ -36,40 +36,60 @@ sealed partial class OrbitSession
         localChat is { } service && !service.IsBlocked(source) && FindChatTarget(service, source) is not null &&
         (ChatWidgetCall(source) is not null || localCall is null && !DirectState.HasCall && service.Listening);
 
-    async Task CallFromWidget(string source)
+    async Task CallFromWidget(string source, CallButtonState displayed, Action? dismiss = null)
     {
-        if (!CanCallFromWidget(source)) return;
-        if (ChatWidgetCall(source) is not { } call)
+        // A phone icon can mean dial, answer or open. Never reinterpret the
+        // original gesture if an invitation changes while it is in flight.
+        bool Current() => !exiting && (ChatWidgetCall(source)?.Buttons ?? default) == displayed &&
+            CanCallFromWidget(source);
+        if (!Current()) return;
+        dismiss?.Invoke();
+        if (displayed == default)
         {
-            CallContact(source);
+            await CallContactAsync(source, Current);
             return;
         }
+        if (!Current() || ChatWidgetCall(source) is not { } call) return;
         OpenTrackedCall(call);
-        if (call.Ringing) await call.Answer();
+        if (displayed.Ringing && Current()) await call.Answer();
     }
 
     void AddChatWidgetActions(ContextMenu menu, MenuWidget widget)
     {
         if (widget.Source.Length == 0) return;
         var other = new MenuItem();
+        string source = widget.Source;
+        bool openChat = widget.ChatQuickCall;
+        CallButtonState? displayed = null;
         other.Click += async (_, _) =>
         {
-            if (widget.ChatQuickCall) OpenLocalChat(widget.Source);
-            else await CallFromWidget(widget.Source);
+            if (exiting || displayed is not { } state || widget.Source != source || widget.ChatQuickCall != openChat) return;
+            displayed = null;
+            if (openChat) OpenLocalChat(source);
+            else await CallFromWidget(source, state);
         };
         menu.Items.Add(other);
         menu.Opened += (_, _) =>
         {
-            other.Visibility = FindChatTarget(localChat, widget.Source) is null ? Visibility.Collapsed : Visibility.Visible;
-            other.Header = widget.ChatQuickCall ? "Открыть чат" : ChatWidgetCallLabel(ChatWidgetCall(widget.Source));
-            other.IsEnabled = widget.ChatQuickCall || CanCallFromWidget(widget.Source);
+            source = widget.Source;
+            openChat = widget.ChatQuickCall;
+            var call = ChatWidgetCall(source);
+            other.Visibility = FindChatTarget(localChat, source) is null ? Visibility.Collapsed : Visibility.Visible;
+            other.Header = openChat ? "Открыть чат" : ChatWidgetCallLabel(call);
+            other.IsEnabled = openChat || CanCallFromWidget(source);
+            displayed = other.IsEnabled && other.Visibility == Visibility.Visible ? call?.Buttons ?? default(CallButtonState) : null;
         };
     }
 
     FrameworkElement ChatWidget(MenuWidget widget, Action refreshed)
     {
         var row = new DockPanel { MinHeight = 32 };
-        bool configured = widget.Source.Length > 0;
+        string source = widget.Source;
+        bool configured = source.Length > 0;
+        bool quickCall = configured && widget.ChatQuickCall;
+        var press = quickCall ? new CallPress(row) : null;
+        bool CurrentWidget() => !exiting && row.IsLoaded && row.IsVisible &&
+            widget.Source == source && quickCall == (configured && widget.ChatQuickCall);
         var caption = Label("", 12, Text, true);
         caption.TextTrimming = TextTrimming.CharacterEllipsis;
         var glyph = Glyph("\uE8BD", 14, Accent);
@@ -78,19 +98,25 @@ sealed partial class OrbitSession
         actionContent.Children.Add(caption);
         var action = Button(actionContent, async () =>
         {
+            if (!CurrentWidget()) return;
             if (!configured)
             {
                 OpenLocalChat();
                 return;
             }
 
+            if (press is not null && CanCallFromWidget(source))
+            {
+                if (press.Matches(ChatWidgetCall(source)?.Buttons ?? default))
+                    await CallFromWidget(source, press.Displayed);
+                return;
+            }
             try
             {
                 var service = await GetLocalChat();
-                if (exiting) return;
-                if (FindChatTarget(service, widget.Source) is null) ChooseChatContact(widget, refreshed);
-                else if (widget.ChatQuickCall) await CallFromWidget(widget.Source);
-                else OpenLocalChat(widget.Source);
+                if (!CurrentWidget()) return;
+                if (FindChatTarget(service, source) is null) ChooseChatContact(widget, refreshed);
+                else if (!quickCall) OpenLocalChat(source);
             }
             catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }
         }, Chrome(ThemeTone.Control, "#50476285"), new Thickness(8, 7, 8, 7));
@@ -142,11 +168,11 @@ sealed partial class OrbitSession
             var target = FindChatTarget(service, widget.Source);
             var active = ChatWidgetCall(widget.Source);
             bool missing = configured && service is not null && target is null;
-            bool quickCall = configured && widget.ChatQuickCall && target is not null;
+            if (press is not null) press.Displayed = active?.Buttons ?? default;
             caption.Text = missing ? "Выбрать чат" : quickCall ? ChatWidgetCallLabel(active)
                 : configured ? "Открыть чат" : "Открыть чаты";
             glyph.Text = missing ? "\uE713" : quickCall ? "\uE717" : "\uE8BD";
-            action.IsEnabled = !quickCall || CanCallFromWidget(widget.Source);
+            action.IsEnabled = !quickCall || missing || CanCallFromWidget(widget.Source);
             action.ToolTip = caption.Text;
             AutomationProperties.SetName(action, target is null ? caption.Text : caption.Text + " · " + target.Name);
 

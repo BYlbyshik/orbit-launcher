@@ -1,8 +1,14 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
     [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
     [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$GroupRecovery, [switch]$Sampling, [switch]$Steam, [switch]$Taskbar,
-    [switch]$Covers, [switch]$IsolatedInput, [switch]$ChatOutbox, [switch]$Tray, [switch]$GameDirect, [switch]$GameCallCycle)
+    [switch]$Covers, [switch]$IsolatedInput, [switch]$ChatOutbox, [switch]$Tray, [switch]$GameDirect, [switch]$GameCallCycle, [switch]$GamePlayer)
 $ErrorActionPreference = 'Stop'
+if ($GamePlayer) {
+    if ($PSBoundParameters.Keys | Where-Object { $_ -notin 'GamePlayer','RuntimeVersion','IsolatedInput' }) {
+        throw 'Run -GamePlayer separately.'
+    }
+    $IsolatedInput = $true
+}
 if ($GameCallCycle) {
     if ($PSBoundParameters.Keys | Where-Object { $_ -notin 'GameCallCycle','RuntimeVersion','IsolatedInput' }) {
         throw 'Run -GameCallCycle separately.'
@@ -105,6 +111,10 @@ if ($IsolatedInput -or $FrameTiming) {
     Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint handle, int id);' 'internal static bool UnregisterHotKey(nint handle, int id) => true;'
 }
 & (Join-Path $PSScriptRoot 'TrayProvider.ps1') -Code $code -Tray:$Tray
+if ($GamePlayer) {
+    # Never focus the hidden test window on the user's desktop.
+    Set-FixtureSource 'GameConsoleQuick.cs' 'AuraVolume.IsKeyboardFocusWithin;' 'FixtureVolumeFocus;'
+}
 if ($GameDirect) {
     Set-FixtureSource 'GameConsoleIsland.cs' 'var foreground = Native.GetForegroundWindow();' 'var foreground = FixtureForeground ?? 0;'
 }
@@ -258,6 +268,7 @@ if ($Covers) {
     $mode = @('--covers')
 }
 if ($GameDirect) { $mode = @('--game-direct') }
+if ($GamePlayer) { $mode = @('--game-player') }
 if ($Sampling) { $mode = @('--sampling') }
 if ($Steam) { $mode = @('--steam') }
 if ($Taskbar) { $mode = @('--taskbar') }

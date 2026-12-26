@@ -72,6 +72,10 @@ sealed partial class GameConsoleWindow
         }
         QuickSearch.IsKeyboardFocusedChanged += (_, _) => QuickSearchBox.SetResourceReference(
             Border.BorderBrushProperty, QuickSearch.IsKeyboardFocused ? "ConsoleFocus" : "ConsoleEdge");
+        AuraVolume.IsKeyboardFocusWithinChanged += (_, _) =>
+        {
+            if (QuickOpen && quickPadHints) PaintQuickHints();
+        };
         PreviewMouseDown += (_, _) => QuickInputChanged(false);
         PaintQuickHome();
     }
@@ -315,13 +319,23 @@ sealed partial class GameConsoleWindow
         pendingQuickHover.Start();
     }
 
-    void PaintQuickHints() => QuickHints.Text = quickPadHints
-        ? quickEditing
-            ? "A   Ввести      X   Стереть      LB / RB   Язык      Menu   Пробел      Y / B   Готово"
-            : "A   Открыть      X   Избранное      Y   Клавиатура      LB / RB   Разделы      LT / RT   Страницы      Menu   Виджеты      B   Назад"
-        : quickEditing
-            ? "Стрелки   Выбор клавиши      Enter   Ввести      Esc   Скрыть клавиатуру"
-            : "Ctrl+F   Поиск      Insert   Избранное      PgUp / PgDn   Страницы      Ctrl+I   Виджеты      Esc   Назад";
+    bool QuickVolumeFocused => QuickWidgetsActive && AuraVolume.IsVisible && AuraVolume.IsKeyboardFocusWithin;
+
+    void PaintQuickHints()
+    {
+        if (quickPadHints && QuickVolumeFocused)
+        {
+            QuickHints.Text = "← / →   Громкость AURA      A   Вкл./выкл. звук      ↑   К карточкам      ↓   Показатели      B   Назад";
+            return;
+        }
+        QuickHints.Text = quickPadHints
+            ? quickEditing
+                ? "A   Ввести      X   Стереть      LB / RB   Язык      Menu   Пробел      Y / B   Готово"
+                : "A   Открыть      X   Избранное      Y   Клавиатура      LB / RB   Разделы      LT / RT   Страницы      Menu   Виджеты      B   Назад"
+            : quickEditing
+                ? "Стрелки   Выбор клавиши      Enter   Ввести      Esc   Скрыть клавиатуру"
+                : "Ctrl+F   Поиск      Insert   Избранное      PgUp / PgDn   Страницы      Ctrl+I   Виджеты      Esc   Назад";
+    }
 
     void ResizeQuickStage(object sender, SizeChangedEventArgs e)
     {

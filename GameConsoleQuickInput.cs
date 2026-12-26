@@ -203,6 +203,7 @@ sealed partial class GameConsoleWindow
         if ((pressed & 0x1000) != 0)
         {
             if (quickEditing) TypeQuickKey(quickKeyIndex);
+            else if (QuickVolumeFocused) AuraMute.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             else if (Keyboard.FocusedElement is ButtonBase { IsEnabled: true } button && QuickLayer.IsKeyboardFocusWithin)
                 button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             else SetQuickKeys(true);
@@ -213,6 +214,7 @@ sealed partial class GameConsoleWindow
         long now = Environment.TickCount64;
         if ((pressed & 15) == 0 && now < nextDirection) return;
         nextDirection = now + ((pressed & 15) == 0 ? 120 : 340);
+        if (QuickVolumeFocused && AdjustMusicOnController(AuraVolume, direction)) return;
         if (!NavigateQuick(direction) && Keyboard.FocusedElement is UIElement focused)
             focused.MoveFocus(new TraversalRequest(direction switch
             {

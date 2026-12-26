@@ -14,7 +14,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WithTransport -and !$Isolated) { throw 'Private Transport is available only in an isolated Orbit Preview. Add -Isolated.' }
+if ($WithTransport -and !($Isolated -or $Release)) { throw 'Use -Isolated or -Release with -WithTransport.' }
 if ($Isolated -and $Release) { throw 'Isolated previews cannot be published as release updates.' }
 if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
     $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.3-Preview.35.apk'
@@ -22,6 +22,8 @@ if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
 if ($WithTransport) {
     $transportRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\artifacts\transport'))
     $transportLibs = @('lib/arm64-v8a/liborbit.so', 'lib/x86_64/liborbit.so')
+    # A universal signed update must also install over the older Java-only APK on 32-bit phones.
+    if ($Release) { $transportLibs += 'lib/armeabi-v7a/liborbit.so', 'lib/x86/liborbit.so' }
     foreach ($lib in $transportLibs) {
         $library = Join-Path $transportRoot $lib
         if (!(Test-Path -LiteralPath $library -PathType Leaf) -or !(Get-Item -LiteralPath $library).Length) {
@@ -140,14 +142,16 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
-$versionCode = if ($Release) { '30041' } elseif ($Isolated) { '30057' } else { '30037' }
-$versionName = if ($Release) { '3.0.2' } elseif ($Isolated) { '3.0.3-preview.35' } else { '3.0-mobile-preview.37' }
+$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30057' } else { '30037' }
+$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.3-preview.35' } else { '3.0-mobile-preview.37' }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, '-R', $resources,
     '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)
 Invoke-BuildTool 'jar' @('uf', $unsigned, '-C', $dex, 'classes.dex')
 if ($WithTransport) {
-    Invoke-BuildTool 'jar' @('uf', $unsigned, '-C', $transportRoot, $transportLibs[0], '-C', $transportRoot, $transportLibs[1])
+    $nativeArgs = @('uf', $unsigned)
+    foreach ($lib in $transportLibs) { $nativeArgs += '-C', $transportRoot, $lib }
+    Invoke-BuildTool 'jar' $nativeArgs
 }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
 $sign = @('sign')

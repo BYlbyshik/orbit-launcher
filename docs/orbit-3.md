@@ -4,7 +4,13 @@
 
 - On Windows x64, choose **Настройки → Обновления → Проверить сейчас** in Orbit or run [Orbit-Setup-x64.exe](https://github.com/BYlbyshik/orbit-launcher/releases/latest/download/Orbit-Setup-x64.exe). Keep the existing installation folder. Game Mode is optional and marked **Бета**.
 - On Android 8 or later, open [Orbit-Mobile.apk](https://github.com/BYlbyshik/orbit-launcher/releases/latest/download/Orbit-Mobile.apk) and confirm installation. Update over the previous official APK to keep local chats. If Android rejects a different signing identity, keep the old installation and report the issue before removing anything.
-- On both devices you need a local network or VPN route between peers for messaging and calls. Windows calls use WebView2. Keep Android System WebView current.
+- Local chats and the assistant need a reachable LAN or VPN route. For a direct session the devices need a working peer-to-peer route. Windows calls use WebView2. Keep Android System WebView current.
+
+## Connect directly in 3.0.3
+
+1. Open **Прямая связь** from the main menu on Windows or the connection screen on Android. Create an invitation on one device and choose **Принять** on the other.
+2. Exchange the invitation and response privately. Compare all three groups of the code using another trusted channel. Stop if anything differs. Each participant confirms the match.
+3. Start a call or type a message. The IP link has a separate consent step. Windows can also connect multiple PCs through **Сеть Orbit**. **Координация** and backup text are optional Windows features. See [the full guide](../Transport/README.md) before granting network access.
 
 ## Updates on Android
 
@@ -59,7 +65,7 @@ Open **Оформление → Виджеты** to show the clock, choose a loc
 
 If you see a page counter such as **1/3 ›**, click it, focus it and press **A** on a controller, or use the mouse wheel over the row. Orbit pauses readings on hidden pages unless you enable continuous charts. On small screens the graph icon opens the meter editor.
 
-In the local Desktop Preview 38, choose a number, a bar or a ring for live percentages. Narrow cards can switch to a bar for readability. Charts require continuous monitoring. Cover transitions respect reduced motion and keep the last image visible until a new one is ready.
+In 3.0.3, choose a number, a bar or a ring for live percentages. Narrow cards can switch to a bar for readability. Charts require continuous monitoring. Cover transitions respect reduced motion and keep the last image visible until a new one is ready.
 
 Choose **Metrics → For this game** to save independent presets, sampling intervals and chart history for a game or pack. Switching back to the shared set and saving removes that game's overrides. You can cancel before saving.
 

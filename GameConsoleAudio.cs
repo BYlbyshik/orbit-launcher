@@ -223,7 +223,7 @@ sealed partial class GameConsoleWindow
     bool AdjustMusicOnController(UIElement focused, int direction)
     {
         if (direction is not (4 or 8) || focused is not Slider slider ||
-            slider != AuraVolume && slider != AuraSeek || !slider.IsVisible) return false;
+            slider != AuraVolume && slider != AuraSeek || !slider.IsVisible || !slider.IsEnabled) return false;
         slider.Value = Math.Clamp(slider.Value + (direction == 4 ? -1 : 1) * slider.SmallChange,
             slider.Minimum, slider.Maximum);
         return true;
