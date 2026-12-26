@@ -4,6 +4,27 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 30 with Android Preview 27
+
+### Open the running app
+
+Click a pinned app or use its tile on the phone. Orbit first looks for a window belonging to that installation. If the app is running without a visible window, Orbit looks for one matching notification icon, including in the hidden icons panel. The AURA button in Game Mode now uses the dock's window history and can reveal the compact tray. **Продолжить** follows the original process even if the app created a new window.
+
+If Windows exposes several matching icons or the app has no usable icon, Orbit skips the click. It can still show a previously visible main window that it recognizes. When the running app cannot be restored, use its own tray menu. Orbit will not start another copy as a fallback. For a cold launch, repeated clicks are suppressed while Windows processes the command and for another 1.8 seconds after it returns.
+
+The assistant shows **Ждём ПК…** during a slow request. A successful response means Windows accepted the launch or Orbit restored the existing window. It does not measure application load time. Removing a shortcut or revoking launch access invalidates a pending request, even if access is granted again. A timeout never sends another launch.
+
+### Calls
+
+* With the call panel open on an authorized phone, the current speaker stays visible when the Windows call window is minimized and the voice overlay is off. The extra speaker sampling stops shortly after the phone stops requesting it.
+* In standalone mode, rotating the phone keeps the live camera running. Closing the call sheet with **×** or **Back** stops the camera while keeping voice connected. Reopen the call and confirm the private preview to send video again.
+
+### Verification
+
+Run `./tests/Check-GameConsole.ps1 -IsolatedInput -Tray` on Windows. The test uses a private desktop, a separate WPF process and Windows UI Automation. It checks visible and hidden buttons, duplicate names, focus transitions, window recreation, launch permissions and slow shell responses. It does not click real Explorer icons.
+
+The Android checks used an isolated API 34 emulator, virtual cameras and synthetic audio. Test physical cameras and microphones, actual Explorer icon behavior, installed players and exclusive full-screen games separately.
+
 ## Desktop Preview 29 with Android Preview 26
 
 ### Ruby glass

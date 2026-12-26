@@ -63,23 +63,43 @@ sealed partial class LocalCall
             throw new Exception("Unexpected initial video choice");
         await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
         int before = await InboundAudioForTest();
-        if (File.Exists("speaker-test"))
+        async Task MinimizeHost()
         {
-            // Inject a deterministic activity event at the WebView boundary. The synthetic
-            // sine waves from both fixture clients are otherwise indistinguishable here.
-            await Probe("prefs.overlay = false; hideVoiceOverlay()");
-            var mira = links.Values.Single(link => link.Peer.DisplayName == "Мира");
-            var active = new CallPeerStatus(mira.Peer.Id, false, true);
-            var report = new CallBrowserEvent("overlay", null, null, true, false, false, new[] { active }, 0);
-            BrowserEvent(report);
+            var callHandle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            if (window.ShowActivated || window.ShowInTaskbar || window.Opacity != 0 || callHandle == 0)
+                throw new Exception("Test requires a hidden and non-activating call window.");
+            if (window.WindowState != System.Windows.WindowState.Minimized)
+                ShowFixtureWithoutFocus(callHandle, 7); // SW_SHOWMINNOACTIVE
+            await CheckMedia("!windowVisible && !callVisible() && [...peers.values()].every(p => !JSON.parse(p.publishedMedia).receivingCamera)");
+            if (window.WindowState != System.Windows.WindowState.Minimized) throw new Exception("Expected a minimized host.");
+        }
+
+        bool checkSpeaker = File.Exists("speaker-test");
+        if (checkSpeaker)
+        {
+            // Isolate one synthetic RTP source and let the actual WebView meter
+            // detect it. The desktop overlay and visible call UI are both off.
+            await Probe("prefs.overlay = false; hideVoiceOverlay(); syncVoiceMeter()");
+            await MinimizeHost();
+            camera.SetCallMicMuted(true);
+            screen.SetCallMicMuted(false);
+            await CheckMedia("phoneSpeakerRevision > 0 && voiceTimer !== undefined && !lastOverlay");
+            await Await(() => camera.MicMuted && !screen.MicMuted && PhoneSpeaker == "Мира" &&
+                CurrentSpeaker == null, "one active voice with overlay disabled");
             Mark("speaker-active");
             await Await(() => File.Exists("speaker-seen"), "assistant shows the current speaker");
-            BrowserEvent(report with { Show = false });
+            screen.SetCallMicMuted(true);
+            await Await(() => screen.MicMuted && PhoneSpeaker == null, "speaker clears on remote mute");
             Mark("speaker-cleared");
         }
         Mark("sources");
         await Await(() => File.Exists("unmuted-phone") && !MicMuted, "unmute phone with current input revision");
         await CheckMedia("phoneVoice.current.active && !muted");
+        if (checkSpeaker)
+        {
+            screen.SetCallMicMuted(false);
+            camera.SetCallMicMuted(false);
+        }
         Mark("input-on");
         if (File.Exists("restart-app"))
         {
@@ -106,12 +126,7 @@ sealed partial class LocalCall
         await Task.Delay(350, token);
         if (!MicMuted) throw new Exception("Stale PC command unmuted the phone");
         await CheckMedia("phoneVoice.current.active && muted");
-        var callHandle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
-        if (window.ShowActivated || window.ShowInTaskbar || window.Opacity != 0 || callHandle == 0)
-            throw new Exception("Test requires a hidden and non-activating call window.");
-        ShowFixtureWithoutFocus(callHandle, 7); // SW_SHOWMINNOACTIVE
-        await CheckMedia("!windowVisible && !callVisible() && [...peers.values()].every(p => !JSON.parse(p.publishedMedia).receivingCamera)");
-        if (window.WindowState != System.Windows.WindowState.Minimized) throw new Exception("Expected a minimized host.");
+        await MinimizeHost();
         Console.WriteLine("Assistant transfers continue with the desktop call minimized.");
         Mark("input-off");
         if (relay)
@@ -144,9 +159,16 @@ sealed partial class LocalCall
         await Await(() => File.Exists("lose-status") && !bridge.Viewing, "pause video on control loss");
         await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
         if (!PhoneAudio || phoneVoice != bridge || ConnectedForTest != 2) throw new Exception("Lost audio with status");
+        if (checkSpeaker)
+        {
+            await CheckMedia("!phoneSpeakerRevision && voiceTimer === undefined && !lastOverlay");
+            if (PhoneSpeaker != null) throw new Exception("Stale phone speaker without a live viewer");
+        }
         Mark("status-lost");
         await Await(() => File.Exists("resume-status") && bridge.Viewing, "explicit viewer restart");
         await CheckMedia("phoneVoice.current.demoStream && phoneVoice.current.returnSender.track");
+        if (checkSpeaker)
+            await CheckMedia("phoneSpeakerRevision > 0 && voiceTimer !== undefined && !lastOverlay");
         Mark("watch-again");
         await Await(() => !bridge.Viewing, "hide viewer");
         await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");

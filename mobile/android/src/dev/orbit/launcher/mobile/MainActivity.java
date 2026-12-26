@@ -94,6 +94,8 @@ public final class MainActivity extends Activity {
     private boolean accessRevoked;
     private String gameRevision, gameShortcut;
     private boolean gameStarting;
+    private String pendingLaunch;
+    private int launchGeneration;
     private int panelDraw;
     private final int[] boardScrollY = new int[2];
     private OrbitLink.PanelSize panelSize = new OrbitLink.PanelSize();
@@ -850,17 +852,18 @@ public final class MainActivity extends Activity {
         Runnable paint = () -> {
             boolean online = Boolean.TRUE.equals(pcOnline);
             boolean active = online && enabled && id.equals(gameShortcut);
+            boolean waiting = enabled && online && launchGeneration == generation && id.equals(pendingLaunch);
             boolean pending = active && gameStarting;
-            boolean actionable = online && enabled && !pending;
+            boolean actionable = online && enabled && !pending && !waiting;
             square.setEnabled(actionable);
             square.setFocusable(actionable);
             square.setAlpha(enabled && online ? 1f : .52f);
             square.setBackground(touch(SURFACE, 19, active ? appearance.style().accentOn(appearance.style().surface) : STROKE));
             square.setContentDescription(!online ? title + " · нет связи с ПК" :
                     !enabled ? title + " · запуск отключён на ПК" :
-                    (pending ? "Запускается " : active ? "Продолжить " : verb) + title);
-            boolean marked = active || !badge.isEmpty();
-            state.setText(active ? pending ? "Запуск…" : "Продолжить" : badge);
+                    (pending ? "Запускается " : waiting ? "Ожидаем ответ ПК, " : active ? "Продолжить " : verb) + title);
+            boolean marked = pending || waiting || active || !badge.isEmpty();
+            state.setText(pending ? "Запуск…" : waiting ? "Ждём ПК…" : active ? "Продолжить" : badge);
             state.setVisibility(marked ? View.VISIBLE : View.GONE);
             state.setTextColor(active ? appearance.style().accentText() : appearance.style().accentOn(appearance.style().surface));
             state.setBackground(active ? shape(MINT, 8, 0) : null);
@@ -1220,8 +1223,21 @@ public final class MainActivity extends Activity {
         boolean resume = id.equals(gameShortcut) && !gameStarting;
         String resumeRevision = resume ? gameRevision : null;
         busy = true;
-        run(() -> selected.launch(id, resumeRevision), response -> {
+        pendingLaunch = id;
+        launchGeneration = generation;
+        // Don't resize the artwork for fast local acknowledgements.
+        Runnable waiting = () -> {
+            if (link == selected && id.equals(pendingLaunch) && launchGeneration == generation) repaintGame(id);
+        };
+        ui.postDelayed(waiting, 180);
+        Runnable finish = () -> {
+            ui.removeCallbacks(waiting);
             busy = false;
+            pendingLaunch = null;
+            repaintGame(id);
+        };
+        run(() -> selected.launch(id, resumeRevision), response -> {
+            finish.run();
             if (link != selected) return;
             switch (response.optString("state")) {
                 case "accepted":
@@ -1239,7 +1255,9 @@ public final class MainActivity extends Activity {
                     break;
                 case "busy": update("Компьютер ещё обрабатывает предыдущую команду."); break;
                 case "unavailable":
-                    update("Действие недоступно. Проверьте сборку или сервер в ImLauncher на ПК.");
+                    update(resume ? "Не удалось вернуть окно. Проверьте приложение на ПК." :
+                            action.isEmpty() ? "Не удалось открыть приложение на ПК. Проверьте его значок в трее." :
+                            "Действие недоступно. Проверьте сборку или сервер в ImLauncher на ПК.");
                     schedulePresence(650);
                     break;
                 case "denied": panelDenied(); break;
@@ -1248,7 +1266,8 @@ public final class MainActivity extends Activity {
                     schedulePresence(650);
             }
         }, error -> {
-            if (link != selected) { busy = false; return; }
+            finish.run();
+            if (link != selected) return;
             networkFailure(error);
             stopPresence();
             schedulePresence(6000);

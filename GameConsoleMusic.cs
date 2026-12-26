@@ -17,7 +17,7 @@ sealed partial class GameConsoleWindow
     readonly ConsoleSpectrum spectrum = new();
     AuraMusic? consoleTrack;
     bool queueOpen, musicReading, musicSending, openingAura, auraInstalled;
-    int playerEpoch;
+    int playerEpoch, playerActivationEpoch;
     long nextAuraProbe, nextGameMusicCommand;
 
     void ConfigurePlayer()
@@ -259,18 +259,22 @@ sealed partial class GameConsoleWindow
         }
     }
 
-    async void OpenAura(object sender, RoutedEventArgs e)
+    async void OpenAura(object sender, RoutedEventArgs e) => await OpenPlayerWindow();
+
+    async Task OpenPlayerWindow()
     {
-        if (closed || openingAura || !auraInstalled) return;
+        if (closed || openingAura || !auraInstalled || OpenPlayer is not { } open) return;
         openingAura = true;
         UpdateMusicButtons();
         MinimizeConsole();
         var dispatcher = Dispatcher;
-        bool Current() => !Volatile.Read(ref closed) && !Volatile.Read(ref consoleActive) && !dispatcher.HasShutdownStarted;
+        int epoch = playerActivationEpoch;
+        bool Current() => !Volatile.Read(ref closed) && !dispatcher.HasShutdownStarted &&
+            !Volatile.Read(ref consoleActive) && epoch == Volatile.Read(ref playerActivationEpoch);
         try
         {
-            var result = await Task.Run(() => AuraAppLauncher.Open(Current));
-            if (Current() && result.Error("AURA") is { } error) ShowFailure(error);
+            var result = await open(Current);
+            if (Current() && result?.Error("AURA") is { } error) ShowFailure(error);
         }
         finally
         {

@@ -348,39 +348,46 @@ sealed partial class OrbitSession
         }
     }
 
-    async Task ResumeConsoleGame()
+    async Task<MobileLaunchOutcome> ResumeConsoleGame(Func<bool>? allowed)
     {
-        if (restoringConsoleGame || gameConsole is not { } console || gameRun is not { Window: { } window } run) return;
+        if (restoringConsoleGame) return MobileLaunchOutcome.Busy;
+        if (gameConsole is not { } console || gameRun is not { Window: { } window } run)
+            return MobileLaunchOutcome.Unavailable;
+        if (allowed?.Invoke() == false) return MobileLaunchOutcome.Forbidden;
+        int activation = Interlocked.Increment(ref appActivation);
+        // The foreground hook can observe a recreated HWND during the await.
+        // Match the process lifetime, not the identity of the old record.
+        bool Current() => !Volatile.Read(ref exiting) && Volatile.Read(ref appActivation) == activation &&
+            ReferenceEquals(Volatile.Read(ref gameRun), run) && ReferenceEquals(Volatile.Read(ref gameConsole), console) &&
+            run.Window is { } now && now.AppProcessId == window.AppProcessId && now.ProcessStarted == window.ProcessStarted &&
+            (allowed == null || allowed());
         restoringConsoleGame = true;
         try
         {
-            var target = await Task.Run(() => GameConsoleRun.FindResumeWindow(window));
-            if (exiting || !ReferenceEquals(gameConsole, console) || !ReferenceEquals(gameRun, run) ||
-                !ReferenceEquals(run.Window, window)) return;
-            if (target is not null && target.Handle != window.Handle)
+            var (result, target) = await Task.Run(() => RunningApps.ResumeConfirmed(run.Entry, window, Current,
+                () => PrepareNotificationArea(Current)));
+            if (!Current()) return allowed?.Invoke() == false ? MobileLaunchOutcome.Forbidden : MobileLaunchOutcome.Unavailable;
+            if (target is not null && run.Window?.Handle != target.Handle)
             {
                 run.ChangeCandidate(0);
-                run.Window = window = target;
+                run.Window = target;
                 run.Foreground = false;
                 ApplyDesktopFocus();
             }
-            var result = target is null ? WindowActivation.Unavailable :
-                await Task.Run(() => RunningApps.Restore(window, () =>
-                    !Volatile.Read(ref exiting) && ReferenceEquals(Volatile.Read(ref gameRun), run) &&
-                    ReferenceEquals(Volatile.Read(ref gameConsole), console) && ReferenceEquals(run.Window, window)));
-            if (exiting || !ReferenceEquals(gameConsole, console) || !ReferenceEquals(gameRun, run) ||
-                !ReferenceEquals(run.Window, window)) return;
             if (result == WindowActivation.Foreground)
             {
                 console.MinimizeForGame();
                 RefreshFullscreen();
+                return MobileLaunchOutcome.Accepted;
             }
-            else if (result is WindowActivation.Unavailable or WindowActivation.Background)
+            if (result is WindowActivation.Unavailable or WindowActivation.Background)
             {
                 ResumeWindowUnavailable(run, window);
-                console.ShowFailure("Окно игры пока недоступно.");
+                if (allowed is null) console.ShowFailure("Окно игры пока недоступно.");
             }
-            else console.ShowFailure(result == WindowActivation.Busy ? "Окно игры пока не отвечает." : "Windows ждёт подтверждения в панели задач.");
+            else if (allowed is null)
+                console.ShowFailure(result == WindowActivation.Busy ? "Окно игры пока не отвечает." : "Windows ждёт подтверждения в панели задач.");
+            return result == WindowActivation.Busy ? MobileLaunchOutcome.Busy : MobileLaunchOutcome.Unavailable;
         }
         finally { restoringConsoleGame = false; }
     }

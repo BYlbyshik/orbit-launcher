@@ -58,7 +58,7 @@ final class LanCalls implements AutoCloseable {
         String id;
         State state;
         LanCallMedia media;
-        int nextLink;
+        int nextLink, cameraRequest;
         boolean permissionPending, micUnavailable, everConnected, muted, camera, cameraPending, screenPrompt;
         String watching;
         boolean videoHidden;
@@ -134,14 +134,11 @@ final class LanCalls implements AutoCloseable {
             return;
         }
         stopMonitoring();
+        if (current != null) stopCamera(current);
         if (sheet != null) sheet.closeCameraPreview();
         if (current == null || current.screenPrompt) return;
         if (current.state == State.RINGING && availableInBackground()) updateIncomingNotice();
         else if (!holdsNetwork()) finish("Звонок завершён.", true);
-        else if (current.camera) {
-            current.camera = false;
-            current.media.camera(false);
-        }
         if (sheet != null) sheet.dismiss();
     }
 
@@ -783,22 +780,33 @@ final class LanCalls implements AutoCloseable {
     }
 
 
+    private void stopCamera(Session session) {
+        // A permission result or Camera2 release can arrive after this sheet
+        // was closed and another one was opened on the same live call.
+        session.cameraRequest++;
+        session.cameraPending = false;
+        if (!session.camera) return;
+        session.camera = false;
+        if (session.media != null) session.media.camera(false);
+    }
+
     private void toggleCamera(Session session) {
         if (session.camera) {
-            session.camera = false;
-            session.media.camera(false);
+            stopCamera(session);
             paint();
             return;
         }
-        if (session.cameraPending) return;
+        if (session.cameraPending || !foreground || sheet == null) return;
+        var owner = sheet;
+        int request = ++session.cameraRequest;
         session.cameraPending = true;
         paint();
         activity.requestCallMedia(Manifest.permission.CAMERA, allowed -> {
+            if (session != current || request != session.cameraRequest || !foreground || sheet != owner) return;
             session.cameraPending = false;
-            if (session != current || !foreground || sheet == null) return;
             if (!allowed) feedback = "Разрешите доступ к камере в настройках Android.";
-            else sheet.previewCamera(rear -> {
-                if (session != current || !foreground || sheet == null || session.media == null) return;
+            else owner.previewCamera(rear -> {
+                if (session != current || request != session.cameraRequest || !foreground || sheet != owner || session.media == null) return;
                 session.camera = true;
                 session.media.camera(true, rear);
                 feedback = "";
@@ -913,6 +921,7 @@ final class LanCalls implements AutoCloseable {
             stopMonitoring();
             levels.dismiss();
             closePicker();
+            if (current != null) stopCamera(current);
             if (current != null && current.media != null) {
                 current.watching = null;
                 current.media.bind(null, null, null, false);

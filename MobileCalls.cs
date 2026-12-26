@@ -22,7 +22,8 @@ sealed record MobileCallInfo(Guid? Id, string Phase, string Title, bool CanMute 
     }
 }
 sealed record MobileCallParticipant(string Id, string Name);
-sealed record MobileCallCommand(string Kind, Guid CallId, string? Conversation, bool Muted, Guid? AudioRevision = null);
+sealed record MobileCallCommand(string Kind, Guid CallId, string? Conversation, bool Muted, Guid? AudioRevision = null,
+    Guid? Device = null);
 sealed record MobileCallResult(string State, MobileCallInfo? Call = null);
 
 sealed partial class MobileHost
@@ -47,6 +48,12 @@ sealed partial class MobileHost
 
     bool CallAccess(Guid device, string digest) => !closed && devices.Any(entry => entry.Device.Id == device &&
         entry.Device.CanControlCalls && MatchesSecret(entry.KeyHash, digest));
+
+    internal bool SpeakerPermitted(Guid device)
+    {
+        lock (gate) return !closed && devices.Any(entry => entry.Device.Id == device &&
+            entry.Device.CanControlCalls && entry.Device.CanUseCallAudio);
+    }
 
     async Task<Reply> WatchCalls(Command command, string digest, CancellationToken token)
     {
@@ -134,7 +141,7 @@ sealed partial class MobileHost
             }
         }
 
-        var request = new MobileCallCommand(kind, command.CallId, command.Conversation, command.Muted, command.AudioRevision);
+        var request = new MobileCallCommand(kind, command.CallId, command.Conversation, command.Muted, command.AudioRevision, command.Device);
         var result = await dispatchCall(this, request, MayDispatch, token).ConfigureAwait(false);
         lock (gate)
         {
@@ -170,7 +177,19 @@ sealed partial class OrbitSession
         return await app.Dispatcher.InvokeAsync(() =>
         {
             if (token.IsCancellationRequested || !Available()) return new MobileCallResult("denied");
-            if (request.Kind == "call-status") return new MobileCallResult("call", MobileCallSnapshot(request.AudioRevision.HasValue));
+            if (request.Kind == "call-status")
+            {
+                // A visible assistant sheet echoes both the call and microphone revision.
+                // General presence and incoming-call polls never turn on a meter.
+                if (request.Device is { } device && localCall is { CallPhase: "connected" } active &&
+                    request.CallId == active.SessionId && request.AudioRevision == active.AudioRevision &&
+                    (active.PhoneAudioDevice is null || active.PhoneAudioDevice == device) && host.SpeakerPermitted(device))
+                {
+                    active.WatchPhoneSpeaker(() => host.SpeakerPermitted(device));
+                    return new MobileCallResult("call", MobileCallSnapshot(true));
+                }
+                return new MobileCallResult("call", MobileCallSnapshot());
+            }
             if (request.Kind == "call-start")
             {
                 if (localCall is not null || mobileDialing is not null || findingDirectCall || findingGroupCall)

@@ -120,8 +120,36 @@ sealed partial class OrbitSession
                 int cameraFrames = await call.ProjectionCount(token, camera: true);
                 AssertChat(cameraFrames > 0, "no camera frames decoded");
                 Mark("camera-playing");
+                await Await(() => File.Exists("camera-landscape"), "turn phone with live camera");
+                await State("p.connected && p.remote.camera && !p.camera.hidden", "rotation kept the camera live");
+                AssertChat(await call.ProjectionCount(token, camera: true) > cameraFrames, "camera stalled during rotation");
+                Mark("camera-rotated");
+                foreach (string action in new[] { "close", "back" })
+                {
+                    await Await(() => File.Exists("camera-" + action), "dismiss camera sheet with " + action);
+                    await State("!p.remote.camera && p.camera.hidden && p.connected", "camera stopped on " + action);
+                    await Task.Delay(750, token); // Drain in-flight video packets before taking the baseline.
+                    int lastFrame = await call.ProjectionCount(token, camera: true);
+                    int voiceBefore = await call.InboundAudioForTest();
+                    Mark("camera-quiet-" + action);
+                    await Await(() => File.Exists("preview-" + action), "private preview after " + action);
+                    int privateFrames = await call.ProjectionCount(token, camera: true);
+                    int voiceAfter = await call.InboundAudioForTest();
+                    AssertChat(lastFrame == privateFrames && await call.DirectProbe("!p.remote.camera && p.camera.hidden") == "true",
+                        $"camera leaked after {action}: {lastFrame} -> {privateFrames}");
+                    AssertChat(localCall == call && call.ConnectedForTest == 1 && voiceAfter > voiceBefore,
+                        $"speech interrupted after {action}: {voiceBefore} -> {voiceAfter}");
+                    Mark("still-private-" + action);
+                    await State("p.remote.camera && !p.camera.hidden && p.camera.videoWidth > 0", "camera confirmed after " + action);
+                    int joined = await call.ProjectionCount(token, camera: true);
+                    await Task.Delay(1200, token);
+                    int live = await call.ProjectionCount(token, camera: true);
+                    AssertChat(live > joined, "camera failed to resume after " + action);
+                    Console.WriteLine($"Camera {action}: private frames {lastFrame}->{privateFrames}, speech {voiceBefore}->{voiceAfter}, resumed frames {joined}->{live}.");
+                    Mark("camera-resumed-" + action);
+                }
                 await State("!p.remote.camera && p.camera.hidden && p.connected", "camera stopped");
-                Console.WriteLine($"Virtual camera: front preview, cancellation and switch stayed private, {cameraFrames} frames after confirmation.");
+                Console.WriteLine($"Virtual camera: private previews, rotation, dismissals and explicit stop passed, {cameraFrames} initial frames.");
             }
             Mark("end-call");
             await Await(() => localCall == null, "end direct call");

@@ -95,10 +95,10 @@ sealed partial class OrbitSession
         settings.MobilePortrait = new();
         settings.MobileLandscape = new();
         GameConsoleEntry? launched = null;
-        var console = gameConsole = new GameConsoleWindow(0, settings, entry =>
+        var console = gameConsole = new GameConsoleWindow(0, settings, (entry, _) =>
         {
             launched = entry;
-            return Task.CompletedTask;
+            return Task.FromResult(MobileLaunchOutcome.Accepted);
         }, _ => { }, () => { }, () => { }, new AuraMusicBridge(Path.GetFullPath("empty-aura")), new AppAudioSession(() => null));
         try
         {
@@ -116,7 +116,8 @@ sealed partial class OrbitSession
             var shortcut = saved.MobileShortcuts.Single();
             SteamLibraryChecks.Check(saved.MobilePortrait?.Single().Id == shortcut.Id && saved.MobileLandscape?.Single().Id == shortcut.Id &&
                 shortcut.App.Target == moved.Target, "saved tile for both orientations");
-            SteamLibraryChecks.Check(console.TryPhoneLaunch(shortcut.App) == true && launched == found[0],
+            SteamLibraryChecks.Check(console.TryPhoneLaunch(shortcut.App) is { } operation &&
+                await operation == MobileLaunchOutcome.Accepted && launched == found[0],
                 "phone activation resolved the wrong target");
             Console.WriteLine("Steam: two libraries, moved game, recent order, filters, art, quick search and phone launch dispatch passed.");
         }

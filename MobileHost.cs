@@ -80,7 +80,7 @@ sealed partial class MobileHost : IDisposable
     readonly CancellationToken stop;
     readonly Func<MobileHost, MobileLaunchRequest, CancellationToken, Task<MobileLaunchOutcome>> dispatchLaunch;
     readonly Dictionary<Guid, long> lastLaunch = new();
-    readonly Dictionary<(Guid Device, Guid Request), long> recentLaunches = new();
+    readonly Dictionary<(Guid Device, Guid Request), (long Admitted, MobileLaunchRequest Command)> recentLaunches = new();
     SavedDevice[] devices;
     MobileShortcut[] shortcuts = Array.Empty<MobileShortcut>();
     Tile[] tiles = Array.Empty<Tile>();
@@ -498,8 +498,11 @@ sealed partial class MobileHost : IDisposable
     {
         lock (gate)
         {
+            // Regranting access can admit the same wire request ID again. An
+            // older in-flight activation must not inherit that new permission.
             if (closed || !devices.Any(entry => entry.Device.Id == request.Device && entry.Device.CanLaunch) ||
-                !recentLaunches.ContainsKey((request.Device, request.RequestId)) ||
+                !recentLaunches.TryGetValue((request.Device, request.RequestId), out var admission) ||
+                !ReferenceEquals(admission.Command, request) ||
                 !CurrentResume(request.ResumeRevision, request.Shortcut)) return null;
             return shortcuts.FirstOrDefault(tile => tile.Id == request.Shortcut)?.App;
         }
@@ -632,15 +635,15 @@ sealed partial class MobileHost : IDisposable
                 !shortcuts.Any(tile => tile.Id == command.Shortcut)) return new Reply("forbidden");
 
             long now = Environment.TickCount64;
-            foreach (var key in recentLaunches.Where(row => now - row.Value >= 30000).Select(row => row.Key).ToArray())
+            foreach (var key in recentLaunches.Where(row => now - row.Value.Admitted >= 30000).Select(row => row.Key).ToArray())
                 recentLaunches.Remove(key);
             var attempt = (command.Device, command.RequestId);
             if (recentLaunches.ContainsKey(attempt)) return new Reply("duplicate");
             if (!CurrentResume(command.GameRevision, command.Shortcut)) return new Reply("changed");
             if (lastLaunch.TryGetValue(command.Device, out long previous) && now - previous < 650) return new Reply("busy");
-            recentLaunches.Add(attempt, now);
             lastLaunch[command.Device] = now;
             request = new MobileLaunchRequest(command.Device, command.Shortcut, command.RequestId, command.GameRevision);
+            recentLaunches.Add(attempt, (now, request));
         }
 
         return await dispatchLaunch(this, request, token).ConfigureAwait(false) switch

@@ -13,8 +13,89 @@ using System.Windows;
 
 namespace Orbit;
 
+// The tray fixture is already isolated on a private Win32 desktop. Drive the
+// same command admission code in memory, without connecting an actual phone.
+sealed partial class MobileHost
+{
+    internal async Task<string> TrayFixtureCommand(Guid device, string key, Guid shortcut, Guid request,
+        CancellationToken token, string? invitationCode = null)
+    {
+        var command = new Command(1, invitationCode == null ? "launch" : "begin", device, key, invitationCode,
+            "Tray fixture", shortcut, request);
+        return (await Process(command, null, token)).State;
+    }
+}
+
 sealed partial class OrbitSession
 {
+    internal async Task CheckPhoneTray(Item item, RunningApp group, Action hide, Func<nint> clicks)
+    {
+        static void Check(bool ok, string step)
+        {
+            if (!ok) throw new InvalidOperationException("Phone tray: " + step);
+        }
+
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var before = clicks();
+        var original = group.Windows.Single();
+        var device = Guid.NewGuid();
+        var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var tile = new MobileShortcut(Guid.NewGuid(), item);
+        var saved = runningApps;
+        using var host = mobileHost = new MobileHost(Path.GetFullPath("tray-phone"), IPAddress.Loopback,
+            DispatchMobileLaunch, port: 0);
+        Task<string> Start(Guid request) => host.TrayFixtureCommand(device, key, tile.Id, request, limit.Token);
+        try
+        {
+            string code = host.NewInvitation();
+            using var invite = JsonDocument.Parse(Convert.FromBase64String(code[(code.IndexOf(':') + 1)..]));
+            string secret = invite.RootElement.GetProperty("invite").GetString()!;
+            Check(await host.TrayFixtureCommand(device, key, tile.Id, Guid.Empty, limit.Token, secret) == "pending" &&
+                host.Approve(device, allowLaunch: false), "fixture pairing");
+            host.UpdateShortcuts(new[] { tile });
+            hide();
+            runningApps = RunningApps.IncludeBackground(Array.Empty<RunningApp>(), new[] { group });
+            Check(runningApps.Single().Windows.Single().InBackground && !RunningApps.CanPreview(original),
+                "expected the known window to be hidden");
+            Check(await Start(Guid.NewGuid()) == "forbidden" && clicks() == before, "disabled permission");
+
+            // Both commands enter on the dispatcher. Do not yield until the grant
+            // has changed and the same wire ID was readmitted under the new grant.
+            host.SetLaunchPermission(device, true);
+            Guid request = Guid.NewGuid();
+            var stale = Start(request);
+            Check(!stale.IsCompleted, "command bypassed queued activation");
+            host.SetLaunchPermission(device, false);
+            host.SetLaunchPermission(device, true);
+            var active = Start(request);
+            var replay = Start(request);
+            Check(await stale == "forbidden" && await replay == "duplicate", "stale or duplicate command executed");
+            Check(await active == "accepted" && clicks() == before + 1 && RunningApps.CanPreview(original),
+                "acknowledged before the original tray window was visible");
+
+            // Reuse the non-activating Win32 helpers from GameMobileChecks. The
+            // activation itself goes through the actual phone -> dock path.
+            Check(ShowTestWindow(original.Handle, 7), "minimize fixture window");
+            await GameConsoleChecks.Until(() => TestWindowMinimized(original.Handle));
+            runningApps = new[] { group };
+            host.SetLaunchPermission(device, false);
+            host.SetLaunchPermission(device, true);
+            var removed = Start(Guid.NewGuid());
+            host.UpdateShortcuts(Array.Empty<MobileShortcut>());
+            Check(await removed == "forbidden" && TestWindowMinimized(original.Handle), "removed shortcut restored");
+            host.SetLaunchPermission(device, false);
+            host.SetLaunchPermission(device, true);
+            host.UpdateShortcuts(new[] { tile });
+            Check(await Start(Guid.NewGuid()) == "accepted" && !TestWindowMinimized(original.Handle) &&
+                RunningApps.CanPreview(original) && clicks() == before + 1, "minimized window used tray or failed to restore");
+        }
+        finally
+        {
+            runningApps = saved;
+            mobileHost = null;
+        }
+    }
+
     // Both actions share a visible name, and join and host share a server ID.
     // Never use the real ImLauncher catalog or executable during a launch test.
     static ImLauncherCatalog PhoneTestCatalog()
@@ -76,14 +157,20 @@ sealed partial class OrbitSession
         var requests = new System.Collections.Generic.List<ImLauncherTarget>();
         var item = new Item("Launch fixture", Path.GetFullPath("test-program.exe"));
         var entry = new GameConsoleEntry(item.Target, item.Name, "Local", GameConsoleKind.Apps, item);
-        var console = gameConsole = new GameConsoleWindow(0, settings, selected =>
+        var console = gameConsole = new GameConsoleWindow(0, settings, (selected, allowed) =>
         {
-            if (selected.Target is { } target) { requests.Add(target); return Task.CompletedTask; }
+            if (allowed?.Invoke() == false) return Task.FromResult(MobileLaunchOutcome.Forbidden);
+            if (selected.Target is { } target) { requests.Add(target); return Task.FromResult(MobileLaunchOutcome.Accepted); }
             Check(selected == entry, "wrong target");
             launched++;
-            return Task.CompletedTask;
+            return Task.FromResult(MobileLaunchOutcome.Accepted);
         }, _ => { }, () => { }, () => { });
-        console.ResumeGameRequested += () => { resumed++; return Task.CompletedTask; };
+        console.ResumeGameRequested += allowed =>
+        {
+            if (allowed?.Invoke() == false) return Task.FromResult(MobileLaunchOutcome.Forbidden);
+            resumed++;
+            return Task.FromResult(MobileLaunchOutcome.Accepted);
+        };
         console.SetEntries(new[] { entry });
         string folder = Directory.CreateDirectory("mobile-loopback").FullName;
         using var host = mobileHost = new MobileHost(folder, IPAddress.Loopback, DispatchMobileLaunch, port: 0);
@@ -173,7 +260,8 @@ sealed partial class OrbitSession
             host.UpdateGameActivity(null, false);
             console.SetGameRun(null, false, false);
             Check(State(await Request("launch", Guid.NewGuid(), gameRevision: Revision(live))) == "changed" &&
-                launched == 1 && resumed == 1 && console.TryPhoneLaunch(item, resumeOnly: true) == false && launched == 1,
+                launched == 1 && resumed == 1 && console.TryPhoneLaunch(item, resumeOnly: true) is { } rejected &&
+                await rejected == MobileLaunchOutcome.Forbidden && launched == 1,
                 "stale resume became a cold launch");
             var stopped = await Request("panel");
             Check(!stopped.GetProperty("game").TryGetProperty("shortcut", out _), "game exit");

@@ -307,36 +307,37 @@ sealed partial class OrbitSession
     {
         var item = host.ResolveLaunch(request);
         if (item == null) return MobileLaunchOutcome.Forbidden;
+        // Can be called while the activation worker looks for a window or waits
+        // for the notification area. Keep UI-only checks on the dispatcher.
+        bool Allowed() => !token.IsCancellationRequested && !Volatile.Read(ref exiting) &&
+            ReferenceEquals(Volatile.Read(ref mobileHost), host) && host.ResolveLaunch(request) == item;
         bool resumeOnly = request.ResumeRevision is not null;
         bool im = MobileImLauncher.Reserved(item);
         // All command arguments come from the PC's current catalog. Recheck permission and
         // the shortcut identity after the read, including when a device has been unpaired.
         var catalog = im && !resumeOnly ? await Task.Run(ImLauncherIntegration.Read, token).ConfigureAwait(false) : null;
         var target = im ? MobileImLauncher.Resolve(item, catalog) : null;
-        Task<MobileLaunchOutcome>? desktopRestore = null;
+        Task<MobileLaunchOutcome>? pending = null;
         var result = await app.Dispatcher.InvokeAsync<MobileLaunchOutcome?>(() =>
         {
-            if (exiting || !ReferenceEquals(mobileHost, host) || token.IsCancellationRequested ||
-                host.ResolveLaunch(request) != item || Hidden(item)) return MobileLaunchOutcome.Forbidden;
+            if (!Allowed() || Hidden(item)) return MobileLaunchOutcome.Forbidden;
             if (im && !resumeOnly && target == null) return MobileLaunchOutcome.Unavailable;
             if (im && !resumeOnly && mobileImLaunches.Pending(item.Target)) return MobileLaunchOutcome.Busy;
             if (gameConsole is null && desktopGame is { } saved && saved.Entry.MobileKey == item.Target)
             {
-                desktopRestore = ResumeDesktopGame(saved, () =>
-                    !token.IsCancellationRequested && host.ResolveLaunch(request) == item);
+                pending = ResumeDesktopGame(saved, Allowed);
                 return null;
             }
-            if (gameConsole?.TryPhoneLaunch(item, resumeOnly, target) is bool handled)
-                return handled ? MobileLaunchOutcome.Accepted : resumeOnly ? MobileLaunchOutcome.Forbidden : MobileLaunchOutcome.Busy;
+            pending = gameConsole?.TryPhoneLaunch(item, resumeOnly, target, Allowed);
+            if (pending != null) return null;
             if (resumeOnly) return MobileLaunchOutcome.Forbidden;
-            if (im) return null;
-            Launch(item);
-            return MobileLaunchOutcome.Accepted;
+            if (!im) pending = ActivateMobileApp(item, Allowed);
+            return null;
         }, DispatcherPriority.Input, token).Task.ConfigureAwait(false);
         if (result.HasValue) return result.Value;
-        if (desktopRestore is not null) return await desktopRestore.ConfigureAwait(false);
+        if (pending is not null) return await pending.ConfigureAwait(false);
         if (target == null || catalog == null) return MobileLaunchOutcome.Unavailable;
-        return await mobileImLaunches.Start(item.Target, () => host.ResolveLaunch(request) == item, () =>
+        return await mobileImLaunches.Start(item.Target, Allowed, () =>
         {
             using var process = System.Diagnostics.Process.Start(ImLauncherIntegration.Command(catalog, target));
             return process != null;
@@ -345,6 +346,22 @@ sealed partial class OrbitSession
             if (!app.Dispatcher.HasShutdownStarted)
                 _ = app.Dispatcher.InvokeAsync(() => Report($"ImLauncher не смог запустить «{target.Name}»."));
         }, token).ConfigureAwait(false);
+    }
+
+    async Task<MobileLaunchOutcome> ActivateMobileApp(Item item, Func<bool> allowed)
+    {
+        var outcome = await ActivateApp(item, allowed: allowed, launchError: message =>
+        {
+            mobileStatus = message;
+            MobileOptionsChanged?.Invoke();
+        });
+        if (!allowed()) return MobileLaunchOutcome.Forbidden;
+        return outcome switch
+        {
+            WindowActivation.Foreground => MobileLaunchOutcome.Accepted,
+            WindowActivation.Busy => MobileLaunchOutcome.Busy,
+            _ => MobileLaunchOutcome.Unavailable
+        };
     }
 
     async void PublishMobileShortcuts(MobileHost host)

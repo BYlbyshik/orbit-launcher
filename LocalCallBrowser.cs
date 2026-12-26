@@ -276,7 +276,7 @@ sealed class LocalCallBrowser : IDisposable
                 }
             }
             else if (ready && type is "offer" or "answer" or "repair-offer" or "repair-answer" or "connected" or "disconnected" or
-                "failed" or "end" or "overlay" or "mute-state" or "audio-paused" or "screen-view" or
+                "failed" or "end" or "overlay" or "voice-activity" or "mute-state" or "audio-paused" or "screen-view" or
                 "voice-bridge-answer" or "voice-bridge-connected" or "voice-bridge-closed" or "voice-bridge-camera-off" or "voice-bridge-screen-off" or "voice-bridge-sources")
             {
                 string? sdp = data.TryGetProperty("sdp", out var field) && field.ValueKind == JsonValueKind.String

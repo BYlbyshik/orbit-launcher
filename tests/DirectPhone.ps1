@@ -113,6 +113,28 @@ try {
         Wait-OrbitMarker 'preview-private'
         Tap-OrbitControl $startCamera
         Wait-OrbitMarker 'camera-playing'
+        Invoke-OrbitEmulator shell settings put system user_rotation 1
+        Start-Sleep -Seconds 2
+        $null = Find-OrbitControl 'Закрыть окно звонка'
+        Set-OrbitMarker 'camera-landscape'
+        Wait-OrbitMarker 'camera-rotated'
+        Invoke-OrbitEmulator shell settings put system user_rotation 0
+        Start-Sleep -Seconds 2
+        foreach ($action in @('close', 'back')) {
+            $null = Find-OrbitControl 'Выключить камеру'
+            if ($action -eq 'close') { Select-OrbitAction 'Закрыть окно звонка' }
+            else { Invoke-OrbitEmulator shell input keyevent 4 }
+            Set-OrbitMarker "camera-$action"
+            Wait-OrbitMarker "camera-quiet-$action"
+            Select-OrbitAction 'Позвонить · Мира'
+            Select-OrbitAction 'Включить камеру'
+            $null = Find-OrbitControl 'Видно только вам'
+            $publish = Find-OrbitControl 'Начать показ'
+            Set-OrbitMarker "preview-$action"
+            Wait-OrbitMarker "still-private-$action"
+            Tap-OrbitControl $publish
+            Wait-OrbitMarker "camera-resumed-$action"
+        }
         Select-OrbitAction 'Выключить камеру'
     }
     Wait-OrbitMarker 'end-call'

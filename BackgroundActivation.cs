@@ -9,7 +9,9 @@ namespace Orbit;
 
 static partial class RunningApps
 {
-    static readonly Dictionary<string, long> launches = new(StringComparer.OrdinalIgnoreCase);
+    // Null while ShellExecute is in progress. Start the duplicate-click grace
+    // period only after Windows has accepted the request.
+    static readonly Dictionary<string, long?> launches = new(StringComparer.OrdinalIgnoreCase);
     static string ResolveLaunchKey(Item item)
     {
         string target = item.Target;
@@ -22,22 +24,25 @@ static partial class RunningApps
             ? Environment.ExpandEnvironmentVariables(target) : target;
     }
 
-    internal static bool ReserveLaunch(Item item)
+    internal static string? ReserveLaunch(Item item)
     {
         string key = ResolveLaunchKey(item);
         lock (launches)
         {
             long now = Environment.TickCount64;
-            foreach (var old in launches.Where(pair => now - pair.Value >= 1800).Select(pair => pair.Key).ToArray())
+            foreach (var old in launches.Where(pair => pair.Value is long done && now - done >= 1800).Select(pair => pair.Key).ToArray())
                 launches.Remove(old);
-            return launches.TryAdd(key, now);
+            return launches.TryAdd(key, null) ? key : null;
         }
     }
 
-    internal static void ForgetLaunch(Item item)
+    internal static void FinishLaunch(string key, bool started)
     {
-        string key = ResolveLaunchKey(item);
-        lock (launches) launches.Remove(key);
+        lock (launches)
+        {
+            if (started) launches[key] = Environment.TickCount64;
+            else launches.Remove(key);
+        }
     }
 
     // Only null authorizes a cold start. A disappearing explicit selection is never
@@ -74,6 +79,40 @@ static partial class RunningApps
         if (state is not (WindowActivation.Background or WindowActivation.Unavailable) ||
             !current() || !IsAppTarget(item.Target) || !ProcessStillRunning(target)) return state;
 
+        bool seen = known != null && known.Handle != 0 && known.Handle == target.Handle &&
+            known.AppProcessId == target.AppProcessId && known.ProcessStarted == target.ProcessStarted;
+        return await RecoverMatchedApp(target, item, seen, current, beforeTray).ConfigureAwait(false);
+    }
+
+    // Resume is tied to the exact process that was in front. Never resolve a
+    // different process from the shortcut here, and never permit a cold launch.
+    internal static async Task<(WindowActivation State, RunningWindow? Window)> ResumeConfirmed(
+        GameConsoleEntry entry, RunningWindow previous, Func<bool> current, Func<Task> beforeTray)
+    {
+        if (!current() || !ProcessStillRunning(previous)) return (WindowActivation.Unavailable, null);
+        var found = GameConsoleRun.FindResumeWindow(previous);
+        if (found != null)
+        {
+            var result = await Restore(found, current).ConfigureAwait(false);
+            if (result != WindowActivation.Background) return (result, found);
+        }
+        // Never invoke an icon for a shared application host, Steam itself
+        // or a Java host on behalf of a game launched through another tool.
+        if (!current() || previous.OwnerProcessId != previous.AppProcessId ||
+            entry is not { Kind: GameConsoleKind.Apps, App: { } item } || !IsAppTarget(item.Target))
+            return (WindowActivation.Unavailable, null);
+        if (item.Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) ShortcutPaths.TryRemove(item.Target, out _);
+        var target = found ?? previous;
+        var state = await RecoverMatchedApp(target, item, OwnsWindow(target), current, beforeTray).ConfigureAwait(false);
+        if (!current() || !ProcessStillRunning(target)) return (WindowActivation.Unavailable, null);
+        var window = VisibleForProcess(target);
+        return (state == WindowActivation.Foreground && window == null ? WindowActivation.Unavailable : state, window);
+    }
+
+    static async Task<WindowActivation> RecoverMatchedApp(RunningWindow target, Item item, bool seen,
+        Func<bool> current, Func<Task>? beforeTray)
+    {
+        if (!current()) return WindowActivation.Unavailable;
         var (path, model, started) = ProcessIdentity(target.AppProcessId);
         if (path.Length == 0 || SystemHosts.Contains(Path.GetFileName(path)) || started != target.ProcessStarted ||
             !Matches(item, new RunningApp(path, new Item("", model.Length > 0 ? AppsFolder + model : path),
@@ -83,8 +122,6 @@ static partial class RunningApps
         string[] names = new[] { Path.GetFileNameWithoutExtension(path), AppName(path, "") }
             .Where(s => s.Length >= 2).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (names.Length == 0) return WindowActivation.Background;
-        bool seen = known != null && known.Handle != 0 && known.Handle == target.Handle &&
-            known.AppProcessId == target.AppProcessId && known.ProcessStarted == target.ProcessStarted;
         if (HasConflictingProcess(path)) return WindowActivation.Background;
         if (beforeTray != null)
         {
@@ -178,7 +215,7 @@ static partial class RunningApps
             return now == foreground || now != 0 && GetWindowThreadProcessId(now, out uint pid) != 0 &&
                 pid == window.AppProcessId;
         }
-        long expires = Environment.TickCount64 + 1600;
+        long expires = Environment.TickCount64 + TrayActivation.ShellBudgetMs;
         var invoke = Task.Run(() =>
         {
             try
@@ -188,9 +225,20 @@ static partial class RunningApps
             }
             finally { Volatile.Write(ref shellBusy, 0); }
         });
-        bool invoked;
-        try { invoked = await invoke.WaitAsync(TimeSpan.FromMilliseconds(1650)).ConfigureAwait(false); }
-        catch (TimeoutException) { return WindowActivation.Busy; }
+        // A provider can expose the requested window before its call returns.
+        // Observe only this process, without blocking the dispatcher or issuing
+        // a second invoke. The busy flag stays held until the provider returns.
+        while (!invoke.IsCompleted)
+        {
+            if (!current()) return WindowActivation.Unavailable;
+            if (Environment.TickCount64 >= expires) return WindowActivation.Busy;
+            await Task.WhenAny(invoke, Task.Delay(95)).ConfigureAwait(false);
+            // The overflow flyout can briefly own focus while the window
+            // appears. Wait for focus to return before trying to restore it.
+            if (!invoke.IsCompleted && StillRequested() && VisibleForProcess(window) is { } appeared)
+                return await Restore(appeared, StillRequested).ConfigureAwait(false);
+        }
+        bool invoked = await invoke.ConfigureAwait(false);
         if (!current()) return WindowActivation.Unavailable;
 
         // Some apps destroy their main HWND on close. A tray callback can recreate
@@ -201,6 +249,7 @@ static partial class RunningApps
             {
                 if (delay != 0) await Task.Delay(delay).ConfigureAwait(false);
                 if (!current()) return WindowActivation.Unavailable;
+                if (!StillRequested()) continue;
                 var visible = VisibleForProcess(window);
                 if (visible is not null) return await Restore(visible, StillRequested).ConfigureAwait(false);
             }

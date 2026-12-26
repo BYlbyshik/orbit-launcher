@@ -33,8 +33,9 @@ sealed partial class GameConsoleWindow : Window
     internal static readonly (uint Modifiers, string Label)[] GameShortcuts =
         { (0x4003u, "Ctrl+Alt+F9"), (0x4007u, "Ctrl+Alt+Shift+F9") };
     internal string? DesktopShortcut { get; init; }
+    internal Func<Func<bool>, Task<MusicOpenResult?>>? OpenPlayer { get; init; }
     readonly nint anchor;
-    readonly Func<GameConsoleEntry, Task> launch;
+    readonly Func<GameConsoleEntry, Func<bool>?, Task<MobileLaunchOutcome>> launch;
     readonly Action<string?> chat;
     readonly Action refresh;
     readonly Action save;
@@ -52,7 +53,7 @@ sealed partial class GameConsoleWindow : Window
     long nextDirection;
 
     internal GameConsoleWindow(nint anchor, Preferences settings,
-        Func<GameConsoleEntry, Task> launch, Action<string?> chat, Action refresh, Action save,
+        Func<GameConsoleEntry, Func<bool>?, Task<MobileLaunchOutcome>> launch, Action<string?> chat, Action refresh, Action save,
         AuraMusicBridge? music = null, IAppAudioSession? audio = null)
     {
         this.anchor = anchor;
@@ -358,6 +359,7 @@ sealed partial class GameConsoleWindow : Window
         }
         bool changed = active != consoleActive;
         if (changed) gameIsland?.Close();
+        if (changed && active) Interlocked.Increment(ref playerActivationEpoch);
         if (changed && active) firstMeterDeadline = Environment.TickCount64 + 250;
         consoleActive = active;
         if (changed) SyncController();
@@ -554,8 +556,11 @@ sealed partial class GameConsoleWindow : Window
         StartEntry(selected);
     }
 
-    async void StartEntry(GameConsoleEntry selected)
+    async void StartEntry(GameConsoleEntry selected) => await StartEntryAsync(selected, null);
+
+    async Task<MobileLaunchOutcome> StartEntryAsync(GameConsoleEntry selected, Func<bool>? allowed)
     {
+        if (closed || allowed?.Invoke() == false) return MobileLaunchOutcome.Forbidden;
         StatusLine.Text = "";
         StatusLine.ToolTip = null;
         launching = true;
@@ -563,7 +568,7 @@ sealed partial class GameConsoleWindow : Window
         {
             LaunchStarting?.Invoke(selected);
             MinimizeConsole();
-            await launch(selected);
+            return await launch(selected, allowed);
         }
         finally { launching = false; }
     }

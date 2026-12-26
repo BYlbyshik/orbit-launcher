@@ -161,14 +161,60 @@ sealed partial class LocalCall
     internal bool CanMoveAudio => CallPhase == "connected" && browser?.IsReady == true;
     internal bool PhoneAudio => phoneVoice?.Connected == true;
     internal Guid? PhoneAudioDevice => phoneVoice is { Connected: true } bridge ? bridge.Device : null;
+    // Sampling is leased by the visible assistant sheet, independently of the
+    // desktop overlay. The existing call tick releases it after two missed polls.
+    int phoneSpeakerRevision;
+    long phoneSpeakerUntil;
+    Func<bool>? phoneSpeakerPermitted;
+    Link? phoneSpeakerPeer;
+    bool phoneSpeaking;
+
+    internal void WatchPhoneSpeaker(Func<bool> permitted)
+    {
+        if (ended || browser?.IsReady != true) return;
+        long now = Environment.TickCount64;
+        bool start = phoneSpeakerPermitted is null || now >= phoneSpeakerUntil;
+        phoneSpeakerPermitted = permitted;
+        phoneSpeakerUntil = now + 2700;
+        if (!start) return;
+        phoneSpeakerPeer = null;
+        phoneSpeaking = false;
+        browser.Post(new { type = "voice-monitor", enabled = true, revision = ++phoneSpeakerRevision });
+    }
+
+    void StopPhoneSpeaker()
+    {
+        if (phoneSpeakerPermitted is null) return;
+        phoneSpeakerPermitted = null;
+        phoneSpeakerPeer = null;
+        phoneSpeaking = false;
+        if (!ended) browser?.Post(new { type = "voice-monitor", enabled = false, revision = phoneSpeakerRevision });
+    }
+
+    void ReceivePhoneSpeaker(CallBrowserEvent message)
+    {
+        if (phoneSpeakerPermitted is null || message.Revision != phoneSpeakerRevision ||
+            Environment.TickCount64 >= phoneSpeakerUntil) return;
+        phoneSpeakerPeer = message.Peer is { } id && links.TryGetValue(id, out var link) &&
+            link.Phase == Phase.Connected && link.Generation == message.Generation ? link : null;
+        phoneSpeaking = message.Peer is null && message.LocalSpeaking && !message.LocalMuted && !MicMuted;
+    }
+
     internal string? PhoneSpeaker
     {
         get
         {
-            if (!HasMedia || CurrentSpeaker is null) return null;
-            if (speakingPeer is not { } peer) return MicMuted ? null : CurrentSpeaker;
+            if (!HasMedia) return null;
+            bool watching = phoneSpeakerPermitted is not null;
+            if (watching && Environment.TickCount64 >= phoneSpeakerUntil) return null;
+            var peer = watching ? phoneSpeakerPeer : speakingPeer;
+            if (peer is null)
+            {
+                if (MicMuted || watching && !phoneSpeaking) return null;
+                return watching ? messenger.Profile.Name : CurrentSpeaker;
+            }
             return peer.Phase == Phase.Connected && links.GetValueOrDefault(peer.Peer.Id) == peer &&
-                !messenger.IsBlocked(peer.Peer.Id) ? CurrentSpeaker : null;
+                !messenger.IsBlocked(peer.Peer.Id) ? peer.Peer.DisplayName : null;
         }
     }
 
@@ -272,6 +318,7 @@ sealed partial class LocalCall
         else if (!current.Connected)
         {
             current.Connected = true;
+            StopPhoneSpeaker();
             AudioRevision = Guid.NewGuid();
             if (speakingPeer is null) SetSpeaker();
             DockChanged?.Invoke();
@@ -296,6 +343,8 @@ sealed partial class LocalCall
 
     void CheckMobileVoice()
     {
+        if (phoneSpeakerPermitted is { } allowed && (Environment.TickCount64 >= phoneSpeakerUntil ||
+            CallPhase != "connected" || !allowed())) StopPhoneSpeaker();
         if (phoneVoice is not { } current) return;
         if (!current.Permitted() || Environment.TickCount64 >= current.Deadline) CloseMobileVoice();
         else if (current.Video && !current.VideoPermitted())
@@ -317,6 +366,7 @@ sealed partial class LocalCall
         phoneVoice = null;
         if (current.Connected)
         {
+            StopPhoneSpeaker();
             AudioRevision = Guid.NewGuid();
             if (speakingPeer is null) SetSpeaker();
             DockChanged?.Invoke();

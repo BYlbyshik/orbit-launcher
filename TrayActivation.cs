@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+
 using System.Windows.Automation;
 
 namespace Orbit;
@@ -14,6 +15,9 @@ namespace Orbit;
 // Explorer, so the caller also invalidates current() on timeout or a newer click.
 static class TrayActivation
 {
+    // UI Automation can block in each synchronous Invoke for two seconds.
+    // Allow one chevron and one icon, with a bounded discovery margin.
+    internal const int ShellBudgetMs = 5400;
     const string Bar = "Shell_TrayWnd", Notify = "TrayNotifyWnd", Toolbar = "ToolbarWindow32";
     const string ModernOverflow = "TopLevelWindowForOverflowXamlIsland", ClassicOverflow = "NotifyIconOverflowWindow";
     const string Icon = "SystemTray.NotifyIconView", Chevron = "SystemTray.ChevronIconView";
@@ -83,7 +87,7 @@ static class TrayActivation
     internal static bool Invoke(string[] names, Func<bool> current)
     {
         long start = Environment.TickCount64;
-        bool Active() => current() && Environment.TickCount64 - start < 1430;
+        bool Active() => current() && Environment.TickCount64 - start < ShellBudgetMs;
         var aliases = Aliases(names);
         if (aliases.Count == 0 || !Active()) return false;
         try
@@ -255,7 +259,7 @@ static class TrayActivation
                     var match = Find(popup, out ambiguous);
                     if (ambiguous) return false;
                     if (match is not null) return invoked = Press(match, owner, popup);
-                    if (attempt >= 2 || Environment.TickCount64 - start > 1170) break;
+                    if (attempt >= 2 || Environment.TickCount64 - start > ShellBudgetMs - 2250) break;
                 }
                 return false;
             }

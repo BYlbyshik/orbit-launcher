@@ -1373,6 +1373,7 @@ function measure(analyser, buffer) {
 }
 const samples = new Float32Array(512);
 let lastOverlay = '', localSpeakingUntil = 0, voiceTimer;
+let phoneSpeakerRevision = 0, lastPhoneSpeaker;
 
 function speakingUntil(level, silent, until, now) {
   if (silent) return 0;
@@ -1386,7 +1387,7 @@ function hideVoiceOverlay() {
 }
 
 function syncVoiceMeter() {
-  if (!disposed && peers.size && (callVisible() || prefs.overlay)) {
+  if (!disposed && peers.size && (callVisible() || prefs.overlay || phoneSpeakerRevision)) {
     if (voiceTimer === undefined) voiceTimer = setInterval(sampleVoice, 140);
     return;
   }
@@ -1420,6 +1421,16 @@ function sampleVoice() {
     const localStatus = byId('localParticipantState');
     const state = localMuted ? 'Микрофон выкл.' : 'Микрофон вкл.';
     if (localStatus.textContent !== state) localStatus.textContent = state;
+  }
+  if (phoneSpeakerRevision) {
+    // The assistant receives only the active identity, never levels or audio.
+    const peer = statuses.find(status => status.speaking)?.id ?? null;
+    const generation = peers.get(peer)?.generation ?? 0;
+    const key = peer ? peer + '/' + generation : localSpeaking;
+    if (lastPhoneSpeaker !== key) {
+      lastPhoneSpeaker = key;
+      send('voice-activity', { revision: phoneSpeakerRevision, peer, generation, localSpeaking, localMuted });
+    }
   }
   if (!prefs.overlay || !statuses.length) { hideVoiceOverlay(); return; }
   const state = {
@@ -1573,6 +1584,13 @@ host.addEventListener('message', event => {
     windowVisible = command.visible;
     receiveCallQuality(command);
     refreshStage();
+  }
+  else if (command?.type === 'voice-monitor' && Number.isSafeInteger(command.revision) && command.revision > 0) {
+    if (command.enabled === true) phoneSpeakerRevision = command.revision;
+    else if (command.enabled === false && phoneSpeakerRevision === command.revision) phoneSpeakerRevision = 0;
+    else return;
+    lastPhoneSpeaker = undefined;
+    syncVoiceMeter();
   }
   else if (command?.type === 'open-settings') {
     callActions.selectSettings('callTabVoice');

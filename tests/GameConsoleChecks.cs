@@ -311,7 +311,7 @@ sealed partial class OrbitSession
         GameConsoleWindow.CheckControllerReader();
         await GameConsoleWindow.CheckSlowControllerProbe();
 
-        var console = gameConsole = new GameConsoleWindow(0, settings, _ => Task.CompletedTask, _ => { }, () => { }, Save);
+        var console = gameConsole = new GameConsoleWindow(0, settings, (_, _) => Task.FromResult(MobileLaunchOutcome.Accepted), _ => { }, () => { }, Save);
         AttachConsoleRun(console);
         console.SetEntries(new[] { entry, program });
         CheckPhonePanel(console, game, program.App!);

@@ -37,7 +37,8 @@ static class MusicAppLauncher
         if (activation is not null) return new(MusicLaunchResult.Running, activation);
         if (!current()) return new(MusicLaunchResult.Failed);
         if (!allowStart || !Path.IsPathFullyQualified(app.Target) || !File.Exists(app.Target)) return new(MusicLaunchResult.Missing);
-        if (!RunningApps.ReserveLaunch(app)) return new(MusicLaunchResult.Running);
+        var reservation = RunningApps.ReserveLaunch(app);
+        if (reservation is null) return new(MusicLaunchResult.Running);
         bool started = false;
         try
         {
@@ -50,7 +51,7 @@ static class MusicAppLauncher
             started = process is not null;
             return new(started ? MusicLaunchResult.Started : MusicLaunchResult.Failed);
         }
-        finally { if (!started) RunningApps.ForgetLaunch(app); }
+        finally { RunningApps.FinishLaunch(reservation, started); }
     }
 
     internal static bool LaunchError(Exception ex) => ex is Win32Exception or InvalidOperationException or

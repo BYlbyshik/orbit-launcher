@@ -12,7 +12,11 @@ sealed partial class OrbitSession
 {
     // Leaving the console ends its performance profile immediately. Retain only the
     // confirmed game window for the launcher and the already paired phone.
-    sealed record DesktopGame(GameConsoleEntry Entry, RunningWindow Window);
+    sealed class DesktopGame(GameConsoleEntry entry, RunningWindow window)
+    {
+        internal GameConsoleEntry Entry { get; } = entry;
+        internal RunningWindow Window { get; set; } = window;
+    }
     DesktopGame? desktopGame;
     Button? desktopResume;
     TextBlock? desktopResumeTitle;
@@ -20,15 +24,15 @@ sealed partial class OrbitSession
     void KeepGameOnDesktop()
     {
         if (exiting || !desktopReady || gameRun is not { Window: { } window } run ||
-            !RunningApps.IsSameGameWindow(window) || !RunningApps.GameProcessStillRunning(window)) return;
+            !RunningApps.GameProcessStillRunning(window)) return;
         desktopGame = new(run.Entry, window);
         PaintDesktopResume();
     }
 
     void CheckDesktopGame()
     {
-        if (desktopGame is not { } target || RunningApps.IsSameGameWindow(target.Window) &&
-            RunningApps.GameProcessStillRunning(target.Window)) return;
+        // A live process may close its last HWND to the tray or change display modes.
+        if (desktopGame is not { } target || RunningApps.GameProcessStillRunning(target.Window)) return;
         ForgetDesktopGame();
     }
 
@@ -93,21 +97,26 @@ sealed partial class OrbitSession
     async Task<MobileLaunchOutcome> ResumeDesktopGame(DesktopGame target, Func<bool>? allowed = null)
     {
         if (restoringConsoleGame) return MobileLaunchOutcome.Busy;
-        bool Current() => !Volatile.Read(ref exiting) && ReferenceEquals(Volatile.Read(ref desktopGame), target) &&
+        if (allowed?.Invoke() == false) return MobileLaunchOutcome.Forbidden;
+        int activation = Interlocked.Increment(ref appActivation);
+        bool Current() => !Volatile.Read(ref exiting) && Volatile.Read(ref appActivation) == activation &&
+            ReferenceEquals(Volatile.Read(ref desktopGame), target) &&
             (allowed is null || allowed());
         if (!Current()) return MobileLaunchOutcome.Forbidden;
         restoringConsoleGame = true;
         try
         {
-            var result = await Task.Run(() => RunningApps.Restore(target.Window, Current));
-            if (!Current()) return MobileLaunchOutcome.Forbidden;
+            var (result, window) = await Task.Run(() => RunningApps.ResumeConfirmed(target.Entry, target.Window,
+                Current, () => PrepareNotificationArea(Current)));
+            if (!Current()) return allowed?.Invoke() == false ? MobileLaunchOutcome.Forbidden : MobileLaunchOutcome.Unavailable;
+            if (window != null) target.Window = window;
             if (result == WindowActivation.Foreground)
             {
                 RefreshFullscreen();
                 return MobileLaunchOutcome.Accepted;
             }
             if (result == WindowActivation.Busy) return MobileLaunchOutcome.Busy;
-            if (result is WindowActivation.Unavailable or WindowActivation.Background) ForgetDesktopGame();
+            CheckDesktopGame();
             return MobileLaunchOutcome.Unavailable;
         }
         finally { restoringConsoleGame = false; }

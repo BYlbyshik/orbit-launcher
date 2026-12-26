@@ -50,7 +50,8 @@ function sender(track = null) {
 // Run the real WebView handlers and CallPeer state machine without browser devices or sockets.
 function fixture() {
   const nodes = new Map(), webview = new EventTarget(), document = new EventTarget();
-  webview.postMessage = () => {};
+  const events = [];
+  webview.postMessage = data => events.push(data);
   document.hidden = false;
   document.body = new Element();
   document.createElement = () => new Element();
@@ -105,7 +106,10 @@ function fixture() {
     await run('Promise.all([...peers.values()].map(peer => peer.screenAudioChanges))');
     await run('screenUpdate');
   }
-  return { ...api, add, run, visible, hidden, byId, settle, timeouts };
+  function monitor(revision, enabled) {
+    webview.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'voice-monitor', enabled, revision } }));
+  }
+  return { ...api, add, run, visible, hidden, byId, settle, timeouts, events, monitor };
 }
 
 function demand(peer) {
@@ -281,4 +285,66 @@ test('minimization cancels pending statistics, while an enabled voice overlay ke
   assert.equal(call.timeouts.size, 1);
   call.visible(false);
   assert.equal(call.timeouts.size, 0);
+});
+
+test('a live phone sheet samples speech independently of the overlay and releases the hidden meter', () => {
+  const call = fixture(), a = call.add('a'), b = call.add('b');
+  const reports = () => call.events.filter(event => event.type === 'voice-activity');
+  a.meter.getFloatTimeDomainData = samples => samples.fill(.1);
+  b.meter.getFloatTimeDomainData = samples => samples.fill(.05);
+  b.receive({ muted: true });
+  call.run('sampleVoice()');
+  assert.equal(reports().length, 0);
+  call.visible(false);
+  call.hidden(true);
+  assert.equal(call.run('voiceTimer'), undefined);
+  call.monitor(1, true);
+  assert.ok(call.run('voiceTimer'));
+  call.run('sampleVoice(); sampleVoice()');
+  assert.equal(reports().length, 1);
+  assert.equal(reports()[0].peer, 'a');
+  assert.equal(reports()[0].generation, a.generation);
+  assert.equal(reports()[0].revision, 1);
+  assert.ok(!('peers' in reports()[0]) && !('level' in reports()[0]));
+  a.receive({ muted: true });
+  call.run('sampleVoice()');
+  assert.equal(reports().at(-1).peer, null);
+  b.receive({ muted: false });
+  call.run('sampleVoice()');
+  assert.equal(reports().at(-1).peer, 'b');
+  b.recovering = true;
+  call.run('sampleVoice()');
+  assert.equal(reports().at(-1).peer, null);
+  call.monitor(2, true);
+  call.monitor(1, false);
+  assert.ok(call.run('voiceTimer'));
+  call.run('sampleVoice()');
+  assert.equal(reports().at(-1).revision, 2);
+  call.monitor(2, false);
+  assert.equal(call.run('voiceTimer'), undefined);
+  assert.ok(!call.events.some(event => event.type === 'overlay'));
+  const count = reports().length;
+  call.hidden(false);
+  call.visible(true);
+  a.receive({ muted: false });
+  call.run('sampleVoice()');
+  assert.equal(reports().length, count);
+});
+
+test('the phone cannot suppress a requested desktop overlay or expose a muted local speaker', () => {
+  const call = fixture(), a = call.add('a');
+  a.receive({ muted: true });
+  call.visible(false);
+  call.run('prefs.overlay = true; microphone = peers.get("a").screenAudio.srcObject; ' +
+    'micMeter = {getFloatTimeDomainData: data => data.fill(.1)}');
+  call.monitor(4, true);
+  call.run('sampleVoice()');
+  const latest = () => call.events.filter(e => e.type === 'voice-activity').at(-1);
+  assert.equal(latest().peer, null);
+  assert.equal(latest().localSpeaking, true);
+  call.run('localTrack().enabled = false; sampleVoice()');
+  assert.equal(latest().localSpeaking, false);
+  call.monitor(4, false);
+  assert.ok(call.run('voiceTimer'));
+  assert.ok(call.events.some(e => e.type === 'overlay' && e.show));
 });

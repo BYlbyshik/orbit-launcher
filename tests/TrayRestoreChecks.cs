@@ -16,7 +16,7 @@ namespace Orbit;
 
 // Compiled only into the integration fixture. Two processes run on a separate
 // Win32 desktop without Explorer. Neither SwitchDesktop nor Shell_NotifyIcon is used.
-static class TrayRestoreChecks
+static partial class TrayRestoreChecks
 {
     const string DesktopFile = "tray-desktop.txt", Report = "tray-result.txt", Ready = "tray-ready.txt";
     const int Callback = 0x8000 + 141;
@@ -100,6 +100,7 @@ static class TrayRestoreChecks
         {
             string desktop = PrivateDesktop();
             CheckNames();
+            await CheckProvider();
             string executable = Path.Combine(AppContext.BaseDirectory, "TrayStar.exe");
             File.Copy(Environment.ProcessPath!, executable);
             using var child = Start(executable, "--tray-fixture", desktop);
@@ -128,6 +129,7 @@ static class TrayRestoreChecks
     // the synthetic icon even when there is no top-level window left.
     internal static int? Fixture(string[] args)
     {
+        if (ProviderFixture(args) is int provider) return provider;
         if (args is not ["--tray-fixture"]) return null;
         PrivateDesktop();
         Check(Path.GetFileName(Environment.ProcessPath) == "TrayStar.exe", "wrong fixture executable");
@@ -236,7 +238,13 @@ static class TrayRestoreChecks
             "wrong tooltip candidates: " + string.Join(", ", names));
         if (!current()) return false;
         Check(Send(DoubleClick) == 1, "click rejected");
-        Interlocked.Increment(ref clicks);
+        if (Interlocked.Increment(ref clicks) == 1)
+        {
+            // The flyout holds focus both when the window appears and when
+            // the shell's Invoke returns. The caller releases it in the test.
+            Volatile.Write(ref switched, 1);
+            Thread.Sleep(520);
+        }
         return true;
     }
 
@@ -254,10 +262,13 @@ static class TrayRestoreChecks
         return ShowWindowAsync(handle, 4); // SW_SHOWNOACTIVATE
     }
 
+    static readonly ManualResetEventSlim releaseLaunch = new(false);
+
     internal static void Launch(Item item)
     {
         Check(item.Target == Path.Combine(AppContext.BaseDirectory, "TrayStar.exe"), "unexpected launch target");
-        Interlocked.Increment(ref starts);
+        if (Interlocked.Increment(ref starts) == 1)
+            Check(releaseLaunch.Wait(TimeSpan.FromSeconds(5)), "cold launch fixture timed out");
     }
 
     static async Task TestActivation(OrbitSession session, Child child, string executable)
@@ -288,9 +299,13 @@ static class TrayRestoreChecks
         // endpoint is not a main window and nothing has appeared in the dock.
         Check(Send(ReadHandle) == 0 && !RunningApps.Snapshot().Any(app => RunningApps.Matches(pin, app)),
             "fixture unexpectedly had an initial window");
-        await Click(null);
+        var firstOpen = Click(null);
         await GameConsoleChecks.Until(() => IsWindowVisible(Send(ReadHandle)));
-        Check(clicks == 1 && Send(ReadClicks) == 1 && starts == 0 && shows == 0, "could not restore without prior HWND");
+        await Task.Delay(480);
+        Check(!firstOpen.IsCompleted && focus == 0, "activation failed or grabbed focus during flyout");
+        Volatile.Write(ref switched, 0);
+        await firstOpen;
+        Check(focus > 0 && clicks == 1 && Send(ReadClicks) == 1 && starts == 0 && shows == 0, "could not restore without prior HWND");
         int initialAttempts = attempts;
         var original = Snapshot();
         var first = original.Windows.Single();
@@ -337,20 +352,27 @@ static class TrayRestoreChecks
         Check(next.Handle != first.Handle && next.ProcessStarted == first.ProcessStarted &&
             clicks == 3 && Send(ReadClicks) == 3 && starts == 0 && shows == 0, "window was not recreated by the same process");
 
-        var fallback = Background(replacement, false);
+        await session.CheckPhoneTray(pin, replacement, () => Send(Hide), () => Send(ReadClicks));
+        Check(starts == 0, "mobile request started another instance");
+        int afterMobile = clicks, afterShows = shows;
+        var fallback = Background(Snapshot(), false);
         Volatile.Write(ref hasIcon, false);
         Volatile.Write(ref changeFocus, 1);
         await Click(fallback);
-        Check(switched == 1 && shows == 0 && !IsWindowVisible(next.Handle) && starts == 0,
+        Check(switched == 1 && shows == afterShows && !IsWindowVisible(next.Handle) && starts == 0,
             "stole focus after user switched to another app");
         Volatile.Write(ref changeFocus, 0);
         Volatile.Write(ref switched, 0);
         before = attempts;
         await Click(fallback);
         await GameConsoleChecks.Until(() => IsWindowVisible(next.Handle));
-        Check(attempts > before && shows == 1 && clicks == 3 && starts == 0 && focus > 0,
+        Check(attempts > before && shows == afterShows + 1 && clicks == afterMobile && starts == 0 && focus > 0,
             "previously seen hidden window was not restored without an icon");
 
+
+        Volatile.Write(ref hasIcon, true);
+        await session.CheckResumeFromTray(pin, Snapshot(), () => Send(Destroy), () => Send(ReadHandle));
+        Check(starts == 0 && clicks == afterMobile + 2, "wrong number of resume requests");
         Check(Send(Quit) == 1, "exit command failed");
         await child.WaitForExitAsync();
         Check(child.ExitCode == 0 && !RunningApps.GameProcessStillRunning(next) &&
@@ -361,6 +383,16 @@ static class TrayRestoreChecks
         await Click(replacement);
         await session.ActivateExpiredFixture(pin);
         Check(starts == 0 && attempts == before, "explicit stale selection relaunched the application");
+        var starting = Click(null);
+        try
+        {
+            await GameConsoleChecks.Until(() => Volatile.Read(ref starts) == 1);
+            await Task.Delay(2050);
+            await Click(null);
+            Check(starts == 1, "duplicate start while the shell was still opening the app");
+        }
+        finally { releaseLaunch.Set(); }
+        await starting;
         await Click(null);
         Check(starts == 1 && attempts == before, "expected exactly one simulated cold launch after exit");
     }
@@ -404,6 +436,55 @@ static class TrayRestoreChecks
 
 sealed partial class OrbitSession
 {
+    internal async Task CheckResumeFromTray(Item pin, RunningApp group, Action destroy, Func<nint> handle)
+    {
+        static void Require(bool ok, string step)
+        {
+            if (!ok) throw new InvalidOperationException("Resume from tray: " + step);
+        }
+
+        var original = group.Windows.Single();
+        var entry = new GameConsoleEntry(pin.Target, pin.Name, "Windows", GameConsoleKind.Apps, pin);
+        desktopGame = new DesktopGame(entry, original);
+        var target = desktopGame;
+        destroy();
+        CheckDesktopGame();
+        Require(ReferenceEquals(desktopGame, target) && handle() == 0, "window loss forgot live process");
+        Require(await ResumeDesktopGame(target, () => false) == MobileLaunchOutcome.Forbidden &&
+            handle() == 0, "revoked command opened window");
+        Require(await ResumeDesktopGame(target, () => true) == MobileLaunchOutcome.Accepted &&
+            handle() != 0 && target.Window.Handle == handle() && target.Window.ProcessStarted == original.ProcessStarted,
+            "desktop did not adopt new window of the same process");
+
+        // Production launch and resume handlers on the private desktop. No
+        // global hotkeys, live player, user library or personal application.
+        var console = gameConsole = new GameConsoleWindow(0, settings, LaunchConsoleEntry,
+            _ => { }, () => { }, () => { }, new AuraMusicBridge(Path.GetFullPath("test-player")), new AppAudioSession(() => null));
+        try
+        {
+            console.SetEntries(new[] { entry });
+            AttachConsoleRun(console);
+            ReattachDesktopGame();
+            Require(desktopGame == null && gameRun?.Window?.Handle == handle(), "reattach");
+            destroy();
+            Require(console.TryPhoneLaunch(pin, true, allowed: () => false) is { } revoked &&
+                await revoked == MobileLaunchOutcome.Forbidden && handle() == 0, "console did not enforce grant");
+            var pending = console.TryPhoneLaunch(pin, true, allowed: () => true);
+            Require(pending != null && !pending.IsCompleted, "premature response");
+            Require(console.TryPhoneLaunch(pin, true, allowed: () => true) is { } duplicate &&
+                await duplicate == MobileLaunchOutcome.Busy, "duplicate command");
+            Require(await pending! == MobileLaunchOutcome.Accepted && handle() != 0 &&
+                gameRun?.Window?.Handle == handle() && gameRun.Window.ProcessStarted == original.ProcessStarted,
+                "console resume lost identity");
+        }
+        finally
+        {
+            gameConsole = null;
+            EndConsoleRun();
+            console.Close();
+        }
+    }
+
     internal Task ActivateExpiredFixture(Item item)
     {
         runningApps = Array.Empty<RunningApp>();

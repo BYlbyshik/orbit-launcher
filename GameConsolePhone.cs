@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -71,33 +72,33 @@ sealed partial class GameConsoleWindow
 
     // Only handle a shortcut already authorized and resolved by the paired-device host.
     // Unknown shortcuts keep their normal activation path. Never match merely by display name.
-    internal bool? TryPhoneLaunch(Item shortcut, bool resumeOnly = false, ImLauncherTarget? verifiedTarget = null)
+    internal Task<MobileLaunchOutcome>? TryPhoneLaunch(Item shortcut, bool resumeOnly = false,
+        ImLauncherTarget? verifiedTarget = null, Func<bool>? allowed = null)
     {
         if (closed) return null;
+        if (allowed?.Invoke() == false) return Task.FromResult(MobileLaunchOutcome.Forbidden);
         GameConsoleEntry? entry;
         if (MobileImLauncher.Reserved(shortcut))
         {
             if (trackedEntry?.MobileKey == shortcut.Target) entry = trackedEntry;
             else if (verifiedTarget != null && MobileImLauncher.Key(verifiedTarget) == shortcut.Target)
                 entry = MobileImLauncher.Entry(verifiedTarget);
-            else return false;
+            else return Task.FromResult(MobileLaunchOutcome.Unavailable);
         }
         else entry = entries.FirstOrDefault(row => row.App is { } app &&
             string.Equals(app.Target, shortcut.Target, StringComparison.Ordinal));
         if (entry is null) return null;
-        if (launching || waitingForLaunch || resumingGame) return false;
+        if (launching || waitingForLaunch || resumingGame) return Task.FromResult(MobileLaunchOutcome.Busy);
         if (!resumeOnly || trackedEntry?.Key == entry.Key) CloseWindows(false);
         if (trackedEntry?.Key == entry.Key)
         {
             CloseQuick(false);
             ClosePhone();
-            RequestGameResume();
-            return true;
+            return ResumeEntryAsync(allowed);
         }
-        if (resumeOnly) return false;
+        if (resumeOnly) return Task.FromResult(MobileLaunchOutcome.Forbidden);
         CloseQuick(false);
         ClosePhone();
-        StartEntry(entry);
-        return true;
+        return StartEntryAsync(entry, allowed);
     }
 }

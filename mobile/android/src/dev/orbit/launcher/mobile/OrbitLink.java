@@ -425,8 +425,11 @@ final class OrbitLink implements ChatBackend {
     }
 
     JSONObject launch(String shortcut, String resumeRevision) throws Exception {
-        return request("launch", new JSONObject().put("shortcut", UUID.fromString(shortcut).toString())
-                .put("gameRevision", resumeRevision).put("requestId", UUID.randomUUID().toString()));
+        // A hidden window can require a trip through Explorer. Wait for the
+        // PC's seven-second command budget without retrying a possible launch.
+        return exchange("launch", new JSONObject().put("shortcut", UUID.fromString(shortcut).toString())
+                .put("gameRevision", resumeRevision).put("requestId", UUID.randomUUID().toString()),
+                null, null, new Socket(), 8200).status;
     }
 
     private JSONObject request(String kind, JSONObject data) throws Exception {

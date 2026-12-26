@@ -149,7 +149,7 @@ sealed partial class GameConsoleWindow
             encoder.Save(target);
         }
 
-        var window = new GameConsoleWindow(0, state, _ => Task.CompletedTask, _ => { }, () => { }, () => Catalog.Save(state),
+        var window = new GameConsoleWindow(0, state, (_, _) => Task.FromResult(MobileLaunchOutcome.Accepted), _ => { }, () => { }, () => Catalog.Save(state),
             new AuraMusicBridge(Directory.CreateDirectory("fixture-player").FullName), new AppAudioSession(() => null))
         { ShowActivated = false, Opacity = 0, ShowInTaskbar = false, IsHitTestVisible = false };
         window.Activated += (_, _) => window.controller.Stop();
@@ -483,17 +483,26 @@ sealed partial class GameConsoleWindow
         var library = new[] { game, app, pack, server }.Concat(
             Enumerable.Range(1, 1500).Select(i => new GameConsoleEntry("demo:" + i, "Маяк " + i,
                 "Windows", GameConsoleKind.Apps))).ToArray();
-        int launches = 0, resumes = 0;
+        int launches = 0, resumes = 0, playerCalls = 0;
+        Func<bool>? playerCurrent = null;
         GameConsoleEntry? launched = null;
-        var window = new GameConsoleWindow(0, state, entry =>
+        var window = new GameConsoleWindow(0, state, (entry, _) =>
         {
             launched = entry;
             launches++;
-            return Task.CompletedTask;
+            return Task.FromResult(MobileLaunchOutcome.Accepted);
         }, _ => { }, () => { }, () => Catalog.Save(state),
             new AuraMusicBridge(Directory.CreateDirectory("fixture-player").FullName), new AppAudioSession(() => null))
-        { ShowActivated = false, Opacity = 0, ShowInTaskbar = false, IsHitTestVisible = false };
-        window.ResumeGameRequested += () => { ++resumes; return Task.CompletedTask; };
+        {
+            ShowActivated = false, Opacity = 0, ShowInTaskbar = false, IsHitTestVisible = false,
+            OpenPlayer = current =>
+            {
+                playerCalls++;
+                playerCurrent = current;
+                return OrbitSession.CheckConsolePlayer(current);
+            }
+        };
+        window.ResumeGameRequested += _ => { ++resumes; return Task.FromResult(MobileLaunchOutcome.Accepted); };
         // Feed deterministic controller packets independently of devices attached to the test PC.
         window.Activated += (_, _) => window.controller.Stop();
         Task Settle() => GameConsoleChecks.Until(() => window.quickQuery is null);
@@ -663,6 +672,16 @@ sealed partial class GameConsoleWindow
             Check(window.quickMatches.FirstOrDefault() == app, "current first after returning from game");
             window.OpenQuickEntry(app);
             Check(launches == 1 && resumes == 1, "resume");
+            window.auraInstalled = true;
+            var opening = window.OpenPlayerWindow();
+            await window.OpenPlayerWindow();
+            await opening;
+            Check(playerCalls == 1 && !window.openingAura && window.WindowState == WindowState.Minimized &&
+                playerCurrent?.Invoke() == true, "single hidden player restore");
+            window.CheckForeground(true);
+            window.CheckForeground(false);
+            window.controller.Stop();
+            Check(playerCurrent?.Invoke() == false, "returning to console must invalidate the old player request");
             Console.WriteLine("Quick launch: 1504 entries, saved pins, keyboard, pages, search races, removal, server and resume passed.");
         }
         finally { window.Close(); }
@@ -814,5 +833,38 @@ sealed partial class GameConsoleWindow
         png.Save(target);
         scene.Child = null;
         Content = content;
+    }
+}
+
+sealed partial class OrbitSession
+{
+    internal static async Task<MusicOpenResult?> CheckConsolePlayer(Func<bool> consoleCurrent)
+    {
+        // Use the real session hand-off with a fake activator. Never probe or start a player.
+        using var session = new OrbitSession(Application.Current, preview: true);
+        var dispatcher = session.dock.Dispatcher;
+        var item = new Item("Fixture", "fixture-player.exe");
+        var hidden = new RunningWindow(42, "Fixture") { InBackground = true, OwnerProcessId = 12, AppProcessId = 12 };
+        var snapshot = new[] { new RunningApp(item.Target, item, item.Target, "", new[] { hidden }) };
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stale = session.OpenConsoleAura(consoleCurrent, async (current, _, _) =>
+        {
+            await release.Task.ConfigureAwait(false);
+            if (current()) throw new InvalidOperationException("Superseded player request still active");
+            return new MusicOpenResult(MusicLaunchResult.Running, WindowActivation.Background);
+        });
+        session.runningApps = snapshot;
+        var fresh = session.OpenConsoleAura(consoleCurrent, (current, groups, beforeTray) =>
+        {
+            if (dispatcher.CheckAccess() || !current() || !ReferenceEquals(groups, snapshot) || beforeTray is null)
+                throw new InvalidOperationException("Console did not forward dock history and tray preparation on a worker");
+            return Task.FromResult(new MusicOpenResult(MusicLaunchResult.Running, WindowActivation.Foreground));
+        });
+        session.runningApps = Array.Empty<RunningApp>();
+        release.SetResult();
+        await Task.Yield();
+        if (await stale is not null || await fresh is not { Activation: WindowActivation.Foreground } restored)
+            throw new InvalidOperationException("Stale player result or lost restore");
+        return restored;
     }
 }

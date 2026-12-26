@@ -237,7 +237,7 @@ sealed partial class GameConsoleWindow
         // These windows never create an HWND. Collision simulation cannot reserve a system shortcut.
         for (int blocked = 0; blocked <= chords.Length; blocked++)
         {
-            var panel = new GameConsoleWindow(0, new Preferences(), _ => Task.CompletedTask,
+            var panel = new GameConsoleWindow(0, new Preferences(), (_, _) => Task.FromResult(MobileLaunchOutcome.Accepted),
                 _ => { }, () => { }, () => { }, new AuraMusicBridge(Path.GetFullPath("fixture-player")),
                 new AppAudioSession(() => null));
             int attempts = 0, closedCount = 0;

@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Orbit;
@@ -38,7 +40,11 @@ sealed partial class OrbitSession
     GameConsoleWindow CreateGameConsole(nint anchor)
     {
         var console = new GameConsoleWindow(anchor, settings,
-            LaunchConsoleEntry, OpenLocalChat, RefreshConsoleLibrary, Save) { DesktopShortcut = desktopGameShortcut };
+            LaunchConsoleEntry, OpenLocalChat, RefreshConsoleLibrary, Save)
+        {
+            DesktopShortcut = desktopGameShortcut,
+            OpenPlayer = current => OpenConsoleAura(current, AuraAppLauncher.Open)
+        };
         gameConsole = console;
         AttachConsoleChat(console);
         AttachConsoleRun(console);
@@ -59,6 +65,20 @@ sealed partial class OrbitSession
             if (gamePreviewActive && !exiting) RequestExit();
         };
         return console;
+    }
+
+    delegate Task<MusicOpenResult> PlayerActivation(Func<bool> current,
+        IReadOnlyList<RunningApp>? groups, Func<Task>? beforeTray);
+
+    async Task<MusicOpenResult?> OpenConsoleAura(Func<bool> consoleCurrent, PlayerActivation activate)
+    {
+        if (exiting || !consoleCurrent()) return null;
+        // Capture the dock's latest immutable snapshot on the UI thread, not at console creation.
+        var groups = runningApps;
+        int request = Interlocked.Increment(ref appActivation);
+        bool Current() => !Volatile.Read(ref exiting) && request == Volatile.Read(ref appActivation) && consoleCurrent();
+        var result = await Task.Run(() => activate(Current, groups, () => PrepareNotificationArea(Current)));
+        return Current() ? result : null;
     }
 
     async void RefreshConsoleLibrary()
@@ -107,43 +127,60 @@ sealed partial class OrbitSession
         console.SetEntries(installed.Concat(programs).Concat(packs).ToArray());
     }
 
-    async Task LaunchConsoleEntry(GameConsoleEntry entry)
+    async Task<MobileLaunchOutcome> LaunchConsoleEntry(GameConsoleEntry entry, Func<bool>? allowed)
     {
-        if (gameConsole is not { } console || exiting) return;
+        if (gameConsole is not { } console || exiting) return MobileLaunchOutcome.Unavailable;
         var run = gameRun is { } tracking && ReferenceEquals(tracking.Entry, entry) ? tracking : null;
+        bool Current() => !Volatile.Read(ref exiting) && ReferenceEquals(Volatile.Read(ref gameConsole), console) &&
+            (run is null || ReferenceEquals(Volatile.Read(ref gameRun), run)) && (allowed == null || allowed());
+        MobileLaunchOutcome Cancelled()
+        {
+            if (run is not null) CancelConsoleLaunch(run);
+            return allowed?.Invoke() == false ? MobileLaunchOutcome.Forbidden : MobileLaunchOutcome.Unavailable;
+        }
+
+        if (!Current()) return Cancelled();
         if (entry.App is { } item)
         {
-            await ActivateApp(item, launchError: ShowFailure);
-            return;
+            var result = await ActivateApp(item, launchError: ShowFailure, allowed: Current);
+            if (result == WindowActivation.Foreground) return MobileLaunchOutcome.Accepted;
+            if (run != null) CancelConsoleLaunch(run);
+            if (allowed?.Invoke() == false) return MobileLaunchOutcome.Forbidden;
+            return result == WindowActivation.Busy ? MobileLaunchOutcome.Busy : MobileLaunchOutcome.Unavailable;
         }
-        if (entry.Target is not { } target) return;
+        if (entry.Target is not { } target) return Cancelled();
         try
         {
             var catalog = await Task.Run(ImLauncherIntegration.Read);
-            if (exiting || !ReferenceEquals(gameConsole, console) || run is not null && !ReferenceEquals(gameRun, run)) return;
+            if (!Current()) return Cancelled();
             if (catalog is null || !ImLauncherIntegration.Targets(catalog).Any(value => value.Id == target.Id && value.Action == target.Action))
             {
                 ShowFailure("Сборка или сервер больше недоступны. Обнови библиотеку.");
-                return;
+                return MobileLaunchOutcome.Unavailable;
             }
             run?.ExpectImLauncher(catalog, target);
             bool started = await Task.Run(() =>
             {
-                using var process = Process.Start(ImLauncherIntegration.Command(catalog, target));
+                var command = ImLauncherIntegration.Command(catalog, target);
+                if (!Current()) return false;
+                using var process = Process.Start(command);
                 return process is not null;
             });
-            if (!started) ShowFailure("Сборка или сервер больше недоступны. Обнови библиотеку.");
+            if (started) return MobileLaunchOutcome.Accepted;
+            if (!Current()) return Cancelled();
+            ShowFailure("Сборка или сервер больше недоступны. Обнови библиотеку.");
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
         {
             ShowFailure("Не удалось открыть «" + target.Name + "» в ImLauncher.");
         }
+        return MobileLaunchOutcome.Unavailable;
 
         void ShowFailure(string message)
         {
             if (exiting || !ReferenceEquals(gameConsole, console)) return;
             if (run is not null && !CancelConsoleLaunch(run)) return;
-            console.ShowFailure(message);
+            if (allowed is null) console.ShowFailure(message);
         }
     }
 }

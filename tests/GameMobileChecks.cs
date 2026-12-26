@@ -45,13 +45,14 @@ sealed partial class OrbitSession
         nint window = 0;
         int launches = 0, resumes = 0;
         var oldCatalog = Environment.GetEnvironmentVariable("IMLAUNCHER_DATA_DIR");
-        var console = gameConsole = new GameConsoleWindow(0, settings, selected =>
+        var console = gameConsole = new GameConsoleWindow(0, settings, (selected, allowed) =>
         {
-            if (selected.Target != null) return LaunchConsoleEntry(selected);
+            if (allowed?.Invoke() == false) return Task.FromResult(MobileLaunchOutcome.Forbidden);
+            if (selected.Target != null) return LaunchConsoleEntry(selected, allowed);
             if (selected == entry && ++launches == 1)
                 child = Process.Start(new ProcessStartInfo(exe, "--mobile-window")
                     { WorkingDirectory = Environment.CurrentDirectory, UseShellExecute = false });
-            return Task.CompletedTask;
+            return Task.FromResult(MobileLaunchOutcome.Accepted);
         }, _ => { }, () => { }, () => { });
         console.LaunchStarting += selected =>
         {
@@ -59,15 +60,17 @@ sealed partial class OrbitSession
             // Supply only our fixture's handle instead of observing the user's desktop.
             gameRunWatch.Stop();
         };
-        console.ResumeGameRequested += () =>
+        console.ResumeGameRequested += allowed =>
         {
+            if (allowed?.Invoke() == false) return Task.FromResult(MobileLaunchOutcome.Forbidden);
             if (gameRun?.Window is { } tracked && tracked.Handle == window &&
                 RunningApps.IsSameGameWindow(tracked) && TestWindowMinimized(window))
             {
                 ++resumes;
                 ShowTestWindow(window, 4); // SW_SHOWNOACTIVATE
+                return Task.FromResult(MobileLaunchOutcome.Accepted);
             }
-            return Task.CompletedTask;
+            return Task.FromResult(MobileLaunchOutcome.Unavailable);
         };
         console.SetEntries(new[] { entry });
 

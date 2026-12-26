@@ -79,6 +79,7 @@ if ($IsolatedInput -or $FrameTiming) {
     Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint handle, int id, uint mods, uint key);' 'internal static bool RegisterHotKey(nint handle, int id, uint mods, uint key) => true;'
     Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint handle, int id);' 'internal static bool UnregisterHotKey(nint handle, int id) => true;'
 }
+& (Join-Path $PSScriptRoot 'TrayProvider.ps1') -Code $code -Tray:$Tray
 if ($Tray) {
     Write-Output "Tray checks: $work"
     # Never invoke Explorer or start a real app from the test. Only the fixture

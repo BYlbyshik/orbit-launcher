@@ -12,7 +12,7 @@ sealed partial class GameConsoleWindow
 {
     internal event Action<GameConsoleEntry>? LaunchStarting;
     internal event Action<GameConsoleEntry, GameLaunchProfile>? LaunchProfileChanged;
-    internal event Func<Task>? ResumeGameRequested;
+    internal event Func<Func<bool>?, Task<MobileLaunchOutcome>>? ResumeGameRequested;
     GameConsoleEntry? trackedEntry, editingEntry, monitoringEntry;
     GameLaunchProfile runDraft = new(false, false, false);
     string? resumeShortcut;
@@ -65,13 +65,17 @@ sealed partial class GameConsoleWindow
 
     void ResumeGame(object sender, RoutedEventArgs e) => RequestGameResume();
 
-    async void RequestGameResume()
+    async void RequestGameResume() => await ResumeEntryAsync(null);
+
+    async Task<MobileLaunchOutcome> ResumeEntryAsync(Func<bool>? allowed)
     {
-        if (closed || resumingGame || trackedEntry is null || ResumeGameRequested is not { } resume) return;
+        if (closed || allowed?.Invoke() == false) return MobileLaunchOutcome.Forbidden;
+        if (resumingGame) return MobileLaunchOutcome.Busy;
+        if (trackedEntry is null || ResumeGameRequested is not { } resume) return MobileLaunchOutcome.Unavailable;
         resumingGame = true;
         ResumeGameButton.IsEnabled = false;
         PlayButton.IsEnabled = false;
-        try { await resume(); }
+        try { return await resume(allowed); }
         finally
         {
             resumingGame = false;

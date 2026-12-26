@@ -534,9 +534,15 @@ sealed partial class LocalCall
             if (MicMuted != message.LocalMuted)
             {
                 MicMuted = message.LocalMuted;
+                if (MicMuted) phoneSpeaking = false;
                 if (MicMuted && speakingPeer is null) SetSpeaker();
                 DockChanged?.Invoke();
             }
+            return;
+        }
+        if (message.Type == "voice-activity")
+        {
+            ReceivePhoneSpeaker(message);
             return;
         }
         if (message.Type == "overlay")
@@ -678,6 +684,7 @@ sealed partial class LocalCall
         if (room is not null) messenger.RetireGroupCall(session);
         else messenger.RetireDirectCall(session);
         timer.Stop();
+        StopPhoneSpeaker();
         overlay?.Close();
         CloseMobileVoice();
         browser?.Dispose();

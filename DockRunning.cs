@@ -94,42 +94,50 @@ sealed partial class OrbitSession
         _ = ActivateApp(entry.Item, origin, group, runningOnly: entry.WindowGroup is not null);
     }
 
-    async Task ActivateApp(Item item, FrameworkElement? origin = null, RunningApp? group = null, RunningWindow? selected = null,
-        Action<string>? launchError = null, bool runningOnly = false)
+    async Task<WindowActivation> ActivateApp(Item item, FrameworkElement? origin = null, RunningApp? group = null, RunningWindow? selected = null,
+        Action<string>? launchError = null, bool runningOnly = false, Func<bool>? allowed = null)
     {
+        if (allowed?.Invoke() == false) return WindowActivation.Unavailable;
         int request = Interlocked.Increment(ref appActivation);
-        bool Current() => !Volatile.Read(ref exiting) && request == Volatile.Read(ref appActivation);
-        bool starting = false;
+        bool Current() => !Volatile.Read(ref exiting) && request == Volatile.Read(ref appActivation) &&
+            (allowed == null || allowed());
+        string? reservation = null;
+        bool launched = false;
         try
         {
             if (MenuTheme.IsMenuOpen) await Dispatcher.Yield(DispatcherPriority.Input);
-            if (!Current()) return;
+            if (!Current()) return WindowActivation.Unavailable;
 
             var snapshot = runningApps;
             var restored = await Task.Run(() => RunningApps.ActivateExisting(item, Current, snapshot, group, selected,
                 () => dock.Dispatcher.InvokeAsync(() => { if (Current()) HideLauncherImmediately(); }).Task,
                 () => PrepareNotificationArea(Current)));
-            if (!Current()) return;
+            if (!Current()) return WindowActivation.Unavailable;
             if (restored is { } result)
             {
                 if (result != WindowActivation.Foreground) ReportActivation(item, result, launchError);
                 RefreshRunningDock();
-                return;
+                return result;
             }
 
             // A running-only tile can outlive its process while the pointer holds
             // the dock still. It must never become an implicit launcher.
-            if (runningOnly || group != null || item.Target.Length == 0) { RefreshRunningDock(); return; }
-            if (!RunningApps.ReserveLaunch(item)) return;
-            starting = true;
+            if (runningOnly || group != null || item.Target.Length == 0) { RefreshRunningDock(); return WindowActivation.Unavailable; }
+            reservation = RunningApps.ReserveLaunch(item);
+            if (reservation is null) return WindowActivation.Busy;
             HideLauncher();
             if (origin is not null) ShowDockLaunch(item, origin);
-            await Task.Run(() => Catalog.Launch(item));
+            launched = await Task.Run(() =>
+            {
+                if (!Current()) return false;
+                Catalog.Launch(item);
+                return true;
+            });
+            return launched ? WindowActivation.Foreground : WindowActivation.Unavailable;
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
         {
-            if (starting) RunningApps.ForgetLaunch(item);
-            if (!Current()) return;
+            if (!Current()) return WindowActivation.Unavailable;
             string message = "Не удалось открыть «" + item.Name + "». " + ex.Message;
             if (launchError is not null) launchError(message);
             else if (gamePreviewActive) gameConsole?.ShowFailure(message);
@@ -143,8 +151,12 @@ sealed partial class OrbitSession
                 Open();
                 Report(message);
             }
+            return WindowActivation.Unavailable;
         }
-
+        finally
+        {
+            if (reservation is not null) RunningApps.FinishLaunch(reservation, launched);
+        }
     }
 
     void ReportActivation(Item item, WindowActivation result, Action<string>? launchError)
@@ -221,7 +233,7 @@ sealed partial class OrbitSession
         {
             if (!current() || !compact || !settings.AutoHideTray || otherDock || DesktopWorkPaused || desktopPreview)
                 return false;
-            trayHoldUntil = Math.Max(trayHoldUntil, Environment.TickCount64 + 2000);
+            trayHoldUntil = Math.Max(trayHoldUntil, Environment.TickCount64 + TrayActivation.ShellBudgetMs + 350);
             UpdateProximity();
             return trayReveal < 1;
         });
