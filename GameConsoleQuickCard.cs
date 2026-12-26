@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 
 namespace Orbit;
@@ -57,13 +56,9 @@ sealed partial class GameConsoleWindow
         {
             double y = ConsoleMotion && IsConsoleForeground && (button.IsKeyboardFocused || tile.IsMouseOver) ? -3 : 0;
             double previous = lift.Y;
-            lift.BeginAnimation(TranslateTransform.YProperty, null);
-            lift.Y = y;
             if (ConsoleMotion && IsConsoleForeground && Math.Abs(y - previous) > .01)
-                lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(previous, y, TimeSpan.FromMilliseconds(125))
-                {
-                    FillBehavior = FillBehavior.Stop, EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
-                });
+                transitions.Start(lift, 125, left => lift.Y = y + (previous - y) * left, quadratic: true);
+            else { transitions.Finish(lift); lift.Y = y; }
         }
         tile.MouseEnter += (_, _) => SetLift();
         tile.MouseLeave += (_, _) => SetLift();
@@ -124,7 +119,7 @@ sealed partial class GameConsoleWindow
                         if (entry.Key == lensEntry?.Key) UpdateScene();
                     }
                     if (art.IsLoaded && ConsoleMotion && IsConsoleForeground)
-                        art.BeginAnimation(OpacityProperty, Fade(.5, 1, 150));
+                        transitions.Fade(art, .5, 150);
                 }
                 else if (symbol.Parent != null)
                     body.Children.Add(new Image

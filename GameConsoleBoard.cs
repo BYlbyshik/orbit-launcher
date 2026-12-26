@@ -5,7 +5,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Automation;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Threading.Tasks;
@@ -160,23 +159,18 @@ sealed partial class GameConsoleWindow
     // Stagger the real controls, with no captured desktop, blocking splash or perpetual rendering.
     void AnimateConsoleEntry(bool quick)
     {
+        transitions.FinishAll();
         if (!ConsoleMotion) return;
         void Enter(FrameworkElement element, double x, double y, int delay, int length)
         {
             var shift = new TranslateTransform();
             element.RenderTransform = shift;
-            DoubleAnimationUsingKeyFrames Motion(double from, double to)
+            transitions.Start(element, length, left =>
             {
-                var animation = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
-                animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(from, KeyTime.FromTimeSpan(TimeSpan.Zero)));
-                if (delay > 0) animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(from, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delay))));
-                animation.KeyFrames.Add(new EasingDoubleKeyFrame(to, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delay + length)),
-                    new CubicEase { EasingMode = EasingMode.EaseOut }));
-                return animation;
-            }
-            shift.BeginAnimation(TranslateTransform.XProperty, Motion(x, 0));
-            shift.BeginAnimation(TranslateTransform.YProperty, Motion(y, 0));
-            element.BeginAnimation(OpacityProperty, Motion(.04, 1));
+                shift.X = x * left;
+                shift.Y = y * left;
+                element.Opacity = 1 - .96 * left;
+            }, delay);
         }
         if (quick)
         {
@@ -195,7 +189,6 @@ sealed partial class GameConsoleWindow
         var zoom = new ScaleTransform();
         SceneLayer.RenderTransformOrigin = new Point(.5, .5);
         SceneLayer.RenderTransform = zoom;
-        zoom.BeginAnimation(ScaleTransform.ScaleXProperty, Fade(1.05, 1, 485));
-        zoom.BeginAnimation(ScaleTransform.ScaleYProperty, Fade(1.05, 1, 485));
+        transitions.Start(SceneLayer, 485, left => zoom.ScaleX = zoom.ScaleY = 1 + .05 * left);
     }
 }

@@ -103,7 +103,7 @@ sealed partial class GameConsoleWindow
         RunProfileCard.Visibility = Visibility.Visible;
         ThemeButton.IsEnabled = QueueButton.IsEnabled = ChatButton.IsEnabled = PresetButton.IsEnabled = false;
         FitLayout();
-        if (ConsoleMotion) RunProfileCard.BeginAnimation(OpacityProperty, Fade(.75, 1, 150));
+        if (ConsoleMotion) transitions.Fade(RunProfileCard, .75, 150);
         QuietOption.Focus();
     }
 
@@ -144,7 +144,7 @@ sealed partial class GameConsoleWindow
     {
         if (!runEditorOpen) return;
         editingEntry = null;
-        RunProfileCard.BeginAnimation(OpacityProperty, null);
+        transitions.Finish(RunProfileCard);
         RunProfileCard.Visibility = Visibility.Collapsed;
         LibraryCard.Visibility = Visibility.Visible;
         ThemeButton.IsEnabled = QueueButton.IsEnabled = ChatButton.IsEnabled = PresetButton.IsEnabled = true;

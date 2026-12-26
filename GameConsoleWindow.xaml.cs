@@ -157,6 +157,8 @@ sealed partial class GameConsoleWindow : Window
         Closing += (_, _) => StopWindow();
     }
 
+    readonly GameMotion transitions = new();
+
     internal void Present()
     {
         gameIsland?.Close();
@@ -293,6 +295,7 @@ sealed partial class GameConsoleWindow : Window
     void StopWindow()
     {
         closed = true;
+        transitions.FinishAll();
         boardClockTimer.Stop();
         gameIsland?.Close();
         PauseThread();
@@ -334,7 +337,12 @@ sealed partial class GameConsoleWindow : Window
 
     void SetConsoleActivity(bool active)
     {
-        if (!active) { controller.Stop(); pendingQuickHover.Stop(); }
+        if (!active)
+        {
+            controller.Stop();
+            pendingQuickHover.Stop();
+            if (consoleActive || WindowState == WindowState.Minimized) transitions.FinishAll();
+        }
         bool changed = active != consoleActive;
         if (changed) gameIsland?.Close();
         if (changed && active) firstMeterDeadline = Environment.TickCount64 + 250;
@@ -385,7 +393,7 @@ sealed partial class GameConsoleWindow : Window
         if (closed || libraryPaused) return;
         var selected = Library.SelectedItem as GameConsoleEntry;
         PaintHeroPin();
-        HeroArtwork.BeginAnimation(OpacityProperty, null);
+        transitions.Finish(HeroArtwork);
         HeroArtwork.Background = null;
         SetHeroBitmap(null);
         HeroIcon.Source = null;
@@ -414,7 +422,7 @@ sealed partial class GameConsoleWindow : Window
                 HeroArtwork.Background = new ImageBrush(icon) { Stretch = Stretch.UniformToFill, AlignmentY = AlignmentY.Top };
                 SetHeroBitmap(icon as BitmapSource);
                 if (IsConsoleForeground && ConsoleMotion)
-                    HeroArtwork.BeginAnimation(OpacityProperty, Fade(.53, 1, 180));
+                    transitions.Fade(HeroArtwork, .53, 180);
             }, size: 960, token: heroRequest.Token);
         }
         else if (selected is { Target: not null, PhoneTile: { } tile })

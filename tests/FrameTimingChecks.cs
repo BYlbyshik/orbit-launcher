@@ -41,12 +41,42 @@ sealed class FrameTimingChecks(Process scene)
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             await test.Measure("reference");
             test.Report();
+            await test.CheckGpuReadings();
         }
         finally
         {
             child.StandardInput.Close();
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
+    }
+
+    async Task CheckGpuReadings()
+    {
+        // A separate run keeps counter warmup and its allocations out of the
+        // reference frame times. Use real Windows GPU counters during drawing.
+        using var chart = new WidgetMonitor(new MenuWidget { Metric = WidgetMetric.Gpu, IntervalSeconds = 1 });
+        using var meter = new WidgetMonitor(new MenuWidget { Metric = WidgetMetric.Gpu, IntervalSeconds = 1 });
+        void Sample()
+        {
+            long now = Environment.TickCount64;
+            chart.Sample(now);
+            meter.Sample(now);
+        }
+        await Task.Run(Sample);
+        await scene.StandardInput.WriteLineAsync("180");
+        var frames = Receive();
+        for (int i = 0; i < 2; i++)
+        {
+            await Task.Delay(1025);
+            if (frames.IsCompleted) throw new Exception("Test scene ended before the GPU sample.");
+            await Task.Run(Sample);
+        }
+        if ((await frames).Split(' ', StringSplitOptions.RemoveEmptyEntries).Length != 180 ||
+            !chart.History.SequenceEqual(meter.History) || chart.History.Count != 3 ||
+            !chart.History.Skip(1).All(value => value is >= 0 and <= 100))
+            throw new Exception("Missing or inconsistent GPU counter during the hardware scene.");
+        Console.WriteLine("Shared GPU readings during 180 extra D3D11 frames: " +
+            string.Join(", ", chart.History.Skip(1).Select(value => $"{value:F2}%")));
     }
 
     async Task<string> Receive() => await scene.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(16))
@@ -133,6 +163,44 @@ sealed class FrameTimingChecks(Process scene)
 
 sealed partial class GameConsoleWindow
 {
+    internal async Task CheckTransitionLifetime()
+    {
+        static void Verify(bool value, string step)
+        {
+            if (!value) throw new InvalidOperationException("Console motion: " + step);
+        }
+        var saved = appearance;
+        try
+        {
+            appearance = saved with { Motion = false };
+            AnimateConsoleEntry(true);
+            Verify(!transitions.Running && QuickHeader.Opacity == 1, "disabled motion");
+            appearance = saved with { Motion = true };
+            if (ConsoleMotion)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    bool quick = i != 1;
+                    AnimateConsoleEntry(quick);
+                    var target = quick ? (FrameworkElement)QuickStage : HeroCard;
+                    Verify(transitions.Running && target.Opacity < 1, "intro start");
+                    MinimizeForGame();
+                    Verify(!transitions.Running && target.Opacity == 1 &&
+                        target.RenderTransform is System.Windows.Media.TranslateTransform { X: 0, Y: 0 } &&
+                        SceneLayer.RenderTransform is System.Windows.Media.ScaleTransform { ScaleX: 1, ScaleY: 1 },
+                        "partial state survived minimization");
+                    Present();
+                    CheckForeground(true);
+                }
+                await GameConsoleChecks.Until(() => !transitions.Running);
+                Verify(QuickStage.Opacity == 1 && QuickHeader.Opacity == 1 && HeroCard.Opacity == 1,
+                    "incomplete entry after rapid return");
+                Console.WriteLine("Motion: three interrupted entries, both views, immediate timer stop and clean return passed.");
+            }
+        }
+        finally { appearance = saved; }
+    }
+
     internal int PageRedrawsForTest { get; private set; }
     internal int CatalogUpdatesForTest { get; private set; }
     internal bool FramePlayerReady => PlayerPolling && consoleTrack?.TrackKey == "pulse";
@@ -202,6 +270,13 @@ sealed partial class OrbitSession
             if (panel.CatalogUpdatesForTest != catalogs + 1 || panel.PageRedrawsForTest != pages + 1)
                 throw new Exception($"Restore count: {panel.CatalogUpdatesForTest - catalogs}/{panel.PageRedrawsForTest - pages}");
             Console.WriteLine("Restored the latest library and selected game exactly once.");
+            await test.Measure("return", panel);
+            panel.MinimizeForGame();
+            panel.CheckForeground(false);
+            panel.Present();
+            panel.CheckForeground(true);
+            await test.Measure("return", panel);
+            await panel.CheckTransitionLifetime();
         }
         finally
         {

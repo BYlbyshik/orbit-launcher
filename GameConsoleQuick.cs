@@ -156,7 +156,7 @@ sealed partial class GameConsoleWindow
         FitQuick();
         if (IsConsoleForeground) QuickSearch.Focus();
         UpdateQuick(true);
-        if (ConsoleMotion && IsConsoleForeground) QuickLayer.BeginAnimation(OpacityProperty, Fade(.5, 1, 150));
+        if (ConsoleMotion && IsConsoleForeground) transitions.Fade(QuickLayer, .5, 150);
     }
 
     void CloseQuick(bool focus = true)
@@ -281,7 +281,7 @@ sealed partial class GameConsoleWindow
             (entry.Kind == GameConsoleKind.Steam ? "Играть" : "Открыть");
         QuickAction.IsEnabled = !waitingForLaunch && !launching && !resumingGame;
         if (changed && QuickLens.IsVisible && ConsoleMotion && IsConsoleForeground)
-            QuickLensText.BeginAnimation(OpacityProperty, Fade(.48, 1, 142));
+            transitions.Fade(QuickLensText, .48, 142);
     }
 
     void QuickActionClick(object sender, RoutedEventArgs e)

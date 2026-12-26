@@ -8,7 +8,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 
 namespace Orbit;
@@ -122,7 +121,7 @@ sealed partial class GameConsoleWindow
             // Slide the opaque sheet. Fading the full sheet blends two sets of text during the transition.
             var slide = new TranslateTransform();
             AppearanceCard.RenderTransform = slide;
-            slide.BeginAnimation(TranslateTransform.XProperty, Fade(12, 0, 170));
+            transitions.Start(AppearanceCard, 170, left => slide.X = 12 * left);
         }
         ThemeChoices.Children[(int)theme].Focus();
         AppearanceScroll.ScrollToTop();
@@ -238,12 +237,9 @@ sealed partial class GameConsoleWindow
         PaintAppearanceValues();
         if (!ConsoleMotion)
         {
-            SceneArtwork.BeginAnimation(OpacityProperty, null);
+            transitions.FinishAll();
             ScenePrevious.Background = null;
-            AmbientLight.BeginAnimation(OpacityProperty, null);
-            HeroArtwork.BeginAnimation(OpacityProperty, null);
             AppearanceCard.ClearValue(RenderTransformProperty);
-            ChatCard.BeginAnimation(OpacityProperty, null);
         }
     }
 
@@ -524,7 +520,7 @@ sealed partial class GameConsoleWindow
             Center = new Point(.21, .03), GradientOrigin = new Point(.14, .02), RadiusX = .85, RadiusY = .90
         });
         if (animate && ConsoleMotion && IsConsoleForeground)
-            AmbientLight.BeginAnimation(OpacityProperty, Fade(wasVisible ? .62 : 0, 1, 220));
+            transitions.Fade(AmbientLight, wasVisible ? .62 : 0, 220);
     }
 
     static Color ConsoleColor(string hex) => Visuals.ReadThemeColor(hex)!.Value;
@@ -538,12 +534,6 @@ sealed partial class GameConsoleWindow
         value.Freeze();
         return value;
     }
-
-    static DoubleAnimation Fade(double from, double to, int milliseconds) =>
-        new(from, to, TimeSpan.FromMilliseconds(milliseconds))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop
-        };
 
     bool StartControllerColorEdit()
     {

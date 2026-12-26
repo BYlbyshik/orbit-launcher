@@ -4,9 +4,23 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
-## Android Preview 21
+## Desktop and Android Preview 21
 
-Build with `./mobile/android/Build-Preview.ps1 -Isolated`. The desktop companion for this APK is still Desktop Preview 20. Production builds use a separate package and profile.
+Build with `./mobile/android/Build-Preview.ps1 -Isolated` and `./Build-Network-Preview.ps1 -Desktop`. The Windows preview uses the existing `OrbitGamePreview` profile. Production builds use a separate package and profile. The desktop update keeps the same mobile protocol.
+
+### Returning to a game
+
+The desktop keeps the selected game profile during the short interval between a bootstrap process and the main window. Switching to another app releases that profile and cancels automatic return until the game regains focus. The controller, menu and in-game island use the same motion preference. The animation timer stops after the last transition or on minimize.
+
+Run these checks individually from PowerShell on Windows x64 after building the preview.
+
+| Command | What it exercises |
+| --- | --- |
+| `./tests/Check-GameConsole.ps1` | Temporary child windows, a two-process game handoff, automatic return guards and restoring desktop timers |
+| `./tests/Check-GameConsole.ps1 -Sampling` | Three sets of four monitors, concurrent subscribers, separate intervals, adapter polling and GPU aggregation. Requires Windows CPU and GPU performance counters. |
+| `./tests/Check-GameConsole.ps1 -FrameTiming` | Offscreen D3D11 scene, opening the island, refreshing a hidden catalog, returning to the menu and interrupting the entrance. Requires Visual C++ x64, Windows SDK and hardware D3D11. |
+
+The timing run writes `frames.json` and `frame-summary.txt` under the temporary path it prints. Input delay measures time from posting work to its execution on the WPF dispatcher. It excludes physical input, monitor scanout and the initial cost of building the window. The hidden test windows use generated data. The separate 180-frame GPU check runs after the timing passes.
 
 The call controls skip unchanged text on network heartbeats in both phone modes. During a standalone screen share, rotating the phone while a viewer was unsubscribed could send one landscape frame on return to a portrait screen. Orbit now drops the cached JPEG on resize and when a newer image arrives while nobody is watching. An unchanged, static screen can still resume without waiting for motion.
 

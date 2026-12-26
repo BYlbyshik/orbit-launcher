@@ -60,6 +60,12 @@ static class GameConsoleChecks
                     exitCode = 0;
                     return;
                 }
+                if (args is ["--sampling"])
+                {
+                    await Task.Run(WidgetSamplingChecks.Run);
+                    exitCode = 0;
+                    return;
+                }
                 if (args is ["--frame-timing"])
                 {
                     MenuTheme.Install(application);
@@ -339,7 +345,16 @@ sealed partial class OrbitSession
         await child.WaitForExitAsync();
         Check(!RunningApps.CanPreview(found) && !RunningApps.ClosePreview(found) &&
             await RunningApps.Restore(found, () => true) == WindowActivation.Unavailable, "Stale window target");
-        ObserveConsoleGame(0);
+        ConsoleRunProfileChanged(entry, new(true, true, true));
+        ApplyForegroundWindow(0);
+        SetDesktopTimers(DesktopWorkPaused);
+        Check(run.ChangingWindows && GameRequiresQuiet && GamePausesCharts && !steamTimer.IsEnabled &&
+            !updateTimer.IsEnabled && !widgetTimer.IsEnabled, "Desktop work restarted between splash and main window");
+        ApplyForegroundWindow(GameConsoleChecks.GetShellWindow());
+        Check(run.Quiet && run.PauseCharts && run.Waiting, "Shell activation interrupted the game profile");
+        ConsoleRunProfileChanged(entry, new(false, false, true));
+        Check(!GameRequiresQuiet && !GamePausesCharts, "Disabled game options ignored during handoff");
+        ConsoleRunProfileChanged(entry, new(true, true, true));
         CheckConsoleGameLifetime();
         Check(gameRun == run && run.ChangingWindows && run.Window is null &&
             !((Button)console.FindName("PlayButton")).IsEnabled, "Lost game or enabled duplicate launch during splash transition");
@@ -348,6 +363,15 @@ sealed partial class OrbitSession
         var mainWindow = run.Window ?? throw new InvalidOperationException("Replacement game not found.");
         Check(!run.Waiting && mainWindow.AppProcessId == mainGame.Id && run.Foreground && GameRequiresQuiet &&
             Equals(((Button)console.FindName("PlayButton")).Content, "Продолжить"), "Did not adopt the new game process");
+        var foreign = new GameConsoleRun(pack, new(true, true, true), Environment.TickCount64);
+        foreign.Match(found, Environment.TickCount64);
+        gameRun = foreign;
+        ObserveConsoleGame(mainHandle);
+        await GameConsoleChecks.Until(() => !foreign.Inspecting);
+        Check(!foreign.Foreground && !GameRequiresQuiet && !GamePausesCharts &&
+            !foreign.ShouldReturn(Environment.TickCount64, GameConsoleChecks.GetShellWindow()), "Unrelated app retained the game profile or auto-return");
+        gameRun = run;
+        ApplyDesktopFocus();
         Check(RunningApps.Close(mainWindow), "Closing the second game window");
         await mainGame.WaitForExitAsync();
         CheckConsoleGameLifetime();

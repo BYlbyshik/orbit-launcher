@@ -5,7 +5,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace Orbit;
@@ -16,6 +15,7 @@ enum GameIslandEdge { Top, Bottom, Off }
 sealed partial class GameIsland : Window
 {
     readonly DispatcherTimer timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(300) };
+    readonly GameMotion entrance = new();
     readonly GameConsoleWindow host;
     readonly nint target;
     readonly string gameName;
@@ -29,7 +29,7 @@ sealed partial class GameIsland : Window
     (CallButtonState? Buttons, string? Source, string? Track, bool? Playing, bool Voice)? pressed;
 
     internal bool WantsMusic => !closed && (call is null || playerPage);
-    internal bool Monitoring => timer.IsEnabled;
+    internal bool Monitoring => timer.IsEnabled || entrance.Running;
 
     // These are registered on the island's own HWND. Closing it releases the bindings even on shutdown.
     const int ChangePageKey = 1, PlaybackKey = 2, MicKey = 3;
@@ -119,14 +119,7 @@ sealed partial class GameIsland : Window
         {
             if (closed) return;
             Position();
-            if (motion)
-            {
-                var shift = new TranslateTransform();
-                Plate.RenderTransform = shift;
-                shift.BeginAnimation(TranslateTransform.YProperty,
-                    new DoubleAnimation(options.IslandEdge == GameIslandEdge.Bottom ? 6 : -6, 0,
-                        TimeSpan.FromMilliseconds(145)) { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } });
-            }
+            if (motion) AnimateEntrance();
         };
         PreviewMouseLeftButtonDown += (_, _) =>
         {
@@ -137,9 +130,17 @@ sealed partial class GameIsland : Window
         PreviewMouseLeftButtonUp += (_, _) => Dispatcher.BeginInvoke(() => pressed = null);
         MouseLeave += (_, _) => Renew();
         timer.Tick += (_, _) => Tick(Environment.TickCount64);
-        Closing += (_, _) => { closed = true; timer.Stop(); ReleaseActions(); };
+        Closing += (_, _) => { closed = true; timer.Stop(); entrance.FinishAll(); ReleaseActions(); };
         UpdateClock();
         Renew();
+    }
+
+    void AnimateEntrance()
+    {
+        double from = options.IslandEdge == GameIslandEdge.Bottom ? 6 : -6;
+        var shift = new TranslateTransform();
+        Plate.RenderTransform = shift;
+        entrance.Start(Plate, 145, left => shift.Y = from * left, quadratic: true);
     }
 
     internal void RefreshPalette()

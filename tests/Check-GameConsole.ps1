@@ -1,7 +1,10 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
     [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
-    [switch]$PhoneViewer, [switch]$DirectPhone)
+    [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$Sampling)
 $ErrorActionPreference = 'Stop'
+if ($Sampling -and ($FrameTiming -or $MobileEmulator -or $PhoneViewer -or $DirectPhone -or $GameChat -or $DesktopCycle -or $Boards)) {
+    throw 'Select only one test scenario.'
+}
 if ($DirectPhone -and $PhoneViewer) { throw 'Choose standalone or assistant mode.' }
 if ($PhoneViewer -or $DirectPhone) { $GameChat = $true }
 $root = Split-Path -Parent $PSScriptRoot
@@ -25,20 +28,28 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneViewerChecks.cs') -Destina
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DirectPhoneChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameIslandChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FrameTimingChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WidgetSamplingChecks.cs') -Destination $code
 if ($FrameTiming) {
     if ($GameChat -or $MobileEmulator -or $DesktopCycle) { throw 'Use one integration scenario at a time.' }
     & (Join-Path $PSScriptRoot 'Build-FrameScene.ps1') -Work $work
     Write-Output "Frame timing folder: $work"
 }
-if ($GameChat -or $FrameTiming) {
-    if ($DesktopCycle) { throw 'Use one integration scenario at a time.' }
-    # The fixture runs in its own project and profile. No device recording or speaker output.
+if ($GameChat -or $FrameTiming -or $Sampling) {
     function Set-FixtureSource([string]$file, [string]$old, [string]$new) {
         $path = Join-Path $code $file
         $text = [IO.File]::ReadAllText($path)
-        if (!$text.Contains($old)) { throw "Update media isolation for $file before testing." }
+        if (!$text.Contains($old)) { throw "Update the test fixture for $file before testing." }
         [IO.File]::WriteAllText($path, $text.Replace($old, $new))
     }
+}
+if ($Sampling) {
+    Write-Output "Sampling checks: $work"
+    Set-FixtureSource 'WidgetMonitor.cs' 'NetworkInterface.GetAllNetworkInterfaces()' 'WidgetSamplingChecks.ReadAdapters()'
+    Set-FixtureSource 'WidgetMonitor.cs' 'PdhCollectQueryData(query)' 'WidgetSamplingChecks.Collect(query, PdhCollectQueryData)'
+}
+if ($GameChat -or $FrameTiming) {
+    if ($DesktopCycle) { throw 'Use one integration scenario at a time.' }
+    # The fixture runs in its own project and profile. No device recording or speaker output.
     # Pace just the synthetic upload. This keeps a transfer in flight on loopback while a text and RTP arrive.
     Set-FixtureSource 'LocalMessengerFiles.cs' 'await output.WriteAsync(buffer.AsMemory(0, read), budget.Token)' 'if (item.Outgoing && item.Name == "call-transfer.bin") await Task.Delay(32, budget.Token).ConfigureAwait(false); await output.WriteAsync(buffer.AsMemory(0, read), budget.Token)'
     Set-FixtureSource 'MusicWidget.cs' 'if (exiting || preview || DesktopWorkPaused || musicViews.Count == 0)' 'if (settings.IslandPlayer.Source == "fixture-player" || exiting || preview || DesktopWorkPaused || musicViews.Count == 0)'
@@ -120,6 +131,7 @@ if ($GameChat) {
     if ($FixtureCover) { Copy-Item -LiteralPath $FixtureCover -Destination (Join-Path $work 'fixture-cover.png') }
 }
 if ($FrameTiming) { $mode = @('--frame-timing') }
+if ($Sampling) { $mode = @('--sampling') }
 if ($PhoneViewer) { $mode = @('--phone-viewer') }
 if ($DirectPhone) { $mode = @('--direct-phone') }
 $test = Start-Process -FilePath $exe -ArgumentList $mode -WorkingDirectory $work -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $errors

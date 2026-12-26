@@ -7,7 +7,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media.Animation;
+
 
 namespace Orbit;
 
@@ -106,11 +106,7 @@ sealed partial class GameConsoleWindow
         PaintChatRows();
         UpdateChatPanelActivity();
         if (ConsoleMotion)
-            ChatCard.BeginAnimation(OpacityProperty, new DoubleAnimation(.65, 1, TimeSpan.FromMilliseconds(165))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                FillBehavior = FillBehavior.Stop
-            });
+            transitions.Fade(ChatCard, .65, 165);
         if (consoleCall?.Ringing != true || !AnswerConsoleCallButton.Focus()) FocusChatList();
     }
 
@@ -120,7 +116,7 @@ sealed partial class GameConsoleWindow
         LeaveThread(false);
         chatPanelOpen = false;
         UpdateChatPanelActivity();
-        ChatCard.BeginAnimation(OpacityProperty, null);
+        transitions.Finish(ChatCard);
         ChatCard.Visibility = Visibility.Collapsed;
         LibraryCard.Visibility = Visibility.Visible;
         PaintChatBadge();

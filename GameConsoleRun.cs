@@ -35,8 +35,11 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
     internal bool ChangingWindows => replacementUntil != 0;
     internal bool Waiting => InHandoff || ChangingWindows;
 
-    internal bool Quiet => Profile.QuietDesktop && (Foreground || InHandoff);
-    internal bool PauseCharts => Profile.PauseCharts && (Foreground || InHandoff);
+    // Keep the user's performance profile across a short bootstrap-to-game
+    // window gap, but release it as soon as another application takes focus.
+    bool ProfileActive => Foreground || InHandoff || ChangingWindows && LastActive != 0;
+    internal bool Quiet => Profile.QuietDesktop && ProfileActive;
+    internal bool PauseCharts => Profile.PauseCharts && ProfileActive;
     internal bool ShouldReturn(long now, nint foreground) => Profile.ReturnToConsole &&
         (Window is not null || ChangingWindows) && LastActive > 0 && now - LastActive is >= 0 and < 3200 &&
         foreground != 0 && Native.IsDesktopWindow(foreground);
@@ -44,6 +47,7 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
     internal void Match(RunningWindow window, long now)
     {
         if (firstMatch == 0) firstMatch = now;
+        InHandoff = false;
         Window = window;
         Foreground = true;
         LastActive = now;
@@ -60,7 +64,7 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
     internal bool WaitForReplacement(long now)
     {
         if (ChangingWindows) return now < replacementUntil;
-        if (replacementUsed || Entry.Kind == GameConsoleKind.Apps || firstMatch == 0 ||
+        if (replacementUsed || Entry.Kind == GameConsoleKind.Apps || firstMatch == 0 || LastActive == 0 ||
             now - firstMatch > 12000 || now - LastActive >= 1500) return false;
         // Allow one short gap between a bootstrap window and the main game process.
         replacementUsed = true;
@@ -137,6 +141,7 @@ sealed partial class OrbitSession
             {
                 run.ChangeCandidate(0);
                 run.Foreground = run.InHandoff = false;
+                run.LastActive = 0;
             }
             if (!ApplyDesktopFocus()) RefreshIncomingCallNotice();
         };
@@ -167,6 +172,11 @@ sealed partial class OrbitSession
         if (gameRun is not { } run) return;
         long now = Environment.TickCount64;
         if (run.InHandoff && now >= run.HandoffUntil) run.InHandoff = false;
+        // The foreground hook often precedes the next 950 ms lifetime check.
+        // Detect an exited bootstrap before re-enabling the dock and timers.
+        if (run.Window is { } previous && !RunningApps.IsSameGameWindow(previous) &&
+            !RunningApps.GameProcessStillRunning(previous))
+            run.WaitForReplacement(now);
         bool external = foreground != 0 && !Native.IsOwnWindow(foreground) && !Native.IsDesktopWindow(foreground);
         bool changed = foreground != run.Candidate;
         if (changed) run.ChangeCandidate(foreground);
@@ -195,7 +205,13 @@ sealed partial class OrbitSession
         run.InHandoff = false;
         if (result is not null && RunningApps.IsSameGameWindow(result))
             run.Match(result, Environment.TickCount64);
-        else run.RetryInspection(Environment.TickCount64);
+        else
+        {
+            // A confirmed switch away must not pull the console back over
+            // a user's desktop if both windows close in quick succession.
+            run.LastActive = 0;
+            run.RetryInspection(Environment.TickCount64);
+        }
         ApplyDesktopFocus();
     }
 

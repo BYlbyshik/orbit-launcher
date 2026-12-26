@@ -62,7 +62,7 @@ sealed partial class GameConsoleWindow
         sceneChoice = null;
         sceneCover = null;
         wallpaper = silk = null;
-        SceneArtwork.BeginAnimation(OpacityProperty, null);
+        transitions.Finish(SceneArtwork);
         ScenePrevious.Background = SceneArtwork.Background = null;
     }
 
@@ -111,7 +111,7 @@ sealed partial class GameConsoleWindow
             if (SceneArtwork.Background is ImageBrush current && ReferenceEquals(current.ImageSource, bitmap)) return;
 
             var previous = SceneArtwork.Background;
-            SceneArtwork.BeginAnimation(OpacityProperty, null);
+            transitions.Finish(SceneArtwork);
             ScenePrevious.Background = null;
             SceneArtwork.Background = Frozen(new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill });
             if (appearance.AccentSource == GameConsoleAccent.Scene)
@@ -122,12 +122,10 @@ sealed partial class GameConsoleWindow
             if (ConsoleMotion && IsConsoleForeground && previous != null)
             {
                 ScenePrevious.Background = previous;
-                var animation = Fade(0, 1, 260);
-                animation.Completed += (_, _) =>
+                transitions.Fade(SceneArtwork, 0, 260, () =>
                 {
                     if (ReferenceEquals(ScenePrevious.Background, previous)) ScenePrevious.Background = null;
-                };
-                SceneArtwork.BeginAnimation(OpacityProperty, animation);
+                });
             }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
@@ -150,7 +148,7 @@ sealed partial class GameConsoleWindow
         });
         SetHeroBitmap(bitmap);
         if (IsConsoleForeground && ConsoleMotion)
-            HeroArtwork.BeginAnimation(OpacityProperty, Fade(.70, 1, 150));
+            transitions.Fade(HeroArtwork, .70, 150);
     }
 
     static BitmapSource? ReadSceneImage(bool desktop, string bundled = "Orbit.Satin.png")
