@@ -146,7 +146,7 @@ public final class MainActivity extends Activity {
             if (getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
             else if (link != null) refresh();
         }, failure -> {
-            store.forget();
+            forgetLink();
             AssistantOutbox.purge(this, null);
             busy = false;
             feedback = "Сохранённое подключение недоступно. Привяжите телефон заново.";
@@ -418,8 +418,9 @@ public final class MainActivity extends Activity {
             syncAssistantAvailability();
             return;
         }
+        var target = link;
         requestIncomingNotifications(granted -> {
-            if (closing || !canReceivePcCalls()) return;
+            if (closing || target != link || !canReceivePcCalls()) return;
             if (!granted || !IncomingCallService.canNotify(this)) {
                 localCallNotice("Разрешите входящие уведомления Orbit в настройках Android.");
                 return;
@@ -434,6 +435,12 @@ public final class MainActivity extends Activity {
 
     private void savePcBackgroundCalls(boolean enabled) {
         getPreferences(MODE_PRIVATE).edit().putBoolean(PC_BACKGROUND_CALLS, enabled).apply();
+    }
+
+    private void forgetLink() {
+        // Never queue removal behind a network request. onDestroy can discard queued work.
+        store.forget();
+        savePcBackgroundCalls(false);
     }
 
     void assistantAvailabilityStopped(boolean requested) {
@@ -691,7 +698,7 @@ public final class MainActivity extends Activity {
             pending = null;
             busy = false;
             ui.removeCallbacks(checkPair);
-            io.execute(store::forget);
+            forgetLink();
             update("");
             draw();
         }), 13);
@@ -1066,14 +1073,16 @@ public final class MainActivity extends Activity {
             draw();
             return;
         }
+        long ticket = store.saveTicket();
         run(() -> {
             JSONObject result = wanted.pairStatus();
-            if ("paired".equals(result.optString("state"))) store.save(wanted);
+            if ("paired".equals(result.optString("state"))) store.save(wanted, ticket);
             return result;
         }, response -> {
             switch (response.optString("state")) {
                 case "paired":
                     discardAssistantChat();
+                    savePcBackgroundCalls(false);
                     link = wanted;
                     pending = null;
                     codeDraft = "";
@@ -1214,12 +1223,13 @@ public final class MainActivity extends Activity {
         if (closing || !foreground || localVisible || localOpening || recovery != null || link != previous) return;
         var search = new MobilePcDiscovery(this);
         recovery = search;
+        long ticket = store.saveTicket();
         run(recoveryIo, () -> search.find(previous), result -> {
             if (recovery != search) return;
             stopRecovery();
             if (result == null || busy || link != previous || !foreground || localVisible || localOpening) return;
             useAddress(result.link, result.panel);
-            run(() -> { store.save(result.link); return true; }, saved -> {}, error -> {
+            run(() -> { store.save(result.link, ticket); return true; }, saved -> {}, error -> {
                 if (link == result.link) update("Новый адрес используется, но сохранить его не удалось.");
             });
         }, error -> {
@@ -1710,9 +1720,10 @@ public final class MainActivity extends Activity {
                     paintBoardState();
                     update("Проверяем новый адрес…");
                     var size = panelSize;
+                    long ticket = store.saveTicket();
                     run(() -> {
                         JSONObject result = next.panel(size);
-                        if ("panel".equals(result.optString("state"))) store.save(next);
+                        if ("panel".equals(result.optString("state"))) store.save(next, ticket);
                         return result;
                     }, result -> {
                         busy = false;
@@ -1741,7 +1752,7 @@ public final class MainActivity extends Activity {
                     showLaunchWait = false;
                     readingViews.clear();
                     stopMetrics();
-                    io.execute(store::forget);
+                    forgetLink();
                     discardAssistantChat();
                     link = null;
                     setPanel(null);

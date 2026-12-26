@@ -60,8 +60,8 @@ final class MobileChatScreen {
     private final LruCache<String, Bitmap> inlinePhotos = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
     };
-    private final HashSet<String> photoRequests = new HashSet<>();
-    private final HashSet<String> missingPhotos = new HashSet<>();
+    private final HashMap<String, Object> photoRequests = new HashMap<>();
+    private final LruCache<String, Integer> photoFailures = new LruCache<>(96);
     private final ArrayList<JSONObject> conversations = new ArrayList<>();
     private final ArrayList<JSONObject> history = new ArrayList<>();
     private final HashMap<String, Draft> drafts = new HashMap<>();
@@ -71,6 +71,7 @@ final class MobileChatScreen {
     private final LanChatOptions localOptions;
     private final ChatVoicePlayer voicePlayer;
     private ChatVoiceRecording recording;
+    private CallCameraPicker photoCamera;
     private boolean microphonePending;
     private int voicePlaybackGeneration;
     private String voicePlaybackKey;
@@ -154,9 +155,9 @@ final class MobileChatScreen {
         link = value;
         linkGeneration++;
         previous.interruptFile();
+        closePhotoCamera();
         inlinePhotos.evictAll();
-        photoRequests.clear();
-        missingPhotos.clear();
+        cancelPreviews();
         polling = marking = preparingAttachment = photoAction = deleting = exportingFile = false;
         setAttachmentNotice("");
         // Keep the loaded page and its revision together so deletions on the PC invalidate older pages.
@@ -166,10 +167,13 @@ final class MobileChatScreen {
 
     void active(boolean value) {
         active = value;
-        if (value) schedule(0);
-        else {
+        if (value) {
+            if (adapter != null && conversation != null) adapter.notifyDataSetChanged();
+            schedule(0);
+        } else {
             ui.removeCallbacks(poll);
             ui.removeCallbacks(acknowledge);
+            closePhotoCamera();
             cancelRecording();
             stopVoicePlayback();
         }
@@ -196,8 +200,7 @@ final class MobileChatScreen {
         writes.shutdownNow();
         mediaReads.shutdownNow();
         inlinePhotos.evictAll();
-        photoRequests.clear();
-        missingPhotos.clear();
+        cancelPreviews();
     }
 
     void back() {
@@ -205,6 +208,7 @@ final class MobileChatScreen {
         cancelRecording();
         stopVoicePlayback();
         viewGeneration++;
+        cancelPreviews();
         conversation = null;
         history.clear();
         historyRevision = -1;
@@ -218,6 +222,7 @@ final class MobileChatScreen {
     private TextView localCallButton;
 
     void draw() {
+        if (photoCamera != null) photoCamera.resize();
         var root = activity.column();
         root.setPadding(dp(13), dp(8), dp(13), dp(8));
         activity.showThemedRoot(root);
@@ -601,6 +606,7 @@ final class MobileChatScreen {
     private void select(JSONObject row) {
         stopVoicePlayback();
         viewGeneration++;
+        cancelPreviews();
         conversation = row;
         history.clear();
         historyRevision = -1;
@@ -725,8 +731,9 @@ final class MobileChatScreen {
                 boolean changed = revision >= 0 && historyRevision >= 0 && revision != historyRevision;
                 historyRevision = revision;
                 if (changed) {
+                    historyMutation++;
                     inlinePhotos.evictAll();
-                    missingPhotos.clear();
+                    cancelPreviews();
                     history.clear();
                     latestPage = "";
                     moreHistory = false;
@@ -858,10 +865,14 @@ final class MobileChatScreen {
                         }
                         prepareAttachment(chat, uri, kind, cleanup);
                     };
+                    if ("Камера".equals(option)) {
+                        takeChatPhoto(chat, route, picked);
+                        return;
+                    }
                     boolean opened;
                     if (kind == Kind.AUDIO) opened = activity.pickChatAudio(picked);
                     else if (kind == Kind.FILE) opened = activity.pickChatFile(picked);
-                    else opened = activity.pickChatPhoto("Камера".equals(option), picked);
+                    else opened = activity.pickChatPhoto(false, picked);
                     if (!opened) {
                         preparingAttachment = false;
                         setAttachmentNotice("Не удалось открыть «" + option + "».");
@@ -870,7 +881,53 @@ final class MobileChatScreen {
                 }).show();
     }
 
+    private void closePhotoCamera() {
+        if (photoCamera == null) return;
+        photoCamera.dismiss();
+        photoCamera = null;
+        preparingAttachment = false;
+    }
+
+    private void takeChatPhoto(String chat, int route, java.util.function.BiConsumer<Uri, Runnable> fallback) {
+        int view = viewGeneration;
+        activity.requestCallMedia(android.Manifest.permission.CAMERA, allowed -> {
+            if (closed || route != linkGeneration) return;
+            if (!allowed || !active || view != viewGeneration || !photoAvailable()) {
+                preparingAttachment = false;
+                if (!allowed) setAttachmentNotice("Разреши доступ к камере или выбери фото из галереи.");
+                updateComposer();
+                return;
+            }
+            var dialog = CallCameraPicker.forPhoto(activity, bytes -> {
+                photoCamera = null;
+                if (closed || route != linkGeneration) return;
+                if (active && view == viewGeneration && photoAvailable()) {
+                    if (bytes != null) {
+                        prepareAttachment(chat, null, Kind.PHOTO, () -> { }, bytes);
+                        return;
+                    }
+                    if (activity.pickChatPhoto(true, fallback)) return;
+                    setAttachmentNotice("Камера недоступна. Выбери фото из галереи.");
+                }
+                preparingAttachment = false;
+                updateComposer();
+            });
+            photoCamera = dialog;
+            dialog.setOnDismissListener(window -> {
+                if (photoCamera != dialog) return;
+                photoCamera = null;
+                preparingAttachment = false;
+                if (!closed) updateComposer();
+            });
+            dialog.show();
+        });
+    }
+
     private void prepareAttachment(String chat, Uri uri, Kind kind, Runnable cleanup) {
+        prepareAttachment(chat, uri, kind, cleanup, null);
+    }
+
+    private void prepareAttachment(String chat, Uri uri, Kind kind, Runnable cleanup, byte[] snapshot) {
         preparingAttachment = true;
         updateComposer();
         setAttachmentNotice("Готовим вложение…");
@@ -889,7 +946,7 @@ final class MobileChatScreen {
                 var attachment = new Draft();
                 switch (selected) {
                     case PHOTO:
-                        attachment.photo = ChatPhotoDraft.read(resolver, uri);
+                        attachment.photo = snapshot == null ? ChatPhotoDraft.read(resolver, uri) : ChatPhotoDraft.captured(snapshot);
                         break;
                     case AUDIO:
                         try { attachment.audio = ChatAudioDraft.read(resolver, uri); }
@@ -1062,7 +1119,7 @@ final class MobileChatScreen {
         } else {
             boolean network = standalone == null && error instanceof IOException &&
                     !(error instanceof javax.net.ssl.SSLHandshakeException);
-            boolean retry = network || standalone == null && "busy".equals(state) && item.payload.file() != null;
+            boolean retry = network || standalone == null && "busy".equals(state) && item.media;
             String reason = "unsupported".equals(state) ? "На ПК отключён этот тип вложений." :
                     "invalid".equals(state) ? "ПК отклонил сообщение. Возможно, оно уже удалено." :
                     "no-space".equals(state) ? "На ПК недостаточно места для файла." :
@@ -1337,46 +1394,72 @@ final class MobileChatScreen {
         String id = photo.optString("id");
         String key = chat + "/" + id;
         Bitmap bitmap = inlinePhotos.get(key);
-        if (bitmap == null && missingPhotos.contains(key)) {
+        Integer attempts = photoFailures.get(key);
+        if (bitmap == null && attempts != null && attempts >= 3) {
             activity.add(card, activity.button("Открыть фото", false, view -> requestPhoto(photo, "view")), 3);
             return;
         }
-        var preview = new ImageView(activity);
-        preview.setContentDescription("Открыть фото");
-        preview.setBackground(activity.shape(0xFF17303A, 10, MainActivity.STROKE));
-        preview.setClipToOutline(true);
-        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        preview.setImageBitmap(bitmap);
-        preview.setOnClickListener(view -> requestPhoto(photo, "view"));
         int available = list == null || list.getWidth() == 0 ? activity.getResources().getDisplayMetrics().widthPixels : list.getWidth();
         int width = Math.min(dp(245), Math.max(dp(112), available * 7 / 10 - dp(18)));
-        card.addView(preview, new LinearLayout.LayoutParams(width, width * 3 / 5));
-        if (bitmap != null || photoRequests.size() >= 3 || !active || !photoRequests.add(key)) return;
+        var bounds = new LinearLayout.LayoutParams(width, width * 3 / 5);
+        if (bitmap != null) {
+            var preview = new ImageView(activity);
+            preview.setContentDescription("Открыть фото");
+            preview.setBackground(activity.shape(0xFF17303A, 10, MainActivity.STROKE));
+            preview.setClipToOutline(true);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            preview.setImageBitmap(bitmap);
+            preview.setOnClickListener(view -> requestPhoto(photo, "view"));
+            card.addView(preview, bounds);
+            return;
+        }
+        var pending = activity.label(attempts == null ? "Загружаем фото…" : "Ждём ответ ПК…",
+                13, MainActivity.MUTED, false);
+        pending.setGravity(Gravity.CENTER);
+        pending.setBackground(activity.shape(0xFF17303A, 10, MainActivity.STROKE));
+        card.addView(pending, bounds);
+        if (!active || photoRequests.size() >= 3 || photoRequests.containsKey(key)) return;
+        Object ticket = new Object();
+        photoRequests.put(key, ticket);
         var current = link;
-        int view = viewGeneration;
-        int mutation = historyMutation;
         run(mediaReads, () -> {
             var reply = current.viewPhoto(chat, id);
-            return reply.bytes == null ? null : ChatPhotoDraft.preview(reply.bytes);
-        }, image -> {
-            photoRequests.remove(key);
-            if (view == viewGeneration && mutation == historyMutation && active) {
-                if (image == null) rememberMissingPhoto(key);
-                else inlinePhotos.put(key, image);
-                if (adapter != null) adapter.notifyDataSetChanged();
-            }
-        }, error -> {
-            photoRequests.remove(key);
-            if (view == viewGeneration && mutation == historyMutation && active) {
-                rememberMissingPhoto(key);
-                if (adapter != null) adapter.notifyDataSetChanged();
-            }
-        });
+            return new ImageResult(reply.status, reply.bytes == null ? null : ChatPhotoDraft.preview(reply.bytes));
+        }, result -> {
+            if (photoRequests.get(key) != ticket) return;
+            String state = result.status.optString("state");
+            if ("denied".equals(state)) { denied.run(); return; }
+            finishPreview(key, ticket, result.bitmap, "busy".equals(state) || "unavailable".equals(state));
+        }, error -> finishPreview(key, ticket, null,
+                error instanceof IOException && !(error instanceof javax.net.ssl.SSLHandshakeException)));
     }
 
-    private void rememberMissingPhoto(String key) {
-        if (missingPhotos.size() >= 96) missingPhotos.clear();
-        missingPhotos.add(key);
+    private void finishPreview(String key, Object ticket, Bitmap image, boolean transientError) {
+        if (photoRequests.get(key) != ticket) return;
+        if (image != null) {
+            photoFailures.remove(key);
+            inlinePhotos.put(key, image);
+        } else if (active) {
+            Integer prior = photoFailures.get(key);
+            int attempts = transientError && standalone == null ? (prior == null ? 1 : prior + 1) : 3;
+            photoFailures.put(key, attempts);
+            if (attempts < 3) {
+                // A rebind during backoff cannot start another read. On expiry
+                // only visible bubbles will ask for the photo again.
+                ui.postDelayed(() -> {
+                    if (photoRequests.remove(key, ticket) && active && adapter != null) adapter.notifyDataSetChanged();
+                }, attempts == 1 ? 600 : 1800);
+                if (adapter != null) adapter.notifyDataSetChanged();
+                return;
+            }
+        }
+        photoRequests.remove(key);
+        if (active && adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    private void cancelPreviews() {
+        photoRequests.clear();
+        photoFailures.evictAll();
     }
 
     private void requestAttachment(JSONObject attachment, String action, Kind kind) {
@@ -1511,7 +1594,7 @@ final class MobileChatScreen {
     private void requestPhoto(JSONObject photo, String action) {
         if (photoAction || !active || conversation == null) return;
         var current = link;
-        int view = viewGeneration;
+        int view = viewGeneration, mutation = historyMutation;
         String chat = conversation.optString("id");
         String id = photo.optString("id");
         photoAction = true;
@@ -1520,12 +1603,18 @@ final class MobileChatScreen {
         run(writes, () -> {
             if (!opening) return new ImageResult(current.decidePhoto(chat, id, "accept".equals(action)), null);
             var result = current.viewPhoto(chat, id);
-            return new ImageResult(result.status, result.bytes == null ? null : ChatPhotoDraft.view(result.bytes));
+            if (result.bytes == null) return new ImageResult(result.status, null);
+            return new ImageResult(result.status, ChatPhotoDraft.view(result.bytes), ChatPhotoDraft.preview(result.bytes));
         }, result -> {
             photoAction = false;
-            if (view != viewGeneration || !active) return;
+            if (view != viewGeneration || mutation != historyMutation || !active) return;
             if ("denied".equals(result.status.optString("state"))) { denied.run(); return; }
             if (result.bitmap != null) {
+                String key = chat + "/" + id;
+                photoRequests.remove(key);
+                photoFailures.remove(key);
+                inlinePhotos.put(key, result.preview);
+                if (adapter != null) adapter.notifyDataSetChanged();
                 var image = new ImageView(activity);
                 image.setImageBitmap(result.bitmap);
                 image.setAdjustViewBounds(true);
@@ -1547,8 +1636,13 @@ final class MobileChatScreen {
 
     private static final class ImageResult {
         final JSONObject status;
-        final Bitmap bitmap;
-        ImageResult(JSONObject status, Bitmap bitmap) { this.status = status; this.bitmap = bitmap; }
+        final Bitmap bitmap, preview;
+        ImageResult(JSONObject status, Bitmap bitmap) { this(status, bitmap, null); }
+        ImageResult(JSONObject status, Bitmap bitmap, Bitmap preview) {
+            this.status = status;
+            this.bitmap = bitmap;
+            this.preview = preview;
+        }
     }
 
     private boolean canDelete() { return standalone != null || activity.canDeleteChatMessages(); }
@@ -1587,7 +1681,7 @@ final class MobileChatScreen {
             }
             historyMutation++;
             inlinePhotos.evictAll();
-            missingPhotos.clear();
+            cancelPreviews();
             long revision = response.optLong("historyRevision", historyRevision);
             if (revision > historyRevision + 1 && historyRevision >= 0) {
                 history.clear();

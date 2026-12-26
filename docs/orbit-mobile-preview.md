@@ -4,6 +4,41 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 34 with Android Preview 31
+
+### Camera and delivery
+
+In a chat choose **+ → Камера**. The private preview starts with the rear lens when available. Change lenses, rotate the phone and take a photo. Orbit keeps a local draft until you tap Send. Removing the draft sends nothing. If the device cannot capture stills through this preview, the camera dialog offers the system camera. Incoming photos require acceptance before the recipient can see the image.
+
+A temporary busy reply from a paired PC leaves the same media item in the queue. Automatic retries reuse the original request ID. Accepted photos get up to two quick preview retries for a transient failure. Leaving the conversation invalidates pending previews. Permanent access failures require user action.
+
+### Microphone and pairing
+
+When one assistant supplies the microphone, only that phone can change its mute state remotely. Other phones with call control can still end the call. The Windows host checks the active audio source even when an older assistant omits the revision. Forgetting the PC invalidates pending address saves and clears the preference for incoming calls from that PC.
+
+### Test the assistant
+
+Use a disposable Android 14 emulator named `OrbitPanel28` with two emulated cameras, rendering enabled, host audio disabled, portrait locked at rotation 0 and a 720 × 1280 display at 240 dpi. Use a test image without DocumentsUI for the synthetic picker. The picker belongs only on the emulator. Build in PowerShell with the Android SDK and Java on PATH. Set `$sdk` to the SDK root and `$serial` to the emulator serial.
+
+```powershell
+./mobile/android/Build-Preview.ps1 -Sdk $sdk -Isolated -CheckState
+./tests/Build-ChatPicker.ps1 -Sdk $sdk -Output "$env:TEMP/OrbitPicker34.apk"
+adb -s $serial install -t "$env:TEMP/OrbitPicker34.apk"
+adb -s $serial install -g ./dist/Orbit-Mobile-3.0.3-Preview.31.apk
+adb -s $serial shell am start -n dev.orbit.launcher.mobile.preview/.MainActivity
+```
+
+Run each scenario separately from a fresh pairing screen with an empty preview profile. A snapshot taken after these steps lets you restore the starting state between runs. The Windows fixtures use temporary profiles. `-CheckState` runs the Java state tests against the compiled app classes.
+
+```powershell
+./tests/Check-GameMobile.ps1 -Serial $serial -Isolated -PhoneViewer -Speaker -PhoneRestart
+./tests/Check-GameMobile.ps1 -Serial $serial -Isolated -PhoneRelay -VirtualCameras -AllowEmulatorProjection
+./tests/Check-GameMobile.ps1 -Serial $serial -Isolated -ChatOutbox -ChatFileProvider -AssistantMedia
+./tests/Check-GameMobile.ps1 -Serial $serial -Isolated -CheckForget
+```
+
+Check for an unchanged mute state after a simulated second phone issues commands, recovery after restarting the audio owner, and screen audio only for the viewer who opened the share. The chat test compares the rendered photo with a two-colour fixture, interrupts a WAV receipt, discards a front-camera draft and checks a portrait JPEG after consent. The final scenario restores the original test window, revokes access and checks that a forgotten PC stays forgotten after process restart.
+
 ## Desktop Preview 33 with Android Preview 30
 
 - **Add a phone.** Open local chats on both devices, turn on networking and choose **Мой код** on the first phone. On the other phone use **Добавить** → **Сканировать QR** or select an image of the code. Review the name and compare the four groups of hexadecimal characters with the sender before confirming. Exchange codes in both directions. The original text code works with previous versions. Keep this code private because it contains local connection addresses.

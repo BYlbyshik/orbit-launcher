@@ -14,11 +14,12 @@ sealed record MobileCallInfo(Guid? Id, string Phase, string Title, bool CanMute 
     // Recheck audio permission after dispatch. Only the phone carrying the call gets the volume roster.
     internal MobileCallInfo ForPhone(MobileDevice device, MobileCallCommand request)
     {
-        bool audio = device.CanControlCalls && device.CanUseCallAudio && (!PhoneAudio || AudioDevice == device.Id);
+        bool controlInput = device.CanControlCalls && (!PhoneAudio || device.CanUseCallAudio && AudioDevice == device.Id);
+        bool audio = controlInput && device.CanUseCallAudio;
         bool current = audio && request.Kind == "call-status" && Phase == "connected" &&
             Id != null && Id == request.CallId && AudioRevision != null && AudioRevision == request.AudioRevision;
-        return this with { Speaker = current ? Speaker : null,
-            Participants = audio && PhoneAudio ? Participants : null, AudioDevice = null };
+        return this with { CanMute = controlInput && CanMute, AudioRevision = controlInput ? AudioRevision : null,
+            Speaker = current ? Speaker : null, Participants = audio && PhoneAudio ? Participants : null, AudioDevice = null };
     }
 }
 sealed record MobileCallParticipant(string Id, string Name);
@@ -152,6 +153,18 @@ sealed partial class MobileHost
     }
 }
 
+sealed partial class LocalCall
+{
+    internal bool CanMuteFromPhone(MobileCallCommand command)
+    {
+        // Legacy clients omit the revision. Always check the live input owner on
+        // the UI thread, even if an earlier snapshot allowed microphone controls.
+        if (command.AudioRevision is { } revision && revision != AudioRevision) return false;
+        return phoneVoice is not { Connected: true } bridge ||
+            command.Device == bridge.Device && bridge.Permitted();
+    }
+}
+
 sealed partial class OrbitSession
 {
     string? mobileDialing;
@@ -218,9 +231,7 @@ sealed partial class OrbitSession
                 case "call-end":
                     current.Shutdown();
                     break;
-                // Legacy phones omit the revision. New clients echo the microphone they saw.
-                case "call-mute" when current.HasMedia &&
-                    (request.AudioRevision is null || request.AudioRevision == current.AudioRevision):
+                case "call-mute" when current.HasMedia && current.CanMuteFromPhone(request):
                     current.SetCallMicMuted(request.Muted);
                     break;
                 default:

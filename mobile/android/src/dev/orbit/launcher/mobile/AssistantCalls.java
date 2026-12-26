@@ -274,7 +274,7 @@ final class AssistantCalls {
         notice.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
 
         boolean ringing = "ringing".equals(type());
-        boolean mute = call != null && call.optBoolean("canMute");
+        boolean mute = canControlMicrophone();
         boolean idle = call == null && selectedPeer != null;
         primary.setVisibility(controlLost || !offline && (ringing || mute || idle) ? View.VISIBLE : View.GONE);
         boolean moving = voice.active() && (!voice.connected() || call == null || !call.optBoolean("phoneAudio"));
@@ -389,10 +389,17 @@ final class AssistantCalls {
         });
     }
 
+    private boolean canControlMicrophone() {
+        // Older PCs advertised canMute to every phone linked to this call.
+        return call != null && call.optBoolean("canMute") &&
+                (call.optBoolean("phoneAudio") ? voice.connected() && voiceAllowed : !voice.active());
+    }
+
     private void updateVoice() {
         volumes.setParticipants(call == null ? null : call.optJSONArray("participants"));
         if (call == null) voice.stop();
-        else voice.setCall(call.optString("id"), !call.optBoolean("phoneAudio") || call.optBoolean("muted", true));
+        else voice.setCall(call.optString("id"), !call.optBoolean("phoneAudio") ||
+                !canControlMicrophone() || call.optBoolean("muted", true));
     }
 
     private String type() { return call == null ? "" : call.optString("phase"); }
@@ -410,7 +417,7 @@ final class AssistantCalls {
         if (reconnecting()) { schedule(0); return; }
         if (call == null) command("call-start", false);
         else if ("ringing".equals(type())) command("call-answer", false);
-        else if (call.optBoolean("canMute")) command("call-mute", !call.optBoolean("muted"));
+        else if (canControlMicrophone()) command("call-mute", !call.optBoolean("muted"));
     }
 
     private void command(String kind, boolean muted) {

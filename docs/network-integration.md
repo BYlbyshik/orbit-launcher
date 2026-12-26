@@ -39,9 +39,24 @@ Signaling carries invitations, joins, SDP and recovery revisions. WebRTC peer co
 - **Chat and files.** `AssistantOutbox` and `ChatSendQueue` submit through `OrbitLink`. `MobileHost.HandleChat`, `MobileChats.cs` and `MobileChatMedia.cs` hand off to the PC messenger. PC acceptance and final peer delivery are separate events.
 - **Calls.** `AssistantCalls` and `MobileCalls.cs` control the PC call. `AssistantVoice` and `MobileVoice.cs` signal a separate phone-to-PC WebRTC connection. `orbit-voice.js` and `Assets/LocalCall/call-phone-voice.js` bridge media through the PC.
 
+## Assistant invariants for the next protocol
+
+| Event | Required behavior | Regression scenario |
+| --- | --- | --- |
+| The PC is busy or loses a receipt | Preserve the media request ID and the original PC and grant. A retry may produce one accepted item. A permanent denial ends the attempt. | `-ChatOutbox -ChatFileProvider -AssistantMedia` |
+| The chat changes during an image fetch | Render a preview only after acceptance and only in the conversation that requested it. Discard stale callbacks. | Check photo consent and busy recovery with `-AssistantMedia`. Switch chats during a slow fetch as a separate manual check. |
+| A second paired phone sends a mute command | Resolve the live input owner on the PC at dispatch. A matching revision alone grants no control over another phone's microphone. | `-PhoneViewer -Speaker -PhoneRestart` includes a simulated second phone. |
+| The user forgets the PC during address recovery | Reject old writes, including callbacks from an earlier activity. A fresh pairing needs its own incoming-call preference. | `-CheckState` covers the write race. `-CheckForget` covers the Android restart. |
+
+See the [assistant test setup](orbit-mobile-preview.md#test-the-assistant) for the full options. Keep these policies at the application boundary when mapping a new transport's error codes, session identity and cancellation events.
+
 ## Mixed build results
 
-The panel tests paired Android Preview 29 with the Windows host from [Desktop Preview 31](https://github.com/BYlbyshik/orbit-launcher/commit/12b7aa0943a91073a2e5add6c1bed42021b76af5) and Android Preview 28 with Desktop Preview 32. Both pairs passed the `-PanelSizing` scenario on an Android 14 emulator. The panel kept its scroll position, matched the Windows preview in both orientations, applied scaling changes and disconnected when access was revoked. Mixed-version calls and assistant file transfers remain separate tests.
+The panel tests paired Android Preview 29 with the Windows host from [Desktop Preview 31](https://github.com/BYlbyshik/orbit-launcher/commit/12b7aa0943a91073a2e5add6c1bed42021b76af5) and Android Preview 28 with Desktop Preview 32. Both pairs passed the `-PanelSizing` scenario on an Android 14 emulator. The panel kept its scroll position, matched the Windows preview in both orientations, applied scaling changes and disconnected when access was revoked.
+
+The assistant call test paired Android Preview 30 with Desktop Preview 34, then Android Preview 31 with the host from [Desktop Preview 33](https://github.com/BYlbyshik/orbit-launcher/commit/9e47c5c9fc4d3355f94435087d0074e8cd95afbe). In both directions the speaker label appeared and cleared. Stopping the Android process with the microphone active returned audio to a muted PC. The same phone rejoined with a fresh bridge and no video. These tests use Android 14 emulation and synthetic WebRTC sources. Update the PC to Preview 34 to enforce microphone ownership across phones. An older host cannot enforce this restriction through the new Android UI alone.
+
+Android Preview 31 also sent an 8 MiB document through the Desktop Preview 33 host. Text reached the peer during the interrupted upload. Transfer resumed at byte 1,048,576, the full file matched after consent and the next message appeared once after three dropped receipts. This covers the assistant upload direction on v1.
 
 On two Android 14 emulators, standalone Preview 30 and Preview 29 exchanged text contact codes. Preview 30 withdrew a pending photo before consent, received an explicit decline, then delivered an image and a silent WAV. Preview 29 sent a voice recording and an 8 MiB document. The file exported by Preview 30 matched the source SHA-256. The two Preview 30 profiles also passed QR image import, reconnection on either side of a video call, rotation and remote hang-up.
 

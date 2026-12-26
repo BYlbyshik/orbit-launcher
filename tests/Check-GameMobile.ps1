@@ -1,5 +1,5 @@
 # Requires a disposable Android emulator at the Orbit pairing screen, portrait
-# orientation with auto-rotate off. Does not install, reset, or unpair devices.
+# orientation with auto-rotate off. Only -CheckForget clears the test pairing after revocation.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Serial,
@@ -15,11 +15,13 @@ param(
     [switch]$ChatOutbox,
     [switch]$OutboxRestart,
     [switch]$ChatFileProvider,
+    [switch]$AssistantMedia,
     [switch]$SyntheticVoiceDraft,
     [switch]$AllowEmulatorProjection,
     [switch]$VirtualCameras,
     [switch]$Isolated,
     [switch]$PhoneRestart,
+    [switch]$CheckForget,
     [switch]$Speaker,
     [switch]$Screenshots
 )
@@ -41,6 +43,9 @@ if ($PanelSizing -and (!$Isolated -or $ChatOutbox -or $DirectPhone -or $PhoneVie
 }
 if ($OutboxRestart -and (!$Isolated -or !$ChatOutbox -or !$ChatFileProvider)) {
     throw 'Use -OutboxRestart only with -Isolated -ChatOutbox -ChatFileProvider on an empty emulator.'
+}
+if ($AssistantMedia -and (!$Isolated -or !$ChatOutbox -or !$ChatFileProvider -or $OutboxRestart -or $SyntheticVoiceDraft)) {
+    throw 'Use -AssistantMedia -Isolated -ChatOutbox -ChatFileProvider as a separate media test.'
 }
 if ($ChatFileProvider -and !$ChatOutbox) { throw 'Use -ChatFileProvider only with the disposable outbox fixture.' }
 if ($SyntheticVoiceDraft -and !$ChatOutbox) { throw 'Use -SyntheticVoiceDraft only with -ChatOutbox and host audio disabled.' }
@@ -66,10 +71,19 @@ function Invoke-OrbitEmulator {
 }
 if ($Serial -notmatch '^(emulator-|127\.0\.0\.1:)\d+$' -or
     (Invoke-OrbitEmulator shell getprop ro.kernel.qemu) -ne '1') { throw 'Specify a disposable local emulator.' }
-if ($PhoneRelay -and ((Invoke-OrbitEmulator shell getprop ro.boot.qemu.avd_name) -ne 'OrbitPanel28' -or
+if ($CheckForget -and (!$Isolated -or $PhoneViewer -or $PhoneRelay -or $ChatOutbox -or $DirectPhone -or
+    $PanelSizing -or $package -ne 'dev.orbit.launcher.mobile.preview' -or
+    (Invoke-OrbitEmulator shell getprop ro.boot.qemu.avd_name) -ne 'OrbitPanel28')) {
+    throw 'Only the disposable OrbitPanel28 launch and revocation fixture can forget its own PC.'
+}
+if (($PhoneRelay -or $AssistantMedia) -and ((Invoke-OrbitEmulator shell getprop ro.boot.qemu.avd_name) -ne 'OrbitPanel28' -or
     (Invoke-OrbitEmulator shell getprop ro.build.version.sdk) -ne '34' -or
     (Invoke-OrbitEmulator shell getprop vendor.qemu.sf.fake_camera) -ne 'both')) {
     throw 'Require isolated OrbitPanel28 running Android 14 with both emulated cameras.'
+}
+if ($AssistantMedia -and (!((Invoke-OrbitEmulator shell dumpsys package $package) -match 'android.permission.CAMERA: granted=true') -or
+    @((Invoke-OrbitEmulator shell pm list packages dev.orbit.test.chatpicker)) -notcontains 'package:dev.orbit.test.chatpicker')) {
+    throw 'Use an isolated APK with camera permission and the synthetic chat picker on OrbitPanel28 with -no-audio.'
 }
 if ($PhoneRelay) {
     $permissions = Invoke-OrbitEmulator shell dumpsys package $package
@@ -152,7 +166,7 @@ function Save-OrbitViewer([string]$Name) {
 }
 function Wait-OrbitMarker([string]$Name) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $limit = if ($GroupRecovery) { 65 } elseif ($OutboxRestart -or $PhoneRelay) { 45 } else { 24 }
+    $limit = if ($GroupRecovery) { 65 } elseif ($OutboxRestart -or $PhoneRelay -or $AssistantMedia) { 45 } else { 24 }
     $path = Join-Path $work $Name
     while (!(Test-Path -LiteralPath $path) -or !(Get-Item -LiteralPath $path).Length) {
         $errors = Join-Path $work 'errors.txt'
@@ -231,6 +245,7 @@ try {
     if ($PanelSizing) { Set-OrbitMarker 'panel-sizing' }
     if ($Speaker) { Set-OrbitMarker 'speaker-test' }
     if ($SyntheticVoiceDraft) { Set-OrbitMarker 'voice-draft' }
+    if ($AssistantMedia) { Set-OrbitMarker 'assistant-media' }
     if ($OutboxRestart) { Set-OrbitMarker 'outbox-restart' }
     Set-OrbitMarker 'approve'
     Wait-OrbitMarker 'paired'
@@ -405,6 +420,21 @@ try {
     Wait-OrbitMarker 'passed'
     $null = Find-OrbitControl 'Забыть этот ПК'
     Write-Output 'Offline state, automatic reconnect, permissions, exit and revocation passed.'
+    if ($CheckForget) {
+        Tap-OrbitControl (Find-OrbitControl 'Забыть этот ПК')
+        Tap-OrbitControl (Find-OrbitControl 'Забыть')
+        $null = Find-OrbitControl 'Код Orbit'
+        # Restart with the same private data. A stale network worker must not restore this PC.
+        Invoke-OrbitEmulator shell am force-stop dev.orbit.launcher.mobile.preview
+        Invoke-OrbitEmulator shell am start -n dev.orbit.launcher.mobile.preview/.MainActivity | Out-Null
+        $null = Find-OrbitControl 'Код Orbit'
+        Start-Sleep -Seconds 2
+        $current = Read-OrbitScreen
+        if ($current.text -notcontains 'Код Orbit' -or $current.text -contains 'Доступ отозван') {
+            throw 'The preview restored its forgotten PC after restart.'
+        }
+        Write-Output 'The assistant forgot the revoked PC and stayed unpaired across process restart.'
+    }
 }
 finally {
     if (($ChatOutbox -or $PanelSizing -or $ImLauncher) -and $work -and !(Test-Path -LiteralPath (Join-Path $work 'passed'))) { Set-OrbitMarker 'cancel' }

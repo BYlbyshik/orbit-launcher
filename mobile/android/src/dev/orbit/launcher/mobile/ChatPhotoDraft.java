@@ -7,6 +7,7 @@ import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.net.Uri;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,9 +24,19 @@ final class ChatPhotoDraft {
 
     static ChatPhotoDraft read(ContentResolver resolver, Uri uri) throws IOException {
         if (!"content".equals(uri.getScheme())) throw new IOException("Недоступный источник фото.");
+        return read(() -> open(resolver, uri));
+    }
+
+    static ChatPhotoDraft captured(byte[] jpeg) throws IOException {
+        return read(() -> new ByteArrayInputStream(jpeg));
+    }
+
+    private interface Source { InputStream open() throws IOException; }
+
+    private static ChatPhotoDraft read(Source source) throws IOException {
         var bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
-        try (InputStream input = open(resolver, uri)) {
+        try (InputStream input = source.open()) {
             BitmapFactory.decodeStream(input, null, bounds);
         }
         int edge = Math.max(bounds.outWidth, bounds.outHeight);
@@ -35,12 +46,12 @@ final class ChatPhotoDraft {
         options.inSampleSize = 1;
         while (edge / (options.inSampleSize * 2) >= MAX_EDGE) options.inSampleSize *= 2;
         Bitmap image;
-        try (InputStream input = open(resolver, uri)) {
+        try (InputStream input = source.open()) {
             image = BitmapFactory.decodeStream(input, null, options);
         }
         if (image == null) throw new IOException("Не удалось прочитать фото.");
         try {
-            var transform = "image/jpeg".equals(bounds.outMimeType) ? orientation(resolver, uri) : new Matrix();
+            var transform = "image/jpeg".equals(bounds.outMimeType) ? orientation(source) : new Matrix();
             int actual = Math.max(image.getWidth(), image.getHeight());
             if (actual > MAX_EDGE) transform.postScale((float)MAX_EDGE / actual, (float)MAX_EDGE / actual);
             Bitmap scaled = Bitmap.createBitmap(image, 0, 0, image.getWidth(), image.getHeight(), transform, true);
@@ -87,9 +98,9 @@ final class ChatPhotoDraft {
         return input;
     }
 
-    private static Matrix orientation(ContentResolver resolver, Uri uri) {
+    private static Matrix orientation(Source source) {
         var matrix = new Matrix();
-        try (InputStream input = open(resolver, uri)) {
+        try (InputStream input = source.open()) {
             int value = new ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
             switch (value) {
                 case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: matrix.setScale(-1, 1); break;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -8,6 +9,8 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace Orbit;
 
@@ -31,6 +34,34 @@ static class ChatOutboxChecks
     };
     static Guid lastRequest;
     static bool restart;
+    static volatile bool assistantMedia;
+    static readonly ConcurrentQueue<Guid> photoViews = new();
+    static readonly ConcurrentQueue<Guid> cameraUploads = new();
+    static readonly ConcurrentQueue<Guid> wavAttempts = new();
+    static readonly ConcurrentQueue<Guid> wavReceipts = new();
+
+    // Called only by the disposable host. The first request of each kind
+    // gets the normal "busy" response, without consuming an upload slot.
+    internal static bool MediaBusy(string? kind, string? media, Guid photo, Guid request)
+    {
+        if (!assistantMedia) return false;
+        if (kind == "chat-photo") cameraUploads.Enqueue(request);
+        if (kind == "chat-photo-view")
+        {
+            photoViews.Enqueue(photo);
+            return photoViews.Count == 1;
+        }
+        if (kind != "chat-sound" || media != "audio") return false;
+        wavAttempts.Enqueue(request);
+        return wavAttempts.Count == 1;
+    }
+
+    internal static bool LoseMediaReceipt(string? kind, string? media, Guid request, string result)
+    {
+        if (!assistantMedia || kind != "chat-sound" || media != "audio" || result != "queued") return false;
+        wavReceipts.Enqueue(request);
+        return wavReceipts.Count == 1;
+    }
 
     static async Task WaitForStop(string stage)
     {
@@ -129,6 +160,108 @@ static class ChatOutboxChecks
         throw new EndOfStreamException("Synthetic upload interruption");
     }
 
+    // The guest samples both halves of this image inside the chat card.
+    static byte[] TwoTonePhoto()
+    {
+        const int width = 640, height = 360;
+        byte[] rgb = new byte[width * height * 3];
+        for (int i = 0; i < width * height; i++)
+        {
+            bool left = i % width < width / 2;
+            rgb[3 * i] = left ? (byte)0 : (byte)255;
+            rgb[3 * i + 1] = left ? (byte)170 : (byte)84;
+            rgb[3 * i + 2] = left ? (byte)181 : (byte)63;
+        }
+        var image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Rgb24, null, rgb, width * 3);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(image));
+        using var buffer = new MemoryStream();
+        encoder.Save(buffer);
+        return buffer.ToArray();
+    }
+
+    static void CheckPortraitJpeg(byte[] jpeg)
+    {
+        Require(jpeg.Length >= 128 && jpeg[0] == 0xff && jpeg[1] == 0xd8 && jpeg[2] == 0xff,
+            "camera did not deliver a JPEG");
+        using var buffer = new MemoryStream(jpeg, writable: false);
+        // Inspect the actual encoded frame. A thumbnail, EXIF rotation or
+        // resizing here could conceal a sideways or oversized camera upload.
+        var decoder = new JpegBitmapDecoder(buffer, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
+        Require(decoder.Frames.Count == 1, "unexpected camera frame count");
+        var frame = decoder.Frames[0];
+        Require(frame.PixelHeight > frame.PixelWidth, "rear camera returned a sideways image in portrait");
+        Require(frame.PixelHeight <= 1600, "camera image exceeds the 1600-pixel limit");
+        var gray = new FormatConvertedBitmap(frame, PixelFormats.Gray8, null, 0);
+        var samples = new byte[gray.PixelWidth * gray.PixelHeight];
+        gray.CopyPixels(samples, gray.PixelWidth, 0);
+        double mean = samples.Average(value => (double)value);
+        Require(samples.Average(value => (value - mean) * (value - mean)) > 16,
+            "blank synthetic camera frame");
+    }
+
+    static async Task CheckAssistantMedia(LocalMessenger pc, LocalMessenger peer, Guid device,
+        Func<Func<bool>, string, Task> until, CancellationToken token)
+    {
+        await peer.OfferChatPhoto(pc.Id, TwoTonePhoto(), "OrbitPhoto", token);
+        await until(() => pc.Profile.Attachments.Any(f => !f.Outgoing && f.Photo), "photo offer");
+        var photo = pc.Profile.Attachments.Single(f => f.Photo);
+        Require(photo.State == ChatFileState.Offered && photo.Path == null && pc.FileProgress(photo.Id) == 0 &&
+            photoViews.IsEmpty, "photo before consent");
+        Mark("photo-offer");
+        await until(() => photoViews.Count >= 2 &&
+            pc.Profile.Attachments.Any(f => f.Id == photo.Id && f.State == ChatFileState.Complete), "photo retry");
+        Require(photoViews.All(id => id == photo.Id), "wrong photo request");
+        Mark("photo-loaded");
+
+        const string audioName = "OrbitTest.wav";
+        await until(() => wavReceipts.Count >= 2 &&
+            peer.Profile.Attachments.Any(f => !f.Outgoing && f.Name == audioName), "WAV retry and offer");
+        var audio = peer.Profile.Attachments.Single(f => f.Name == audioName);
+        Require(audio.State == ChatFileState.Offered && audio.Path == null && peer.FileProgress(audio.Id) == 0,
+            "WAV before consent");
+        peer.AcceptChatAudio(audio);
+        await until(() => peer.Profile.Attachments.Any(f => f.Id == audio.Id && f.State == ChatFileState.Complete),
+            "WAV after consent");
+        var copy = peer.Profile.Attachments.Single(f => f.Name == audioName);
+        var original = pc.Profile.Attachments.Single(f => f.Outgoing && f.InlineAudio);
+        var bytes = await File.ReadAllBytesAsync(copy.Path!, token);
+        Require(copy.InlineAudio && bytes.Length == 96044 && ChatAudio.ValidHeader(audioName, bytes, bytes.Length) &&
+            bytes.Skip(44).All(b => b == 0) && bytes.SequenceEqual(await File.ReadAllBytesAsync(original.Path!, token)),
+            "synthetic WAV did not arrive intact");
+        Mark("wav-recovered");
+        await until(() => File.Exists("camera-discarded"), "private camera preview and draft discard");
+        Guid request = wavAttempts.First();
+        Require(request != Guid.Empty && original.BatchId == MobileChats.MessageId(device, request) &&
+            wavAttempts.Count == 3 && wavReceipts.Count == 2 && wavAttempts.Concat(wavReceipts).All(id => id == request),
+            "WAV request changed or unexpected retry count");
+        Require(cameraUploads.IsEmpty && pc.Profile.Attachments.Length == 2 && peer.Profile.Attachments.Length == 2 &&
+            pc.Profile.Attachments.Count(f => f.Outgoing && f.InlineAudio) == 1 &&
+            peer.Profile.Attachments.Count(f => !f.Outgoing && f.InlineAudio) == 1,
+            "duplicate audio or private camera draft left the device");
+        Mark("camera-private");
+
+        await until(() => File.Exists("camera-send") && peer.Profile.Attachments.Any(f => !f.Outgoing && f.Photo),
+            "rear camera offer");
+        var offer = peer.Profile.Attachments.Single(f => !f.Outgoing && f.Photo);
+        Require(offer.State == ChatFileState.Offered && offer.Path == null && peer.FileProgress(offer.Id) == 0,
+            "camera photo before consent");
+        peer.AcceptChatPhoto(offer.Id);
+        await until(() => peer.Profile.Attachments.Any(f => f.Id == offer.Id && f.State == ChatFileState.Complete) &&
+            pc.Profile.Attachments.Any(f => f.Id == offer.Id && f.State == ChatFileState.Complete), "camera delivery");
+        var received = peer.Profile.Attachments.Single(f => f.Id == offer.Id);
+        var jpeg = await File.ReadAllBytesAsync(received.Path!, token);
+        CheckPortraitJpeg(jpeg);
+        Mark("camera-delivered");
+        await until(() => File.Exists("camera-cleared"), "camera composer cleared");
+        var sent = pc.Profile.Attachments.Single(f => f.Outgoing && f.Photo);
+        Require(cameraUploads.Count == 1 && cameraUploads.TryPeek(out Guid capture) && capture != Guid.Empty &&
+            sent.BatchId == MobileChats.MessageId(device, capture) && sent.Id == received.Id &&
+            sent.Digest == Convert.ToHexString(SHA256.HashData(jpeg)) &&
+            pc.Profile.Attachments.Length == 3 && peer.Profile.Attachments.Length == 3,
+            "camera upload duplicated or changed in transit");
+    }
+
     internal static async Task Run()
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(8));
@@ -163,9 +296,17 @@ static class ChatOutboxChecks
         Mark("comparison", pending.Comparison);
         await Until(() => File.Exists("approve"), "comparison");
         restart = File.Exists("outbox-restart");
+        assistantMedia = File.Exists("assistant-media");
         Require(host.Approve(pending.Id, allowLaunch: false, allowChat: true), "approval");
         await Until(() => host.PhoneOnline(pending.Id), "phone online");
         Mark("paired");
+        if (assistantMedia)
+        {
+            await CheckAssistantMedia(pc, peer, pending.Id, Until, limit.Token);
+            host.Revoke(pending.Id);
+            Mark("passed");
+            return;
+        }
 
         bool Received(string text) => peer.Profile.Messages.Any(m => !m.Outgoing && m.Text == text);
         await Until(() => Received("before"), "first message");

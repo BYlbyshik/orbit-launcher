@@ -104,6 +104,10 @@ if ($ChatOutbox) {
     $chunk = 'int count = (int)Math.Min(buffer.Length, file.Length - upload.Stream.Position);'
     Set-FixtureSource 'MobileChatMedia.cs' $chunk ($chunk + ' count = await ChatOutboxChecks.Checkpoint(upload.Stream.Position, count, connection).ConfigureAwait(false);')
     Set-FixtureSource 'MobileChatMedia.cs' 'PauseUpload(id, upload);' '{ PauseUpload(id, upload); ChatOutboxChecks.UploadPaused(); }'
+    # Use the normal busy reply before acquiring the semaphore, and lose the
+    # first queued WAV receipt only after the real messenger has stored it.
+    Set-FixtureSource 'MobileChatMedia.cs' 'if (!mediaTransfers.Wait(0))' 'if (ChatOutboxChecks.MediaBusy(command.Kind, command.Media, command.PhotoId, command.RequestId) || !mediaTransfers.Wait(0))'
+    Set-FixtureSource 'MobileChatMedia.cs' 'await ReplyWith(result).ConfigureAwait(false);' 'if (ChatOutboxChecks.LoseMediaReceipt(command.Kind, command.Media, command.RequestId, result)) return; await ReplyWith(result).ConfigureAwait(false);'
 }
 if ($Steam) {
     # Redirect both the catalog scan and square icons. A missing fixture must never fall back to Steam's registry path.

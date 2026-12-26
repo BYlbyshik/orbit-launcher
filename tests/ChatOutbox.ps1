@@ -86,6 +86,122 @@ function Select-OrbitTestDocument {
     throw 'The Android picker did not list the generated OrbitTest.bin file.'
 }
 
+function Assert-OrbitInlinePhoto {
+    # A placeholder has the same accessibility label as the decoded image.
+    # Inspect the actual chat card without tapping it or opening a viewer.
+    Add-Type -AssemblyName System.Drawing
+    $image = $remote -replace '\.xml$', '.png'
+    $local = Join-Path $work 'assistant-photo.png'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        do {
+            $preview = Read-OrbitScreen | Where-Object { $_.'content-desc' -eq 'Открыть фото' } | Select-Object -First 1
+            if ($preview -and $preview.bounds -match '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
+                $x, $y, $x1, $y1 = [int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4]
+                if (!(Invoke-OrbitEmulator shell dumpsys window | Select-String 'mCurrentFocus=' | Select-String ([regex]::Escape($package)))) {
+                    throw 'Orbit Preview must have focus to sample the in-chat photo.'
+                }
+                Invoke-OrbitEmulator shell screencap -p $image
+                Invoke-OrbitEmulator pull $image $local | Out-Null
+                $frame = [Drawing.Bitmap]::new($local)
+                try {
+                    $middle = [int](($y+$y1)/2)
+                    $left = $frame.GetPixel([int]($x+($x1-$x)*.25), $middle)
+                    $right = $frame.GetPixel([int]($x+($x1-$x)*.75), $middle)
+                    if ($left.G -gt 125 -and $left.B -gt 125 -and $left.R -lt 55 -and
+                        $right.R -gt 200 -and $right.G -lt 130 -and $right.B -lt 115) { return }
+                } finally { $frame.Dispose() }
+            }
+            Start-Sleep -Milliseconds 250
+        } while ($clock.Elapsed.TotalSeconds -lt 30)
+        throw 'Missing teal and coral halves in the assistant chat after a busy photo response.'
+    } finally {
+        Invoke-OrbitEmulator shell rm -f $image
+        Remove-Item -LiteralPath $local -ErrorAction SilentlyContinue
+    }
+}
+
+function Wait-OrbitMediaRotation([string]$Label, [int]$Rotation, [int]$Seconds = 24) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $node = Read-OrbitScreen | Where-Object { $_.text -eq $Label } | Select-Object -First 1
+        if ($node -and $node.OwnerDocument.DocumentElement.rotation -eq "$Rotation") { return }
+        Start-Sleep -Milliseconds 250
+    } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
+    throw "Android did not retain '$Label' at display rotation $Rotation."
+}
+
+function Test-OrbitAssistantMedia {
+    Wait-OrbitMarker 'photo-offer'
+    Tap-OrbitControl (Find-OrbitControl 'Чаты')
+    Tap-OrbitControl (Find-OrbitControl 'Mira')
+    $null = Find-OrbitControl 'OrbitPhoto'
+    $screen = @(Read-OrbitScreen)
+    $accept = $screen | Where-Object { $_.text -eq 'Принять' -and $_.enabled -eq 'true' } | Select-Object -First 1
+    if (!$accept -or $screen.text -notcontains 'Отклонить' -or $screen.'content-desc' -contains 'Открыть фото') {
+        throw 'Expected an incoming photo offer with no preview before consent.'
+    }
+    Tap-OrbitControl $accept
+    Wait-OrbitMarker 'photo-loaded'
+    Assert-OrbitInlinePhoto
+    Write-Output 'Assistant photo displayed inline after consent and one busy response.'
+
+    Tap-OrbitControl (Find-OrbitControl 'Добавить вложение')
+    Tap-OrbitControl (Find-OrbitControl 'Аудиофайл')
+    $null = Find-OrbitControl 'OrbitTest.wav'
+    $null = Find-OrbitControl 'Подпись к аудио'
+    Tap-OrbitControl (Find-OrbitControl 'Отправить сообщение')
+    Wait-OrbitMarker 'wav-recovered'
+    $null = Find-OrbitControl 'Слушать'
+    $screen = @(Read-OrbitScreen)
+    if (@($screen | Where-Object { $_.text -eq 'OrbitTest.wav' }).Count -ne 1 -or
+        $screen.text -contains 'Подпись к аудио') { throw 'Duplicate or uncleared audio draft after retry.' }
+
+    Tap-OrbitControl (Find-OrbitControl 'Добавить вложение')
+    Tap-OrbitControl (Find-OrbitControl 'Камера')
+    $null = Find-OrbitControl 'Видно только вам'
+    $null = Find-OrbitControl 'Задняя камера'
+    Tap-OrbitControl (Find-OrbitControl 'Сменить камеру')
+    $null = Find-OrbitControl 'Фронтальная камера'
+    try {
+        Invoke-OrbitEmulator shell settings put system user_rotation 1
+        Wait-OrbitMediaRotation 'Фронтальная камера' 1
+        Tap-OrbitControl (Find-OrbitControl 'Сделать снимок')
+        Wait-OrbitMediaRotation 'Фото в черновике' 1
+    } finally {
+        Invoke-OrbitEmulator shell settings put system user_rotation 0
+    }
+    Wait-OrbitMediaRotation 'Фото в черновике' 0
+    Tap-OrbitControl (Find-OrbitControl 'Убрать фото')
+    $null = Find-OrbitControl 'Сообщение'
+    $null = Find-OrbitControl 'Отправить сообщение' 'false'
+    Set-OrbitMarker 'camera-discarded'
+    Wait-OrbitMarker 'camera-private'
+
+    # Reopen the private preview after discarding the landscape front shot.
+    # Only the portrait rear shot is shared with the synthetic recipient.
+    Tap-OrbitControl (Find-OrbitControl 'Добавить вложение')
+    Tap-OrbitControl (Find-OrbitControl 'Камера')
+    $null = Find-OrbitControl 'Видно только вам'
+    Wait-OrbitMediaRotation 'Задняя камера' 0
+    Tap-OrbitControl (Find-OrbitControl 'Сделать снимок' 'true' 120)
+    Wait-OrbitMediaRotation 'Фото в черновике' 0 120
+    $send = Find-OrbitControl 'Отправить сообщение'
+    Set-OrbitMarker 'camera-send'
+    Tap-OrbitControl $send
+    Wait-OrbitMarker 'camera-delivered'
+    $null = Find-OrbitControl 'Сообщение'
+    $null = Find-OrbitControl 'Отправить сообщение' 'false'
+    Set-OrbitMarker 'camera-cleared'
+    Wait-OrbitMarker 'passed'
+    Write-Output 'Assistant media passed. Retried one silent WAV, discarded the private front shot, delivered one nonblank portrait JPEG from the rear camera after consent.'
+}
+
+if ($AssistantMedia) {
+    Test-OrbitAssistantMedia
+    return
+}
+
 $testFile = '/sdcard/Download/OrbitTest.bin'
 if ((Invoke-OrbitEmulator shell "if [ -e $testFile ]; then echo exists; else echo empty; fi") -ne 'empty') {
     throw 'The emulator already contains OrbitTest.bin. Use an empty disposable emulator.'

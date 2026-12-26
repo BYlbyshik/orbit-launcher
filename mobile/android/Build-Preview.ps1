@@ -5,6 +5,7 @@ param(
     [string] $QrLibrary,
     [switch] $Release,
     [switch] $Isolated,
+    [switch] $CheckState,
     [string] $SigningKey,
     [string] $SigningAlias = 'orbit-mobile',
     [string] $SigningLineage,
@@ -14,7 +15,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Isolated -and $Release) { throw 'Isolated previews cannot be published as release updates.' }
 if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
-    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.3-Preview.30.apk'
+    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.3-Preview.31.apk'
 }
 if (!$Sdk) { $Sdk = $env:ANDROID_HOME }
 if (!$Sdk -and $env:LOCALAPPDATA) { $Sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
@@ -96,6 +97,9 @@ $sources = @(Get-ChildItem -LiteralPath $sourceRoot -Filter '*.java' -File -Recu
     Select-Object -ExpandProperty FullName)
 Invoke-BuildTool 'javac' (@('--release', '11', '-encoding', 'UTF-8', '-classpath', ($androidJar + [IO.Path]::PathSeparator + $QrLibrary), '-d', $classes) + $sources)
 Invoke-BuildTool 'jar' @('cf', $jarFile, '-C', $classes, '.')
+if ($CheckState) {
+    & (Join-Path $PSScriptRoot '../../tests/Check-MobileState.ps1') -ClassesJar $jarFile -Isolated:$Isolated
+}
 Invoke-BuildTool (Join-Path $androidTools.FullName 'd8.bat') @('--min-api', '26', '--lib', $androidJar, '--output', $dex, $jarFile, $QrLibrary)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'res') -Destination $resourceInput -Recurse
 New-Item -ItemType Directory -Path $voiceAssets -Force | Out-Null
@@ -108,8 +112,8 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
-$versionCode = if ($Release) { '30041' } elseif ($Isolated) { '30052' } else { '30037' }
-$versionName = if ($Release) { '3.0.2' } elseif ($Isolated) { '3.0.3-preview.30' } else { '3.0-mobile-preview.37' }
+$versionCode = if ($Release) { '30041' } elseif ($Isolated) { '30053' } else { '30037' }
+$versionName = if ($Release) { '3.0.2' } elseif ($Isolated) { '3.0.3-preview.31' } else { '3.0-mobile-preview.37' }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, '-R', $resources,
     '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)

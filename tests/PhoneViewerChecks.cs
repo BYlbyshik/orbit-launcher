@@ -8,6 +8,59 @@ using System.Threading.Tasks;
 
 namespace Orbit;
 
+sealed partial class MobileHost
+{
+    // Use the emulator's paired identity and a second in-memory assistant. Both
+    // go through the real request filter, UI dispatcher and response filter.
+    internal async Task CheckInputOwner(Guid owner, Guid call, Guid previous, Guid current, CancellationToken token)
+    {
+        SavedDevice first;
+        lock (gate) first = devices.Single(item => item.Device.Id == owner);
+        Task<Reply> Send(SavedDevice from, string kind, Guid? revision, bool mute = false) =>
+            HandleCall(new Command(1, kind, from.Device.Id, null, null, null, default, Guid.NewGuid(),
+                CallId: call, Muted: mute, AudioRevision: revision), from.KeyHash, token);
+
+        var status = await Send(first, "call-status", null);
+        if (previous == current || status.Call is not { CanMute: true, PhoneAudio: true } ||
+            status.Call.AudioRevision != current || (await Send(first, "call-mute", previous)).State != "changed")
+            throw new Exception("Stale microphone revision accepted or owner not recognized");
+
+        foreach (bool transfer in new[] { false, true })
+        {
+            var device = new MobileDevice(Guid.NewGuid(), "Second assistant", DateTimeOffset.UtcNow, false,
+                CanControlCalls: true, CanUseCallAudio: transfer);
+            var second = new SavedDevice(device, Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
+            lock (gate) devices = devices.Append(second).ToArray();
+            try
+            {
+                static bool Restricted(Reply result) => result.Call is { PhoneAudio: true, CanMute: false,
+                    AudioRevision: null, AudioDevice: null, Participants: null, Speaker: null };
+                if (!Restricted(await Send(second, "call-status", current)))
+                    throw new Exception("Another assistant saw microphone controls or private audio state");
+                // Even a current revision, an old PC action and a legacy request must fail.
+                foreach (var revision in new Guid?[] { current, previous, null })
+                {
+                    var attempt = await Send(second, "call-mute", revision);
+                    if (attempt.State != "changed" || !Restricted(attempt))
+                        throw new Exception("Another assistant could unmute the active phone");
+                }
+                if ((await Send(second, "call-mute", current, mute: true)).State != "changed")
+                    throw new Exception("Another assistant could mute the active phone");
+            }
+            finally
+            {
+                lock (gate)
+                {
+                    devices = devices.Where(item => item.Device.Id != device.Id).ToArray();
+                    ClearCallRequests(device.Id);
+                }
+            }
+            if ((await Send(second, "call-mute", current)).State != "denied")
+                throw new Exception("Removed assistant retained call access");
+        }
+    }
+}
+
 // Local-only, temporary profile. Android confirms the invitation before any media can move.
 sealed partial class LocalCall
 {
@@ -54,6 +107,12 @@ sealed partial class LocalCall
         await Probe("for (const p of peers.values()) p.receivingScreen = false; refreshStage()");
         await screen.Probe("window.checkViewerSource(true,true)");
         await camera.Probe("window.checkViewerSource(false,true)");
+        var pcRevision = AudioRevision;
+        bool pcMuted = MicMuted;
+        SetCallMicMuted(!pcMuted);
+        await Await(() => MicMuted != pcMuted, "desktop microphone control");
+        SetCallMicMuted(pcMuted);
+        await Await(() => MicMuted == pcMuted, "restore desktop microphone");
         Mark("paired");
         await Await(() => PhoneAudio && phoneVoice?.Sources.Length == 2, "phone audio and both sources");
         var bridge = phoneVoice!;
@@ -62,6 +121,10 @@ sealed partial class LocalCall
         if (share.Name != "Мира" || cam.Name != "Никита" || bridge.Viewing || bridge.Camera)
             throw new Exception("Unexpected initial video choice");
         await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
+        var firstInput = AudioRevision;
+        await phone.CheckInputOwner(bridge.Device, SessionId, pcRevision, firstInput, token);
+        await CheckMedia("phoneVoice.current.active && muted");
+        Console.WriteLine("Assistant input: owner verified, foreign, stale and legacy commands blocked on the phone.");
         int before = await InboundAudioForTest();
         async Task MinimizeHost()
         {
@@ -112,6 +175,7 @@ sealed partial class LocalCall
             await Await(() => PhoneAudio && MicMuted && phoneVoice?.Device == bridge.Device &&
                 phoneVoice.Id != bridge.Id, "same device, new bridge");
             await CheckMedia("phoneVoice.current.active && muted && !phoneVoice.current.camera && !phoneVoice.current.viewing");
+            await phone.CheckInputOwner(bridge.Device, SessionId, firstInput, AudioRevision, token);
             Mark("moved-back");
             await Await(() => !PhoneAudio && MicMuted, "muted on second return");
             int restored = await InboundAudioForTest();

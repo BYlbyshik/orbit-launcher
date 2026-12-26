@@ -3,6 +3,8 @@ package dev.orbit.launcher.mobile;
 import android.annotation.SuppressLint;
 import android.app.Dialog;
 import android.graphics.Color;
+import android.graphics.ImageFormat;
+import android.media.ImageReader;
 import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.graphics.drawable.ColorDrawable;
@@ -34,6 +36,9 @@ import java.util.function.Consumer;
 final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextureListener, DisplayManager.DisplayListener {
     private final MainActivity owner;
     private final Consumer<Boolean> publish;
+    private final Consumer<byte[]> snapshot;
+    private ImageReader stills;
+    private Runnable timeout;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final TextureView preview;
     private final TextView label, swap, start;
@@ -49,7 +54,16 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
     private Surface surface;
 
     CallCameraPicker(MainActivity owner, Consumer<Boolean> publish) {
+        this(owner, publish, null);
+    }
+
+    static CallCameraPicker forPhoto(MainActivity owner, Consumer<byte[]> snapshot) {
+        return new CallCameraPicker(owner, null, snapshot);
+    }
+
+    private CallCameraPicker(MainActivity owner, Consumer<Boolean> publish, Consumer<byte[]> snapshot) {
         super(owner);
+        this.snapshot = snapshot;
         this.owner = owner;
         this.publish = publish;
         manager = owner.getSystemService(CameraManager.class);
@@ -83,11 +97,18 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
             open();
         });
         owner.add(buttons, swap, 10);
-        start = owner.button("Начать показ", true, view -> {
+        start = owner.button(snapshot == null ? "Начать показ" : "Сделать снимок", true, view -> {
+            if (snapshot != null && camera == null) {
+                // A failed camera session can be handed to the system camera by explicit choice.
+                dismiss();
+                snapshot.accept(null);
+                return;
+            }
             if (!streaming || camera == null || confirmed) return;
             confirmed = true;
             view.setEnabled(false);
             swap.setEnabled(false);
+            if (snapshot != null) { capturePhoto(); return; }
             // Wait for Camera2 to release the device before WebRTC takes it.
             camera.close();
         });
@@ -127,12 +148,11 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
                 if (back == null && facing == CameraCharacteristics.LENS_FACING_BACK) back = id;
             }
         } catch (CameraAccessException | RuntimeException ignored) { }
-        rear = front == null;
+        rear = front == null || snapshot != null && back != null;
         swap.setVisibility(front != null && back != null ? android.view.View.VISIBLE : android.view.View.GONE);
     }
 
     @Override protected void onStop() {
-        confirmed = false;
         release();
         owner.getSystemService(DisplayManager.class).unregisterDisplayListener(this);
         super.onStop();
@@ -140,6 +160,10 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
 
     private void release() {
         epoch++;
+        // Rotation can replace the preview surface while the shutter is still pending.
+        confirmed = false;
+        swap.setEnabled(true);
+        if (timeout != null) { ui.removeCallbacks(timeout); timeout = null; }
         streaming = false;
         start.setEnabled(false);
         start.setAlpha(.45f);
@@ -147,6 +171,11 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
         if (session != null) session.close();
         if (camera != null) camera.close();
         if (surface != null) surface.release();
+        if (stills != null) {
+            stills.setOnImageAvailableListener(null, null);
+            stills.close();
+            stills = null;
+        }
         session = null;
         camera = null;
         surface = null;
@@ -154,16 +183,20 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
 
     private void failure(int attempt) {
         if (attempt != epoch) return;
-        confirmed = false;
         release();
         label.setText("Камера недоступна");
-        swap.setEnabled(true);
+        if (snapshot != null) {
+            start.setText("Системная камера");
+            start.setAlpha(1f);
+            start.setEnabled(true);
+        }
     }
 
     @SuppressLint("MissingPermission")
     private void open() {
         release();
         int attempt = epoch;
+        if (snapshot != null) start.setText("Сделать снимок");
         label.setText(rear ? "Задняя камера" : "Фронтальная камера");
         var id = rear ? back : front;
         if (id == null) { failure(attempt); return; }
@@ -172,7 +205,8 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
             sensorAngle = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
             var formats = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             size = Arrays.stream(formats.getOutputSizes(SurfaceTexture.class))
-                    .min(Comparator.comparingLong(v -> Math.abs((long)v.getWidth() * v.getHeight() - 1280 * 720))).orElseThrow();
+                    .min(Comparator.comparingLong(v -> Math.abs((long)v.getWidth() * v.getHeight() - 1280 * 720))).orElseThrow(IllegalStateException::new);
+            if (snapshot != null) prepareStills(info, attempt);
             manager.openCamera(id, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice device) {
                     if (attempt != epoch || !isShowing()) { device.close(); return; }
@@ -182,7 +216,7 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
                 @Override public void onDisconnected(CameraDevice device) { device.close(); failure(attempt); }
                 @Override public void onError(CameraDevice device, int code) { device.close(); failure(attempt); }
                 @Override public void onClosed(CameraDevice device) {
-                    if (confirmed && attempt == epoch && isShowing() && camera == device) {
+                    if (publish != null && confirmed && attempt == epoch && isShowing() && camera == device) {
                         dismiss();
                         publish.accept(rear);
                     }
@@ -201,7 +235,8 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
             surface = new Surface(texture);
             var capture = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             capture.addTarget(surface);
-            camera.createCaptureSession(List.of(surface), new CameraCaptureSession.StateCallback() {
+            List<Surface> outputs = stills == null ? List.of(surface) : List.of(surface, stills.getSurface());
+            camera.createCaptureSession(outputs, new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession ready) {
                     if (attempt != epoch || camera == null) { ready.close(); return; }
                     session = ready;
@@ -212,6 +247,59 @@ final class CallCameraPicker extends Dialog implements TextureView.SurfaceTextur
                 @Override public void onConfigureFailed(CameraCaptureSession failed) { failed.close(); failure(attempt); }
             }, ui);
         } catch (CameraAccessException | RuntimeException error) { failure(attempt); }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void capturePhoto() {
+        int attempt = epoch;
+        try {
+            var display = preview.getDisplay();
+            if (display == null || stills == null || session == null) { failure(attempt); return; }
+            int rotation = display.getRotation() * 90;
+            int angle = (sensorAngle + (rear ? -rotation : rotation) + 360) % 360;
+            var request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+            request.addTarget(stills.getSurface());
+            request.set(CaptureRequest.JPEG_ORIENTATION, angle);
+            label.setText("Сохраняем снимок…");
+            session.capture(request.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request,
+                                                      android.hardware.camera2.CaptureFailure reason) {
+                    failure(attempt);
+                }
+            }, ui);
+            timeout = () -> failure(attempt);
+            ui.postDelayed(timeout, 6000);
+        } catch (CameraAccessException | RuntimeException error) { failure(attempt); }
+    }
+
+    private void photoReady(ImageReader reader, int attempt) {
+        if (epoch != attempt || !confirmed || reader != stills || !isShowing()) return;
+        byte[] jpeg;
+        try (var image = reader.acquireLatestImage()) {
+            if (image == null) return;
+            var bytes = image.getPlanes()[0].getBuffer();
+            if (bytes.remaining() < 128 || bytes.remaining() > 12 * 1024 * 1024) {
+                throw new IllegalStateException("Недоступный снимок");
+            }
+            jpeg = new byte[bytes.remaining()];
+            bytes.get(jpeg);
+        } catch (RuntimeException error) { failure(attempt); return; }
+        dismiss();
+        snapshot.accept(jpeg);
+    }
+
+    // Match the preview aspect where possible. Do not allocate a full-resolution
+    // sensor buffer for a chat photo which will be downscaled to a 1600 px edge.
+    private void prepareStills(CameraCharacteristics info, int attempt) {
+        var formats = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        double aspect = (double)size.getWidth() / size.getHeight();
+        var output = Arrays.stream(formats.getOutputSizes(ImageFormat.JPEG))
+                .filter(v -> Math.max(v.getWidth(), v.getHeight()) <= 3072)
+                .min(Comparator.comparingDouble(v ->
+                        Math.abs((double)v.getWidth() / v.getHeight() - aspect) * 950 +
+                        Math.abs(Math.max(v.getWidth(), v.getHeight()) - 1600))).orElseThrow(IllegalStateException::new);
+        stills = ImageReader.newInstance(output.getWidth(), output.getHeight(), ImageFormat.JPEG, 2);
+        stills.setOnImageAvailableListener(reader -> photoReady(reader, attempt), ui);
     }
 
     private void transform() {
