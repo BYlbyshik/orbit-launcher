@@ -71,6 +71,15 @@ python -B tests/transport_recovery.py
 
 The pair test creates temporary profiles. The optional reference arguments point to authorized local headless builds. The recovery test uses psutil to pause only the second temporary child, then resumes it in a finally block. The web test needs Python Playwright and its Chromium installation. It uses synthetic inputs and muted playback. The Go adapter tests use in-memory devices and a local pipe. These commands do not grant VPN permission, run UAC or change system routing.
 
+### Measuring a local pair
+
+Run `python -B tests/transport_web.py $hostImage --max-file --measure "$env:TEMP/orbit-attempt-01.json"` in PowerShell with a fresh report filename per attempt. The test refuses to replace an earlier file. The report includes the stage of a failure, even when later checks could not run. Measurements stay on the test PC.
+
+- Both roles use the same Windows host. The fixture automatically exchanges codes, sends eight texts per side and counts their application acknowledgements. RTT samples come from the sender's displayed result in milliseconds. Null values indicate unavailable observations. The panel omits transport ICE pair types and gathering time.
+- File timings run from the automated acceptance action through checking the saved bytes against the original. This includes UI and disk latency. File sizes and RTP byte deltas measure application data. They cannot establish wire throughput.
+- Synthetic audio and video use a separate media connection. During each interval the test checks received and sent audio bytes, plus encoded and decoded frames for video. Each side reports candidate types if available, packet loss deltas, dropped frames and the last observed jitter. The probe exists only inside the temporary test browser.
+- A field test still needs two consenting people. Record the client versions, date, roles, network type on each side, profile, connection stage, accepted or declined actions and number of successful attempts out of all attempts. Test Wi-Fi and mobile data separately. Verify a spoken phrase and live motion in both directions. Check that the capture indicators go away after hang-up. Omit codes, addresses and message bodies.
+
 ### Local verification log
 
 Desktop Preview 36 tests use an isolated WebView2 window with simulated call state for the footer, island, widget and phone commands. Checks cover an old mouse press across calls, outdated microphone commands, host failure and simultaneous local media use. Game Mode checks use four window sizes. Chromium exercises file paste, draft preservation, cancellation and acceptance. On an Android 14 x86-64 emulator paired to a temporary Windows peer, tests covered gallery cancellation, denied camera permission, switching cameras, rotation, rejection and JPEG transfer with matching hashes. The emulator tests use generated images.

@@ -1,10 +1,39 @@
 # Orbit network integration map
 
-The [direct session integration](../Transport/README.md) runs in Desktop Preview 35 and Android Preview 32 when built with the private Transport 3.0 distribution. It handles a verified pair, consent-based file transfers, voice and video, and an optional IP link between the two participants. A failed direct session never redirects messages into the older messenger.
+The [direct session integration](../Transport/README.md) is available from Desktop Preview 35 and Android Preview 32 when built with the private Transport 3.0 distribution. It handles a verified pair, consent-based file transfers, voice and video, and an optional IP link between the two participants. A failed direct session never redirects messages into the older messenger.
 
 The map below covers the existing v1 paths. Standalone phones have their own contacts and history. The paired assistant uses the PC's identity and permissions. Groups, contact history and the PC assistant retain these paths during migration.
 
 Windows paths start at the repository root. Android class names refer to [the mobile Java package](../mobile/android/src/dev/orbit/launcher/mobile). Android scripts live in [mobile assets](../mobile/android/assets).
+
+## Direct profile and migration boundary
+
+The local Windows 36 and Android 33 previews implement the one-to-one profile from specification 0.2. The desktop controls and phone remote observe the active call. They do not merge the peer list or transfer the direct identity. A call button can open an incoming PC call without granting access to the camera. The game island, widget, footer and remote discard controls for a previous call. The Android direct camera path also checks the session before attaching the image.
+
+```text
+Lead                       Manual exchange                     Peer
+create invitation   -->    ORB3                         -->    accept
+finish              <--    ANS3                         <--    answer
+      direct connection, welcome and comparison on both devices
+      both users confirm this pair, then enable supported features
+text                -->    application ACK              <--    receive
+file offer          -->    acceptance before bytes      <--    decide
+send file           -->    digest check, optional local save
+call invitation     -->    answer and media permissions <--    decide
+      separate media connection, stop tracks at the end of the call
+optional IP link    <->    mutual grant, OS approval, two adapter endpoints
+release IP link     -->    release both grants, keep the direct conversation
+```
+
+**Fallback.** A deliberately chosen 2.3 text session uses ORB2 and ANS2. Unsupported files, calls and IP links stay unavailable. A failed 3.0 connection requires a new attempt. A failed check never authorizes switching to a different contact or changing the route silently. Terminating the conversation discards its direct call state. Windows minimization leaves the current session active.
+
+### Proposed next steps, outside the shipping wire profile
+
+1. **Durable contacts.** Separate the user's local label, per-device identity and session ID. Evaluate a reviewed identity library on both platforms. Keep device keys in platform-protected storage. Bind a new device only after both people verify the current connection and approve the device. Treat an unexpected key change as an untrusted contact until fresh verification. Support explicit revocation. A copied device label, a reused network address and a mobile assistant credential must each fail to restore a contact on their own.
+2. **History and delivery.** Offer separate opt-ins for local text history and saved media, with expiry and deletion controls. Use a protected local store. An identity-aware capability would negotiate stable message IDs and transactionally record receipt before sending an ACK. Deduplicate inside the verified peer identity. Test a lost ACK, receiver restart, expiry and device replacement. Never replay a queue to an unverified peer. Old peers keep the duplicate warning and manual retry.
+3. **Groups.** Agree a separate version and membership rules before migrating existing conversations. Verify each member, enforce removals and test simultaneous invitations, rejoining and partial outages. Existing local groups remain available during this work.
+4. **Assistant.** Retain per-device grants for launch, chat, media and calls. Revocation must interrupt pending work and clear cached actions. Verify PC identity on reconnect. Keep the phone's standalone profile independent of the PC and the optional IP link.
+5. **Compatibility gate.** Test new and older peers in both roles. Require explicit agreement on each extension. Reject downgrade after a contact has required a newer profile. Keep the older local path selectable until the call, screen, delivery and revocation tests below pass for the new path.
 
 ## Current frame boundary
 

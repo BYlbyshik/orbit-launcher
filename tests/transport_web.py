@@ -8,6 +8,7 @@ import tempfile
 import time
 from playwright.sync_api import sync_playwright
 from transport_pair import boot
+from transport_metrics import Evidence, PROBE, elapsed, now
 
 
 def expect_js(page, expression, arg=None, timeout=12000):
@@ -18,7 +19,7 @@ def expect_js(page, expression, arg=None, timeout=12000):
         page.wait_for_timeout(80)
 
 
-def test(binary, screenshot=None, max_file=False):
+def test(binary, screenshot=None, max_file=False, evidence=None):
     with ExitStack() as stack:
         peers = [stack.enter_context(boot(binary, False)) for _ in range(2)]
         lab = stack.enter_context(sync_playwright())
@@ -26,6 +27,9 @@ def test(binary, screenshot=None, max_file=False):
             "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
             "--mute-audio", "--disable-background-networking"])
         stack.callback(browser.close)
+        if evidence:
+            evidence.result["chromium"] = browser.version
+            evidence.stage = "landing"
         pages = []
         errors = []
         for i, peer in enumerate(peers):
@@ -33,6 +37,8 @@ def test(binary, screenshot=None, max_file=False):
             pg.set_default_timeout(12000)
             pg.on("pageerror", lambda e: errors.append(type(e).__name__))
             pg.add_init_script(path=Path(__file__).resolve().parents[1] / "Transport" / "desktop-compose.js")
+            if evidence:
+                pg.add_init_script(script=PROBE)
             pg.goto(peer.base)
             pg.locator("#home").wait_for()
             pg.locator("#begin:enabled").wait_for()
@@ -42,6 +48,8 @@ def test(binary, screenshot=None, max_file=False):
         if screenshot:
             a.screenshot(path=screenshot, animations="disabled")
         print("PASS responsive landing", flush=True)
+        if evidence:
+            evidence.stage = "invitation"
         a.click("#begin")
         expect_js(a, "document.querySelector('#outCode').value.startsWith('ORB3.')")
         b.click("#accept")
@@ -49,11 +57,15 @@ def test(binary, screenshot=None, max_file=False):
         b.click("#begin")
         expect_js(b, "document.querySelector('#outCode').value.startsWith('ANS3.')")
         a.fill("#back", b.input_value("#outCode"))
+        if evidence:
+            evidence.stage = "handshake"
         a.click("#finish")
         for pg in pages:
             pg.locator("#trustPair:visible").wait_for()
             assert not pg.is_visible("#msg")
         assert a.inner_text("#groups") == b.inner_text("#groups")
+        if evidence:
+            evidence.stage = "verification"
         a.click("#trustPair")
         assert not a.is_visible("#msg")
         b.click("#trustPair")
@@ -63,6 +75,16 @@ def test(binary, screenshot=None, max_file=False):
             expect_js(pg, "document.querySelector('#messages .mine small')?.textContent.includes('Доставлено')")
             assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
         print("PASS matching code, two approvals and ACK", flush=True)
+        if evidence:
+            evidence.stage = "text"
+            for n in range(7):
+                for pg in pages:
+                    pg.fill("#msg", f"Тест {n+1}")
+                    pg.click("#send")
+                    expect_js(pg, """count => Array.from(document.querySelectorAll('#messages .mine small'))
+                        .filter(label => label.textContent.includes('Доставлено')).length === count""", n+2)
+            evidence.record_text(peers)
+            evidence.stage = "paste"
         a.bring_to_front()
         a.locator("#directAttach:enabled").wait_for()
         a.fill("#msg", "Текст останется в черновике")
@@ -99,14 +121,18 @@ def test(binary, screenshot=None, max_file=False):
         a.locator("#directAttach:enabled").wait_for()
         a.fill("#msg", "")
         print("PASS local preview, draft, cancellation and explicit file consent", flush=True)
+        if evidence:
+            evidence.stage = "diagnostics"
         a.click("#diagnostics summary")
         with a.expect_download() as save:
             a.click("#saveReport")
         report = json.loads(save.value.path().read_bytes())
-        assert report["Ack"] == 1 and report["Role"] == "lead" and report["Mode"] == "direct-rtc"
+        assert report["Ack"] == (8 if evidence else 1) and report["Role"] == "lead" and report["Mode"] == "direct-rtc"
         assert all(isinstance(v, (int, float)) for k, v in report.items() if k not in ("Role", "Mode"))
         print("PASS diagnostics omit messages, codes, identity and addresses", flush=True)
         a.click("#diagnostics summary")
+        if evidence:
+            evidence.stage = "network_consent"
         a.click("#openNetwork")
         a.click("#netRequest")
         b.click("#netRequest")
@@ -115,6 +141,8 @@ def test(binary, screenshot=None, max_file=False):
         b.click("#netStop")
         a.locator("#netStart").wait_for(state="hidden")
         print("PASS network invitation and withdrawal without an OS route", flush=True)
+        if evidence:
+            evidence.stage = "file"
         with tempfile.TemporaryDirectory() as work:
             cap = 16 * 1024 * 1024
             if max_file:
@@ -143,19 +171,29 @@ def test(binary, screenshot=None, max_file=False):
                     source.click("#ofChoose")
                 picker.value.set_files({"name": "orbit.bin", "mimeType": "application/octet-stream", "buffer": payload})
                 source.click("#ofSend")
+                accepted = time.monotonic()
                 target.click("#ofAccept")
                 target.locator("#ofSave:visible").wait_for(timeout=120000)
                 with target.expect_download() as save:
                     target.click("#ofSave")
                 path = Path(work) / f"received-{i}.bin"
                 save.value.save_as(path)
-                assert sha256(path.read_bytes()).digest() == sha256(payload).digest()
+                matched = sha256(path.read_bytes()).digest() == sha256(payload).digest()
+                if evidence:
+                    evidence.result["files"].append({"sender": "lead" if source == a else "peer",
+                        "bytes": size, "matched": matched, "verified_utc": now(),
+                        "accept_to_disk_check_ms": elapsed(accepted)})
+                assert matched
                 target.click("#ofClear")
                 print("PASS consent, transfer, disk save and SHA-256", size, flush=True)
+        if evidence:
+            evidence.stage = "decline"
         a.click("#callAudio")
         b.click("#callDecline")
         a.wait_for_selector("#orbitCall[data-state=idle]", state="attached")
         for mode, caller, recipient in (("Audio", a, b), ("Video", b, a)):
+            if evidence:
+                evidence.stage = mode.lower()
             caller.click("#call" + mode)
             recipient.click("#callAccept")
             for pg in pages:
@@ -170,6 +208,11 @@ def test(binary, screenshot=None, max_file=False):
                     const d = document.querySelector('#callStats').dataset;
                     return +d.inAudio > +first.inAudio && (!+first.inFrames || +d.inFrames > +first.inFrames);
                 }""", arg=pg.eval_on_selector("#callStats", "el=>({...el.dataset})"))
+            if evidence:
+                samples = [pg.evaluate("fixtureMedia()") for pg in pages]
+                caller.wait_for_timeout(3000)
+                evidence.record_call(pages, samples, mode == "Video")
+                evidence.stage = "track_cleanup"
             caller.click("#callMic")
             caller.click("#callMic")
             recipient.click("#callEnd")
@@ -185,5 +228,13 @@ if __name__ == "__main__":
     cli.add_argument("binary", type=Path)
     cli.add_argument("--landing", type=Path)
     cli.add_argument("--max-file", action="store_true")
+    cli.add_argument("--measure", type=Path, help="write one local JSON report to a new path")
     args = cli.parse_args()
-    test(args.binary, args.landing, args.max_file)
+    evidence = Evidence(args.measure) if args.measure else None
+    success = False
+    try:
+        test(args.binary, args.landing, args.max_file, evidence)
+        success = True
+    finally:
+        if evidence:
+            evidence.finish(success)
