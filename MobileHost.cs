@@ -48,7 +48,7 @@ sealed partial class MobileHost : IDisposable
         string? MessageKey = null, MobileMusicRequest? Music = null, string? WallpaperId = null,
         Dictionary<string, int>? VoiceVolumes = null, Guid MediaId = default, string? Media = null,
         string? FileName = null, Guid CallRevision = default, long FileOffset = 0, bool StreamFile = false, bool ScreenAudio = false, bool ScreenDemand = false,
-        Guid PanelRevision = default, Guid? GameRevision = null, Guid? VideoTarget = null);
+        Guid PanelRevision = default, Guid? GameRevision = null, Guid? VideoTarget = null, Guid? AudioRevision = null);
     sealed record GameActivity(Guid Revision, Guid? Shortcut, bool Starting);
     sealed record Tile(Guid Id, string Title, string? Icon, string? ImAction = null);
     sealed record LayoutTile(Guid Id, int Columns, int Rows, string? Title = null, string? Unit = null);

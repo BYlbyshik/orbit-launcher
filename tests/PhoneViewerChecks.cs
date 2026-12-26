@@ -62,6 +62,35 @@ sealed partial class LocalCall
         await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
         int before = await InboundAudioForTest();
         Mark("sources");
+        await Await(() => File.Exists("unmuted-phone") && !MicMuted, "unmute phone with current input revision");
+        await CheckMedia("phoneVoice.current.active && !muted");
+        Mark("input-on");
+        if (File.Exists("restart-app"))
+        {
+            long since = Environment.TickCount64;
+            await Await(() => !PhoneAudio && MicMuted, "ungraceful exit returns audio to muted PC");
+            long elapsed = Environment.TickCount64 - since;
+            await CheckMedia("!phoneVoice.current && muted");
+            if (ConnectedForTest != 2 || phoneVoice != null) throw new Exception("Abandoned phone still owns audio");
+            Mark("returned-muted");
+            await Await(() => PhoneAudio && MicMuted && phoneVoice?.Device == bridge.Device &&
+                phoneVoice.Id != bridge.Id, "same device, new bridge");
+            await CheckMedia("phoneVoice.current.active && muted && !phoneVoice.current.camera && !phoneVoice.current.viewing");
+            Mark("moved-back");
+            await Await(() => !PhoneAudio && MicMuted, "muted on second return");
+            int restored = await InboundAudioForTest();
+            if (restored <= before || new[] { this, screen, camera }.Any(p => p.ConnectedForTest != 2))
+                throw new Exception("Call lost during Android restart");
+            Console.WriteLine($"Android restart: paired app lost during live microphone, muted PC, same device rejoined, fresh bridge and no video. Audio {before} -> {restored}, {elapsed}ms from first unmute to muted PC.");
+            return;
+        }
+        await Await(() => File.Exists("muted-phone") && MicMuted, "mute phone with current input revision");
+        await CheckMedia("phoneVoice.current.active && muted");
+        browser!.Post(new { type = "set-mute", input = "pc", muted = false });
+        await Task.Delay(350, token);
+        if (!MicMuted) throw new Exception("Stale PC command unmuted the phone");
+        await CheckMedia("phoneVoice.current.active && muted");
+        Mark("input-off");
         await Await(() => bridge.Target?.Id == share.Id && bridge.Viewing, "select screen");
         await CheckMedia("phoneVoice.screenViewer?.name === 'Мира' && phoneVoice.current.demoStream && phoneVoice.current.returnSender.track === phoneVoice.screenViewer.screen.srcObject.getVideoTracks()[0]");
         Mark("screen");
@@ -84,6 +113,13 @@ sealed partial class LocalCall
         await Await(() => bridge.Target?.Id == share.Id && bridge.Viewing, "select again");
         await CheckMedia("phoneVoice.current.demoStream && phoneVoice.current.returnSender.track");
         Mark("resumed");
+        await Await(() => File.Exists("lose-status") && !bridge.Viewing, "pause video on control loss");
+        await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
+        if (!PhoneAudio || phoneVoice != bridge || ConnectedForTest != 2) throw new Exception("Lost audio with status");
+        Mark("status-lost");
+        await Await(() => File.Exists("resume-status") && bridge.Viewing, "explicit viewer restart");
+        await CheckMedia("phoneVoice.current.demoStream && phoneVoice.current.returnSender.track");
+        Mark("watch-again");
         await Await(() => !bridge.Viewing, "hide viewer");
         await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
         Mark("hidden");
@@ -95,7 +131,10 @@ sealed partial class LocalCall
         if (after <= before || !PhoneAudio || ConnectedForTest != 2) throw new Exception("Voice interrupted");
         Mark("revoked");
         await Await(() => File.Exists("finish"), "confirm mobile controls");
+        await Await(() => !PhoneAudio && MicMuted, "return to muted PC");
+        await CheckMedia("!phoneVoice.current && muted");
+        if (ConnectedForTest != 2) throw new Exception("Handoff disconnected a participant");
+        Console.WriteLine("Android controls: mute, unmute, status loss, media suspension, explicit restart and return to muted PC passed.");
         Console.WriteLine($"Android viewer: independent screen with audio, camera, stale choice, source loss, hide and video revocation passed; minimum audio packets {before} -> {after}.");
-        Mark("passed");
     }
 }

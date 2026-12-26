@@ -213,8 +213,11 @@ sealed partial class LocalCall
         _ => "Подключаем звонок"
     };
 
-    internal CallButtonState Buttons => new(SessionId, Ringing, HasMedia, MicMuted);
-    internal void SetCallMicMuted(bool muted) => browser?.Post(new { type = "set-mute", muted });
+    internal CallButtonState Buttons => new(SessionId, Ringing, HasMedia, MicMuted, AudioRevision);
+    internal void SetCallMicMuted(bool muted) => browser?.Post(new
+    {
+        type = "set-mute", muted, input = phoneVoice is { Connected: true } bridge ? bridge.Id.ToString() : "pc"
+    });
 
     internal void OpenVoiceSettings()
     {

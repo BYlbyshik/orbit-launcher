@@ -57,7 +57,7 @@ final class MobileUpdates implements AutoCloseable {
 
     void foreground(boolean visible) {
         foreground = visible;
-        if (!visible) return;
+        if (!visible || owner.getPackageName().endsWith(".preview")) return;
         paint();
         long elapsed = System.currentTimeMillis() - preferences.getLong("attempt", 0);
         if (preferences.getBoolean("daily", true) && (elapsed >= DAY || elapsed < 0)) check(false);
@@ -65,6 +65,11 @@ final class MobileUpdates implements AutoCloseable {
 
     void show() {
         if (closed || sheet != null) return;
+        if (owner.getPackageName().endsWith(".preview")) {
+            android.widget.Toast.makeText(owner, "Orbit Preview · " + version +
+                    "\nПробные сборки обновляются вручную.", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
         var dialog = new Dialog(owner);
         sheet = dialog;
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);

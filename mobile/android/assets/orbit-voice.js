@@ -61,11 +61,17 @@ async function startOrbitVoice(video, screen, screenAudio, demand) {
       void audio.play().catch(() => report('failed'));
     };
     connection.onconnectionstatechange = () => {
-      clearTimeout(disconnect);
       syncOrbitScreen();
-      if (connection.connectionState === 'connected') report('connected');
-      else if (connection.connectionState === 'failed') report('failed');
-      else if (connection.connectionState === 'disconnected') disconnect = setTimeout(() => report('failed'), 4300);
+      // ICE may go disconnected → connecting without ever recovering. Keep the original deadline.
+      if (connection.connectionState === 'connected' || connection.connectionState === 'failed' ||
+          connection.connectionState === 'closed') {
+        clearTimeout(disconnect);
+        disconnect = undefined;
+        report(connection.connectionState === 'connected' ? 'connected' : 'failed');
+      } else if (connection.connectionState === 'disconnected' && disconnect === undefined) {
+        report('interrupted');
+        disconnect = setTimeout(() => report('failed'), 4300);
+      }
     };
     await connection.setLocalDescription(await connection.createOffer());
     await gatherVoiceIce(connection);

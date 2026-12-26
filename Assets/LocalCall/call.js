@@ -1598,6 +1598,8 @@ host.addEventListener('message', event => {
       command.viewPeer, command.viewScreen === true);
   else if (command?.type === 'toggle-mute' && !settingsOnly) toggleMute();
   else if (command?.type === 'set-mute' && !settingsOnly && typeof command.muted === 'boolean') {
+    // The WebView can finish a handoff before the desktop receives the bridge event.
+    if (command.input !== (phoneVoice.current?.active ? phoneVoice.id : 'pc')) return;
     muted = command.muted;
     updateMic();
   }

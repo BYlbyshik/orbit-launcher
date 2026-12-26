@@ -4,6 +4,23 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop and Android Preview 20
+
+Build both test clients from the same commit using `./Build-Network-Preview.ps1 -Desktop` and `./mobile/android/Build-Preview.ps1 -Isolated`. The latter creates a debug-signed APK with the launcher label **Orbit Preview**, package `dev.orbit.launcher.mobile.preview`, its own providers and local identity. It skips release update checks. Install it alongside Orbit Mobile and pair it separately. The Windows preview uses the existing `%LOCALAPPDATA%\OrbitGamePreview` profile. A previous desktop preview may already have contacts there.
+
+1. Start a call on the Windows preview. In its phone settings, enable call control and audio for the paired test phone. Enable video separately to try viewing a screen.
+2. Move the call audio to the phone. The new input starts muted. Try both microphone controls and return audio to the PC. A delayed unmute from an earlier input must leave the new one muted, even after switching back to the same PC. Both peers need Preview 20 for the mobile input check. Older phones still send commands without an input revision.
+3. If the call status service drops while the audio link works, the phone keeps the call title and shows the local microphone state. You can stop phone audio locally. The app suspends camera, screen capture and viewing, checks the connection again and offers a manual retry. Reopen video explicitly after recovery.
+4. If the audio link itself fails to recover, the PC keeps the call with a muted input. Move audio to the phone again once it reconnects. A temporary outage does not grant capture permission.
+
+Run `./tests/Check-GameMobile.ps1 -Serial emulator-5554 -PhoneViewer -Screenshots -Isolated` with the actual disposable emulator serial. The test pauses only the call status responses, keeping the WebRTC and media control links alive. The separate JavaScript test exercises ICE state transitions with a simulated clock.
+
+For abrupt loss of the device, run `./tests/Check-GameMobile.ps1 -Serial emulator-5554 -PhoneViewer -Isolated -PhoneRestart` from the pairing screen. This stops **Orbit Preview** in the emulator while its microphone is live and opens it again without clearing the pairing. It verifies a muted return to the PC, both remaining participants, fresh audio negotiation with the same device, and no camera or viewer on rejoin.
+
+On the Android 14 test image, Orbit Mobile 3.0.2 and Preview 20 installed under different Android user IDs. The viewer test detected frames from a synthetic screen and a camera, then verified that video stayed closed after a control outage until the user chose a stream. The minimum inbound audio packet count rose from 858 to 3900. The independent restart run went from 869 to 2479 packets. Those counts describe the Windows WebRTC peers in local test calls. They do not measure microphone quality or network latency.
+
+Use `-Isolated -ImLauncher -Screenshots` for the separate remote panel scenario. Preview 20 restored the same fixture window after rotation, recovered from a host restart, respected launch permissions, and sent pack, join and host actions to the test catalog. The test removes a catalog entry and revokes the paired device at the end.
+
 ## Connect
 
 ### Standalone delivery checks in 3.0.2

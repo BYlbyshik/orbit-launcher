@@ -7,10 +7,15 @@ param(
     [int]$AdbPort = 5037,
     [switch]$ImLauncher,
     [switch]$PhoneViewer,
+    [switch]$Isolated,
+    [switch]$PhoneRestart,
     [switch]$Screenshots
 )
 $ErrorActionPreference = 'Stop'
-$package = 'dev.orbit.launcher.mobile'
+if ($PhoneRestart -and (!$Isolated -or !$PhoneViewer)) {
+    throw 'The restart test requires -PhoneViewer -Isolated on a disposable Android emulator.'
+}
+$package = if ($Isolated) { 'dev.orbit.launcher.mobile.preview' } else { 'dev.orbit.launcher.mobile' }
 $remote = '/sdcard/orbit-emulator-' + [guid]::NewGuid().ToString('N') + '.xml'
 function Invoke-OrbitEmulator {
     & $Adb -P $AdbPort -s $Serial @args
@@ -117,6 +122,7 @@ try {
     if ($digits.Length -ne 6 -or !(Read-OrbitScreen | Where-Object { ($_.text -replace '\D','') -eq $digits })) {
         throw 'Comparison failed. No device approved.'
     }
+    if ($PhoneRestart) { Set-OrbitMarker 'restart-app' }
     Set-OrbitMarker 'approve'
     Wait-OrbitMarker 'paired'
     if ($PhoneViewer) {
@@ -124,6 +130,26 @@ try {
             Tap-OrbitControl (Find-OrbitControl 'В разговоре · Полярная станция')
             Tap-OrbitControl (Find-OrbitControl 'Звук на телефоне')
             Wait-OrbitMarker 'sources'
+            Tap-OrbitControl (Find-OrbitControl 'Включить микрофон телефона')
+            Wait-OrbitMarker 'input-on'
+            if ($PhoneRestart) {
+                # Abrupt loss of the disposable preview while live. Keep the paired profile.
+                $null = Find-OrbitControl 'Выключить микрофон телефона'
+                Invoke-OrbitEmulator shell am force-stop dev.orbit.launcher.mobile.preview
+                Wait-OrbitMarker 'returned-muted'
+                Invoke-OrbitEmulator shell am start -n dev.orbit.launcher.mobile.preview/.MainActivity | Out-Null
+                Tap-OrbitControl (Find-OrbitControl 'В разговоре · Полярная станция')
+                $null = Find-OrbitControl 'Включить микрофон ПК'
+                Tap-OrbitControl (Find-OrbitControl 'Звук на телефоне')
+                Wait-OrbitMarker 'moved-back'
+                $null = Find-OrbitControl 'Включить микрофон телефона'
+                Tap-OrbitControl (Find-OrbitControl 'Вернуть звук на ПК')
+                Wait-OrbitMarker 'passed'
+                Get-Content -LiteralPath (Join-Path $work 'output.txt') | Select-Object -Last 1
+                return
+            }
+            Tap-OrbitControl (Find-OrbitControl 'Выключить микрофон телефона')
+            Wait-OrbitMarker 'input-off'
             Tap-OrbitControl (Find-OrbitControl 'Видео участников · 2')
             $share = Find-OrbitControl 'Экран · Мира'
             Save-OrbitViewer 'sources'
@@ -145,6 +171,20 @@ try {
             Tap-OrbitControl (Find-OrbitControl 'Видео участников · 2')
             Tap-OrbitControl (Find-OrbitControl 'Экран · Мира')
             Wait-OrbitMarker 'resumed'
+            Set-OrbitMarker 'lose-status'
+            Wait-OrbitMarker 'status-lost'
+            $null = Find-OrbitControl 'Отключить звук телефона'
+            $null = Find-OrbitControl 'Микрофон телефона выключен'
+            $null = Find-OrbitControl 'Завершить звонок' 'false'
+            $retry = Find-OrbitControl 'Повторить'
+            Save-OrbitViewer 'recover'
+            Set-OrbitMarker 'resume-status'
+            Tap-OrbitControl $retry
+            $null = Find-OrbitControl 'Включить микрофон телефона'
+            if (Read-OrbitScreen | Where-Object { $_.text -eq 'Скрыть видео' }) { throw 'Video resumed without user action' }
+            Tap-OrbitControl (Find-OrbitControl 'Видео участников · 2')
+            Tap-OrbitControl (Find-OrbitControl 'Экран · Мира')
+            Wait-OrbitMarker 'watch-again'
             $hide = Find-OrbitControl 'Скрыть видео'
             Save-OrbitViewer 'screen'
             Tap-OrbitControl $hide
@@ -157,6 +197,7 @@ try {
             if (Read-OrbitScreen | Where-Object { $_.text -match 'Скрыть видео|Видео участников|Развернуть|камеру телефона' }) {
                 throw 'Viewer controls survived revocation'
             }
+            Tap-OrbitControl (Find-OrbitControl 'Вернуть звук на ПК')
             Set-OrbitMarker 'finish'
             Wait-OrbitMarker 'passed'
             Get-Content -LiteralPath (Join-Path $work 'output.txt') |Select-Object -Last 2

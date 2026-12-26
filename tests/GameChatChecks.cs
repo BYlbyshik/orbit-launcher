@@ -68,8 +68,18 @@ sealed partial class OrbitSession
         AssertChat(await a.InviteGroup(room.Id, limit.Token) == 2, "group pairing");
         b.DecideGroup(room.Id, true);
         c.DecideGroup(room.Id, true);
+        async Task<MobileCallResult> TestControl(MobileHost host, MobileCallCommand request, Func<bool> allowed, CancellationToken token)
+        {
+            if (testViewer && request.Kind == "call-status" && File.Exists("lose-status") && !File.Exists("resume-status"))
+                return new("unavailable");
+            var result = await DispatchMobileCall(host, request, allowed, token);
+            if (testViewer && request.Kind == "call-mute" && request.AudioRevision != null &&
+                request.AudioRevision == result.Call?.AudioRevision && result.State == "accepted")
+                File.WriteAllText(request.Muted ? "muted-phone" : "unmuted-phone", "ok");
+            return result;
+        }
         using var phone = mobileHost = new MobileHost(MobileFolder, IPAddress.Loopback,
-            DispatchMobileLaunch, port: 0, dispatchCall: DispatchMobileCall, dispatchVoice: DispatchMobileVoice);
+            DispatchMobileLaunch, port: 0, dispatchCall: TestControl, dispatchVoice: DispatchMobileVoice);
         string? cover = File.Exists("fixture-cover.png") ? Path.GetFullPath("fixture-cover.png") : null;
         GameConsoleWindow StartPanel()
         {
@@ -155,7 +165,15 @@ sealed partial class OrbitSession
         AssertChat(packets > 0 && panel.ConsoleCallFrame.IsVisible && panel.ThreadPanel.IsVisible, "audio or active controller");
         if (testViewer)
         {
-            try { await active.CheckViewer(phone, second.localCall!, third.localCall!, limit.Token); }
+            try
+            {
+                var previous = new MobileCallCommand("call-mute", active.SessionId, null, false, active.AudioRevision);
+                await active.CheckViewer(phone, second.localCall!, third.localCall!, limit.Token);
+                var late = await DispatchMobileCall(phone, previous, () => true, limit.Token);
+                AssertChat(late.State == "changed" && !active.PhoneAudio && active.MicMuted,
+                    "PC → phone → PC accepted the first PC unmute");
+                File.WriteAllText("passed", "ok");
+            }
             finally
             {
                 active.Shutdown();
@@ -257,7 +275,10 @@ sealed partial class OrbitSession
         var command = new MobileCallCommand("call-mute", active.SessionId, null, false);
         var blocked = await DispatchMobileCall(phone, command, () => false, limit.Token);
         AssertChat(blocked.State == "denied" && active.MicMuted, "unpermitted mobile action");
-        var accepted = await DispatchMobileCall(phone, command, () => true, limit.Token);
+        var staleInput = await DispatchMobileCall(phone, command with { AudioRevision = Guid.NewGuid() }, () => true, limit.Token);
+        AssertChat(staleInput.State == "changed" && staleInput.Call?.AudioRevision == active.AudioRevision &&
+            active.MicMuted, "unmute reached a different microphone");
+        var accepted = await DispatchMobileCall(phone, command with { AudioRevision = active.AudioRevision }, () => true, limit.Token);
         AssertChat(accepted.State == "accepted", "phone command rejected");
         await Wait(() => !active.MicMuted, "unmute after return to desktop");
         oldUnmute.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -313,6 +334,9 @@ sealed partial class OrbitSession
         AssertChat(panel.ThreadPanel.IsVisible && panel.WindowState == WindowState.Normal, "left game panel on answer");
         oldDecline.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         AssertChat(localCall?.ConnectedForTest == 1, "old decline ended answered call");
+        var lateDecline = new MobileCallCommand("call-decline", localCall!.SessionId, null, false);
+        AssertChat((await DispatchMobileCall(phone, lateDecline, () => true, limit.Token)).State == "changed" &&
+            localCall?.ConnectedForTest == 1, "phone decline ended answered call");
         GameConsoleWindow.PressChat(heldDecline);
         CallMouse(callRow, UIElement.MouseLeftButtonUpEvent);
         AssertChat(localCall?.ConnectedForTest == 1, "held widget decline ended answered call");

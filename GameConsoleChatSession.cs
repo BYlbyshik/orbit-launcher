@@ -18,7 +18,7 @@ sealed partial class OrbitSession
         var call = localCall;
         console.SetChatBadge(call is null ? null : new GameConsoleCall(call.SessionId, call.DockTitle,
             call.Ringing ? call.IncomingCaption : call.DockStatus, call.Ringing, call.HasMedia, call.MicMuted,
-            call.Conversation, call.ParticipantCount, call.CurrentSpeaker, call.PlaybackPaused), dockUnread);
+            call.Conversation, call.ParticipantCount, call.CurrentSpeaker, call.PlaybackPaused, call.AudioRevision), dockUnread);
     }
 
     void AttachConsoleChat(GameConsoleWindow console)

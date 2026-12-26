@@ -156,6 +156,8 @@ sealed partial class LocalCall
     }
 
     PhoneVoice? phoneVoice;
+    // A round trip PC → phone → PC must invalidate the first PC's pending unmute.
+    internal Guid AudioRevision { get; private set; } = Guid.NewGuid();
     internal bool CanMoveAudio => CallPhase == "connected" && browser?.IsReady == true;
     internal bool PhoneAudio => phoneVoice?.Connected == true;
 
@@ -256,9 +258,10 @@ sealed partial class LocalCall
                 current.NegotiatedScreen, current.NegotiatedScreenAudio, current.NegotiatedScreenDemand) ? message.Sdp : null);
         else if (message.Type == "voice-bridge-camera-off") SetMobileVideo(current, false, current.Viewing, current.Screen);
         else if (message.Type == "voice-bridge-screen-off") SetMobileVideo(current, current.Camera, current.Viewing, false);
-        else
+        else if (!current.Connected)
         {
             current.Connected = true;
+            AudioRevision = Guid.NewGuid();
             DockChanged?.Invoke();
         }
         return true;
@@ -300,7 +303,11 @@ sealed partial class LocalCall
     {
         if (phoneVoice is not { } current) return;
         phoneVoice = null;
-        if (current.Connected) DockChanged?.Invoke();
+        if (current.Connected)
+        {
+            AudioRevision = Guid.NewGuid();
+            DockChanged?.Invoke();
+        }
         current.Answer.TrySetResult(null);
         if (!ended) browser?.Post(new { type = "voice-bridge-close", peer = current.Id });
     }

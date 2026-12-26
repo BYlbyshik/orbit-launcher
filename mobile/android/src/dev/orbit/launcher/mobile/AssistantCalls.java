@@ -25,6 +25,8 @@ final class AssistantCalls {
     private VideoSourcePicker picker;
     private String selectedPeer, selectedName;
     private String feedback = "";
+    private boolean controlLost;
+    private String displayedActions;
     private int generation;
     private boolean foreground, reading, acting, denied, closed, voiceAllowed, videoAllowed, screenAllowed, screenAudio, screenDemand;
 
@@ -48,13 +50,13 @@ final class AssistantCalls {
         if (sheet != null && (changed || !visible || !allowVideo)) sheet.closeCameraPreview();
         if (changed || !voiceAllowed || !foreground && !backgroundAudio() && !voice.screenFlow()) voice.stop();
         else {
-            if (minimized) voice.suspendVideo();
+            if (minimized || !allowVideo) voice.suspendVideo();
             if (!allowScreen) voice.stopScreen();
         }
         if (changed) {
             link = value;
             generation++;
-            reading = acting = denied = false;
+            reading = acting = denied = controlLost = false;
             call = null;
             feedback = "";
             if (sheet != null) sheet.dismiss();
@@ -101,6 +103,7 @@ final class AssistantCalls {
         if (!foreground || link == null || ring == null) return;
         denied = false;
         call = ring;
+        controlLost = false;
         show(null, null);
         if (answer) command("call-answer", false);
         else paint();
@@ -140,7 +143,7 @@ final class AssistantCalls {
         body = dialog.caption;
         notice = dialog.status;
         primary = activity.button("", true, view -> primaryAction());
-        end = activity.button("", false, view -> command("call-end", false));
+        end = activity.button("", false, view -> command("ringing".equals(type()) ? "call-decline" : "call-end", false));
         audio = activity.button("", false, view -> moveAudio());
         participants = activity.button("Громкость", false, view -> volumes.show(voice::refreshVolumes));
         participants.setContentDescription("Громкость участников");
@@ -166,48 +169,82 @@ final class AssistantCalls {
         schedule(0);
     }
 
+    // Keep an active media bridge accessible even if the status request timed out.
+    private boolean reconnecting() { return controlLost || voice.interrupted(); }
+
+    private void lostContact() {
+        if (controlLost) return;
+        controlLost = true;
+        voice.suspendVideo();
+        voice.stopScreen();
+    }
+
+    private void refreshActions(boolean offline) {
+        String next = (call == null ? "" : call.optString("id") + "/" + "ringing".equals(type()) + "/" +
+                call.optBoolean("muted") + "/" + call.optBoolean("canMute") + "/" +
+                call.optBoolean("phoneAudio") + "/" + call.optString("audioRevision")) +
+                "/" + offline + "/" + voice.active() + "/" + voice.connected();
+        if (next.equals(displayedActions)) return;
+        displayedActions = next;
+        // A queued tap must never act on the replacement call or a different microphone.
+        for (var button : new TextView[] { primary, end, audio }) {
+            button.cancelPendingInputEvents();
+            button.setPressed(false);
+        }
+    }
+
     private void paint() {
         paintChip();
-        boolean showVolumes = voice.connected() && volumes.hasParticipants();
+        boolean showVolumes = !reconnecting() && voice.connected() && volumes.hasParticipants();
         if (!showVolumes) volumes.dismiss();
         if (sheet == null) return;
+        boolean offline = reconnecting();
+        refreshActions(offline);
         heading.setText(call == null ? selectedName == null ? "Звонки на ПК" : selectedName : call.optString("title"));
         body.setText(call == null
                 ? selectedPeer == null ? "Открой чат на телефоне, чтобы позвонить." : "Звук идёт через микрофон и динамики ПК."
                 : phase() + "  ·  " + (voice.connected() ? "Звук на телефоне" :
                     call.optBoolean("phoneAudio") ? "Звук на другом телефоне" : "Микрофон и динамики компьютера"));
-        String note = acting ? "Передаём команду…" : voice.connecting() ? "Подключаем звук телефона…" : feedback;
+        if (offline) body.setText("Восстанавливаем связь с ПК…");
+        String note = offline ? voice.connected() ?
+                (voice.microphoneOpen() ? "Микрофон телефона включён" : "Микрофон телефона выключен")
+                : "Orbit повторит попытку автоматически."
+                : acting ? "Передаём команду…" : voice.connecting() ? "Подключаем звук телефона…" : feedback;
         notice.setText(note);
         notice.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
 
         boolean ringing = "ringing".equals(type());
         boolean mute = call != null && call.optBoolean("canMute");
         boolean idle = call == null && selectedPeer != null;
-        primary.setVisibility(ringing || mute || idle ? View.VISIBLE : View.GONE);
-        primary.setEnabled(!acting && !denied);
+        primary.setVisibility(controlLost || !offline && (ringing || mute || idle) ? View.VISIBLE : View.GONE);
+        boolean moving = voice.active() && (!voice.connected() || call == null || !call.optBoolean("phoneAudio"));
+        primary.setEnabled(!acting && !denied && (offline ? !reading : !moving));
+        primary.setAlpha(primary.isEnabled() ? 1f : .45f);
         String micDevice = voice.connected() ? " телефона" : call != null && call.optBoolean("phoneAudio") ? "" : " ПК";
-        String primaryLabel = ringing ? "Ответить" : idle ? "Позвонить с ПК" :
+        String primaryLabel = offline ? "Повторить" : ringing ? "Ответить" : idle ? "Позвонить с ПК" :
                 call != null && call.optBoolean("muted") ? "Включить микрофон" : "Выключить микрофон";
         primary.setText(primaryLabel);
-        primary.setContentDescription(ringing || idle ? primaryLabel : primaryLabel + micDevice);
+        primary.setContentDescription(offline || ringing || idle ? primaryLabel : primaryLabel + micDevice);
         end.setVisibility(call != null && call.has("id") ? View.VISIBLE : View.GONE);
-        end.setEnabled(!acting && !denied);
+        end.setEnabled(!offline && !acting && !denied);
+        end.setAlpha(end.isEnabled() ? 1f : .4f);
         end.setText(ringing ? "Отклонить" : "Завершить");
         end.setContentDescription(ringing ? "Отклонить" : "Завершить звонок");
         boolean canMove = voiceAllowed && call != null && call.optBoolean("canMoveAudio") && !call.optBoolean("phoneAudio");
-        audio.setVisibility(canMove || voice.active() ? View.VISIBLE : View.GONE);
-        audio.setEnabled(!acting && !denied);
-        audio.setText(voice.active() ? voice.connected() ? "Звук на ПК" : "Отменить перенос" : "Звук на телефоне");
-        audio.setContentDescription(voice.connected() ? "Вернуть звук на ПК" : audio.getText());
+        audio.setVisibility(!offline && canMove || voice.active() ? View.VISIBLE : View.GONE);
+        audio.setEnabled(voice.active() || !offline && !acting && !denied);
+        audio.setText(offline ? "Отключить звук телефона" :
+                voice.active() ? voice.connected() ? "Звук на ПК" : "Отменить перенос" : "Звук на телефоне");
+        audio.setContentDescription(!offline && voice.connected() ? "Вернуть звук на ПК" : audio.getText());
         participants.setVisibility(showVolumes ? View.VISIBLE : View.GONE);
-        if (!voice.canUseVideo()) sheet.closeCameraPreview();
-        camera.setVisibility(voice.canUseVideo() ? View.VISIBLE : View.GONE);
+        if (offline || !voice.canUseVideo()) sheet.closeCameraPreview();
+        camera.setVisibility(!offline && voice.canUseVideo() ? View.VISIBLE : View.GONE);
         camera.setText(voice.camera() ? "Выключить камеру" : "Включить камеру");
         camera.setContentDescription(voice.camera() ? "Выключить камеру телефона" : "Включить камеру телефона");
         camera.setEnabled(!voice.changingVideo());
-        video.setVisibility(voice.canUseVideo() ? View.VISIBLE : View.GONE);
+        video.setVisibility(!offline && voice.canUseVideo() ? View.VISIBLE : View.GONE);
         var options = voice.sources();
-        if (!foreground || options == null) closePicker();
+        if (offline || !foreground || options == null) closePicker();
         if (picker != null) picker.update(options);
         video.setText(voice.viewing() ? "Скрыть видео" : options == null || options.isEmpty()
                 ? "Видео участников" : "Видео · " + options.size());
@@ -218,7 +255,7 @@ final class AssistantCalls {
         boolean preview = voice.camera() || voice.viewing();
         sheet.showVideo(preview);
         voice.bindVideo(preview ? sheet.video : null);
-        screen.setVisibility(voice.canShareScreen() || voice.screenFlow() ? View.VISIBLE : View.GONE);
+        screen.setVisibility(!offline && voice.canShareScreen() || voice.screenFlow() ? View.VISIBLE : View.GONE);
         screen.setText(voice.sharingScreen() ? "Остановить показ" : "Показать экран");
         screen.setContentDescription(voice.sharingScreen() ? "Остановить показ экрана" : "Показать экран телефона");
         screen.setEnabled(!voice.requestingScreen() && (!voice.changingVideo() || voice.sharingScreen()));
@@ -232,9 +269,9 @@ final class AssistantCalls {
 
     private void chooseSource() {
         var options = voice.sources();
-        if (sheet == null || !foreground || options == null || picker != null || voice.changingVideo()) return;
+        if (sheet == null || reconnecting() || !foreground || options == null || picker != null || voice.changingVideo()) return;
         var dialog = new VideoSourcePicker(activity, id -> {
-            if (sheet != null && foreground) voice.selectSource(id);
+            if (sheet != null && foreground && !reconnecting()) voice.selectSource(id);
         });
         picker = dialog;
         dialog.setOnDismissListener(ignored -> { if (picker == dialog) picker = null; });
@@ -244,17 +281,20 @@ final class AssistantCalls {
 
     private void toggleScreen() {
         if (voice.screenFlow()) { voice.stopScreen(); return; }
-        if (foreground && voice.canShareScreen()) voice.requestScreen();
+        if (foreground && !reconnecting() && voice.canShareScreen()) voice.requestScreen();
     }
 
     private void toggleCamera() {
-        if (!voice.canUseVideo()) return;
+        if (!voice.canUseVideo() || reconnecting()) return;
         if (voice.camera()) { voice.setVideo(false, voice.viewing()); return; }
-        String currentCall = voice.callId();
+        var currentSheet = sheet;
+        String bridge = voice.bridgeId();
         activity.requestCallMedia(android.Manifest.permission.CAMERA, allowed -> {
-            if (closed || !foreground || sheet == null || !currentCall.equals(voice.callId()) || !voice.canUseVideo()) return;
+            if (closed || !foreground || sheet == null || sheet != currentSheet || reconnecting() ||
+                    !videoAllowed || !bridge.equals(voice.bridgeId()) || !voice.canUseVideo()) return;
             if (allowed) sheet.previewCamera(rear -> {
-                if (closed || !foreground || sheet == null || !currentCall.equals(voice.callId()) || !voice.canUseVideo()) return;
+                if (closed || !foreground || sheet != currentSheet || reconnecting() ||
+                        !videoAllowed || !bridge.equals(voice.bridgeId()) || !voice.canUseVideo()) return;
                 feedback = "";
                 voice.startCamera(rear);
             });
@@ -264,12 +304,14 @@ final class AssistantCalls {
 
     private void moveAudio() {
         if (voice.active()) { voice.stop(); return; }
-        if (!foreground || link == null || call == null || !voiceAllowed || !call.optBoolean("canMoveAudio")) return;
+        if (reconnecting() || !foreground || link == null || call == null || !voiceAllowed || !call.optBoolean("canMoveAudio")) return;
         final String id = call.optString("id", "");
+        final String revision = call.optString("audioRevision");
         if (id.isEmpty()) return;
         final OrbitLink target = link;
         activity.requestCallMedia(android.Manifest.permission.RECORD_AUDIO, allowed -> {
-            if (closed || !foreground || target != link || !voiceAllowed || call == null ||
+            if (closed || !foreground || target != link || !voiceAllowed || call == null || reconnecting() ||
+                    voice.active() || call.optBoolean("phoneAudio") || !revision.equals(call.optString("audioRevision")) ||
                     !call.optBoolean("canMoveAudio") || !id.equals(call.optString("id"))) return;
             if (allowed) {
                 audioService = CallAudioService.start(activity, CallAudioService.Mode.ASSISTANT, call.optString("title", "Звонок на ПК"), requested -> {
@@ -290,7 +332,7 @@ final class AssistantCalls {
     private void updateVoice() {
         volumes.setParticipants(call == null ? null : call.optJSONArray("participants"));
         if (call == null) voice.stop();
-        else voice.setCall(call.optString("id"), call.optBoolean("muted"));
+        else voice.setCall(call.optString("id"), !call.optBoolean("phoneAudio") || call.optBoolean("muted", true));
     }
 
     private String type() { return call == null ? "" : call.optString("phase"); }
@@ -305,24 +347,26 @@ final class AssistantCalls {
     }
 
     private void primaryAction() {
+        if (reconnecting()) { schedule(0); return; }
         if (call == null) command("call-start", false);
         else if ("ringing".equals(type())) command("call-answer", false);
         else if (call.optBoolean("canMute")) command("call-mute", !call.optBoolean("muted"));
     }
 
     private void command(String kind, boolean muted) {
-        if (!foreground || link == null || acting || denied) return;
+        if (!foreground || link == null || acting || denied || reconnecting()) return;
         String id = call == null ? null : call.optString("id", null);
         if ("call-start".equals(kind) ? selectedPeer == null : id == null) return;
         final OrbitLink target = link;
         final int revision = generation;
         final String peer = "call-start".equals(kind) ? selectedPeer : null;
+        final String audioRevision = call == null ? null : call.optString("audioRevision", null);
         acting = true;
         feedback = "";
         paint();
         io.execute(() -> {
             try {
-                JSONObject result = target.callControl(kind, id, peer, muted);
+                JSONObject result = target.callControl(kind, id, peer, muted, audioRevision);
                 ui.post(() -> {
                     if (closed || revision != generation) return;
                     acting = false;
@@ -359,6 +403,7 @@ final class AssistantCalls {
                     if (closed || revision != generation) return;
                     acting = false;
                     feedback = MainActivity.networkMessage(failure);
+                    lostContact();
                     paint();
                     schedule(1000);
                 });
@@ -385,24 +430,23 @@ final class AssistantCalls {
                 if (closed || revision != generation) return;
                 reading = false;
                 if (!acting) {
-                    if (response == null) {
-                        call = null;
-                        feedback = "Нет связи с компьютером.";
-                    } else if ("denied".equals(response.optString("state"))) {
+                    if (response != null && "denied".equals(response.optString("state"))) {
                         deny();
-                    } else if ("call".equals(response.optString("state"))) {
+                    } else if (response != null && "call".equals(response.optString("state"))) {
+                        if (controlLost) feedback = "";
+                        controlLost = false;
                         call = response.optJSONObject("call");
                         updateVoice();
-                        if ("Нет связи с компьютером.".equals(feedback)) feedback = "";
-                    }
+                    } else lostContact();
                     paint();
                 }
-                schedule(response == null ? 5000 : foreground && sheet != null ? 1250 : 3500);
+                schedule(controlLost ? voice.active() ? 1200 : 5000 : foreground && sheet != null ? 1250 : 3500);
             });
         });
     }
 
     private void deny() {
+        controlLost = false;
         voice.stop();
         call = null;
         denied = true;

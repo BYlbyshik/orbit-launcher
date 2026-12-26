@@ -26,7 +26,7 @@ sealed partial class GameIsland : Window
     bool closed, playerPage, busy;
     GameConsoleCall? call;
     AuraMusic? player;
-    (Guid? Session, bool? Ringing, bool? Muted, string? Source, string? Track, bool? Playing, bool Voice)? pressed;
+    (CallButtonState? Buttons, string? Source, string? Track, bool? Playing, bool Voice)? pressed;
 
     internal bool WantsMusic => !closed && (call is null || playerPage);
     internal bool Monitoring => timer.IsEnabled;
@@ -293,8 +293,8 @@ sealed partial class GameIsland : Window
         }
     }
 
-    (Guid?, bool?, bool?, string?, string?, bool?, bool) Snapshot() =>
-        (call?.Session, call?.Ringing, call?.Muted, player?.Session, player?.TrackKey, player?.Track.Playing, !WantsMusic);
+    (CallButtonState?, string?, string?, bool?, bool) Snapshot() =>
+        (call?.Buttons, player?.Session, player?.TrackKey, player?.Track.Playing, !WantsMusic);
 
     // Re-check the target and session if a call arrived or a song changed between mouse down and up.
     bool Current() => !closed && !busy && target == host.IslandForeground() &&

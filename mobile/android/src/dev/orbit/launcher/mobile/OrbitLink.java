@@ -167,10 +167,14 @@ final class OrbitLink implements ChatBackend {
     }
 
     JSONObject callControl(String kind, String call, String conversation, boolean muted) throws Exception {
+        return callControl(kind, call, conversation, muted, null);
+    }
+
+    JSONObject callControl(String kind, String call, String conversation, boolean muted, String audioRevision) throws Exception {
         var fields = new JSONObject().put("requestId", UUID.randomUUID().toString());
         if (call != null) fields.put("callId", call);
         if (conversation != null) fields.put("conversation", conversation);
-        if ("call-mute".equals(kind)) fields.put("muted", muted);
+        if ("call-mute".equals(kind)) fields.put("muted", muted).put("audioRevision", audioRevision);
         return request(kind, fields);
     }
 

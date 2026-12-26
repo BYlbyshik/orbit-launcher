@@ -12,7 +12,7 @@ using static Orbit.Visuals;
 namespace Orbit;
 
 // Speaker, elapsed time and connection quality can change without changing button meanings.
-readonly record struct CallButtonState(Guid Session, bool Ringing, bool HasMedia, bool Muted);
+readonly record struct CallButtonState(Guid Session, bool Ringing, bool HasMedia, bool Muted, Guid AudioRevision);
 
 sealed class CallPress
 {

@@ -56,7 +56,7 @@ final class AssistantVoice {
         boolean screenAllowed, screenConsent;
         volatile boolean screen;
         volatile ScreenProjectionService.Share projection;
-        boolean offered, answer, connected, remoteConnected, muted = true;
+        boolean offered, answer, connected, remoteConnected, interrupted, muted = true;
         Runnable nextKeep;
         long lastSeen = SystemClock.elapsedRealtime();
         final long started = lastSeen;
@@ -80,6 +80,8 @@ final class AssistantVoice {
 
     boolean active() { return current != null; }
     boolean connecting() { return current != null && !connected(); }
+    boolean interrupted() { return current != null && current.interrupted; }
+    boolean microphoneOpen() { return connected() && !current.muted; }
     boolean connected() { return current != null && current.connected && current.remoteConnected; }
 
     boolean canUseVideo() { return connected() && current.videoAllowed; }
@@ -111,7 +113,7 @@ final class AssistantVoice {
         session.sources = Collections.unmodifiableMap(next);
         return true;
     }
-    String callId() { return current == null ? "" : current.call; }
+    String bridgeId() { return current == null ? "" : current.bridge; }
 
     boolean canShareScreen() { return connected() && current.screenAllowed; }
     boolean sharingScreen() { return current != null && current.projection != null && current.projection.open(); }
@@ -227,7 +229,14 @@ final class AssistantVoice {
                         if (!session.offered) open(session, data);
                         break;
                     case "connected":
+                        session.interrupted = false;
                         session.connected = true;
+                        changed.run();
+                        break;
+                    case "interrupted":
+                        session.interrupted = true;
+                        suspendVideo();
+                        stopScreen();
                         changed.run();
                         break;
                     case "camera-error":

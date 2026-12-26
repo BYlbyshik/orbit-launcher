@@ -4,6 +4,7 @@ param(
     [string] $Output = (Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-Assistant-Preview.apk'),
     [string] $QrLibrary,
     [switch] $Release,
+    [switch] $Isolated,
     [string] $SigningKey,
     [string] $SigningAlias = 'orbit-mobile',
     [string] $SigningLineage,
@@ -11,6 +12,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Isolated -and $Release) { throw 'Isolated previews cannot be published as release updates.' }
+if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
+    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.3-Preview.20.apk'
+}
 if (!$Sdk) { $Sdk = $env:ANDROID_HOME }
 if (!$Sdk -and $env:LOCALAPPDATA) { $Sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
 if (!$Sdk -or !(Test-Path -LiteralPath $Sdk -PathType Container)) { throw 'Set -Sdk to an Android SDK installation.' }
@@ -71,13 +76,28 @@ if ((Get-FileHash -LiteralPath $QrLibrary -Algorithm SHA256).Hash -ne $qrDigest)
     throw 'ZXing Core 3.5.4 does not match the pinned build dependency.'
 }
 $QrLibrary = (Resolve-Path -LiteralPath $QrLibrary).Path
-$sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.java' -File -Recurse |
+$sourceRoot = Join-Path $PSScriptRoot 'src'
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml') -Destination $manifest
+if ($Isolated) {
+    # Keep provider authorities, app actions, class names and package ID in the same private namespace.
+    # Only the disposable build tree is changed. The installed release keeps its data and update channel.
+    $sourceRoot = Join-Path $buildPath 'src'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'src') -Destination $sourceRoot -Recurse
+    $package = 'dev.orbit.launcher.mobile'
+    $previewPackage = "$package.preview"
+    foreach ($source in Get-ChildItem -LiteralPath $sourceRoot -File -Filter '*.java' -Recurse) {
+        $text = [IO.File]::ReadAllText($source.FullName)
+        [IO.File]::WriteAllText($source.FullName, $text.Replace($package, $previewPackage))
+    }
+    $xml = [IO.File]::ReadAllText($manifest).Replace($package, $previewPackage)
+    [IO.File]::WriteAllText($manifest, $xml.Replace('android:label="Orbit Mobile"', 'android:label="Orbit Preview"'))
+}
+$sources = @(Get-ChildItem -LiteralPath $sourceRoot -Filter '*.java' -File -Recurse |
     Select-Object -ExpandProperty FullName)
 Invoke-BuildTool 'javac' (@('--release', '11', '-encoding', 'UTF-8', '-classpath', ($androidJar + [IO.Path]::PathSeparator + $QrLibrary), '-d', $classes) + $sources)
 Invoke-BuildTool 'jar' @('cf', $jarFile, '-C', $classes, '.')
 Invoke-BuildTool (Join-Path $androidTools.FullName 'd8.bat') @('--min-api', '26', '--lib', $androidJar, '--output', $dex, $jarFile, $QrLibrary)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'res') -Destination $resourceInput -Recurse
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml') -Destination $manifest
 New-Item -ItemType Directory -Path $voiceAssets -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join-Path $PSScriptRoot 'assets/orbit-voice.js'),
     (Join-Path $PSScriptRoot 'assets/orbit-voice.css'),
@@ -88,8 +108,8 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
-$versionCode = if ($Release) { '30041' } else { '30037' }
-$versionName = if ($Release) { '3.0.2' } else { '3.0-mobile-preview.37' }
+$versionCode = if ($Release) { '30041' } elseif ($Isolated) { '30042' } else { '30037' }
+$versionName = if ($Release) { '3.0.2' } elseif ($Isolated) { '3.0.3-preview.20' } else { '3.0-mobile-preview.37' }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, '-R', $resources,
     '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)

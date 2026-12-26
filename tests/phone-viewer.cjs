@@ -105,3 +105,42 @@ test('the mobile viewer ignores buffered frames during a switch and cancels pend
   assert.equal(visible, false);
   assert.equal(callback, undefined);
 });
+
+test('a brief interruption recovers, but repeated ICE attempts cannot extend the phone audio deadline', async () => {
+  const events = [], timers = new Map();
+  const track = { enabled: true, addEventListener() {} };
+  let connection, serial = 0;
+  const start = vm.runInNewContext(
+    readFileSync(path.join(__dirname, '../mobile/android/assets/orbit-voice.js'), 'utf8') + '\nstartOrbitVoice;',
+    {
+      document: { getElementById() {} }, CallProjection: class {},
+      navigator: { mediaDevices: { getUserMedia: async () => ({ getAudioTracks: () => [track] }) } },
+      window: { OrbitPhoneVoice: { send(kind) { events.push(kind); } } },
+      RTCPeerConnection: class {
+        constructor() { connection = this; }
+        addTransceiver() {}
+        createOffer() { return { sdp: 'fixture' }; }
+        setLocalDescription(offer) { this.localDescription = offer; }
+      },
+      gatherVoiceIce() {},
+      setTimeout(next, ms) { assert.equal(ms, 4300); timers.set(++serial, next); return serial; },
+      clearTimeout(id) { timers.delete(id); }
+    });
+  await start(false, false, false, false);
+  const state = value => { connection.connectionState = value; connection.onconnectionstatechange(); };
+  state('connected');
+  state('disconnected');
+  state('connecting');
+  state('connected');
+  assert.equal(timers.size, 0);
+  assert.equal(track.enabled, false);
+  assert.deepEqual(events, ['ready', 'offer', 'connected', 'interrupted', 'connected']);
+  state('disconnected');
+  const deadline = serial;
+  state('connecting');
+  state('disconnected');
+  state('connecting');
+  assert.deepEqual([...timers.keys()], [deadline]);
+  timers.get(deadline)();
+  assert.deepEqual(events.slice(-2), ['interrupted', 'failed']);
+});

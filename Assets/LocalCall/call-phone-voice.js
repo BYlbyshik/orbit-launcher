@@ -91,10 +91,12 @@ class CallPhoneVoice {
       };
       peer.onconnectionstatechange = () => {
         if (this.current !== state) return;
-        clearTimeout(state.disconnect);
-        if (peer.connectionState === 'connected') this.activate(state);
-        else if (peer.connectionState === 'failed' || peer.connectionState === 'closed') this.close();
-        else if (peer.connectionState === 'disconnected')
+        if (peer.connectionState === 'connected') {
+          clearTimeout(state.disconnect);
+          state.disconnect = undefined;
+          this.activate(state);
+        } else if (peer.connectionState === 'failed' || peer.connectionState === 'closed') this.close();
+        else if (peer.connectionState === 'disconnected' && state.disconnect === undefined)
           state.disconnect = setTimeout(() => { if (this.current === state) this.close(); }, 4200);
       };
 

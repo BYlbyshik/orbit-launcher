@@ -8,9 +8,9 @@ using System.Windows.Threading;
 namespace Orbit;
 
 sealed record MobileCallInfo(Guid? Id, string Phase, string Title, bool CanMute = false, bool Muted = false,
-    bool CanMoveAudio = false, bool PhoneAudio = false, MobileCallParticipant[]? Participants = null);
+    bool CanMoveAudio = false, bool PhoneAudio = false, MobileCallParticipant[]? Participants = null, Guid? AudioRevision = null);
 sealed record MobileCallParticipant(string Id, string Name);
-sealed record MobileCallCommand(string Kind, Guid CallId, string? Conversation, bool Muted);
+sealed record MobileCallCommand(string Kind, Guid CallId, string? Conversation, bool Muted, Guid? AudioRevision = null);
 sealed record MobileCallResult(string State, MobileCallInfo? Call = null);
 
 sealed partial class MobileHost
@@ -122,7 +122,7 @@ sealed partial class MobileHost
             }
         }
 
-        var request = new MobileCallCommand(kind, command.CallId, command.Conversation, command.Muted);
+        var request = new MobileCallCommand(kind, command.CallId, command.Conversation, command.Muted, command.AudioRevision);
         var result = await dispatchCall(this, request, MayDispatch, token).ConfigureAwait(false);
         lock (gate)
             return HasPermission() ? new Reply(result.State, Call: result.Call) : new Reply("denied");
@@ -135,7 +135,7 @@ sealed partial class OrbitSession
 
     MobileCallInfo? MobileCallSnapshot() => localCall is { } call
         ? new(call.SessionId, call.CallPhase, call.DockTitle, call.HasMedia, call.MicMuted, call.CanMoveAudio, call.PhoneAudio,
-            call.PhoneAudio ? call.PhoneParticipants() : null)
+            call.PhoneAudio ? call.PhoneParticipants() : null, call.AudioRevision)
         : mobileDialing is { } name ? new(null, "dialing", name) : null;
 
     void PublishMobileIncomingCall()
@@ -182,7 +182,9 @@ sealed partial class OrbitSession
                 case "call-end":
                     current.Shutdown();
                     break;
-                case "call-mute" when current.HasMedia:
+                // Legacy phones omit the revision. New clients echo the microphone they saw.
+                case "call-mute" when current.HasMedia &&
+                    (request.AudioRevision is null || request.AudioRevision == current.AudioRevision):
                     current.SetCallMicMuted(request.Muted);
                     break;
                 default:

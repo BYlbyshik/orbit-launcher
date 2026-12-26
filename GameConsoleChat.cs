@@ -18,9 +18,9 @@ sealed record GameConsoleConversation(string Id, string Name, bool Group, string
 }
 
 sealed record GameConsoleCall(Guid Session, string Name, string Detail, bool Ringing, bool HasMedia, bool Muted,
-    string Conversation, int Participants, string? Speaker, bool PlaybackPaused)
+    string Conversation, int Participants, string? Speaker, bool PlaybackPaused, Guid AudioRevision)
 {
-    internal CallButtonState Buttons => new(Session, Ringing, HasMedia, Muted);
+    internal CallButtonState Buttons => new(Session, Ringing, HasMedia, Muted, AudioRevision);
 }
 enum GameConsoleCallAction { Answer, ToggleMic, End, Open }
 
