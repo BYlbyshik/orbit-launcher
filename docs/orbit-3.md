@@ -6,6 +6,12 @@
 - On Android 8 or later, open [Orbit-Mobile.apk](https://github.com/BYlbyshik/orbit-launcher/releases/latest/download/Orbit-Mobile.apk) and confirm installation. Update over the previous official APK to keep local chats. If Android rejects a different signing identity, keep the old installation and report the issue before removing anything.
 - On both devices you need a local network or VPN route between peers for messaging and calls. Windows calls use WebView2. Keep Android System WebView current.
 
+## Updates on Android
+
+Open **Обновления** on the pairing screen, under **⋯** on the remote or in **Локальные чаты → Настройки**. Orbit checks public GitHub releases when you open the app, at most once per day by default. Turn off **Автопроверка при входе** for manual checks only. The check contacts GitHub directly and does not send chat or pairing data.
+
+Choose **Проверить сейчас**, then **Скачать** when a newer APK is available. Orbit checks the download size, GitHub SHA-256 digest, package name, version and Android signing identity. If prompted, allow Orbit to install this update in Android settings. Return to Orbit, tap **Установить** and confirm the system prompt. Finish calls before updating. You can turn the installation permission off again afterward.
+
 ## Use the phone as a remote
 
 1. Open **Телефон** in the Windows menu. Select the local address the phone can reach and choose **Включить и привязать**.

@@ -173,6 +173,7 @@ final class LanChatOptions {
             messenger.rename(name);
             changed.run();
         })), 10);
+        activity.add(content, activity.button("Обновления", false, view -> activity.showUpdates()), 8);
         TextView id = activity.label(messenger.id(), 11, MainActivity.MUTED, false);
         id.setTextIsSelectable(true);
         activity.add(content, id, 8);

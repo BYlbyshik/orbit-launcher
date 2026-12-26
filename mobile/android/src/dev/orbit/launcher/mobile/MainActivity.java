@@ -116,10 +116,12 @@ public final class MainActivity extends Activity {
     private static final int CAPTURE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private java.util.function.BiConsumer<Uri, Runnable> photoResult;
     private Uri captureUri;
+    private MobileUpdates updates;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         appearance = new PhoneAppearance(this);
+        updates = new MobileUpdates(this);
         store = new LinkStore(this);
         assistantCalls = new AssistantCalls(this);
         assistantIncoming = new AssistantIncoming(this);
@@ -146,6 +148,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        updates.foreground(true);
         schedulePresence(3500);
         syncCallControls();
         if (localVisible && localChatScreen != null) {
@@ -159,6 +162,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
+        updates.foreground(false);
         stopRecovery();
         stopPresence();
         musicRemote.dismiss();
@@ -189,6 +193,7 @@ public final class MainActivity extends Activity {
         assistantIncoming.close();
         assistantCalls.close();
         musicRemote.close();
+        updates.close();
         appearance.close();
         if (captureUri != null) releaseCapture(captureUri);
         super.onDestroy();
@@ -507,6 +512,7 @@ public final class MainActivity extends Activity {
         var local = button(localOpening ? "Открываем локальные чаты…" : "Локальные чаты", false, view -> openLocalChats());
         local.setEnabled(!busy && !localOpening);
         add(card, local, 12);
+        add(card, button("Обновления", false, view -> showUpdates()), 8);
     }
 
     @SuppressWarnings("deprecation")
@@ -1352,6 +1358,7 @@ public final class MainActivity extends Activity {
         menu.getMenu().add(0, 3, 2, "Забыть ПК на телефоне");
         menu.getMenu().add(0, 4, 3, "Локальные чаты");
         menu.getMenu().add(0, 6, 4, "Оформление");
+        menu.getMenu().add(0, 9, 8, "Обновления");
         if (canControlMusic()) menu.getMenu().add(0, 7, 6, "Музыка на ПК");
         if (canReceivePcCalls()) menu.getMenu().add(0, 8, 7, "Звонки с ПК в фоне").setCheckable(true)
                 .setChecked(pcBackgroundCallsEnabled());
@@ -1363,6 +1370,7 @@ public final class MainActivity extends Activity {
             else if (item.getItemId() == 3) forget();
             else if (item.getItemId() == 4) openLocalChats();
             else if (item.getItemId() == 6) showAppearance();
+            else if (item.getItemId() == 9) showUpdates();
             else if (item.getItemId() == 7) openMusicRemote();
             else if (item.getItemId() == 8) setPcBackgroundCalls(!item.isChecked());
             else {
@@ -1373,6 +1381,8 @@ public final class MainActivity extends Activity {
         });
         menu.show();
     }
+
+    void showUpdates() { updates.show(); }
 
     void showAppearance() { appearance.edit(); }
 
