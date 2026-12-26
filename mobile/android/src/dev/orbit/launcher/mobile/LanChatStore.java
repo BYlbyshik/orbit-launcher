@@ -367,7 +367,7 @@ final class LanChatStore extends SQLiteOpenHelper {
                         digest.equals(row.getString(2)) && LanAttachment.kind(row.getInt(3) != 0, row.getString(4), row.getString(5)) == kind &&
                         java.util.Objects.equals(row.getString(kind == LanAttachment.Kind.FILE ? 5 : 4), name);
             }
-            if (!reserveAttachment(db)) return false;
+            if (!reserveAttachment(db, true)) return false;
             long sequence = insert(db, chat, sender, id, caption, true);
             db.execSQL("UPDATE messages SET delivered=1 WHERE sequence=?", new Object[] { sequence });
             db.execSQL("INSERT INTO attachments(message,length,digest,state,data,voice,audio_name,file_name) VALUES (?,?,?,?,?,?,?,?)",
@@ -387,7 +387,7 @@ final class LanChatStore extends SQLiteOpenHelper {
         try {
             if (DatabaseUtils.longForQuery(db, "SELECT count(*) FROM attachments p JOIN messages m ON m.sequence=p.message " +
                     "WHERE m.outgoing=0 AND m.peer=? AND p.state<2", new String[] { peer }) >= ATTACHMENT_PEER_LIMIT ||
-                    !reserveAttachment(db)) return false;
+                    !reserveAttachment(db, false)) return false;
             long sequence = insert(db, chat, peer, id, caption, false);
             db.execSQL("INSERT INTO attachments(message,length,digest,state,voice,audio_name,file_name) VALUES (?,?,?,?,?,?,?)",
                     new Object[] { sequence, length, digest, LanAttachment.OFFERED, kind == LanAttachment.Kind.VOICE ? 1 : 0,
@@ -398,9 +398,14 @@ final class LanChatStore extends SQLiteOpenHelper {
         } finally { db.endTransaction(); }
     }
 
-    private boolean reserveAttachment(SQLiteDatabase db) {
-        if (DatabaseUtils.longForQuery(db, "SELECT count(*) FROM attachments p WHERE p.state<2 OR EXISTS " +
-                "(SELECT 1 FROM attachment_targets t WHERE t.message=p.message AND t.state<2)", null) >= ATTACHMENT_PENDING_LIMIT) return false;
+    private boolean reserveAttachment(SQLiteDatabase db, boolean outgoing) {
+        // Two offline peers must still be able to receive each other's first offer.
+        long pending = DatabaseUtils.longForQuery(db, "SELECT count(*) FROM attachments p WHERE p.state<2 OR EXISTS " +
+                "(SELECT 1 FROM attachment_targets t WHERE t.message=p.message AND t.state<2)", null);
+        if (pending >= ATTACHMENT_PENDING_LIMIT) return false;
+        if (outgoing && pending == ATTACHMENT_PENDING_LIMIT - 1 &&
+                DatabaseUtils.longForQuery(db, "SELECT EXISTS(SELECT 1 FROM attachments WHERE state<2) OR " +
+                        "EXISTS(SELECT 1 FROM attachment_targets WHERE state IN (0,1))", null) == 0) return false;
         if (DatabaseUtils.longForQuery(db, "SELECT count(*) FROM attachments", null) >= ATTACHMENT_LIMIT)
             db.execSQL("DELETE FROM messages WHERE sequence=(SELECT MIN(p.message) FROM attachments p WHERE p.state>=2 " +
                     "AND NOT EXISTS (SELECT 1 FROM attachment_targets t WHERE t.message=p.message AND t.state<2))");
@@ -423,14 +428,22 @@ final class LanChatStore extends SQLiteOpenHelper {
         }
     }
 
-    LanAttachment nextAttachment() {
+    boolean pendingAttachment(String peer, String wire) {
+        return DatabaseUtils.longForQuery(getReadableDatabase(),
+                "SELECT EXISTS(SELECT 1 FROM attachment_targets WHERE peer=? AND wire=? AND state<2)",
+                new String[] { peer, wire }) != 0;
+    }
+
+    List<LanAttachment> pendingAttachments() {
         try (var rows = getReadableDatabase().rawQuery("SELECT m.sequence,t.wire,t.peer,m.conversation,m.text,p.digest,r.id,p.length,t.state,p.voice,p.audio_name,p.file_name,m.id, " +
                 "t.tried AS priority FROM attachment_targets t JOIN attachments p ON p.message=t.message JOIN messages m ON m.sequence=p.message " +
                 "LEFT JOIN rooms r ON r.conversation=m.conversation WHERE t.state<2 AND NOT EXISTS " +
                 "(SELECT 1 FROM invites i WHERE i.room=r.id AND i.peer=t.peer) " +
                 "UNION ALL SELECT 0,wire,peer,NULL,NULL,NULL,group_id,0,?,0,NULL,NULL,NULL,tried FROM attachment_cancellations " +
-                "ORDER BY priority LIMIT 1", new String[] { Integer.toString(LanAttachment.CANCELLED) })) {
-            return rows.moveToFirst() ? attachment(rows) : null;
+                "ORDER BY priority", new String[] { Integer.toString(LanAttachment.CANCELLED) })) {
+            var pending = new ArrayList<LanAttachment>();
+            while (rows.moveToNext()) pending.add(attachment(rows));
+            return pending;
         }
     }
 
@@ -608,7 +621,7 @@ final class LanChatStore extends SQLiteOpenHelper {
         return page(result, more);
     }
 
-    private static long sequence(String key) {
+    static long sequence(String key) {
         if (!key.startsWith("i:") && !key.startsWith("o:")) return 0;
         try { return Long.parseLong(key.substring(2)); }
         catch (NumberFormatException error) { return 0; }

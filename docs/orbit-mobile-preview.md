@@ -4,6 +4,15 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 33 with Android Preview 30
+
+- **Add a phone.** Open local chats on both devices, turn on networking and choose **Мой код** on the first phone. On the other phone use **Добавить** → **Сканировать QR** or select an image of the code. Review the name and compare the four groups of hexadecimal characters with the sender before confirming. Exchange codes in both directions. The original text code works with previous versions. Keep this code private because it contains local connection addresses.
+- **Send attachments.** Android now starts work when a message arrives in the queue or a route returns. Two deliveries may run at once. Idle queues have no polling timer. Temporary limits on either platform leave the sender waiting. A declined offer still ends delivery. Removing a pending item withdraws the prompt. A recipient who already received the file keeps their copy.
+- **Slow networks.** The Android payload watchdog allows 15 seconds without progress. It also bounds the total time by transfer size, up to 10 minutes per connection. Documents can resume from a saved offset. Inline media restart at byte zero. A title, size or digest mismatch never authorizes a different file.
+- **Screen sharing.** After a failed track replacement, Orbit retries the affected track for that viewer. Stopping or hiding the share invalidates the pending retry.
+
+Use the [two-phone test](#two-standalone-android-peers) and the [network integration map](network-integration.md) before introducing a different transport. These previews still use v1.
+
 ## Desktop Preview 32 with Android Preview 29
 
 - **Game launch.** While Steam or ImLauncher opens a game, the PC library, quick menu and assistant show its pending state. Repeated taps on that game stay blocked until Orbit recognizes its window or reaches the existing two-minute observation limit. Other tiles become available after the short Windows handoff. The quiet desktop profile follows actual focus.
@@ -158,7 +167,7 @@ The PC keeps up to four interrupted uploads for two minutes each. Permission rev
 
 - Run `./tests/Check-MobileUpload.ps1` for two local Windows peers and a TLS client. It covers interrupted uploads, an unread receipt, duplicate writers, changed metadata, corrupt content, expiry, revocation, cleanup and old clients.
 - On a fresh disposable Android 14 emulator at the pairing screen, use `./tests/Check-GameMobile.ps1 -Isolated -ChatOutbox -Serial emulator-5554` with its actual serial. The host pauses an 8 MiB file after 1 MiB, waits for a text to reach the second peer, then breaks the upload. The check verifies the resume offset, consent, exact bytes and one copy of each submission. It also drops three text receipts and checks that the next attempt keeps the same ID.
-- For an Android test image without DocumentsUI, build the test-only picker with `./tests/Build-ChatPicker.ps1 -Sdk $env:ANDROID_SDK_ROOT -Output "$env:TEMP/Picker.apk"`. Install it only on the disposable emulator with `adb -s emulator-5554 install -t "$env:TEMP/Picker.apk"` and add `-ChatFileProvider` to the outbox test. It supplies one generated fixture to the isolated preview package.
+- For an Android test image without DocumentsUI, build the test-only picker with `./tests/Build-ChatPicker.ps1 -Sdk $env:ANDROID_SDK_ROOT -Output "$env:TEMP/Picker.apk"`. Install it only on the disposable emulator with `adb -s emulator-5554 install -t "$env:TEMP/Picker.apk"` and add `-ChatFileProvider` to the outbox test. It serves synthetic images, silence and a deterministic binary file to the isolated preview package.
 - For the optional `-SyntheticVoiceDraft` check, use a fresh AVD named `OrbitChatRecovery34` with host audio input and output disabled and the emulator's `-no-audio` flag. Install the isolated APK with `-g`. The test cancels the first recording and sends the second to a test peer. It checks consent and the WAV data. It cannot assess microphone fidelity.
 - Compile `ChatSendQueue.java`, `LanDeliveryRetry.java` and their two matching classes in `tests/*Checks.java` together with Java 11 or later. Run `dev.orbit.launcher.mobile.ChatSendQueueChecks` and `dev.orbit.launcher.mobile.LanDeliveryRetryChecks`. Run `node --test tests/android-outbox.cjs` with Node 22.13 or later for the SQLite restart and cancellation checks.
 
@@ -208,11 +217,19 @@ Use PowerShell 7.4 on Windows and two disposable Android 14 AVDs with shared vir
 adb connect 127.0.0.1:5691
 adb connect 127.0.0.1:5693
 foreach ($device in '127.0.0.1:5691','127.0.0.1:5693') {
-    adb -s $device install -g ./dist/Orbit-Mobile-3.0.3-Preview.26.apk
+    adb -s $device install -g ./dist/Orbit-Mobile-3.0.3-Preview.30.apk
     adb -s $device shell am start -n dev.orbit.launcher.mobile.preview/.MainActivity
 }
 ./tests/Check-AndroidPeers.ps1 -AllowVirtualWifiLoss -CheckOutbox -CheckListenOnly
 ```
+
+For the full attachment test, use test images without a system document picker. Build the fixture once with `./tests/Build-ChatPicker.ps1 -Sdk $env:ANDROID_SDK_ROOT -Output "$env:TEMP/Picker.apk"` and install it on both emulators with `adb -s $device install -t -r "$env:TEMP/Picker.apk"`. Run the following on fresh preview profiles in place of the last command above.
+
+```powershell
+./tests/Check-AndroidPeers.ps1 -AllowVirtualWifiLoss -CheckContactQr -CheckMedia -CheckOutbox -CheckListenOnly
+```
+
+`-CheckContactQr` reads each disposable profile's QR image through the other phone's picker and checks the fingerprint before confirming. It exercises image decoding. Physical camera focus requires a separate device test. `-CheckMedia` withdraws a photo, declines a second one and checks two colors in the accepted image. It then exchanges an emulated voice message and a silent WAV in opposite directions and verifies the SHA-256 of an exported 8 MiB file. Omit `-CheckContactQr` for text codes. Use `-ChatOnly` to skip the call and its network changes.
 
 The optional `-CheckListenOnly` check revokes microphone permission on the first disposable emulator before the call. It verifies receive-only mode, grants permission again, then checks that enabling the microphone requires an explicit action. Use these switches only with the isolated preview on disposable virtual devices.
 

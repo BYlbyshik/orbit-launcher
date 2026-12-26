@@ -16,8 +16,11 @@ if ($LASTEXITCODE) { throw 'Frame test build failed.' }
 $dll = Join-Path $work "bin/Debug/net$major.0/Frames.dll"
 dotnet $dll write (Join-Path $work 'windows.bin')
 if ($LASTEXITCODE) { throw 'Windows write checks failed.' }
-javac --release 11 -encoding UTF-8 -d $work $java (Join-Path $PSScriptRoot 'OrbitFramesChecks.java')
+$watch = Join-Path (Split-Path -Parent $java) 'LanTransferWatch.java'
+javac --release 11 -encoding UTF-8 -d $work $java $watch (Join-Path $PSScriptRoot 'OrbitFramesChecks.java') (Join-Path $PSScriptRoot 'LanTransferWatchChecks.java')
 if ($LASTEXITCODE) { throw 'Java test build failed.' }
+java -cp $work dev.orbit.launcher.mobile.LanTransferWatchChecks
+if ($LASTEXITCODE) { throw 'Android transfer timeout checks failed.' }
 java -cp $work dev.orbit.launcher.mobile.OrbitFramesChecks $work
 if ($LASTEXITCODE) { throw 'Java read/write checks failed.' }
 dotnet $dll read (Join-Path $work 'android.bin')

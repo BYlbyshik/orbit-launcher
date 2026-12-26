@@ -1,6 +1,6 @@
 # Orbit network integration map
 
-This map describes the current code. **The future protocol's wire format, port selection and negotiation mechanism are open decisions.** A standalone phone is a peer with its own contacts and history. A paired assistant acts through the PC's identity and permissions. Keep those trust boundaries separate.
+This map describes Orbit's current v1 implementation. A replacement transport has not been enabled. A standalone phone is a peer with its own contacts and history. A paired assistant acts through the PC's identity and permissions. Keep those trust boundaries separate.
 
 Windows paths start at the repository root. Android class names refer to [the mobile Java package](../mobile/android/src/dev/orbit/launcher/mobile). Android scripts live in [mobile assets](../mobile/android/assets).
 
@@ -24,7 +24,7 @@ Start at [LocalMessenger.cs](../LocalMessenger.cs) on Windows and [LanMessenger.
 
 | Boundary | Windows | Android |
 | --- | --- | --- |
-| Discovery and trust | `ChatProfiles.cs` defines identity and contact routes. `LocalMessengerDiscovery.cs` and `LocalDiscovery.cs` handle optional nearby announcements and confirmed pairing. | `LanIdentity` and `LanContact` handle identity and contact codes. `LanMessenger.refreshListeners` tracks interfaces. Standalone contacts exchange codes. |
+| Discovery and trust | `ChatProfiles.cs` defines identity and contact routes. `LocalMessengerDiscovery.cs` and `LocalDiscovery.cs` handle optional nearby announcements and confirmed pairing. | `LanIdentity` and `LanContact` handle identity and contact codes. `LanMessenger.refreshListeners` tracks interfaces. Standalone contacts exchange text or QR codes with explicit confirmation. |
 | Peer transport | `Receive`, `ExchangeReply`, `Connect` and `LocalMessengerRouteHints.cs` | `receive`, `exchangeFrame` and route selection in `LanMessenger` |
 | Text, groups and receipts | `LocalMessengerOutbox.cs`, `LocalMessengerGroups.cs`, `LocalMessengerAbuse.cs` | `LanMessenger.deliverMessage`, `LanChatStore`, `LanGroup`, `LanDeliveryRetry` |
 | File offers and transfer | `LocalMessengerFiles.cs` handles consent, `UploadFile` and `ReceiveUpload`. | `LanAttachment`, `LanMessenger.receiveAttachmentControl`, `receiveAttachmentBytes` and `sendDocument` |
@@ -41,7 +41,32 @@ Signaling carries invitations, joins, SDP and recovery revisions. WebRTC peer co
 
 ## Mixed build results
 
-The panel tests paired Android Preview 29 with the Windows host from [Desktop Preview 31](https://github.com/BYlbyshik/orbit-launcher/commit/12b7aa0943a91073a2e5add6c1bed42021b76af5) and Android Preview 28 with Desktop Preview 32. Both pairs passed the `-PanelSizing` scenario on an Android 14 emulator. The panel kept its scroll position, matched the Windows preview in both orientations, applied scaling changes and disconnected when access was revoked. Mixed-version calls and file transfers remain separate tests.
+The panel tests paired Android Preview 29 with the Windows host from [Desktop Preview 31](https://github.com/BYlbyshik/orbit-launcher/commit/12b7aa0943a91073a2e5add6c1bed42021b76af5) and Android Preview 28 with Desktop Preview 32. Both pairs passed the `-PanelSizing` scenario on an Android 14 emulator. The panel kept its scroll position, matched the Windows preview in both orientations, applied scaling changes and disconnected when access was revoked. Mixed-version calls and assistant file transfers remain separate tests.
+
+On two Android 14 emulators, standalone Preview 30 and Preview 29 exchanged text contact codes. Preview 30 withdrew a pending photo before consent, received an explicit decline, then delivered an image and a silent WAV. Preview 29 sent a voice recording and an 8 MiB document. The file exported by Preview 30 matched the source SHA-256. The two Preview 30 profiles also passed QR image import, reconnection on either side of a video call, rotation and remote hang-up.
+
+## Baseline for the incoming protocol
+
+Keep the v1 readers available for the compatibility run. Freeze the following behavior before changing any connection or format.
+
+| Scenario | What Orbit must preserve |
+| --- | --- |
+| New contact | A direct contact code carries identity and routes. A PC pairing code grants a separate capability. The Android scanner must reject the wrong kind and require an explicit contact confirmation. |
+| Busy recipient | A full queue or a spent rate budget leaves the offer pending. Only a recorded decision can acknowledge a decline or cancellation. A lost receipt must never create a second prompt. |
+| Transfer | Match the peer, conversation and file ID before accepting body bytes. Revalidate consent, offset and length on resume. After deletion, blocking, group exit or assistant revocation, discard stale work. Verify the digest before publishing a completed file. |
+| Reconnection | Keep the call identity, mute state and viewer demand. Replacing a failed video or audio track must not restart other viewers, restore a hidden stream or unmute a participant. |
+
+When the protocol package arrives, record its supported platforms, entry points, framing, version negotiation, authentication, cancellation, retry and media semantics. Map its errors to the cases above. Agree how legacy peers are identified before enabling mixed versions. A failed identity or permission check must never trigger a weaker retry.
+
+Run the offline checks first. The scripts use temporary profiles and local test data. The upload checks require Windows and the cached project dependencies.
+
+```powershell
+./tests/Check-OrbitFrames.ps1
+./tests/Check-MobileUpload.ps1
+node --test tests/lan-call.cjs tests/android-outbox.cjs tests/mobile-camera.cjs
+```
+
+Then run the [two Android peer scenario](orbit-mobile-preview.md#two-standalone-android-peers) with the synthetic picker. Use text contact codes for the mixed-version run if an older client cannot scan a QR. Test the assistant separately. Record the build on each end, which side originated the action and what actually arrived. Never include contact codes, screenshots of real pairings or private addresses in the report.
 
 ## Migration checks
 

@@ -1,5 +1,7 @@
 # Disposable API 34 emulators without DocumentsUI only. Install manually with adb install -t.
 # This script builds the fixture only. It never contacts a device.
+# In the picker's own external files directory, qr.png overrides the gallery
+# fixture until removed. export-status.txt records only the binary test verdict.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Output,
@@ -33,6 +35,14 @@ function Invoke-PickerTool([string]$Program, [string[]]$ToolArgs) {
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.OPENABLE"/>
                 <data android:mimeType="application/octet-stream"/>
+                <data android:mimeType="image/*"/>
+                <data android:mimeType="audio/*"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_DOCUMENT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.OPENABLE"/>
+                <data android:mimeType="application/octet-stream"/>
             </intent-filter>
         </activity>
         <provider android:name=".Picker$Source" android:authorities="dev.orbit.test.chatpicker"
@@ -44,9 +54,29 @@ function Invoke-PickerTool([string]$Program, [string[]]$ToolArgs) {
 @'
 package dev.orbit.test.chatpicker;
 import java.io.*;
+import java.nio.*;
+import static java.nio.charset.StandardCharsets.US_ASCII;
 
 final class Payload {
     static final int SIZE = 8 * 1024 * 1024;
+    static final String HASH = "b04913bce07c1cb1665d33808f99711da3875a97df4baa6366d7102d03224790";
+
+    static String hex(byte[] digest) {
+        var hash = new StringBuilder();
+        for (byte b : digest) hash.append(String.format(java.util.Locale.ROOT, "%02x", b));
+        return hash.toString();
+    }
+
+    // Three seconds of silent mono PCM at 16 kHz, 16 bits per sample.
+    static byte[] silence() {
+        int rate = 16000, bytes = rate * 3 * 2;
+        var wave = ByteBuffer.allocate(44 + bytes).order(ByteOrder.LITTLE_ENDIAN);
+        wave.put("RIFF".getBytes(US_ASCII)).putInt(bytes + 36).put("WAVEfmt ".getBytes(US_ASCII));
+        wave.putInt(16).putShort((short)1).putShort((short)1).putInt(rate).putInt(rate * 2);
+        wave.putShort((short)2).putShort((short)16).put("data".getBytes(US_ASCII)).putInt(bytes);
+        return wave.array();
+    }
+
     static void send(OutputStream stream) throws IOException {
         byte[] chunk = new byte[32768];
         for (int start = 0; start < SIZE; start += chunk.length) {
@@ -65,35 +95,106 @@ package dev.orbit.test.chatpicker;
 import android.app.Activity;
 import android.content.*;
 import android.database.*;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
 public final class Picker extends Activity {
     private static final String CLIENT = "dev.orbit.launcher.mobile.preview";
     private static final String NAME = "OrbitTest.bin";
     private static final String MIME = "application/octet-stream";
-    private static final Uri ITEM = Uri.parse("content://dev.orbit.test.chatpicker/" + NAME);
+    private static final String BASE = "content://dev.orbit.test.chatpicker/";
+    private static final Uri ITEM = Uri.parse(BASE + NAME);
+    private static final Uri PHOTO = Uri.parse(BASE + "OrbitTest.jpg");
+    private static final Uri AUDIO = Uri.parse(BASE + "OrbitTest.wav");
+    private static final Uri QR = Uri.parse(BASE + "qr.png");
+    private static final Uri EXPORT = Uri.parse(BASE + "export/" + NAME);
+
+    private static String type(Uri uri) {
+        if (ITEM.equals(uri) || EXPORT.equals(uri)) return MIME;
+        if (PHOTO.equals(uri)) return "image/jpeg";
+        if (AUDIO.equals(uri)) return "audio/wav";
+        if (QR.equals(uri)) return "image/png";
+        return null;
+    }
+
+    private static File qr(Context owner) {
+        File root = owner.getExternalFilesDir(null);
+        if (root == null) return null;
+        File file = new File(root, "qr.png");
+        return file.isFile() && file.length() > 0 && file.length() <= 16 * 1024 * 1024 ? file : null;
+    }
+
+    private static boolean report(Context owner, String status) {
+        File root = owner.getExternalFilesDir(null);
+        if (root == null) return false;
+        try (var stream = new FileOutputStream(new File(root, "export-status.txt"))) {
+            stream.write((status + "\n").getBytes(StandardCharsets.US_ASCII));
+            return true;
+        } catch (IOException error) { return false; }
+    }
+
+    private static final class Photo {
+        static final byte[] JPEG = draw();
+        private static byte[] draw() {
+            Bitmap bitmap = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888);
+            try {
+                var canvas = new Canvas(bitmap);
+                var paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                canvas.drawColor(0xFF00AAB5);
+                paint.setColor(0xFFFF543F);
+                canvas.drawRect(320, 0, 640, 360, paint);
+                paint.setColor(0xFF10204A);
+                canvas.drawCircle(320, 180, 130, paint);
+                paint.setColor(0xFFFFFFFF);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(18);
+                canvas.drawCircle(320, 180, 86, paint);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xFFFFD341);
+                canvas.drawCircle(381, 119, 26, paint);
+                var bytes = new ByteArrayOutputStream();
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 94, bytes)) throw new IllegalStateException();
+                return bytes.toByteArray();
+            } finally { bitmap.recycle(); }
+        }
+    }
+
+    private static final class Audio { static final byte[] WAV = Payload.silence(); }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         Intent request = getIntent();
-        if (CLIENT.equals(getCallingPackage()) && Intent.ACTION_OPEN_DOCUMENT.equals(request.getAction())
-                && request.hasCategory(Intent.CATEGORY_OPENABLE)
-                && ("*/*".equals(request.getType()) || MIME.equals(request.getType()))) {
-            setResult(RESULT_OK, new Intent().setDataAndType(ITEM, MIME)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        if (CLIENT.equals(getCallingPackage()) && request.hasCategory(Intent.CATEGORY_OPENABLE)) {
+            String mime = request.getType();
+            if (Intent.ACTION_OPEN_DOCUMENT.equals(request.getAction())) {
+                Uri item = null;
+                if ("*/*".equals(mime) || MIME.equals(mime)) item = ITEM;
+                else if ("image/*".equals(mime)) item = qr(this) == null ? PHOTO : QR;
+                else if ("audio/*".equals(mime)) item = AUDIO;
+                if (item != null) setResult(RESULT_OK, new Intent().setDataAndType(item, type(item))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            } else if (Intent.ACTION_CREATE_DOCUMENT.equals(request.getAction()) && MIME.equals(mime)
+                    && NAME.equals(request.getStringExtra(Intent.EXTRA_TITLE)) && report(this, "PENDING")) {
+                setResult(RESULT_OK, new Intent().setDataAndType(EXPORT, MIME)
+                        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
+            }
         }
         finish();
     }
 
     public static final class Source extends ContentProvider {
         @Override public boolean onCreate() { return true; }
-        @Override public String getType(Uri uri) { return ITEM.equals(uri) ? MIME : null; }
+        @Override public String getType(Uri uri) { return type(uri); }
 
         private void check(Uri uri) {
-            if (!ITEM.equals(uri) || !CLIENT.equals(getCallingPackage())) throw new SecurityException();
+            if (type(uri) == null || !CLIENT.equals(getCallingPackage())) throw new SecurityException();
         }
 
         @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
@@ -102,9 +203,12 @@ public final class Picker extends Activity {
                     new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
             MatrixCursor cursor = new MatrixCursor(columns, 1);
             MatrixCursor.RowBuilder row = cursor.newRow();
+            File source = QR.equals(uri) ? qr(getContext()) : null;
+            long size = ITEM.equals(uri) ? Payload.SIZE : PHOTO.equals(uri) ? Photo.JPEG.length :
+                    AUDIO.equals(uri) ? Audio.WAV.length : source != null ? source.length() : 0;
             for (String column : columns) {
-                if (OpenableColumns.DISPLAY_NAME.equals(column)) row.add(NAME);
-                else if (OpenableColumns.SIZE.equals(column)) row.add(Payload.SIZE);
+                if (OpenableColumns.DISPLAY_NAME.equals(column)) row.add(uri.getLastPathSegment());
+                else if (OpenableColumns.SIZE.equals(column)) row.add(size);
                 else row.add(null);
             }
             return cursor;
@@ -112,12 +216,47 @@ public final class Picker extends Activity {
 
         @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
             check(uri);
+            if (EXPORT.equals(uri)) {
+                if (!"wt".equals(mode) && !"w".equals(mode)) throw new FileNotFoundException();
+                return receive();
+            }
             if (!"r".equals(mode)) throw new FileNotFoundException();
-            return openPipeHelper(uri, MIME, null, null, (output, item, mime, options, args) -> {
+            if (QR.equals(uri)) {
+                File file = qr(getContext());
+                if (file == null) throw new FileNotFoundException();
+                return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+            }
+            return openPipeHelper(uri, type(uri), null, null, (output, item, mime, options, args) -> {
                 try (var stream = new ParcelFileDescriptor.AutoCloseOutputStream(output)) {
-                    Payload.send(stream);
+                    if (PHOTO.equals(item)) stream.write(Photo.JPEG);
+                    else if (AUDIO.equals(item)) stream.write(Audio.WAV);
+                    else Payload.send(stream);
                 } catch (IOException ignored) { /* Reader cancelled. */ }
             });
+        }
+
+        private ParcelFileDescriptor receive() throws FileNotFoundException {
+            final ParcelFileDescriptor[] pipe;
+            try { pipe = ParcelFileDescriptor.createPipe(); }
+            catch (IOException error) { throw new FileNotFoundException(); }
+            // Verify in a stream; never store the received data or expose it for reading.
+            new Thread(() -> {
+                String verdict = "FAILED";
+                try (var input = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+                    var digest = MessageDigest.getInstance("SHA-256");
+                    byte[] buffer = new byte[32768];
+                    int count, total = 0;
+                    while ((count = input.read(buffer)) != -1) {
+                        total += count;
+                        if (total > Payload.SIZE) throw new IOException("Excess data");
+                        digest.update(buffer, 0, count);
+                    }
+                    if (total == Payload.SIZE && Payload.HASH.equals(Payload.hex(digest.digest())))
+                        verdict = "OK " + total + " " + Payload.HASH;
+                } catch (Exception ignored) { /* Failed or cancelled export. */ }
+                report(getContext(), verdict);
+            }, "orbit-export-check").start();
+            return pipe[1];
         }
 
         @Override public Uri insert(Uri uri, ContentValues values) { throw new UnsupportedOperationException(); }
@@ -137,12 +276,15 @@ final class Verify {
         var stream = new ByteArrayOutputStream();
         Payload.send(stream);
         var digest = MessageDigest.getInstance("SHA-256").digest(stream.toByteArray());
-        var hash = new StringBuilder();
-        for (byte b : digest) hash.append(String.format("%02x", b));
-        if (stream.size() != 8388608 ||
-            !hash.toString().equals("b04913bce07c1cb1665d33808f99711da3875a97df4baa6366d7102d03224790"))
+        var hash = Payload.hex(digest);
+        if (stream.size() != 8388608 || !Payload.HASH.equals(hash))
             throw new AssertionError("Wrong binary fixture");
         System.out.println("OrbitTest.bin: " + stream.size() + " bytes, SHA-256 " + hash);
+        var wave = java.nio.ByteBuffer.wrap(Payload.silence()).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        if (wave.capacity() != 96044 || wave.getInt(24) != 16000 || wave.getInt(40) != 96000)
+            throw new AssertionError("Wrong audio fixture");
+        for (int i = 44; i < wave.capacity(); i++)
+            if (wave.get(i) != 0) throw new AssertionError("Non-silent audio fixture");
     }
 }
 '@ | Set-Content -LiteralPath "$work/Verify.java" -Encoding ASCII

@@ -117,7 +117,8 @@ public final class MainActivity extends Activity {
     private static final int PICK_CHAT_AUDIO = 7611;
     private static final int PICK_CHAT_FILE = 7612;
     private static final int SAVE_CHAT_FILE = 7613;
-    private static final int SCAN_PAIR_CODE = 7614;
+    private static final int SCAN_PAIR_CODE = 7614, SCAN_CONTACT = 7615;
+    private java.util.function.Consumer<String> contactScan;
     private java.util.function.Consumer<Intent> screenConsentResult;
     private java.util.function.Consumer<Boolean> mediaPermissionResult;
     private static final int CAPTURE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
@@ -191,6 +192,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         closing = true;
+        contactScan = null;
         generation++;
         ui.removeCallbacksAndMessages(null);
         io.shutdownNow();
@@ -656,6 +658,24 @@ public final class MainActivity extends Activity {
                     .putExtra(PairScannerActivity.ACCENT, appearance.style().accent);
             startActivityForResult(intent, SCAN_PAIR_CODE);
         } catch (RuntimeException error) { update("Не удалось открыть сканер. Вставьте код Orbit вручную."); }
+    }
+
+    void scanContact(java.util.function.Consumer<String> result) {
+        if (closing || !localVisible || contactScan != null) return;
+        contactScan = result;
+        try {
+            var intent = new Intent(this, PairScannerActivity.class)
+                    .putExtra(PairScannerActivity.CONTACT, true)
+                    .putExtra(PairScannerActivity.ACCENT, appearance.style().accent);
+            startActivityForResult(intent, SCAN_CONTACT);
+        } catch (RuntimeException failure) {
+            contactScan = null;
+            localCallNotice("Не удалось открыть сканер. Вставь код контакта вручную.");
+        }
+    }
+
+    void renderContactCode(String code, java.util.function.Consumer<android.graphics.Bitmap> ready) {
+        run(() -> ContactQr.encode(code), ready, error -> ready.accept(null));
     }
 
     private void drawPending(ScrollView scroll) {
@@ -1515,6 +1535,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SCAN_CONTACT) {
+            var result = contactScan;
+            contactScan = null;
+            if (result != null && !closing && localVisible && resultCode == RESULT_OK && data != null) {
+                String value = data.getStringExtra(PairScannerActivity.CONTACT_CODE);
+                if (value != null) result.accept(value);
+            }
+            return;
+        }
         if (requestCode == SCAN_PAIR_CODE) {
             if (resultCode != RESULT_OK || data == null || link != null || pending != null || localVisible) return;
             String value = data.getStringExtra(PairScannerActivity.CODE);
@@ -1781,7 +1810,7 @@ public final class MainActivity extends Activity {
         parent.addView(child, place);
     }
 
-    private void watch(EditText field, java.util.function.Consumer<String> changed) {
+    void watch(EditText field, java.util.function.Consumer<String> changed) {
         field.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) {

@@ -4,16 +4,21 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.text.InputFilter;
+import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
-import android.widget.EditText;
-import android.widget.LinearLayout;
 import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
-
-import java.util.ArrayList;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.function.Consumer;
 
 final class LanChatOptions {
@@ -102,11 +107,49 @@ final class LanChatOptions {
         new AlertDialog.Builder(activity).setMessage(message).setPositiveButton("Закрыть", null).show();
     }
 
+    private ScrollView scrollable(LinearLayout content) {
+        var scroll = new ScrollView(activity);
+        scroll.addView(content);
+        return scroll;
+    }
+
+    private LinearLayout identity(String name, String id) {
+        var card = activity.column();
+        card.setBackground(activity.shape(0xFF1B363C, 16, MainActivity.STROKE));
+        card.setPadding(activity.dp(10), activity.dp(10), activity.dp(10), activity.dp(10));
+        var title = activity.label(name, 19, MainActivity.PAPER, true);
+        title.setGravity(Gravity.CENTER);
+        activity.add(card, title, 0);
+        String shortId = id.substring(0, 4) + " " + id.substring(4, 8) + " " +
+                id.substring(8, 12) + " " + id.substring(12, 16);
+        var digits = activity.label("Отпечаток · " + shortId, 12, MainActivity.MINT, false);
+        digits.setTextDirection(View.TEXT_DIRECTION_LTR);
+        digits.setGravity(Gravity.CENTER);
+        digits.setTypeface(Typeface.MONOSPACE);
+        activity.add(card, digits, 4);
+        return card;
+    }
+
     void add() {
         var box = wrap();
+        var scroll = scrollable(box);
+        var dialog = new AlertDialog.Builder(activity).setTitle("Добавить контакт").setView(scroll)
+                .setNegativeButton("Отмена", null).setPositiveButton("Добавить", null).create();
+        var preview = activity.column();
+        preview.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        box.addView(preview);
         var input = editor("Код контакта Orbit", "", 4096);
-        input.setMaxLines(5);
-        box.addView(input);
+        input.setMaxLines(2);
+        input.setTextDirection(View.TEXT_DIRECTION_LTR);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        var scan = activity.button("Сканировать QR", true, view -> activity.scanContact(code -> {
+            if (dialog.isShowing()) input.setText(code);
+        }));
+        box.addView(scan, new LinearLayout.LayoutParams(-1, -2));
+        var note = activity.label("Можно выбрать изображение с QR-кодом или вставить код вручную.",
+                13, MainActivity.MUTED, false);
+        activity.add(box, note, 10);
+        activity.add(box, input, 10);
         var paste = activity.button("Вставить из буфера", false, view -> {
             var clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
             if (clipboard != null && clipboard.hasPrimaryClip()) {
@@ -115,15 +158,56 @@ final class LanChatOptions {
             }
         });
         activity.add(box, paste, 8);
-        var dialog = new AlertDialog.Builder(activity).setTitle("Добавить контакт").setView(box)
-                .setNegativeButton("Отмена", null).setPositiveButton("Добавить", null).create();
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        var confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        confirm.setEnabled(false);
+        Runnable review = () -> {
+            if (!dialog.isShowing()) return;
+            String value = input.getText().toString().trim();
+            LanContact peer;
             try {
-                messenger.addContact(input.getText().toString());
-                dialog.dismiss();
-                changed.run();
-            } catch (Exception error) { input.setError("Проверь код контакта и его локальный адрес."); }
+                peer = LanContact.fromCode(value);
+            } catch (Exception invalid) {
+                note.setText(value.isEmpty() ? "Сканируй QR-код или вставь код контакта."
+                        : OrbitLink.isPairCode(value) ? "Это код подключения к ПК. Нужен код контакта."
+                        : "Проверь код. Друг может найти его в локальных чатах в разделе «Мой код».");
+                return;
+            }
+            if (peer.id.equals(messenger.id())) {
+                note.setText("Это твой код. Попроси друга показать свой.");
+                return;
+            }
+            var known = messenger.contacts().stream().filter(item -> item.id.equals(peer.id)).findFirst().orElse(null);
+            activity.add(preview, identity(peer.name, peer.id), 0);
+            note.setText(known == null ? "Сверь отпечаток с другом. Для общения добавьте коды друг друга."
+                    : known.blocked ? "Контакт заблокирован. После обновления блокировка сохранится."
+                    : "Этот контакт уже есть. Сверь отпечаток перед обновлением адресов.");
+            scan.setVisibility(View.GONE);
+            paste.setVisibility(View.GONE);
+            confirm.setText(known == null ? "Добавить" : "Обновить");
+            confirm.setOnClickListener(view -> {
+                if (!value.equals(input.getText().toString().trim())) return;
+                try {
+                    messenger.addContact(value);
+                    dialog.dismiss();
+                    changed.run();
+                } catch (Exception error) { note.setText("Не удалось сохранить контакт. Проверь код и повтори попытку."); }
+            });
+            scroll.post(() -> {
+                if (!dialog.isShowing() || !value.equals(input.getText().toString().trim())) return;
+                scroll.scrollTo(0, 0);
+                confirm.setEnabled(true);
+            });
+        };
+        // Camera, file picker, clipboard and manual entry all go through the same review.
+        activity.watch(input, value -> {
+            confirm.setEnabled(false);
+            confirm.setText("Добавить");
+            preview.removeAllViews();
+            scan.setVisibility(View.VISIBLE);
+            paste.setVisibility(View.VISIBLE);
+            input.removeCallbacks(review);
+            input.postDelayed(review, 90);
         });
     }
 
@@ -137,16 +221,66 @@ final class LanChatOptions {
             return;
         }
         var content = wrap();
-        TextView text = activity.label(code, 12, MainActivity.PAPER, false);
+        var scroll = scrollable(content);
+        var profile = activity.column();
+        activity.add(profile, identity(messenger.title(), messenger.id()), 0);
+        var text = activity.label(code, 12, MainActivity.MUTED, false);
+        text.setSingleLine(true);
+        text.setTextDirection(View.TEXT_DIRECTION_LTR);
         text.setTextIsSelectable(true);
-        text.setMaxLines(8);
-        activity.add(content, activity.label("Отправь код человеку, которому доверяешь, и добавь его код в Orbit.", 14, MainActivity.MUTED, false), 0);
-        activity.add(content, text, 9);
-        new AlertDialog.Builder(activity).setTitle("Мой код").setView(content)
-                .setNegativeButton("Закрыть", null).setPositiveButton("Копировать", (dialog, button) -> {
+        text.setTypeface(Typeface.MONOSPACE);
+        activity.add(profile, text, 8);
+        var hint = activity.label("Покажи код другу и попроси его показать свой. Перед добавлением сверьте отпечатки.",
+                13, MainActivity.MUTED, false);
+        activity.add(profile, hint, 8);
+        content.addView(profile, new LinearLayout.LayoutParams(-1, -2));
+        var image = new ImageView(activity);
+        var paper = new GradientDrawable();
+        paper.setColor(0xFFFFFFFF);
+        paper.setCornerRadius(activity.rawDp(16));
+        image.setBackground(paper);
+        int padding = activity.rawDp(6);
+        image.setPadding(padding, padding, padding, padding);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setVisibility(View.GONE);
+        content.addView(image);
+        var dialog = new AlertDialog.Builder(activity).setTitle("Мой код").setView(scroll)
+                .setNegativeButton("Закрыть", null).setPositiveButton("Копировать", (window, button) -> {
                     var clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
                     if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("Контакт Orbit", code));
                 }).show();
+        activity.renderContactCode(code, bitmap -> {
+            if (!dialog.isShowing()) return;
+            if (bitmap == null) {
+                hint.setText("QR-код недоступен. Скопируй код и отправь его другу.");
+                return;
+            }
+            image.setImageBitmap(bitmap);
+            ((BitmapDrawable) image.getDrawable()).setFilterBitmap(false);
+            image.setContentDescription("Мой QR-код контакта");
+            Runnable resize = () -> {
+                int width = scroll.getWidth() - content.getPaddingLeft() - content.getPaddingRight();
+                if (width <= 0) return;
+                boolean wide = width >= activity.dp(410) && width > scroll.getHeight();
+                content.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+                int max = Math.min(activity.rawDp(252), wide ? Math.min(width / 2,
+                        Math.max(activity.rawDp(128), scroll.getHeight() - content.getPaddingTop() - content.getPaddingBottom())) : width);
+                int modules = bitmap.getWidth();
+                int size = Math.max(1, (max - 2 * padding) / modules) * modules + 2 * padding;
+                var position = new LinearLayout.LayoutParams(size, size);
+                position.gravity = Gravity.CENTER;
+                if (wide) position.setMarginStart(activity.dp(12));
+                else position.topMargin = activity.dp(12);
+                profile.setLayoutParams(wide ? new LinearLayout.LayoutParams(0, -2, 1)
+                        : new LinearLayout.LayoutParams(-1, -2));
+                image.setLayoutParams(position);
+                image.setVisibility(View.VISIBLE);
+            };
+            scroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) resize.run();
+            });
+            resize.run();
+        });
     }
 
     void settings() {
@@ -177,7 +311,7 @@ final class LanChatOptions {
         TextView id = activity.label(messenger.id(), 11, MainActivity.MUTED, false);
         id.setTextIsSelectable(true);
         activity.add(content, id, 8);
-        new AlertDialog.Builder(activity).setTitle("Локальные чаты").setView(content)
+        new AlertDialog.Builder(activity).setTitle("Локальные чаты").setView(scrollable(content))
                 .setNeutralButton("Оформление", (dialog, button) -> activity.showAppearance())
                 .setPositiveButton("Готово", null).show();
     }

@@ -84,7 +84,11 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private volatile Runnable onMessages;
     private final ScheduledThreadPoolExecutor routeWorker = new ScheduledThreadPoolExecutor(1);
     private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1);
-    private final ScheduledThreadPoolExecutor attachmentWorker = new ScheduledThreadPoolExecutor(1);
+    // Two uploads may proceed independently. Idle queues have no polling timer.
+    private final ScheduledThreadPoolExecutor attachmentWorker = new ScheduledThreadPoolExecutor(2);
+    private final Map<String, LanAttachment> transferring = new HashMap<>();
+    private final Map<LanAttachment, SSLSocket> streams = new ConcurrentHashMap<>();
+    private final Map<String, Long> attachmentDue = new HashMap<>();
     private ScheduledFuture<?> work, attachmentWork;
     private volatile boolean active, enabled, closed;
     private boolean backgroundWork;
@@ -111,6 +115,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         deliveries.setRemoveOnCancelPolicy(true);
         deliveries.allowCoreThreadTimeOut(true);
         routeWorker.setRemoveOnCancelPolicy(true);
+        attachmentWorker.setKeepAliveTime(20, TimeUnit.SECONDS);
+        attachmentWorker.allowCoreThreadTimeOut(true);
         attachmentWorker.setRemoveOnCancelPolicy(true);
         deadlines.setRemoveOnCancelPolicy(true);
     }
@@ -318,7 +324,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             }
             long delay = backgroundWork ? 8000 : 2400;
             work = routeWorker.scheduleWithFixedDelay(this::tick, 0, delay, TimeUnit.MILLISECONDS);
-            attachmentWork = attachmentWorker.scheduleWithFixedDelay(this::tickAttachments, 0, delay, TimeUnit.MILLISECONDS);
+            if (opening) attachmentDue.clear();
+            wakeAttachments();
         } else stopNetwork();
     }
 
@@ -372,12 +379,14 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             forgotRetries(id);
             nameDue.remove(id);
             store.blockPending(id);
+            interruptStreams(item -> id.equals(item.peer));
         } else nameDue.put(id, 0L);
     }
 
     synchronized void remove(String id) {
         store.remove(id);
         contacts.remove(id);
+        interruptStreams(item -> id.equals(item.peer));
         forgotRetries(id);
         nameDue.remove(id);
         incoming.remove(id);
@@ -419,6 +428,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (join && permitted(room.owner) == null)
             throw new IllegalStateException("Организатор должен быть в списке доступных контактов.");
         store.decide(room, join);
+        if (!join) interruptStreams(item -> chat.equals(item.chat));
     }
 
     private boolean readable(String chat) throws Exception {
@@ -507,6 +517,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 moved = true;
             }
             queued = store.queueAttachment(chat, id(), request, caption, digest, data, length, peers, kind, name);
+            if (queued) wakeAttachments();
             return state(queued ? "queued" : "busy");
         } finally {
             if (moved && !queued) Files.move(staged.toPath(), draft.toPath(), StandardCopyOption.ATOMIC_MOVE);
@@ -581,7 +592,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     }
 
     private synchronized byte[] readAttachment(String chat, String attachment, Kind kind) throws Exception {
-        return readable(chat) ? store.attachmentBytes(chat, attachmentSequence(attachment), kind) : null;
+        return !closed && readable(chat) ? store.attachmentBytes(chat, attachmentSequence(attachment), kind) : null;
     }
 
     private static long attachmentSequence(String attachment) {
@@ -589,7 +600,23 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         catch (NumberFormatException ignored) { return 0; }
     }
 
-    private boolean canTransfer(LanAttachment attachment) throws Exception {
+    private synchronized boolean textActive(LanChatStore.Pending pending) {
+        return networkOn() && store.stillPending(pending);
+    }
+
+    private synchronized boolean targetActive(String peer, String wire) {
+        return networkOn() && permitted(peer) != null && store.pendingAttachment(peer, wire);
+    }
+
+    private void interruptStreams(java.util.function.Predicate<LanAttachment> matches) {
+        // Closing a TLS stream can block. Never do that on the chat UI thread.
+        streams.forEach((item, socket) -> {
+            if (matches.test(item)) deadlines.execute(() -> closeSocket(socket));
+        });
+    }
+
+    private synchronized boolean canTransfer(LanAttachment attachment) throws Exception {
+        if (closed) return false;
         if (permitted(attachment.peer) == null) return false;
         if (attachment.group == null) return true;
         var room = group(attachment.chat);
@@ -599,8 +626,11 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     @Override public synchronized JSONObject deleteMessage(String chat, String key) throws Exception {
         boolean deleted = readable(chat) && store.deleteMessage(chat, key);
         if (deleted) {
+            long sequence = LanChatStore.sequence(key);
+            interruptStreams(item -> item.message == sequence && chat.equals(item.chat));
             purgeDocuments();
             wakeOutbox();
+            wakeAttachments();
         }
         return state(deleted ? "deleted" : "unavailable");
     }
@@ -699,7 +729,10 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             refreshListeners();
             if (!listening()) return;
             long now = SystemClock.elapsedRealtime();
-            if (deliverInvitation(now)) wakeOutbox();
+            if (deliverInvitation(now)) {
+                wakeOutbox();
+                wakeAttachments();
+            }
             for (var entry : nameDue.entrySet()) {
                 if (!networkOn() || entry.getValue() > now) continue;
                 var peer = permitted(entry.getKey());
@@ -768,11 +801,14 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 textRetry.reachable(null);
                 announceAll();
                 wakeOutbox();
+                attachmentDue.clear();
+                wakeAttachments();
             }
         }
     }
 
     private synchronized void stopNetwork() {
+        if (attachmentWork != null) { attachmentWork.cancel(false); attachmentWork = null; }
         cancelTextWake();
         routes = Collections.emptyList();
         for (var server : listeners.values()) closeSocket(server);
@@ -812,7 +848,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             if ("file-upload".equals(frame.optString("Kind"))) {
                 deadline.cancel(false);
                 deadline = null;
-                connection.setSoTimeout(15000);
+                connection.setSoTimeout(LanTransferWatch.IDLE_MS);
                 receiveAttachmentBytes(peer, frame, connection);
                 return;
             }
@@ -897,7 +933,10 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (cancel) {
             if (offer != null && offer.state >= LanAttachment.COMPLETE) return attachmentResult(request, wire, offer.state);
             if (offer != null) {
-                store.updateAttachment(offer, LanAttachment.CANCELLED, null);
+                if (store.updateAttachment(offer, LanAttachment.CANCELLED, null)) {
+                    interruptStreams(item -> item.message == offer.message);
+                    messagesChanged();
+                }
                 if (offer.kind == Kind.FILE) purgeDocuments();
             }
             else if (!store.received(chat, peer, wire)) {
@@ -927,11 +966,14 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         var room = group(chat);
         if (room != null && room.state != LanGroup.JOINED)
             return room.state == LanGroup.INVITED ? null : attachmentResult(request, wire, LanAttachment.DECLINED);
-        if (store.received(chat, peer, wire)) return attachmentResult(request, wire, LanAttachment.DECLINED);
+        if (store.received(chat, peer, wire)) return attachmentResult(request, wire, LanAttachment.CANCELLED);
         if (!admit(attachmentOffers, peer, 6, 60000)) return null;
         boolean added = store.receiveAttachment(chat, peer, wire, caption, digest, length, kind, kind == Kind.FILE || kind == Kind.AUDIO ? name : null);
-        if (added) purgeDocuments();
-        return attachmentResult(request, wire, added ? LanAttachment.OFFERED : LanAttachment.DECLINED);
+        // A temporary capacity limit is not the recipient's decision to decline.
+        if (!added) return null;
+        purgeDocuments();
+        messagesChanged();
+        return attachmentResult(request, wire, LanAttachment.OFFERED);
     }
 
     private JSONObject attachmentResult(JSONObject request, String wire, int state) throws Exception {
@@ -963,36 +1005,47 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         }
         if (!attachmentSlots.tryAcquire()) return;
         boolean receiving = receivingAttachments.add(offer.message);
-        var transferDeadline = deadlines.schedule(() -> closeSocket(socket), offer.kind == Kind.FILE ? 120 : 18, TimeUnit.SECONDS);
-        try {
+        try (var watch = LanTransferWatch.start(deadlines, offer.length, () -> closeSocket(socket))) {
             if (!receiving) return;
+            synchronized (this) {
+                if (!stillAccepting(offer)) return;
+                streams.put(offer, socket);
+            }
             if (offer.kind == Kind.FILE) {
-                receiveDocument(offer, request, socket);
+                receiveDocument(offer, request, socket, watch);
                 return;
             }
             write(socket, attachmentResult(request, wire, LanAttachment.ACCEPTED));
             byte[] data = new byte[Math.toIntExact(offer.length)];
-            var input = new DataInputStream(socket.getInputStream());
+            var input = socket.getInputStream();
+            int checkAt = 0;
             for (int offset = 0; offset < data.length;) {
                 if (!networkOn() || permitted(peer) == null) return;
-                int count = Math.min(65536, data.length - offset);
-                input.readFully(data, offset, count);
+                if (offset >= checkAt) {
+                    synchronized (this) { if (!stillAccepting(offer)) return; }
+                    checkAt = offset + 262144;
+                }
+                int count = input.read(data, offset, Math.min(16384, data.length - offset));
+                if (count < 0) throw new EOFException();
                 offset += count;
+                watch.progress();
             }
             boolean valid = offer.digest.equals(LanAttachment.digest(data)) && validAttachment(offer, data);
             int result = valid ? LanAttachment.COMPLETE : LanAttachment.FAILED;
             synchronized (this) {
                 if (!networkOn() || !canTransfer(offer) || !store.updateAttachment(offer, result, valid ? data : null)) return;
+                messagesChanged();
             }
             write(socket, attachmentResult(request, wire, result));
         } finally {
-            transferDeadline.cancel(false);
+
+            streams.remove(offer, socket);
             if (receiving) receivingAttachments.remove(offer.message);
             attachmentSlots.release();
         }
     }
 
-    private void receiveDocument(LanAttachment offer, JSONObject request, SSLSocket socket) throws Exception {
+    private void receiveDocument(LanAttachment offer, JSONObject request, SSLSocket socket, LanTransferWatch watch) throws Exception {
         File complete = document(offer.documentKey, false);
         File partial = document(offer.documentKey, true);
         File source = complete.isFile() ? complete : partial;
@@ -1018,6 +1071,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                     if (count < 0) throw new EOFException();
                     target.write(buffer, 0, count);
                     offset += count;
+                    watch.progress();
                 }
             }
         }
@@ -1028,6 +1082,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             if (!stillAccepting(offer)) return;
             if (valid && source == partial) Files.move(partial.toPath(), complete.toPath(), StandardCopyOption.ATOMIC_MOVE);
             if (!store.updateAttachment(offer, result, null)) return;
+            messagesChanged();
             if (!valid) purgeDocuments();
         }
         write(socket, attachmentResult(request, offer.id, result));
@@ -1049,16 +1104,23 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         return LanAttachment.hexDigest(hash.digest());
     }
 
-    private void sendDocument(String peer, File source, long offset, long length, OutputStream output) throws IOException {
-        var buffer = new byte[65536];
+    private void sendDocument(String peer, String wire, File source, long offset, long length,
+                              OutputStream output, LanTransferWatch watch) throws IOException {
+        var buffer = new byte[16384];
+        long checkAt = offset;
         try (var input = new RandomAccessFile(source, "r")) {
             input.seek(offset);
             while (offset < length) {
                 if (!networkOn() || permitted(peer) == null || !source.isFile()) throw new IOException("Передача остановлена.");
+                if (offset >= checkAt) {
+                    if (!targetActive(peer, wire)) throw new IOException("Отправка отменена.");
+                    checkAt = offset + Math.min(length - offset, 1024 * 1024);
+                }
                 int count = input.read(buffer, 0, (int)Math.min(buffer.length, length - offset));
                 if (count < 0) throw new EOFException();
                 output.write(buffer, 0, count);
                 offset += count;
+                watch.progress();
             }
         }
     }
@@ -1072,14 +1134,52 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         } catch (IOException error) { return false; }
     }
 
-    private void tickAttachments() {
+    // A newly queued cancellation should not inherit the original upload's backoff.
+    private static String retryKey(LanAttachment item) {
+        return item.state == LanAttachment.CANCELLED ? "cancel:" + item.id : item.id;
+    }
+
+    private synchronized void wakeAttachments() {
+        if (!listening() || closed || transferring.size() >= 2) return;
+        if (attachmentWork != null) {
+            if (attachmentWork.getDelay(TimeUnit.MILLISECONDS) <= 0) return;
+            attachmentWork.cancel(false);
+        }
+        attachmentWork = attachmentWorker.schedule(this::dispatchAttachments, 0, TimeUnit.MILLISECONDS);
+    }
+
+    private synchronized void dispatchAttachments() {
+        attachmentWork = null;
+        if (!listening() || closed || transferring.size() >= 2) return;
+        long next = Long.MAX_VALUE;
         try {
-            LanAttachment attachment;
-            synchronized (this) {
-                if (!listening()) return;
-                attachment = store.nextAttachment();
+            // Only metadata is read. The store caps pending messages and cancellations.
+            var pending = store.pendingAttachments();
+            var keys = new HashSet<String>();
+            for (var item : pending) keys.add(retryKey(item));
+            attachmentDue.keySet().retainAll(keys);
+            long now = SystemClock.elapsedRealtime();
+            for (var item : pending) {
+                if (transferring.containsKey(item.id)) continue;
+                long due = attachmentDue.getOrDefault(retryKey(item), 0L);
+                if (due > now) {
+                    next = Math.min(next, due - now);
+                    continue;
+                }
+                transferring.put(item.id, item);
+                attachmentWorker.execute(() -> sendAttachment(item));
+                if (transferring.size() >= 2) return;
             }
-            if (attachment == null) return;
+        } catch (RuntimeException unavailable) {
+            next = 8000;
+        }
+        if (next != Long.MAX_VALUE)
+            attachmentWork = attachmentWorker.schedule(this::dispatchAttachments, next, TimeUnit.MILLISECONDS);
+    }
+
+    private void sendAttachment(LanAttachment attachment) {
+        boolean answered = false;
+        try {
             var peer = permitted(attachment.peer);
             if (attachment.state == LanAttachment.CANCELLED) {
                 cancelRemoteAttachment(attachment, peer);
@@ -1100,8 +1200,19 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             var offer = frame("file-offer", UUID.randomUUID().toString(), attachment.caption).put("File", packet);
             if (attachment.group != null) offer.put("GroupId", attachment.group);
             JSONObject reply = exchangeFrame(peer, offer, null);
+            if (reply == null) return;
+            answered = true;
+            int saved = attachment.state;
             int state = attachmentState(offer, reply, attachment.state);
             if (state == LanAttachment.ACCEPTED && networkOn() && canTransfer(attachment)) {
+                synchronized (this) {
+                    if (!networkOn() || !store.pendingAttachment(peer.id, attachment.id)) return;
+                    if (state != saved) {
+                        store.updateTarget(attachment, state);
+                        saved = state;
+                        messagesChanged();
+                    }
+                }
                 var upload = frame("file-upload", UUID.randomUUID().toString(), null)
                         .put("File", LanAttachment.packet(attachment.id, LanAttachment.OFFERED, 0));
                 if (attachment.group != null) upload.put("GroupId", attachment.group);
@@ -1115,10 +1226,20 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 }
             }
             synchronized (this) {
-                if (networkOn()) store.updateTarget(attachment, state);
+                if (networkOn() && state != saved) {
+                    store.updateTarget(attachment, state);
+                    messagesChanged();
+                }
             }
         } catch (Exception ignored) {
             // The durable queue retries when a route or storage becomes available again.
+        } finally {
+            synchronized (this) {
+                transferring.remove(attachment.id);
+                long delay = answered ? (backgroundWork ? 8000 : 2400) : (backgroundWork ? 24000 : 8000);
+                attachmentDue.put(retryKey(attachment), SystemClock.elapsedRealtime() + delay);
+                wakeAttachments();
+            }
         }
     }
 
@@ -1211,13 +1332,16 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                                      List<LanContact.Route> candidates, File file, LanChatStore.Pending pending) throws Exception {
         String kind = request.optString("Kind");
         // Some Android TLS providers omit the local certificate on a resumed session.
-        boolean freshHandshake = payload != null || file != null || "call-v2".equals(kind) || "group-call-state".equals(kind)
+        String target = "file-offer".equals(kind) || "file-upload".equals(kind)
+                ? request.getJSONObject("File").getString("Id") : null;
+        boolean freshHandshake = kind.startsWith("file-") || "call-v2".equals(kind) || "group-call-state".equals(kind)
                 || "text".equals(kind) || "group-text".equals(kind) || "group-invite".equals(kind);
         for (var route : candidates) {
             long remaining = until - SystemClock.elapsedRealtime();
             if (remaining <= 0 || !networkOn() || permitted(peer.id) == null) return null;
-            if (pending != null && !store.stillPending(pending)) return null;
+            if (pending != null && !textActive(pending)) return null;
             ScheduledFuture<?> deadline = null;
+            LanAttachment activeStream = null;
             SSLSocket socket = null;
             try {
                 var tls = freshHandshake ? identity.freshContext() : identity.tls;
@@ -1233,7 +1357,15 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 if (!peer.id.equals(fingerprint(socket)) || socket.getSession().getLocalCertificates() == null ||
                         !networkOn() || permitted(peer.id) == null) continue;
                 // A delete or group exit can commit while connecting. Never replay a cancelled row on another route.
-                if (pending != null && !store.stillPending(pending)) return null;
+                if (pending != null && !textActive(pending)) return null;
+                if (target != null) {
+                    synchronized (this) {
+                        if (!targetActive(peer.id, target)) return null;
+                        activeStream = transferring.get(target);
+                        if (activeStream == null) return null;
+                        streams.put(activeStream, socket);
+                    }
+                }
                 write(socket, request);
                 var reply = read(socket);
                 if (!matches(request, reply) || !expectedReply(request, reply)) continue;
@@ -1242,19 +1374,25 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                     long offset = reply.getJSONObject("File").optLong("Offset", -1);
                     if (offset < 0 || offset > length) continue;
                     deadline.cancel(false);
-                    deadline = deadlines.schedule(() -> closeSocket(connection), file == null ? 18 : 120, TimeUnit.SECONDS);
-                    socket.setSoTimeout(15000);
-                    var output = socket.getOutputStream();
-                    if (file != null) sendDocument(peer.id, file, offset, length, output);
-                    else for (int position = (int)offset; position < payload.length;) {
-                        if (!networkOn() || permitted(peer.id) == null) return null;
-                        int count = Math.min(65536, payload.length - position);
-                        output.write(payload, position, count);
-                        position += count;
+                    socket.setSoTimeout(LanTransferWatch.IDLE_MS);
+                    try (var watch = LanTransferWatch.start(deadlines, length - offset, () -> closeSocket(connection))) {
+                        var output = socket.getOutputStream();
+                        if (file != null) sendDocument(peer.id, target, file, offset, length, output, watch);
+                        else for (int position = (int)offset, checkAt = position; position < payload.length;) {
+                            if (!networkOn() || permitted(peer.id) == null) return null;
+                            if (position >= checkAt) {
+                                if (!targetActive(peer.id, target)) return null;
+                                checkAt = position + 262144;
+                            }
+                            int count = Math.min(16384, payload.length - position);
+                            output.write(payload, position, count);
+                            position += count;
+                            watch.progress();
+                        }
+                        output.flush();
+                        reply = read(socket);
+                        if (!matches(request, reply) || !expectedReply(request, reply)) continue;
                     }
-                    output.flush();
-                    reply = read(socket);
-                    if (!matches(request, reply) || !expectedReply(request, reply)) continue;
                 }
                 synchronized (this) {
                     if (permitted(peer.id) == null || !networkOn()) return null;
@@ -1265,6 +1403,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 // Try another advertised address for the same pinned identity.
             } finally {
                 if (deadline != null) deadline.cancel(false);
+                if (activeStream != null) streams.remove(activeStream, socket);
                 if (socket != null) { sockets.remove(socket); closeSocket(socket); }
             }
         }

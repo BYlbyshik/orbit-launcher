@@ -46,6 +46,7 @@ sealed partial class LocalMessenger
     string FileAttachmentFolder => Path.Combine(Path.GetDirectoryName(profilePath)!, "file-attachments");
     const int FileHistoryLimit = 96;
     const int PendingFileLimit = 12;
+    const int PendingFilesPerPeer = 3;
     const int TransferTimeout = 15000;
     readonly Timer fileTimer;
     readonly SemaphoreSlim filePump = new(1, 1);
@@ -54,6 +55,8 @@ sealed partial class LocalMessenger
     readonly ConcurrentDictionary<Guid, CancellationTokenSource> receivingFiles = new();
     readonly ConcurrentDictionary<Guid, CancellationTokenSource> sendingFiles = new();
     readonly ConcurrentDictionary<Guid, long> fileProgress = new();
+    // Guarded by profileLock. A receipt is only useful for this pending ID and network session.
+    readonly Dictionary<Guid, CancellationTokenSource> confirmedOffers = new();
 
     sealed record FilePacket(Guid Id, string? Name = null, long Length = 0, string? Digest = null,
         ChatFileState State = ChatFileState.Offered, long Offset = 0,
@@ -106,8 +109,7 @@ sealed partial class LocalMessenger
                 return profile;
             }
             var (group, recipients) = ResolveFileRecipients(profile, conversation);
-            int pending = profile.Attachments.Count(row => row.Pending || row.NotifyCancel);
-            if (pending + recipients.Length > PendingFileLimit || recipients.Any(peer => !HasFileSpace(profile, peer)))
+            if (!CanQueueOffers(profile, recipients))
                 throw new InvalidOperationException("Слишком много незавершённых передач.");
             var stamp = DateTimeOffset.UtcNow;
             Guid? batch = submission ?? (group.HasValue ? Guid.NewGuid() : null);
@@ -461,7 +463,24 @@ sealed partial class LocalMessenger
 
     static bool HasFileSpace(ChatProfile profile, string peer) =>
         profile.Attachments.Count(row => row.Pending || row.NotifyCancel) < PendingFileLimit &&
-        profile.Attachments.Count(row => (row.Pending || row.NotifyCancel) && row.Peer == peer) < 3;
+        profile.Attachments.Count(row => (row.Pending || row.NotifyCancel) && row.Peer == peer) < PendingFilesPerPeer;
+
+    bool CanQueueOffers(ChatProfile profile, string[] recipients)
+    {
+        var pending = profile.Attachments.Where(row => row.Pending || row.NotifyCancel).ToArray();
+        if (pending.Length + recipients.Length > PendingFileLimit ||
+            recipients.Any(peer => pending.Count(row => row.Peer == peer) >= PendingFilesPerPeer)) return false;
+
+        // Two offline senders must still be able to receive each other's first offer.
+        // Once either side has a real prompt, the recipient can free a slot by deciding.
+        var session = Volatile.Read(ref listening);
+        foreach (var id in confirmedOffers.Keys)
+            if (!pending.Any(row => row.Id == id && row.Outgoing && row.Pending)) confirmedOffers.Remove(id);
+        var waiting = pending.Where(row => row.Outgoing &&
+            (session is null || confirmedOffers.GetValueOrDefault(row.Id) != session)).ToArray();
+        return waiting.Length + recipients.Length < PendingFileLimit &&
+            recipients.All(peer => waiting.Count(row => row.Peer == peer) < PendingFilesPerPeer - 1);
+    }
 
     static ChatProfile AppendAttachments(ChatProfile profile, IEnumerable<ChatAttachment> items) =>
         profile with
@@ -532,7 +551,12 @@ sealed partial class LocalMessenger
                     return profile;
                 }
             }
-            if (!HasFileSpace(profile, peer) || !LimitsFor(peer).FileOffers.TryTake()) return profile;
+            if (!HasFileSpace(profile, peer) || !LimitsFor(peer).FileOffers.TryTake())
+            {
+                // In v1 a declined offer is final. No receipt keeps a temporary limit retryable.
+                state = null;
+                return profile;
+            }
             state = ChatFileState.Offered;
             var offer = new ChatAttachment(id, peer, packet.Name!, packet.Length, digest.ToUpperInvariant(),
                 DateTimeOffset.UtcNow, false) { GroupId = request.GroupId, Caption = caption, Voice = packet.Voice, Photo = packet.Photo };
@@ -541,10 +565,10 @@ sealed partial class LocalMessenger
         return state is ChatFileState result ? FileResult(request, result) : null;
     }
 
-    Frame ReceiveFileCancellation(string peer, Frame request, ChatReceipt receipt)
+    Frame? ReceiveFileCancellation(string peer, Frame request, ChatReceipt receipt)
     {
         ChatAttachment? cancelled = null;
-        var state = ChatFileState.Cancelled;
+        ChatFileState? state = null;
         Change(profile =>
         {
             if (!FileContactAvailable(profile, peer)) return profile;
@@ -552,9 +576,11 @@ sealed partial class LocalMessenger
                 !row.Outgoing && row.GroupId == receipt.GroupId);
             if (known is null)
             {
-                // A control retry can arrive before the first offer on a recovered route.
-                if (profile.FileCancellations.Contains(receipt) || profile.RemovedFileReceipts.Contains(receipt) ||
-                    !LimitsFor(peer).FileOffers.TryTake()) return profile;
+                // A cancellation can beat its offer. Only acknowledge it once a late offer will be suppressed.
+                bool recorded = profile.FileCancellations.Contains(receipt) || profile.RemovedFileReceipts.Contains(receipt);
+                if (!recorded && !LimitsFor(peer).FileOffers.TryTake()) return profile;
+                state = ChatFileState.Cancelled;
+                if (recorded) return profile;
                 return profile with { FileCancellations = profile.FileCancellations.Append(receipt).TakeLast(256).ToArray() };
             }
             if (!known.Pending)
@@ -563,10 +589,11 @@ sealed partial class LocalMessenger
                 return profile;
             }
             cancelled = known;
+            state = ChatFileState.Cancelled;
             return ReplaceAttachment(profile, known with { State = ChatFileState.Cancelled });
         });
         if (cancelled is not null) StopCancelledTransfer(cancelled);
-        return FileResult(request, state);
+        return state is ChatFileState result ? FileResult(request, result) : null;
     }
 
     bool NeedsFileControl(ChatAttachment file) =>
@@ -598,6 +625,17 @@ sealed partial class LocalMessenger
         }
     }
 
+    void RememberOfferReply(ChatAttachment item, CancellationTokenSource? session, ChatFileState? state)
+    {
+        lock (profileLock)
+        {
+            if (session is null || session != Volatile.Read(ref listening)) return;
+            if (!item.NotifyCancel && state is ChatFileState.Offered or ChatFileState.Accepted)
+                confirmedOffers[item.Id] = session;
+            else confirmedOffers.Remove(item.Id);
+        }
+    }
+
     async Task UpdateOfferedFile(ChatAttachment item)
     {
         if (FindAttachment(item.Id, item.Peer, true) != item || Contact(item.Peer) is not { } contact) return;
@@ -605,7 +643,9 @@ sealed partial class LocalMessenger
             ? new Frame(1, "file-cancel", Guid.NewGuid(), GroupId: item.GroupId, File: new FilePacket(item.Id))
             : new Frame(1, "file-offer", Guid.NewGuid(), Text: item.Caption, GroupId: item.GroupId,
                 File: new FilePacket(item.Id, item.Name, item.Length, item.Digest, Voice: item.Voice, Photo: item.Photo));
+        var session = Volatile.Read(ref listening);
         var reply = await ExchangeReply(contact, frame, CancellationToken.None).ConfigureAwait(false);
+        RememberOfferReply(item, session, reply?.File?.State);
         if (reply?.File is not { } remote) return;
         if (item.NotifyCancel)
         {

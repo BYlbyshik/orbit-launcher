@@ -42,6 +42,7 @@ import java.util.List;
 
 public final class PairScannerActivity extends Activity {
     static final String CODE = "orbit-pair-code";
+    static final String CONTACT = "orbit-scan-contact", CONTACT_CODE = "orbit-contact-code";
     static final String ACCENT = "orbit-pair-accent";
     private static final int CAMERA_PERMISSION = 1, CHOOSE_IMAGE = 2;
     private static final int BACKGROUND = 0xFF101D27, SURFACE = 0xFF203543;
@@ -58,13 +59,14 @@ public final class PairScannerActivity extends Activity {
     private CameraCaptureSession session;
     private Size previewSize;
     private int sensorAngle, epoch, focusMode;
-    private boolean foreground, opening, readingImage, finished;
+    private boolean foreground, opening, readingImage, finished, contact;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setStatusBarColor(BACKGROUND);
         getWindow().setNavigationBarColor(BACKGROUND);
         int accent = getIntent().getIntExtra(ACCENT, MainActivity.MINT);
+        contact = getIntent().getBooleanExtra(CONTACT, false);
         scannerThread = new HandlerThread("Orbit QR Scanner");
         scannerThread.start();
         scanner = new Handler(scannerThread.getLooper());
@@ -84,13 +86,14 @@ public final class PairScannerActivity extends Activity {
         back.setBackground(shape(SURFACE, 13));
         back.setOnClickListener(view -> finish());
         header.addView(back, new LinearLayout.LayoutParams(dp(46), dp(43)));
-        var title = label("Сканировать QR", 22, MainActivity.PAPER);
+        var title = label(contact ? "QR контакта" : "Сканировать QR", 22, MainActivity.PAPER);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         var titlePlacement = new LinearLayout.LayoutParams(0, -2, 1);
         titlePlacement.leftMargin = dp(12);
         header.addView(title, titlePlacement);
 
-        status = label("Наведите камеру на код в настройках Orbit на ПК.", 14, MainActivity.MUTED);
+        status = label(contact ? "Попроси друга открыть «Мой код» в локальных чатах Orbit."
+                : "Наведите камеру на код в настройках Orbit на ПК.", 14, MainActivity.MUTED);
         var statusPlacement = new LinearLayout.LayoutParams(-1, -2);
         statusPlacement.topMargin = dp(6);
         statusPlacement.bottomMargin = dp(12);
@@ -258,8 +261,8 @@ public final class PairScannerActivity extends Activity {
             if (value != null)
                 ui.post(() -> {
                     if (attempt != epoch || !foreground || finished) return;
-                    if (OrbitLink.isPairCode(value)) acceptCode(value);
-                    else status.setText("Это другой QR-код. Наведите камеру на код в Orbit на ПК.");
+                    if (validCode(value)) acceptCode(value);
+                    else status.setText(wrongCode(value));
                 });
         } catch (IllegalStateException closedFrame) {
             // The camera was closed while this frame was queued.
@@ -320,7 +323,8 @@ public final class PairScannerActivity extends Activity {
             try { value = decoder.image(getContentResolver(), uri); }
             catch (Exception ignored) { }
             var code = value;
-            ui.post(() -> imageResult(code, "На изображении нет действующего кода привязки Orbit."));
+            ui.post(() -> imageResult(code, contact ? "На изображении нет QR-кода контакта Orbit."
+                    : "На изображении нет действующего кода привязки Orbit."));
         });
     }
 
@@ -328,17 +332,29 @@ public final class PairScannerActivity extends Activity {
         if (isFinishing() || isDestroyed()) return;
         readingImage = false;
         pick.setEnabled(true);
-        if (code != null && OrbitLink.isPairCode(code)) acceptCode(code);
+        if (code != null && validCode(code)) acceptCode(code);
         else {
-            if (message != null) status.setText(message);
+            if (message != null) status.setText(code == null ? message : wrongCode(code));
             startCamera();
         }
+    }
+
+    private boolean validCode(String value) {
+        if (!contact) return OrbitLink.isPairCode(value);
+        try { LanContact.fromCode(value); return true; }
+        catch (Exception invalid) { return false; }
+    }
+
+    private String wrongCode(String value) {
+        if (!contact) return "Это другой QR-код. Наведите камеру на код в Orbit на ПК.";
+        return OrbitLink.isPairCode(value) ? "Это код подключения к ПК. Нужен QR-код контакта."
+                : "Нужен QR-код из раздела «Мой код» в локальных чатах Orbit.";
     }
 
     private void acceptCode(String code) {
         if (finished) return;
         finished = true;
-        setResult(RESULT_OK, new Intent().putExtra(CODE, code));
+        setResult(RESULT_OK, new Intent().putExtra(contact ? CONTACT_CODE : CODE, code));
         finish();
     }
 

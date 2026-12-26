@@ -268,19 +268,44 @@ class CallLink {
       this.remote.receivingScreen === true && this.remote.watchingScreen === true;
   }
 
-  syncScreen() {
+  syncScreen(retry) {
     if (this.closed || !this.screenSender) return Promise.resolve();
-    const track = this.wantsProjection() ? screenTrack : null;
-    const sound = track && this.wantsProjectionAudio() ? screenAudioTrack : null;
-    if (track === this.scheduledScreen && sound === this.scheduledScreenAudio) return this.screenChanges;
-    this.scheduledScreen = track;
-    this.scheduledScreenAudio = sound;
+    const track = this.wantsProjection() && screenTrack?.readyState !== 'ended' ? screenTrack : null;
+    const sound = track && this.wantsProjectionAudio() && screenAudioTrack?.readyState !== 'ended' ? screenAudioTrack : null;
+    const video = this.screenSender, audio = this.screenAudioSender;
+    let binding = this.screenBinding;
+    if (!binding || binding.track !== track || binding.sound !== sound || binding.video !== video || binding.audio !== audio) {
+      cancelBindingRetry(binding);
+      binding = this.screenBinding = { track, sound, video, audio, retries:0 };
+    } else if (retry !== binding) return this.screenChanges;
+
+    // Keep retries local to this viewer. Hiding and reopening the same live
+    // share must invalidate even an already queued callback for the old view.
+    const current = () => !this.closed && this.screenBinding === binding;
     this.screenChanges = this.screenChanges.then(async () => {
-      if (this.closed || this.scheduledScreen !== track || this.scheduledScreenAudio !== sound) return;
-      if (this.screenSender.track !== track) await replaceProjectedTrack(this.screenSender, track);
-      if (!this.closed && this.scheduledScreenAudio === sound && this.screenAudioSender && this.screenAudioSender.track !== sound)
-        await this.screenAudioSender.replaceTrack(sound);
-    }).catch(() => {});
+      if (!current()) return;
+      let failed = false;
+      if (video.track !== track) {
+        try {
+          await replaceProjectedTrack(video, track);
+          binding.retries = 0;
+        } catch { failed = true; }
+      }
+      if (!current()) return;
+      // Never send device sound without the requested picture. Even a failed
+      // video detach must not prevent the viewer from unsubscribing from audio.
+      const audible = failed ? null : sound;
+      if (audio && audio.track !== audible) {
+        try { await audio.replaceTrack(audible); }
+        catch { failed = true; }
+      }
+      if (!failed || !current() || binding.retries >= bindingRetryMs.length) return;
+      const timer = binding.timer = setTimeout(() => {
+        if (!current() || binding.timer !== timer) return;
+        binding.timer = undefined;
+        void this.syncScreen(binding);
+      }, bindingRetryMs[binding.retries++]);
+    });
     return this.screenChanges;
   }
 
@@ -433,6 +458,7 @@ class CallLink {
     this.closed = true;
     cancelBindingRetry(this.voiceBinding);
     cancelBindingRetry(this.cameraBinding);
+    cancelBindingRetry(this.screenBinding);
     this.connection.close();
     stopCallScreenAudio(this.screenAudio);
     for (const player of [this.camera, this.screen, this.audio, this.screenAudio]) {

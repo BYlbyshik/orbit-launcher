@@ -9,7 +9,10 @@ param(
     [ValidateRange(5554, 65534)] [int] $SecondPort = 5692,
     [switch] $AllowVirtualWifiLoss,
     [switch] $CheckOutbox,
-    [switch] $CheckListenOnly
+    [switch] $CheckListenOnly,
+    [switch] $CheckContactQr,
+    [switch] $CheckMedia,
+    [switch] $ChatOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,6 +73,28 @@ function Select-DuoUi([int]$port,[string]$title) {
     Tap-DuoNode $port (Find-DuoUi $port $title)
 }
 
+function Get-DuoFingerprint([string]$id) {
+    if ($id -notmatch '^[0-9a-f]{64}$') { throw 'Unexpected peer ID.' }
+    'Отпечаток · ' + ((0,4,8,12 | ForEach-Object { $id.Substring($_,4).ToUpperInvariant() }) -join ' ')
+}
+
+function Copy-DuoTestQr([int]$port,[string]$fingerprint) {
+    $other = if ($port -eq $a) { $b } else { $a }
+    $null = Find-DuoUi $port 'Мой QR-код контакта'
+    $null = Find-DuoUi $port $fingerprint
+    $path = [IO.Path]::GetTempFileName()
+    try {
+        if (!(Invoke-Duo $port shell dumpsys window | Select-String 'mCurrentFocus=' | Select-String ([regex]::Escape($pkg)))) {
+            throw 'Orbit Preview must have focus.'
+        }
+        & $Adb -P $AdbPort -s "127.0.0.1:$($port+1)" exec-out screencap -p > $path
+        if ($LASTEXITCODE) { throw 'QR capture failed.' }
+        $folder = '/sdcard/Android/data/dev.orbit.test.chatpicker/files'
+        Invoke-Duo $other shell "mkdir -p $folder" | Out-Null
+        Invoke-Duo $other push $path "$folder/qr.png" | Out-Null
+    } finally { Remove-Item -LiteralPath $path -Force }
+}
+
 function Set-DuoName([int]$port,[string]$name) {
     if($name -notin 'Aster','Polaris'){throw 'Invalid fixture name'}
     Select-DuoUi $port 'Orbit Mobile'
@@ -82,6 +107,7 @@ function Set-DuoName([int]$port,[string]$name) {
     if (!$code) {throw 'No contact code'}
     $details=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($code.Substring(12)))|ConvertFrom-Json
     if($details.Name -ne $name){throw 'Wrong profile name'}
+    if ($CheckContactQr) { Copy-DuoTestQr $port (Get-DuoFingerprint $details.Id) }
     Select-DuoUi $port 'Закрыть'
     return $code
 }
@@ -89,9 +115,17 @@ function Set-DuoName([int]$port,[string]$name) {
 function Add-DuoContact([int]$port,[string]$code,[string]$peer) {
     if($code -notmatch '^orbit-chat1:[a-zA-Z0-9+/]+=*$'){throw 'Not a valid test contact'}
     Select-DuoUi $port 'Добавить'
-    Select-DuoUi $port 'Код контакта Orbit'
-    Invoke-Duo $port shell input text $code
-    if (Invoke-Duo $port shell dumpsys input_method | Select-String 'mInputShown=true') {Invoke-Duo $port shell input keyevent 4}
+    if ($CheckContactQr) {
+        Select-DuoUi $port 'Сканировать QR'
+        Select-DuoUi $port 'Выбрать изображение'
+        $details=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($code.Substring(12)))|ConvertFrom-Json
+        $null = Find-DuoUi $port $peer
+        $null = Find-DuoUi $port (Get-DuoFingerprint $details.Id)
+    } else {
+        Select-DuoUi $port 'Код контакта Orbit'
+        Invoke-Duo $port shell input text $code
+        if (Invoke-Duo $port shell dumpsys input_method | Select-String 'mInputShown=true') {Invoke-Duo $port shell input keyevent 4}
+    }
     Select-DuoUi $port 'Добавить'
     $null=Find-DuoUi $port $peer
 }
@@ -206,7 +240,13 @@ function Test-DuoOutbox([int]$sender,[int]$receiver) {
     Write-Output 'Standalone outbox: deleted offline text stayed deleted, next text survived restart and arrived exactly once.'
 }
 
-foreach ($port in $a,$b) { Assert-OrbitDuo $port }
+foreach ($port in $a,$b) {
+    Assert-OrbitDuo $port
+    if (($CheckContactQr -or $CheckMedia) -and
+            (Invoke-Duo $port shell pm list packages dev.orbit.test.chatpicker) -notcontains 'package:dev.orbit.test.chatpicker') {
+        throw 'Install the synthetic picker from tests/Build-ChatPicker.ps1 on both test AVDs first.'
+    }
+}
 Add-Type -AssemblyName System.Drawing
 $codeA = New-DuoPeer $a Aster
 $codeB = New-DuoPeer $b Polaris
@@ -214,9 +254,18 @@ Add-DuoContact $a $codeB Polaris
 Add-DuoContact $b $codeA Aster
 Select-DuoUi $a 'Polaris'
 Select-DuoUi $b 'Aster'
+if ($CheckContactQr) { Write-Output 'Both QR images decoded and confirmed with matching peer fingerprints.' }
+if ($CheckMedia) {
+    . (Join-Path $PSScriptRoot 'AndroidPeerMedia.ps1')
+    Test-DuoMedia $a $b
+}
 Send-DuoText $a 'HiPolaris'
 $null = Find-DuoUi $b 'HiPolaris'
 if ($CheckOutbox) { Test-DuoOutbox $a $b }
+if ($ChatOnly) {
+    Write-Output 'Standalone chat checks passed.'
+    return
+}
 Select-DuoUi $a 'Позвонить · Polaris'
 Select-DuoUi $b 'Ответить'
 $null = Find-DuoUi $a 'На связи' 34

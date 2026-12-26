@@ -31,6 +31,113 @@ sealed partial class MobileHost
 // retire them. No network peer or user history is needed to fill the limits.
 sealed partial class LocalMessenger
 {
+    internal static void CheckCrossedOffers(LocalMessenger left, LocalMessenger right)
+    {
+        var sides = new[] { (left, right), (right, left) };
+        string digest = new('A', 64);
+        bool Send(LocalMessenger from, string to, Guid batch) =>
+            from.QueueAttachment(to, "fixture.bin", "fixture.bin", 1, digest, 0, null, ChatCacheKind.File, batch);
+        void Reserved(LocalMessenger from, string to)
+        {
+            var before = from.Profile;
+            try { Send(from, to, Guid.NewGuid()); }
+            catch (InvalidOperationException) when (ReferenceEquals(before, from.Profile)) { return; }
+            throw new InvalidOperationException("Reserved inbound slot was consumed");
+        }
+
+        foreach (var (sender, receiver) in sides)
+        {
+            var others = Enumerable.Range(0, 6).Select(i => $"extra-{i}").ToArray();
+            sender.Change(p => p with { Contacts = others.Append(receiver.Id).Select(id =>
+                new ChatContact(id, "Fixture", Array.Empty<ChatRoute>())).ToArray() });
+            var batch = Guid.NewGuid();
+            Send(sender, receiver.Id, batch);
+            Send(sender, receiver.Id, Guid.NewGuid());
+            Reserved(sender, receiver.Id);
+            if (Send(sender, receiver.Id, batch)) throw new InvalidOperationException("Duplicate at per-peer limit");
+
+            var four = sender.CreateGroup("Four", others.Take(4)).Conversation;
+            var two = sender.CreateGroup("Two", others.Skip(4)).Conversation;
+            Send(sender, four, Guid.NewGuid());
+            Send(sender, four, Guid.NewGuid());
+            Reserved(sender, two); // a whole batch of two would consume the last global slot
+            Send(sender, others[4], Guid.NewGuid());
+            Reserved(sender, others[5]);
+            if (sender.Profile.Attachments.Length != 11 || Send(sender, receiver.Id, batch))
+                throw new InvalidOperationException("Partial group or duplicate at global limit");
+        }
+
+        foreach (var (sender, receiver) in sides)
+        {
+            var outgoing = sender.Profile.Attachments.Where(row => row.Outgoing && row.Peer == receiver.Id).ToArray();
+            Frame? Deliver(ChatAttachment row) => receiver.ReceiveFileControl(sender.Id,
+                new Frame(1, "file-offer", Guid.NewGuid(), File: new FilePacket(row.Id, row.Name, row.Length, row.Digest)));
+            if (Deliver(outgoing[0])?.File?.State != ChatFileState.Offered ||
+                Deliver(outgoing[0])?.File?.State != ChatFileState.Offered || Deliver(outgoing[1]) != null ||
+                receiver.Profile.Attachments.Length != 12 || receiver.Profile.Attachments.Count(row => row.Peer == sender.Id) != 3)
+                throw new InvalidOperationException("Crossed offers failed or exceeded queue limits");
+        }
+
+        // Simulate listener generations with no sockets or routes. Only a current
+        // receipt for a still-pending file can release the reserved outgoing slot.
+        left.Change(p => p with { Attachments = p.Attachments.Where(row => row.Outgoing && row.Peer == right.Id).ToArray() });
+        var item = left.Profile.Attachments.First();
+        using var old = new CancellationTokenSource();
+        left.listening = old;
+        left.RememberOfferReply(item, old, ChatFileState.Offered);
+        left.listening = new CancellationTokenSource();
+        left.RememberOfferReply(item, old, ChatFileState.Offered);
+        Reserved(left, right.Id);
+        left.RememberOfferReply(item, left.listening, ChatFileState.Offered);
+        left.RememberOfferReply(item, left.listening, null);
+        Reserved(left, right.Id);
+        left.RememberOfferReply(item, left.listening, ChatFileState.Offered);
+        Send(left, right.Id, Guid.NewGuid());
+        Reserved(left, right.Id);
+    }
+
+    internal void CheckOfferLimits(string peer)
+    {
+        var ids = Enumerable.Range(0, 6).Select(_ => Guid.NewGuid()).ToArray();
+        void Expect(int index, ChatFileState? expected, string kind = "file-offer")
+        {
+            var packet = kind == "file-cancel" ? new FilePacket(ids[index]) :
+                new FilePacket(ids[index], "fixture.bin", 1, new string('A', 64));
+            var request = new Frame(1, kind, Guid.NewGuid(), File: packet);
+            var reply = ReceiveFileControl(peer, request);
+            if (expected is null ? reply is not null || Profile.Attachments.Any(row => row.Id == packet.Id) :
+                reply is null || !FileReplyMatches(request, reply) || reply.File!.State != expected)
+                throw new InvalidOperationException($"Unexpected receipt for {kind} {index}: {reply?.File?.State}");
+        }
+
+        Change(p => p with { Attachments = Enumerable.Range(0, PendingFileLimit).Select(i =>
+            new ChatAttachment(Guid.NewGuid(), $"other-{i}", "pending.bin", 1, new string('B', 64),
+                DateTimeOffset.UtcNow, false)).ToArray() });
+        Expect(0, null); // global queue full
+        Change(p => p with { Attachments = Array.Empty<ChatAttachment>() });
+        for (int i = 0; i < 3; i++) Expect(i, ChatFileState.Offered);
+        Expect(3, null); // peer queue full
+        DeclineFile(ids[0]);
+        Expect(0, ChatFileState.Declined);
+        Expect(3, ChatFileState.Offered);
+        DeclineFile(ids[1]);
+        Expect(4, null); // rate limit, despite a free queue slot
+        Expect(3, ChatFileState.Offered);
+        Expect(5, null, "file-cancel"); // cannot acknowledge an unknown ID without recording it
+        if (Profile.FileCancellations.Length != 0) throw new InvalidOperationException("Cancellation bypassed the budget");
+        Expect(2, ChatFileState.Cancelled, "file-cancel"); // an existing offer can always be cancelled
+        Expect(2, ChatFileState.Cancelled);
+        incomingLimits.TryRemove(peer, out _); // simulate a new budget window without sleeping
+        Expect(5, ChatFileState.Cancelled, "file-cancel");
+        Expect(5, ChatFileState.Cancelled, "file-cancel");
+        Expect(5, ChatFileState.Cancelled); // the delayed offer must not reappear
+        Expect(4, ChatFileState.Offered);
+        Expect(4, ChatFileState.Offered);
+        if (Profile.Attachments.Length != 5 || Profile.Attachments.Any(row => row.Id == ids[5]) ||
+            Profile.FileCancellations.Single() != new ChatReceipt(ids[5], peer, null))
+            throw new InvalidOperationException("Duplicate or resurrected file offer");
+    }
+
     internal void TrimForCheck(Guid text, Guid file, Guid groupBatch, ChatAttachment sample)
     {
         var stamp = DateTimeOffset.UnixEpoch;
@@ -100,6 +207,18 @@ static class MobileUploadChecks
         using var peer = new LocalMessenger(Path.GetFullPath("peer"), Certificate(), () => new[] { IPAddress.Loopback }, 0);
         peer.Enable(true);
         chat.AddContact(peer.ContactCode());
+        using (var left = new LocalMessenger(Path.GetFullPath("left"), Certificate(), () => Array.Empty<IPAddress>(), 0))
+        using (var right = new LocalMessenger(Path.GetFullPath("right"), Certificate(), () => Array.Empty<IPAddress>(), 0))
+        {
+            LocalMessenger.CheckCrossedOffers(left, right);
+            Console.WriteLine("Crossed offline offers, atomic group capacity, replay and stale session receipts passed.");
+        }
+        using (var receiver = new LocalMessenger(Path.GetFullPath("offer-limits"), Certificate(), () => Array.Empty<IPAddress>(), 0))
+        {
+            receiver.AddContact(peer.ContactCode());
+            receiver.CheckOfferLimits(peer.Id);
+            Console.WriteLine("Global, per-peer and rate-limited offers, real declines and early cancellation retries passed.");
+        }
         var activeChat = chat;
         using var host = new MobileHost(Path.GetFullPath("phone"), IPAddress.Loopback,
             (_, _, _) => Task.FromResult(MobileLaunchOutcome.Forbidden), port: 0, testIdentity: Certificate(),

@@ -178,7 +178,7 @@ function capturePage() {
       const tracks = [], control = { readyState:'open', send(data){ this.last = JSON.parse(data); } };
       const link = Object.assign(Object.create(CallLink.prototype), {
         id, remote:{}, transport:'connected', screen:{}, camera:{}, screenAudio:sound(id),
-        voiceChanges:Promise.resolve(), cameraChanges:Promise.resolve(), syncScreen(){},
+        voiceChanges:Promise.resolve(), cameraChanges:Promise.resolve(), screenChanges:Promise.resolve(),
         connection: {
           createDataChannel:()=>control, getTransceivers:()=>tracks,
           addTransceiver(){tracks.push({sender:{track:null, async replaceTrack(track){this.track=track;}}});}
@@ -189,7 +189,8 @@ function capturePage() {
       await link.setup({type:'offer',screenAudio:true});
     }
     const all = predicate => Array.from(links.values()).every(predicate);
-    const settled = () => Promise.all(Array.from(links.values(), link => Promise.all([link.voiceChanges, link.cameraChanges])));
+    const settled = () => Promise.all(Array.from(links.values(), link =>
+      Promise.all([link.voiceChanges, link.cameraChanges, link.screenChanges])));
     const silent = () => all(link => link.negotiated && link.voiceSender.track === null && link.control.last.muted);
   `);
   return app;
@@ -213,6 +214,12 @@ async function groupCapturePage() {
       for (const fn of callbacks) fn();
       return settled();
     }
+    function dropPeer(link) {
+      link.connection.close = () => {};
+      for (const player of [link.screen,link.camera,link.screenAudio,link.audio={}])
+        Object.assign(player,{pause(){},remove(){}});
+      drop(link.id);
+    }
     function failBindings(sender, failures) {
       const original = sender.replaceTrack;
       sender.attempts = 0;
@@ -224,6 +231,115 @@ async function groupCapturePage() {
   `);
   return app;
 }
+
+async function projectionPage() {
+  const app = await groupCapturePage();
+  app.eval(`
+    const display = screenTrack = {id:'video'}, device = screenAudioTrack = {id:'sound'};
+    for (const member of links.values())
+      member.remote = {screen:false, receivingScreen:true, watchingScreen:true};
+    const watchingBoth = link => link.screenSender.track === screenTrack && link.screenAudioSender.track === screenAudioTrack;
+    const watchingNeither = link => !link.screenSender.track && !link.screenAudioSender.track;
+  `);
+  return app;
+}
+
+test('screen and device audio recover independently on the failing link without reopening the viewer', async () => {
+  const app = await projectionPage();
+  await app.eval(`
+    failBindings(peer.screenSender, 1);
+    failBindings(peer.screenAudioSender, 1);
+    failBindings(healthy.screenSender, 0);
+    failBindings(healthy.screenAudioSender, 0);
+    shareScreen(true,true); settled();
+  `);
+  assert.equal(app.eval('watchingBoth(healthy) && watchingNeither(peer) && timers.size === 1'), true);
+  assert.equal(app.eval('peer.screenAudioSender.attempts'), 0);
+  await app.eval('const oldTimer = [...timers.values()][0]; refresh(); retry()');
+  assert.equal(app.eval('peer.screenSender.track === display && !peer.screenAudioSender.track && timers.size === 1'), true);
+  await app.eval('oldTimer(); refresh(); settled()');
+  assert.equal(app.eval('peer.screenAudioSender.attempts'), 1);
+  await app.eval('retry()');
+  assert.equal(app.eval('all(watchingBoth) && !timers.size && !events.length'), true);
+  assert.equal(app.eval('peer.screenSender.attempts === 2 && peer.screenAudioSender.attempts === 2'), true);
+  assert.equal(app.eval('healthy.screenSender.attempts === 1 && healthy.screenAudioSender.attempts === 1'), true);
+});
+
+test('persistent screen failures are bounded and a new view gets a fresh budget', async () => {
+  const app = await projectionPage();
+  await app.eval('failBindings(peer.screenSender, 3); shareScreen(true,true); settled()');
+  await app.eval('retry()');
+  await app.eval('retry()');
+  await app.eval('refresh(); refresh(); retry()');
+  assert.equal(app.eval('peer.screenSender.attempts === 3 && !timers.size && watchingNeither(peer) && watchingBoth(healthy)'), true);
+  assert.equal(app.eval('delays.join()'), '350,1300');
+  await app.eval('peer.remote.receivingScreen = false; refresh(); peer.remote.receivingScreen = true; refresh(); settled()');
+  assert.equal(app.eval('all(watchingBoth) && !timers.size'), true);
+});
+
+test('a failed screen detach still silences device audio and a stopped share cancels the retry', async () => {
+  const app = await projectionPage();
+  await app.eval('shareScreen(true,true); settled()');
+  await app.eval(`
+    let detaches = 0;
+    peer.screenSender.replaceTrack = async function(track) {
+      if (!track && ++detaches === 1) throw new Error('one failed detach');
+      this.track = track;
+    };
+    peer.remote.receivingScreen = false;
+    refresh(); settled();
+  `);
+  assert.equal(app.eval('!peer.screenAudioSender.track && timers.size === 1 && watchingBoth(healthy)'), true);
+  await app.eval('retry()');
+  assert.equal(app.eval('detaches === 2 && watchingNeither(peer) && !timers.size'), true);
+  await app.eval('failBindings(peer.screenAudioSender,1); peer.remote.receivingScreen = true; refresh(); settled()');
+  assert.equal(app.eval('timers.size'), 1);
+  await app.eval('const late = [...timers.values()][0]; shareScreen(false,false); late(); settled()');
+  assert.equal(app.eval('all(watchingNeither) && !timers.size && peer.screenAudioSender.attempts === 1'), true);
+});
+
+test('hidden, ended and dropped screen subscriptions reject stale retries, even for the same viewer ID', async () => {
+  const app = await projectionPage();
+  await app.eval('failBindings(peer.screenSender, 10); shareScreen(true,true); settled()');
+  await app.eval('const stale = [...timers.values()][0]; peer.remote.receivingScreen=false; refresh(); settled()');
+  assert.equal(app.eval('!timers.size && watchingNeither(peer)'), true);
+  await app.eval('peer.remote.receivingScreen=true; refresh(); settled()');
+  await app.eval('stale(); settled()');
+  assert.equal(app.eval('peer.screenSender.attempts === 2 && timers.size === 1'), true);
+  await app.eval('display.readyState="ended"; retry()');
+  assert.equal(app.eval('!timers.size && peer.screenSender.attempts === 2'), true);
+  await app.eval('screenTrack = {id:"next"}; refresh(); settled()');
+  await app.eval('const staleDrop = [...timers.values()][0]; dropPeer(peer); join(2)');
+  await app.eval('staleDrop(); settled()');
+  assert.equal(app.eval('!timers.size && peer.closed && peer.screenSender.attempts === 3'), true);
+  assert.equal(app.eval('watchingBoth(healthy) && watchingNeither(links.get(2))'), true);
+});
+
+test('late screen success and failure cannot attach stale audio or retry over a newer share', async () => {
+  for (const success of [true,false]) {
+    const app = await projectionPage();
+    await app.eval(`
+      let release, entered;
+      const started = new Promise(resolve => entered = resolve);
+      peer.screenSender.replaceTrack = function(track) {
+        return new Promise((resolve,reject) => {
+          entered();
+          release = ok => { if (ok) { this.track = track; resolve(); } else reject(new Error('late')); };
+        });
+      };
+      shareScreen(true,true); started;
+    `);
+    await app.eval(`
+      const sounds = [];
+      peer.screenSender.replaceTrack = async function(track){ this.track = track; };
+      peer.screenAudioSender.replaceTrack = async function(track){ sounds.push(track?.id); this.track = track; };
+      screenTrack = {id:'replacement'}; screenAudioTrack = {id:'replacement sound'};
+      refresh(); release(${success}); settled();
+    `);
+    assert.equal(app.eval('all(watchingBoth) && !timers.size && !events.length'), true);
+    assert.equal(app.eval('sounds.join()'), 'replacement sound');
+  }
+});
 
 test('only the reconnected participant gets a fresh camera track, including a fast route change', async () => {
   const app = await groupCapturePage();
@@ -346,10 +462,7 @@ test('group binding timers cannot revive ended tracks or a dropped participant',
   assert.equal(app.eval('timers.size'), 1);
   await app.eval(`
     const afterDrop = Array.from(timers.values())[0];
-    peer.connection.close = () => {};
-    for (const player of [peer.screen,peer.camera,peer.screenAudio,peer.audio={}])
-      Object.assign(player,{pause(){},remove(){}});
-    drop(2);
+    dropPeer(peer);
     join(2);
   `);
   await app.eval('afterDrop(); settled()');
