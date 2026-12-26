@@ -139,6 +139,14 @@ sealed partial class GameConsoleWindow : Window
             if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 e.Handled = true;
+                if (IsChatPanelActive)
+                {
+                    if (ReplyKeyboardOpen) ShowReplyKeyboard(false, focus: false);
+                    LeaveThread(false);
+                    ConsoleChatSearch.Focus();
+                    ConsoleChatSearch.SelectAll();
+                    return;
+                }
                 ClosePhone();
                 CloseRunEditor(returnFocus: false);
                 CloseQueue(returnFocus: false);

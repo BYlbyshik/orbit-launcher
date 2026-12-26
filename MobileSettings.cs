@@ -508,6 +508,7 @@ sealed partial class OrbitSession
             selectedCount.Text = apps.Count == 0 ? "Добавьте приложения, игры или действия ImLauncher." :
                 "На панели телефона · " + apps.Count;
         }
+        BindMobilePreview(boardPreview, PreviewLayout);
         previewOrientation.Changed += PreviewLayout;
         boardPreview.Loaded += (_, _) => PreviewLayout();
         var choose = Button(Label("Выбрать плитки", 12, Accent, true), null,

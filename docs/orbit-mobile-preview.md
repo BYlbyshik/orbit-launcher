@@ -4,6 +4,32 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 28 and Android Preview 26
+
+### Fit the launcher to a paired phone
+
+Open the assistant on the phone and turn it once in each direction. On Windows, open **Телефон → Настроить раскладку**. The device selector appears after a paired phone reports its usable area. Choose the phone to see its grid, or **Пример экрана** for a sample. The same choice is available in **Оформление телефона**. The layout is still shared by all phones.
+
+The preview uses Android's integer pixel calculations, including the screen density, system insets and any local scale override. It marks an unmeasured orientation as an example. Switch to PC appearance settings on the phone if you want the desktop size slider to control it. Widgets that the device lacks permission to see are hidden in that preview. The editor keeps separate scroll positions for portrait and landscape. Text metrics, the connection label and example readings are illustrative.
+
+The phone sends dimensions over its existing authenticated connection. No screenshot is transmitted. Windows keeps them in memory for the current host session and clears them when the phone is forgotten. Older clients still work with sample dimensions.
+
+### Controller and call changes
+
+Open the game chat list and press **Y** to type a contact or group name. Use the D-pad and **A** to type, **LB/RB** to switch languages and **X** to erase. **B** closes the keyboard, clears a query, then returns to the console on successive presses. **Ctrl+F** focuses chat search from either the chat list or an open conversation. Reply drafts and keyboard language are separate from search.
+
+An application that recreates its window during play can keep its profile. Resume checks the process identity again before using a new window. Slow controller discovery moves away from the polling path for known controllers. In standalone Android group calls, an individual sender can retry attaching the camera or microphone without stopping capture for everyone.
+
+### Preview checks
+
+Build the Windows preview with `./Build-Network-Preview.ps1 -Desktop` and Android with `./mobile/android/Build-Preview.ps1 -Isolated`. Run `./tests/Check-GameConsole.ps1 -IsolatedInput` and `./tests/Check-GameConsole.ps1 -GameChat -IsolatedInput`. These use test processes, local peers and simulated controller input.
+
+For Android use a fresh, disposable Android 14 AVD at the pairing screen, portrait orientation, automatic rotation off, rendering enabled and the isolated APK installed with `-g`. Each command requires a fresh pairing. Set `$serial` to the emulator's serial. For a dedicated ADB server pass `-AdbPort` and the path to `-Adb`.
+
+- `./tests/Check-GameMobile.ps1 -Serial $serial -PanelSizing -Isolated -Screenshots` compares the WPF and Android grids. Use 480 × 960 at 240 dpi for this compact case. The test scrolls through 36 tiles, changes the final tile remotely and rotates twice before returning to 100% scale.
+- `./tests/Check-GameMobile.ps1 -Serial $serial -ImLauncher -Isolated -Screenshots` exercises the assistant on a 720 × 1280 screen. It launches and resumes the same test process and routes pack, join and host actions to the fixture launcher.
+- `./tests/Check-GameMobile.ps1 -Serial $serial -PhoneRelay -Isolated -VirtualCameras -AllowEmulatorProjection` exercises the other direction of the call bridge. Use an empty English API 34 AVD named `OrbitPanel28` with both cameras emulated, host audio disabled, rendering enabled and the isolated APK installed with `-g`. This switch accepts the system capture prompt on that test guest. No real desktop or camera is captured. Two Windows recipients verify private preview, camera publication, screen rotation, audio on demand, unsubscribe, rejoin and host revocation. Packet counts indicate routing only. They do not measure intelligibility or frame rate.
+
 ## Desktop Preview 27 and Android Preview 25
 
 On Windows, press **Ctrl+F** in Chats to search saved conversations, contact names, groups, messages, file names and captions. Each conversation shows its latest matching message. Press Enter to open the first result, or choose a conversation. Orbit can load older history around a match. Clear the query with Escape. Search runs locally, without sending queries to peers.
@@ -106,7 +132,7 @@ Use PowerShell 7.4 on Windows and two disposable Android 14 AVDs with shared vir
 adb connect 127.0.0.1:5691
 adb connect 127.0.0.1:5693
 foreach ($device in '127.0.0.1:5691','127.0.0.1:5693') {
-    adb -s $device install -g ./dist/Orbit-Mobile-3.0.3-Preview.25.apk
+    adb -s $device install -g ./dist/Orbit-Mobile-3.0.3-Preview.26.apk
     adb -s $device shell am start -n dev.orbit.launcher.mobile.preview/.MainActivity
 }
 ./tests/Check-AndroidPeers.ps1 -AllowVirtualWifiLoss -CheckOutbox -CheckListenOnly

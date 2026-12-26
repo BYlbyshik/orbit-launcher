@@ -85,26 +85,7 @@ try {
     Wait-OrbitMarker 'pc-stopped'
     Select-OrbitAction 'Показать экран'
     Select-OrbitAction 'Экран со звуком'
-    # AOSP ATD uses SlimMediaProjectionPermissionActivity and omits the app
-    # label. Validate both the system component and its exact consent title.
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $prompt = @()
-    do {
-        Start-Sleep -Milliseconds 250
-        $focus = Invoke-OrbitEmulator shell dumpsys window | Select-String 'mCurrentFocus='
-        $slim = $focus -match 'com\.android\.fakesystemapp/com\.android\.fakesystemapp\.systemui\.SlimMediaProjectionPermissionActivity'
-        if (!$slim -and !($focus -match 'com\.android\.systemui/.*MediaProjectionPermissionActivity')) { continue }
-        $owner = if ($slim) { 'com.android.fakesystemapp' } else { 'com.android.systemui' }
-        $prompt = @(Read-OrbitScreen $owner)
-        if ($prompt.Count) { break }
-    } while ($clock.Elapsed.TotalSeconds -lt 12)
-    if (!$prompt.Count) { throw 'Android projection consent window did not appear.' }
-    $allow = $prompt | Where-Object {
-        $_.'resource-id' -eq 'android:id/button1' -and $_.text -eq 'Start now' -and $_.enabled -eq 'true'
-    } | Select-Object -First 1
-    $expected = if ($slim) { $prompt.text -contains 'Start recording or casting?' } else { $prompt.text -match 'Orbit Preview' }
-    if (!$allow -or !$expected) { throw 'Unexpected MediaProjection prompt.' }
-    Tap-OrbitControl $allow $owner
+    Confirm-OrbitVirtualProjection
     $granted = $true
     Set-OrbitMarker 'projection-granted'
     Wait-OrbitMarker 'rotate'

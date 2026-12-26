@@ -49,7 +49,9 @@ sealed partial class MobileHost : IDisposable
         Dictionary<string, int>? VoiceVolumes = null, Guid MediaId = default, string? Media = null,
         string? FileName = null, Guid CallRevision = default, long FileOffset = 0, bool StreamFile = false, bool ScreenAudio = false, bool ScreenDemand = false,
         Guid PanelRevision = default, Guid? GameRevision = null, Guid? VideoTarget = null, Guid? AudioRevision = null,
-        string? FileDigest = null, Guid? ChatGrant = null);
+        string? FileDigest = null, Guid? ChatGrant = null,
+        int PortraitWidthPx = 0, int PortraitHeightPx = 0, int PortraitDensityDpi = 0, int PortraitScale = 0,
+        int LandscapeWidthPx = 0, int LandscapeHeightPx = 0, int LandscapeDensityDpi = 0, int LandscapeScale = 0);
     sealed record GameActivity(Guid Revision, Guid? Shortcut, bool Starting);
     sealed record Tile(Guid Id, string Title, string? Icon, string? ImAction = null);
     sealed record LayoutTile(Guid Id, int Columns, int Rows, string? Title = null, string? Unit = null);
@@ -321,6 +323,7 @@ sealed partial class MobileHost : IDisposable
         {
             if (Paired() is not { } paired) return new Reply("denied");
             seenPhones[command.Device] = Environment.TickCount64;
+            RecordPanelSize(command);
             if (callWatchers.TryGetValue(command.Device, out var callWatcher)) callWatcher.TrySetResult();
             if (Update(paired.Device) is { } changed) return changed;
             if (panelWatchers.TryGetValue(command.Device, out var previous)) previous.TrySetResult();
@@ -411,6 +414,7 @@ sealed partial class MobileHost : IDisposable
             ClearCallRequests(id);
             ClearUploads(id);
             seenPhones.Remove(id);
+            screens.Remove(id);
             pairing = null;
             invitation = null;
         }
@@ -462,6 +466,7 @@ sealed partial class MobileHost : IDisposable
             SaveDevices(devices.Where(entry => entry.Device.Id != id).ToArray());
             ClearLaunchRequests(id);
             seenPhones.Remove(id);
+            screens.Remove(id);
             ClearCallRequests(id);
             voiceBudgets.Remove(id);
             chatBudgets.Remove(id);
@@ -609,7 +614,10 @@ sealed partial class MobileHost : IDisposable
             var device = devices.FirstOrDefault(entry => entry.Device.Id == command.Device);
             bool authenticated = device is not null && MatchesSecret(device.KeyHash, digest);
             if (authenticated && command.Kind is "pair" or "panel" or "presence")
+            {
                 seenPhones[command.Device] = Environment.TickCount64;
+                RecordPanelSize(command);
+            }
             if (command.Kind == "pair")
             {
                 if (authenticated) return PhonePanel(device!.Device, "paired");

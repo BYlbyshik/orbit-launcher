@@ -41,6 +41,7 @@ sealed partial class GameConsoleWindow
     void EnterThread(string id)
     {
         if (!IsChatPanelActive || threadService is not { } service || threadId is not null) return;
+        if (ReplyKeyboardOpen) ShowReplyKeyboard(false, focus: false);
         threadId = id;
         StartThreadMedia();
         threadPage = MobileChats.PageSize;
@@ -69,6 +70,7 @@ sealed partial class GameConsoleWindow
     void BackFromConversation()
     {
         if (ReplyKeyboardOpen) ShowReplyKeyboard(false);
+        else if (threadId == null && ConsoleChatSearch.Text.Length > 0) ClearChatFilter(this, new RoutedEventArgs());
         else if (threadId is null) CloseChatPanel();
         else LeaveThread(true);
     }

@@ -183,6 +183,7 @@ sealed partial class OrbitSession
             RenderPreview();
         }
 
+        BindMobilePreview(preview, RenderPreview);
         scaleSlider.ValueChanged += (_, e) =>
         {
             scale = (int)e.NewValue;

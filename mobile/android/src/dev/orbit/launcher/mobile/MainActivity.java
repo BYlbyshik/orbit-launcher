@@ -86,7 +86,8 @@ public final class MainActivity extends Activity {
     private boolean busy;
     private boolean foreground;
     private boolean closing;
-    private TextView status, connectionStatus;
+    private TextView status;
+    private BoardHeader boardHeader;
     private Boolean pcOnline;
     private final HashMap<String, MobileWidgetCard> readingViews = new HashMap<>();
     private final HashMap<String, Runnable> gameTiles = new HashMap<>();
@@ -94,6 +95,8 @@ public final class MainActivity extends Activity {
     private String gameRevision, gameShortcut;
     private boolean gameStarting;
     private int panelDraw;
+    private final int[] boardScrollY = new int[2];
+    private OrbitLink.PanelSize panelSize = new OrbitLink.PanelSize();
     private String lastBoard = "";
     private boolean readingMetrics;
     private MobileChatScreen assistantChat, localChatScreen;
@@ -459,9 +462,100 @@ public final class MainActivity extends Activity {
         return call;
     }
 
+    private final class BoardHeader extends LinearLayout {
+        private final boolean wide = landscape(), linked = link != null;
+        private final ImageView brand = new ImageView(MainActivity.this);
+        private final LinearLayout names = column();
+        private final LinearLayout actions = new LinearLayout(MainActivity.this);
+        private final TextView title = label("", 19, PAPER, true);
+        private final TextView state = label("", 11, MUTED, false);
+        private int mode = -1;
+
+        BoardHeader() {
+            super(MainActivity.this);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setBaselineAligned(false);
+            var look = appearance.style();
+            brand.setImageResource(getResources().getIdentifier("orbit_glyph", "drawable", getPackageName()));
+            brand.setImageTintList(ColorStateList.valueOf(look.accentOn(look.surface)));
+            brand.setBackground(shape(SURFACE, 13, STROKE));
+            brand.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            addView(brand, new LinearLayout.LayoutParams(dp(42), dp(40)));
+            names.setGravity(Gravity.CENTER_VERTICAL);
+            names.setBaselineAligned(false);
+            addView(names);
+            paintHeader(title, PAPER);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            title.setIncludeFontPadding(false);
+            names.addView(title);
+            state.setSingleLine(true);
+            state.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            state.setIncludeFontPadding(false);
+            names.addView(state, new LinearLayout.LayoutParams(-2, -2));
+            addView(actions);
+            if (linked) {
+                if (panel != null && panel.optBoolean("canUseChats")) {
+                    var openChats = button("Чаты", false, view -> openChats());
+                    actions.addView(openChats, new LinearLayout.LayoutParams(dp(62), dp(44)));
+                }
+                if (wide && canControlMusic()) {
+                    var music = button("♫", false, view -> openMusicRemote());
+                    music.setContentDescription("Музыка на ПК");
+                    var position = new LinearLayout.LayoutParams(dp(46), dp(44));
+                    position.setMargins(dp(6), 0, dp(6), 0);
+                    actions.addView(music, position);
+                }
+                addCallButton(actions, null, null);
+                var options = button("⋯", false, view -> options(view));
+                options.setContentDescription("Действия с подключением");
+                actions.addView(options, new LinearLayout.LayoutParams(dp(48), dp(44)));
+            } else {
+                var appearance = button("⚙", false, view -> showAppearance());
+                appearance.setContentDescription("Оформление");
+                actions.addView(appearance, new LinearLayout.LayoutParams(dp(48), dp(44)));
+            }
+        }
+
+        void paint() {
+            boolean compact = mode > 0;
+            title.setText(compact ? computer : "Orbit Mobile");
+            String status = pcOnline == null ? "Подключение…" : pcOnline ? "На связи" : "Нет связи";
+            String full = linked ? computer + " · " + status : "Ассистент";
+            state.setText(compact ? status : full);
+            state.setContentDescription(full);
+            paintHeader(state, Boolean.TRUE.equals(pcOnline) && linked ? MINT : MUTED);
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            // Use the actual padded width, including split screen and camera cutouts.
+            int width = MeasureSpec.getSize(widthSpec);
+            int next = !linked ? 0 : width < dp(wide ? 320 : 260) ? 2 : width < dp(wide ? 430 : 370) ? 1 : 0;
+            if (next != mode) {
+                mode = next;
+                boolean stacked = mode == 2;
+                setOrientation(stacked ? VERTICAL : HORIZONTAL);
+                brand.setVisibility(mode == 0 ? VISIBLE : GONE);
+                names.setOrientation(stacked ? HORIZONTAL : VERTICAL);
+                var identity = stacked ? new LinearLayout.LayoutParams(-1, dp(32)) : new LinearLayout.LayoutParams(0, -2, 1);
+                identity.leftMargin = mode == 0 ? dp(11) : 0;
+                identity.rightMargin = stacked ? 0 : dp(6);
+                names.setLayoutParams(identity);
+                title.setTextSize(sp(mode == 0 ? (wide ? 19 : 23) : 16));
+                title.setLayoutParams(stacked ? new LinearLayout.LayoutParams(0, -2, 1) : new LinearLayout.LayoutParams(-1, -2));
+                title.setImportantForAccessibility(mode == 0 ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_NO);
+                actions.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+                actions.setLayoutParams(new LinearLayout.LayoutParams(stacked ? -1 : -2, dp(stacked ? 48 : 44)));
+                paint();
+            }
+            int height = dp(mode == 2 ? 80 : wide ? 47 : 54);
+            super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+        }
+    }
+
     private void draw() {
         syncBars();
-        connectionStatus = null;
+        boardHeader = null;
         syncCallControls();
         if (localVisible && localChatScreen != null) {
             localChatScreen.draw();
@@ -476,51 +570,8 @@ public final class MainActivity extends Activity {
         padBoard(backdrop);
         showThemedRoot(backdrop);
 
-        var header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        backdrop.addView(header, new LinearLayout.LayoutParams(-1, dp(landscape() ? 47 : 54)));
-        var brand = new ImageView(this);
-        var look = appearance.style();
-        brand.setImageResource(getResources().getIdentifier("orbit_glyph", "drawable", getPackageName()));
-        brand.setImageTintList(ColorStateList.valueOf(look.accentOn(look.surface)));
-        brand.setBackground(shape(SURFACE, 13, STROKE));
-        brand.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        header.addView(brand, new LinearLayout.LayoutParams(dp(42), dp(40)));
-        var names = column();
-        var nameParams = new LinearLayout.LayoutParams(0, -2, 1);
-        nameParams.leftMargin = dp(11);
-        header.addView(names, nameParams);
-        var brandTitle = label("Orbit Mobile", landscape() ? 19 : 23, PAPER, true);
-        paintHeader(brandTitle, PAPER);
-        brandTitle.setSingleLine(true);
-        brandTitle.setEllipsize(TextUtils.TruncateAt.END);
-        names.addView(brandTitle);
-        connectionStatus = label("", 11, MUTED, false);
-        connectionStatus.setSingleLine(true);
-        connectionStatus.setEllipsize(TextUtils.TruncateAt.END);
-        names.addView(connectionStatus);
-        paintConnection();
-        if (link != null) {
-            if (panel != null && panel.optBoolean("canUseChats")) {
-                var openChats = button("Чаты", false, view -> openChats());
-                header.addView(openChats, new LinearLayout.LayoutParams(dp(62), dp(44)));
-            }
-            if (landscape() && canControlMusic()) {
-                var music = button("♫", false, view -> openMusicRemote());
-                music.setContentDescription("Музыка на ПК");
-                var position = new LinearLayout.LayoutParams(dp(46), dp(44));
-                position.setMargins(dp(6), 0, dp(6), 0);
-                header.addView(music, position);
-            }
-            addCallButton(header, null, null);
-            var options = button("⋯", false, view -> options(view));
-            options.setContentDescription("Действия с подключением");
-            header.addView(options, new LinearLayout.LayoutParams(dp(48), dp(44)));
-        } else {
-            var appearance = button("⚙", false, view -> showAppearance());
-            appearance.setContentDescription("Оформление");
-            header.addView(appearance, new LinearLayout.LayoutParams(dp(48), dp(44)));
-        }
+        boardHeader = new BoardHeader();
+        backdrop.addView(boardHeader, new LinearLayout.LayoutParams(-1, -2));
 
         status = label(feedback, 12, MUTED, false);
         paintHeader(status, MUTED);
@@ -530,11 +581,15 @@ public final class MainActivity extends Activity {
         backdrop.addView(status, statusLayout);
         status.setVisibility(feedback.isEmpty() ? View.GONE : View.VISIBLE);
 
-        ScrollView scroll = new ScrollView(this);
+        var scroll = new BoardScroll();
         scroll.setClipToPadding(false);
         scroll.setFillViewport(true);
         backdrop.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         if (link != null) {
+            boolean wide = landscape();
+            if (panel != null && !accessRevoked)
+                scroll.addOnLayoutChangeListener((view, l, t, r, b, ll, tt, rr, bb) ->
+                        measureBoard(backdrop, wide, r - l));
             drawPanel(scroll);
             if (!landscape() && canControlMusic()) {
                 var music = button("♪  Музыка на ПК", false, view -> openMusicRemote());
@@ -614,7 +669,61 @@ public final class MainActivity extends Activity {
         }), 13);
     }
 
-    private void drawPanel(ScrollView scroll) {
+    // The grid is filled asynchronously, one layout after its width is available.
+    // Restoring before that pass would make ScrollView clamp the saved offset to zero.
+    private final class BoardScroll extends ScrollView {
+        private final int axis = landscape() ? 1 : 0;
+        private boolean restore, tracking;
+
+        BoardScroll() { super(MainActivity.this); }
+
+        void contentReady() {
+            tracking = false;
+            restore = true;
+            requestLayout();
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            if (restore) {
+                restore = false;
+                scrollTo(0, boardScrollY[axis]);
+                boardScrollY[axis] = getScrollY();
+                tracking = true;
+            }
+        }
+
+        @Override protected void onScrollChanged(int x, int y, int previousX, int previousY) {
+            super.onScrollChanged(x, y, previousX, previousY);
+            if (tracking && isAttachedToWindow()) boardScrollY[axis] = y;
+        }
+    }
+
+    private void measureBoard(LinearLayout board, boolean wide, int gridWidth) {
+        if (gridWidth <= 0 || !board.isAttachedToWindow() || wide != landscape() ||
+                panel == null || chatVisible || localVisible || link == null || accessRevoked) return;
+        var insets = board.getRootWindowInsets();
+        if (Build.VERSION.SDK_INT >= 30 && insets != null && insets.isVisible(WindowInsets.Type.ime())) return;
+        // Remove extra cutout insets, but leave the ordinary themed padding for the
+        // desktop to recompute as the user drags its UI scale slider.
+        int width = gridWidth + 2 * dp(wide ? 14 : 19);
+        int height = board.getHeight() - board.getPaddingTop() - board.getPaddingBottom()
+                + dp(wide ? 6 : 17) + dp(wide ? 4 : 0);
+        if (height <= 0) return;
+        var remote = appearance.computerStyle();
+        int scale = appearance.ownSelected() || remote == null || interfaceScale() != remote.scale ? interfaceScale() : 0;
+        var next = panelSize.measured(wide, width, height, getResources().getDisplayMetrics().densityDpi, scale);
+        if (next == panelSize) return;
+        panelSize = next;
+        if (foreground && Boolean.TRUE.equals(pcOnline)) {
+            // Do not wait for a long poll to finish on first rotation. Coalesce
+            // successive cutout and multi-window resize events on the same watch.
+            stopPresence();
+            schedulePresence(240);
+        }
+    }
+
+    private void drawPanel(BoardScroll scroll) {
         gameTiles.clear();
         readingViews.clear();
         panelDraw++;
@@ -689,6 +798,7 @@ public final class MainActivity extends Activity {
                     position.bottomMargin = gap;
                     grid.addView(card, position);
                 }
+                scroll.contentReady();
                 scheduleMetrics(0);
             });
         });
@@ -946,10 +1056,7 @@ public final class MainActivity extends Activity {
     }
 
     private void paintConnection() {
-        if (connectionStatus == null) return;
-        String suffix = pcOnline == null ? "" : pcOnline ? " · На связи" : " · Нет связи";
-        connectionStatus.setText(link == null ? "Ассистент" : computer + suffix);
-        paintHeader(connectionStatus, Boolean.TRUE.equals(pcOnline) && link != null ? MINT : MUTED);
+        if (boardHeader != null) boardHeader.paint();
     }
 
     private void schedulePresence(long delay) {
@@ -982,10 +1089,11 @@ public final class MainActivity extends Activity {
         if (Boolean.FALSE.equals(pcOnline) && panel != null && !chatVisible) { refresh(); return; }
         String revision = panelRevision();
         String knownGame = revision == null ? null : gameRevision;
+        var size = panelSize;
         var socket = new Socket();
         presenceSocket = socket;
         run(presenceIo, () -> {
-            try (socket) { return target.presence(revision, knownGame, socket); }
+            try (socket) { return target.presence(revision, knownGame, socket, size); }
         }, reply -> {
             if (!receivePresence(target, socket)) return;
             String state = reply.optString("state");
@@ -1078,7 +1186,8 @@ public final class MainActivity extends Activity {
         stopPresence();
         busy = true;
         update("Получаем панель с компьютера…");
-        run(selected::panel, response -> {
+        var size = panelSize;
+        run(() -> selected.panel(size), response -> {
             busy = false;
             stopRecovery();
             switch (response.optString("state")) {
@@ -1471,6 +1580,10 @@ public final class MainActivity extends Activity {
     private int interfaceScale() { return appearance.scale(); }
 
     private void setPanel(JSONObject next) {
+        if (next == null) {
+            panelSize = new OrbitLink.PanelSize();
+            boardScrollY[0] = boardScrollY[1] = 0;
+        }
         // Revocation also applies to a chat left behind the remote or the local client.
         if (next == null || !next.optBoolean("canUseChats")) discardAssistantChat();
         else chatQueueCleared = false;
@@ -1498,8 +1611,9 @@ public final class MainActivity extends Activity {
                     stopPresence();
                     busy = true;
                     update("Проверяем новый адрес…");
+                    var size = panelSize;
                     run(() -> {
-                        JSONObject result = next.panel();
+                        JSONObject result = next.panel(size);
                         if ("panel".equals(result.optString("state"))) store.save(next);
                         return result;
                     }, result -> {

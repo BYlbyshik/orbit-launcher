@@ -9,6 +9,7 @@ let screenTrack = null, screenAudioTrack = null;
 let focusCamera = null, grid = true;
 let monitorEnabled = false, meterTimer;
 const samples = new Float32Array(512);
+const bindingRetryMs = [350, 1300];
 const syncProjection = () => Promise.all(Array.from(links.values(), link => link.syncScreen()));
 const projection = new CallProjection(track => {
   screenTrack = track;
@@ -73,6 +74,13 @@ function microphoneLost(revision, track) {
   if (revision !== microphoneRevision || track !== microphone) return;
   releaseMicrophone();
   send('mic-lost', { revision });
+}
+
+function cancelBindingRetry(binding) {
+  if (binding?.timer !== undefined) {
+    clearTimeout(binding.timer);
+    binding.timer = undefined;
+  }
 }
 
 // Only the Android call controls can open the input. Joining or repairing a link
@@ -150,10 +158,12 @@ class CallLink {
   }
 
   publish() {
-    if (this.control?.readyState !== 'open') return;
+    if (this.closed || this.control?.readyState !== 'open') return;
     const viewed = panel && watching === this.id && this.transport === 'connected' &&
       this.remote.screen === true && !document.hidden;
-    const message = JSON.stringify({ muted, camera: !!camera, screen: sharing,
+    const message = JSON.stringify({
+      muted: muted || !microphone || this.voiceSender?.track !== microphone,
+      camera: !!camera && !this.cameraBinding?.failed, screen: sharing,
       receivingScreen: viewed, watchingScreen: viewed, receivingCamera: this.cameraVisible() });
     if (message !== this.published) {
       this.control.send(message);
@@ -290,14 +300,63 @@ class CallLink {
   }
 
   syncVoice() {
-    if (this.closed || !this.voiceSender) return Promise.resolve();
-    this.voiceChanges = this.voiceChanges.then(async () => {
-      if (this.closed || this.voiceSender.track === microphone) return;
-      const track = microphone, revision = microphoneRevision;
-      try { await this.voiceSender.replaceTrack(track); }
-      catch { if (track && !this.closed) microphoneLost(revision, track); }
+    return this.syncInput(false);
+  }
+
+  // Capture is shared. A sender that cannot take a live track only affects this
+  // peer. Serialize its changes, but never block signaling on retry delays.
+  syncInput(video) {
+    const sender = video ? this.cameraSender : this.voiceSender;
+    if (this.closed || !sender) return Promise.resolve();
+    const source = video ? camera : microphone;
+    const revision = video ? cameraRevision : microphoneRevision;
+    const key = video ? 'cameraBinding' : 'voiceBinding';
+    const queue = video ? 'cameraChanges' : 'voiceChanges';
+    let binding = this[key];
+    if (!binding || binding.source !== source || binding.revision !== revision || binding.sender !== sender) {
+      cancelBindingRetry(binding);
+      binding = this[key] = { source, revision, sender, retries:0, failed:false };
+    }
+    const current = () => !this.closed && binding === this[key] && (video
+      ? cameraRevision === revision && camera === source
+      : microphoneRevision === revision && microphone === source);
+    const wanted = () => !video ? source : this.remote.receivingCamera === false ? null : source?.getVideoTracks()[0] ?? null;
+    this[queue] = this[queue].then(async () => {
+      if (!current()) return;
+      const track = wanted();
+      if (sender.track === track) {
+        // A viewer may opt out while we report camera:false. Preserve the retry
+        // budget until a real attachment succeeds, even if they toggle repeatedly.
+        if (track) {
+          cancelBindingRetry(binding);
+          binding.failed = false;
+          binding.retries = 0;
+        }
+        this.publish();
+        return;
+      }
+      if (binding.timer !== undefined || binding.failed) return;
+      try { await sender.replaceTrack(track); }
+      catch {
+        if (!current() || wanted() !== track) return;
+        binding.failed = true;
+        if (binding.retries < bindingRetryMs.length) {
+          binding.timer = setTimeout(() => {
+            if (!current()) return;
+            binding.timer = undefined;
+            binding.failed = false;
+            // Re-evaluate the subscription: a hidden camera is only advertised.
+            void this.syncInput(video);
+          }, bindingRetryMs[binding.retries++]);
+        }
+        this.publish();
+        return;
+      }
+      if (!current() || wanted() !== track) return;
+      binding.retries = 0;
+      this.publish();
     });
-    return this.voiceChanges;
+    return this[queue];
   }
 
   async describe(type, repair) {
@@ -346,23 +405,14 @@ class CallLink {
   }
 
   syncCamera() {
-    if (this.closed || !this.cameraSender) return Promise.resolve();
-    // Legacy peers omit receivingCamera and continue receiving as before.
-    const wanted = () => this.remote.receivingCamera === false ? null : camera?.getVideoTracks()[0] ?? null;
-    this.cameraChanges = this.cameraChanges.then(async () => {
-      if (this.closed) return;
-      const track = wanted();
-      if (this.cameraSender.track === track) return;
-      const stream = camera, revision = cameraRevision;
-      try { await this.cameraSender.replaceTrack(track); }
-      catch { if (track && !this.closed && wanted() === track) cameraLost(revision, stream); }
-    });
-    return this.cameraChanges;
+    return this.syncInput(true);
   }
 
   close() {
     this.releaseVoice();
     this.closed = true;
+    cancelBindingRetry(this.voiceBinding);
+    cancelBindingRetry(this.cameraBinding);
     this.connection.close();
     stopCallScreenAudio(this.screenAudio);
     for (const player of [this.camera, this.screen, this.audio, this.screenAudio]) {

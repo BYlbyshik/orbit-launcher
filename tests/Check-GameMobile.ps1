@@ -6,7 +6,9 @@ param(
     [string]$Adb = 'adb',
     [int]$AdbPort = 5037,
     [switch]$ImLauncher,
+    [switch]$PanelSizing,
     [switch]$PhoneViewer,
+    [switch]$PhoneRelay,
     [switch]$DirectPhone,
     [switch]$ChatOutbox,
     [switch]$OutboxRestart,
@@ -20,6 +22,15 @@ param(
     [switch]$Screenshots
 )
 $ErrorActionPreference = 'Stop'
+if ($PhoneRelay) {
+    if (!$Isolated -or !$VirtualCameras -or !$AllowEmulatorProjection -or $PhoneRestart -or $Speaker -or $DirectPhone) {
+        throw 'Use -PhoneRelay -Isolated -VirtualCameras -AllowEmulatorProjection only on an empty OrbitPanel28 emulator.'
+    }
+    $PhoneViewer = $true
+}
+if ($PanelSizing -and (!$Isolated -or $ChatOutbox -or $DirectPhone -or $PhoneViewer -or $ImLauncher)) {
+    throw 'Use -PanelSizing -Isolated on a disposable phone.'
+}
 if ($OutboxRestart -and (!$Isolated -or !$ChatOutbox -or !$ChatFileProvider)) {
     throw 'Use -OutboxRestart only with -Isolated -ChatOutbox -ChatFileProvider on an empty emulator.'
 }
@@ -34,7 +45,7 @@ if ($Speaker -and (!$Isolated -or !$PhoneViewer)) {
 if ($PhoneRestart -and (!$Isolated -or !$PhoneViewer)) {
     throw 'The restart test requires -PhoneViewer -Isolated on a disposable Android emulator.'
 }
-if ($VirtualCameras -and !$DirectPhone) { throw 'Virtual camera checks require -DirectPhone.' }
+if ($VirtualCameras -and !$DirectPhone -and !$PhoneRelay) { throw 'Virtual camera checks require a media fixture.' }
 if ($DirectPhone -and (!$Isolated -or !$AllowEmulatorProjection -or $PhoneViewer -or $ImLauncher)) {
     throw 'Use -DirectPhone -Isolated -AllowEmulatorProjection only on an empty Android 14 test emulator.'
 }
@@ -47,6 +58,19 @@ function Invoke-OrbitEmulator {
 }
 if ($Serial -notmatch '^(emulator-|127\.0\.0\.1:)\d+$' -or
     (Invoke-OrbitEmulator shell getprop ro.kernel.qemu) -ne '1') { throw 'Specify a disposable local emulator.' }
+if ($PhoneRelay -and ((Invoke-OrbitEmulator shell getprop ro.boot.qemu.avd_name) -ne 'OrbitPanel28' -or
+    (Invoke-OrbitEmulator shell getprop ro.build.version.sdk) -ne '34' -or
+    (Invoke-OrbitEmulator shell getprop vendor.qemu.sf.fake_camera) -ne 'both')) {
+    throw 'Require isolated OrbitPanel28 running Android 14 with both emulated cameras.'
+}
+if ($PhoneRelay) {
+    $permissions = Invoke-OrbitEmulator shell dumpsys package $package
+    foreach ($permission in 'CAMERA','RECORD_AUDIO') {
+        if (!($permissions -match "android.permission.${permission}: granted=true")) {
+            throw "Install the isolated APK with -g on the disposable emulator before the relay test. Missing $permission."
+        }
+    }
+}
 if ($SyntheticVoiceDraft -and ((Invoke-OrbitEmulator shell getprop ro.boot.qemu.avd_name) -ne 'OrbitChatRecovery34' -or
     !((Invoke-OrbitEmulator shell dumpsys package $package) -match 'android.permission.RECORD_AUDIO: granted=true'))) {
     throw 'Use a disposable OrbitChatRecovery34 AVD with -no-audio, a synthetic microphone and an isolated APK installed with -g.'
@@ -117,11 +141,11 @@ function Save-OrbitViewer([string]$Name) {
 }
 function Wait-OrbitMarker([string]$Name) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $limit = if ($OutboxRestart) { 40 } else { 24 }
+    $limit = if ($OutboxRestart -or $PhoneRelay) { 45 } else { 24 }
     $path = Join-Path $work $Name
     while (!(Test-Path -LiteralPath $path) -or !(Get-Item -LiteralPath $path).Length) {
         $errors = Join-Path $work 'errors.txt'
-        if (($DirectPhone -or $ChatOutbox) -and (Test-Path -LiteralPath $errors) -and (Get-Item -LiteralPath $errors).Length) {
+        if (($DirectPhone -or $ChatOutbox -or $PanelSizing -or $PhoneRelay) -and (Test-Path -LiteralPath $errors) -and (Get-Item -LiteralPath $errors).Length) {
             throw (Get-Content -LiteralPath $errors -Raw)
         }
         if ($clock.Elapsed.TotalSeconds -gt $limit) {
@@ -130,6 +154,34 @@ function Wait-OrbitMarker([string]$Name) {
         }
         Start-Sleep -Milliseconds 150
     }
+}
+function Confirm-OrbitVirtualProjection {
+    if (!$Isolated -or !$AllowEmulatorProjection -or (!$DirectPhone -and !$PhoneRelay) -or
+        $package -ne 'dev.orbit.launcher.mobile.preview' -or
+        (Invoke-OrbitEmulator shell getprop ro.kernel.qemu) -ne '1' -or
+        (Invoke-OrbitEmulator shell getprop ro.build.version.sdk) -ne '34') {
+        throw 'Only the disposable Android 14 test image may be shared.'
+    }
+    # AOSP ATD uses SlimMediaProjectionPermissionActivity and omits the app
+    # label. Validate both the system component and its exact consent title.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $prompt = @()
+    do {
+        Start-Sleep -Milliseconds 250
+        $focus = Invoke-OrbitEmulator shell dumpsys window | Select-String 'mCurrentFocus='
+        $slim = $focus -match 'com\.android\.fakesystemapp/com\.android\.fakesystemapp\.systemui\.SlimMediaProjectionPermissionActivity'
+        if (!$slim -and !($focus -match 'com\.android\.systemui/.*MediaProjectionPermissionActivity')) { continue }
+        $owner = if ($slim) { 'com.android.fakesystemapp' } else { 'com.android.systemui' }
+        $prompt = @(Read-OrbitScreen $owner)
+        if ($prompt.Count) { break }
+    } while ($clock.Elapsed.TotalSeconds -lt 12)
+    if (!$prompt.Count) { throw 'Android projection consent window did not appear.' }
+    $allow = $prompt | Where-Object {
+        $_.'resource-id' -eq 'android:id/button1' -and $_.text -eq 'Start now' -and $_.enabled -eq 'true'
+    } | Select-Object -First 1
+    $expected = if ($slim) { $prompt.text -contains 'Start recording or casting?' } else { $prompt.text -match 'Orbit Preview' }
+    if (!$allow -or !$expected) { throw 'Unexpected MediaProjection prompt.' }
+    Tap-OrbitControl $allow $owner
 }
 function Set-OrbitMarker([string]$Name) {
     Set-Content -LiteralPath (Join-Path $work $Name) -Value 'ok'
@@ -141,10 +193,11 @@ try {
         return
     }
     if ($PhoneViewer -and $ImLauncher) { throw 'Use one scenario at a time.' }
-    $result = & (Join-Path $PSScriptRoot 'Check-GameConsole.ps1') -MobileEmulator:(!$PhoneViewer) -PhoneViewer:$PhoneViewer -ChatOutbox:$ChatOutbox
+    $result = & (Join-Path $PSScriptRoot 'Check-GameConsole.ps1') -MobileEmulator:(!$PhoneViewer) -PhoneViewer:$PhoneViewer -ChatOutbox:$ChatOutbox -IsolatedInput
     if ($result[-1] -notmatch '^Android emulator fixture directory: (.+)$') { throw 'No emulator host.' }
     $work = $Matches[1]
     if ($ChatOutbox) { Write-Output "Android chat outbox: $work" }
+    if ($PanelSizing) { Write-Output "Android sizing: $work" }
     if ($PhoneViewer) { Write-Output "Android viewer: $work" }
     Wait-OrbitMarker 'invite-code'
     $code = Get-Content -LiteralPath (Join-Path $work 'invite-code') -Raw
@@ -162,11 +215,17 @@ try {
         throw 'Comparison failed. No device approved.'
     }
     if ($PhoneRestart) { Set-OrbitMarker 'restart-app' }
+    if ($PhoneRelay) { Set-OrbitMarker 'phone-relay' }
+    if ($PanelSizing) { Set-OrbitMarker 'panel-sizing' }
     if ($Speaker) { Set-OrbitMarker 'speaker-test' }
     if ($SyntheticVoiceDraft) { Set-OrbitMarker 'voice-draft' }
     if ($OutboxRestart) { Set-OrbitMarker 'outbox-restart' }
     Set-OrbitMarker 'approve'
     Wait-OrbitMarker 'paired'
+    if ($PanelSizing) {
+        . (Join-Path $PSScriptRoot 'PanelSizing.ps1')
+        return
+    }
     if ($ChatOutbox) {
         . (Join-Path $PSScriptRoot 'ChatOutbox.ps1')
         return
@@ -206,6 +265,10 @@ try {
             }
             Tap-OrbitControl (Find-OrbitControl 'Выключить микрофон телефона')
             Wait-OrbitMarker 'input-off'
+            if ($PhoneRelay) {
+                . (Join-Path $PSScriptRoot 'PhoneRelay.ps1')
+                return
+            }
             Tap-OrbitControl (Find-OrbitControl 'Видео участников · 2')
             $share = Find-OrbitControl 'Экран · Мира'
             Save-OrbitViewer 'sources'
@@ -319,7 +382,7 @@ try {
     Write-Output 'Offline state, automatic reconnect, permissions, exit and revocation passed.'
 }
 finally {
-    if ($ChatOutbox -and $work -and !(Test-Path -LiteralPath (Join-Path $work 'passed'))) { Set-OrbitMarker 'cancel' }
+    if (($ChatOutbox -or $PanelSizing) -and $work -and !(Test-Path -LiteralPath (Join-Path $work 'passed'))) { Set-OrbitMarker 'cancel' }
     Invoke-OrbitEmulator shell settings put system user_rotation 0
     Invoke-OrbitEmulator shell rm -f $remote
 }

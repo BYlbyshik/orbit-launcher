@@ -26,6 +26,50 @@ sealed class GameController(RunningWindow? game, Func<uint, ushort?>? input = nu
     long nextScan;
     long? previousPoll;
     int owner = -1;
+    bool separateDiscovery;
+    Task<int>? discovery;
+
+    // A stalled XInput call may have missed releases. Disarm edges and holds,
+    // but keep track of which slots are usable instead of probing all four again.
+    internal void DiscardDelayedSample(long now)
+    {
+        owner = -1;
+        nextScan = now + 1000;
+        separateDiscovery = true;
+        for (int i = 0; i < slots.Length; ++i)
+        {
+            slots[i].Ready = false;
+            slots[i].HeldSince = null;
+        }
+    }
+
+    ushort? ReadSlot(int i, Slot pad) =>
+        input is null ? ReadXInput((uint)i, pad.Previous) : input((uint)i);
+
+    void DiscoverVacantSlots(bool scan)
+    {
+        if (discovery is { IsCompleted: true } finished)
+        {
+            discovery = null;
+            int found = finished.GetAwaiter().GetResult();
+            for (int i = 0; i < slots.Length; i++)
+                if ((found & (1 << i)) != 0) slots[i].Connected = true;
+        }
+        if (!scan || discovery != null) return;
+        int vacant = 0;
+        for (int i = 0; i < slots.Length; i++)
+            if (!slots[i].Connected) vacant |= 1 << i;
+        if (vacant == 0) return;
+        // Never block a known controller behind a slow disconnected driver.
+        // The worker returns presence only. Read fresh buttons after discovery.
+        discovery = Task.Run(() =>
+        {
+            int found = 0;
+            for (int i = 0; i < slots.Length; i++)
+                if ((vacant & (1 << i)) != 0 && ReadSlot(i, default).HasValue) found |= 1 << i;
+            return found;
+        });
+    }
 
     internal Sample Poll() => Read(Environment.TickCount64);
 
@@ -35,13 +79,14 @@ sealed class GameController(RunningWindow? game, Func<uint, ushort?>? input = nu
         previousPoll = now;
         bool scan = now >= nextScan;
         if (scan) nextScan = now + 1000;
+        if (separateDiscovery) DiscoverVacantSlots(scan);
         bool connected = false, open = false;
         int pressed = 0;
         for (int i = 0; i < slots.Length; ++i)
         {
             ref Slot pad = ref slots[i];
-            if (!scan && !pad.Connected) continue;
-            ushort? sample = input is null ? ReadXInput((uint)i, pad.Previous) : input((uint)i);
+            if ((!scan || separateDiscovery) && !pad.Connected) continue;
+            ushort? sample = ReadSlot(i, pad);
             if (sample is not ushort buttons)
             {
                 pad = default;
@@ -193,13 +238,14 @@ sealed partial class GameConsoleWindow
         finally { pendingTarget = default; readingController = false; }
 
         if (closed || current != pad || !controller.IsEnabled) return;
-        if (Environment.TickCount64 - started > 300)
-        {
-            pad = new GameController(current.Game);
-            return;
-        }
         var interval = TimeSpan.FromMilliseconds(!sample.Connected ? 1000 : current.Game is null ? 32 : 80);
         if (controller.Interval != interval) controller.Interval = interval;
+        long finished = Environment.TickCount64;
+        if (finished - started > 300)
+        {
+            current.DiscardDelayedSample(finished);
+            return;
+        }
         if (current.Game is { } target)
         {
             if (sample.OpenMenu && !IsConsoleForeground && RunningApps.IsSameGameWindow(target) &&

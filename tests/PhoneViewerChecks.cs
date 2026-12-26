@@ -45,7 +45,9 @@ sealed partial class LocalCall
         var pending = phone.Pending!;
         Mark("comparison", pending.Comparison);
         await Await(() => File.Exists("approve"), "comparison");
-        if (!phone.Approve(pending.Id, allowLaunch: false, allowCalls: true, allowCallAudio: true, allowCallVideo: true))
+        bool relay = File.Exists("phone-relay");
+        if (!phone.Approve(pending.Id, allowLaunch: false, allowCalls: true, allowCallAudio: true, allowCallVideo: true,
+            allowCallScreen: relay))
             throw new Exception("Pairing failed");
         await Await(() => phone.PhoneOnline(pending.Id), "phone online");
         // Even with the PC preview hidden, the mobile viewer can request this one screen.
@@ -105,6 +107,11 @@ sealed partial class LocalCall
         if (!MicMuted) throw new Exception("Stale PC command unmuted the phone");
         await CheckMedia("phoneVoice.current.active && muted");
         Mark("input-off");
+        if (relay)
+        {
+            await CheckPhoneRelay(phone, screen, camera, bridge, token);
+            return;
+        }
         await Await(() => bridge.Target?.Id == share.Id && bridge.Viewing, "select screen");
         await CheckMedia("phoneVoice.screenViewer?.name === 'Мира' && phoneVoice.current.demoStream && phoneVoice.current.returnSender.track === phoneVoice.screenViewer.screen.srcObject.getVideoTracks()[0]");
         Mark("screen");

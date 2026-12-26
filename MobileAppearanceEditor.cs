@@ -211,6 +211,7 @@ sealed partial class OrbitSession
                 choose.IsEnabled = save.IsEnabled = true;
             }
         };
+        BindMobilePreview(previewBoard, Paint);
         orientation.Changed += Paint;
         Paint();
         if (!ShowEditor(dialog, orientation.Control) || preview) return;

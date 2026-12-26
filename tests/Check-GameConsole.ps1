@@ -40,12 +40,14 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopSessionChecks.cs') -Dest
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TaskbarRecoveryChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneLaunchChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameMobileChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PanelSizingChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'QuickLaunchChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopWindowChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameChatChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameAttachmentChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopAttachmentChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneViewerChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneRelayChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DirectPhoneChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameIslandChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FrameTimingChecks.cs') -Destination $code
@@ -64,6 +66,7 @@ if ($GameChat -or $FrameTiming -or $Sampling -or $Steam -or $IsolatedInput) {
     }
 }
 if ($IsolatedInput -or $FrameTiming) {
+    if ($MobileEmulator -and !$ChatOutbox) { Set-FixtureSource 'MobileHost.cs' 'Name: Environment.MachineName' 'Name: "Полюс"' }
     # Keep background checks from reserving system shortcuts or using a connected gamepad.
     # Explicit fixture input delegates still drive the production polling path.
     Set-FixtureSource 'GameController.cs' 'input is null ? ReadXInput((uint)i, pad.Previous)' 'input is null ? null'

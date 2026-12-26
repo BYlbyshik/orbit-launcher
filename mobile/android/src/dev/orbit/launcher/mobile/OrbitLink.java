@@ -117,7 +117,51 @@ final class OrbitLink implements ChatBackend {
     }
 
     JSONObject pairStatus() throws Exception { return request("pair", new JSONObject()); }
-    JSONObject panel() throws Exception { return request("panel", new JSONObject()); }
+    // Measured on the UI thread, handed to the network thread as an immutable snapshot.
+    // Only include orientations actually seen on the paired device.
+    static final class PanelSize {
+        private static final class Viewport {
+            final int width, height, density;
+            Viewport(int width, int height, int density) {
+                this.width = width;
+                this.height = height;
+                this.density = density;
+            }
+        }
+
+        private final Viewport portrait, landscape;
+        private final int override;
+
+        PanelSize() { this(null, null, 0); }
+
+        private PanelSize(Viewport portrait, Viewport landscape, int override) {
+            this.portrait = portrait;
+            this.landscape = landscape;
+            this.override = override;
+        }
+
+        PanelSize measured(boolean wide, int width, int height, int density, int scale) {
+            var old = wide ? landscape : portrait;
+            if (old != null && old.width == width && old.height == height && old.density == density && scale == override) return this;
+            var size = new Viewport(width, height, density);
+            return new PanelSize(wide ? portrait : size, wide ? size : landscape, scale);
+        }
+
+        private void write(JSONObject data, String name, Viewport size) throws Exception {
+            if (size == null) return;
+            data.put(name + "WidthPx", size.width).put(name + "HeightPx", size.height)
+                .put(name + "DensityDpi", size.density).put(name + "Scale", override);
+        }
+
+        private JSONObject data() throws Exception {
+            var data = new JSONObject();
+            write(data, "portrait", portrait);
+            write(data, "landscape", landscape);
+            return data;
+        }
+    }
+
+    JSONObject panel(PanelSize size) throws Exception { return request("panel", size.data()); }
     JSONObject panel(Socket connection) throws Exception {
         return exchange("panel", new JSONObject(), null, null, connection, 2200).status;
     }
@@ -128,10 +172,10 @@ final class OrbitLink implements ChatBackend {
         finally { java.util.Arrays.fill(secret, (byte) 0); }
     }
 
-    JSONObject presence(String revision, String gameRevision, Socket connection) throws Exception {
+    JSONObject presence(String revision, String gameRevision, Socket connection, PanelSize size) throws Exception {
         return revision == null
-                ? exchange("presence", new JSONObject(), null, null, connection, 4200).status
-                : exchange("panel-watch", new JSONObject().put("panelRevision", revision)
+                ? exchange("presence", size.data(), null, null, connection, 4200).status
+                : exchange("panel-watch", size.data().put("panelRevision", revision)
                     .put("gameRevision", gameRevision), null, null, connection, 26000).status;
     }
 

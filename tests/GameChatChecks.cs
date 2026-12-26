@@ -156,6 +156,7 @@ sealed partial class OrbitSession
         AssertChat(await Send(c, "Я на северном склоне, до станции минуты две."), "group response");
         var panel = StartPanel();
         await Wait(() => panel.ConsoleChatList.Items.Count == 3, "participants");
+        await panel.TestControllerChatSearch(b.Id);
         await panel.OpenThreadForTest(b.Id);
         panel.ThreadInput.Text = "Черновик для Миры";
         GameConsoleWindow.PressChat(panel.BackFromChat);
@@ -539,6 +540,51 @@ sealed partial class GameConsoleWindow
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
     }
     internal bool ThreadShows(string text) => shownReplies.Any(row => row.Text == text);
+
+    internal async Task TestControllerChatSearch(string target)
+    {
+        controller.Stop();
+        void Press(ushort key)
+        {
+            HandleController(key);
+            HandleController(0);
+        }
+        HandleController(0);
+        Press(0x8000);
+        CheckPad(ReplyKeyboardOpen && threadId == null && !ChatsFooter.IsVisible, "chat filter keyboard");
+        Press(2); Press(2); Press(8); Press(8); Press(8); Press(0x1000);
+        Press(8); Press(0x1000);
+        CheckPad(ConsoleChatSearch.Text == "ми" && ConsoleChatList.Items.Count == 1 &&
+            SelectedChat == target && ThreadInput.Text == "", "filter with D-pad");
+        Width = 960;
+        Height = 600;
+        UpdateLayout();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        CheckPad(ThreadKeyboard.IsVisible && ConsoleChatList.ActualHeight > 45 &&
+            ConsoleChatList.TranslatePoint(new Point(0, ConsoleChatList.ActualHeight), ThreadKeyboard).Y <= 1,
+            $"keyboard obscures results: {ThreadKeyboard.IsVisible} / {ConsoleChatList.ActualHeight}");
+        await CaptureQuick("chat-filter", 960, 600);
+        UpdateLayout();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Press(0x100); Press(0x1000);
+        CheckPad(ConsoleChatList.Items.Count == 0 && EmptyConsoleChats.IsVisible, "empty query result");
+        Press(0x4000);
+        CheckPad(SelectedChat == target, "filter backspace");
+        Press(0x2000);
+        CheckPad(!ReplyKeyboardOpen && ChatsFooter.IsVisible && SelectedChat == target && replyIndex == 11 &&
+            !replyLatin && threadId == null, "search leaked reply settings");
+        Press(0x2000);
+        CheckPad(ConsoleChatSearch.Text == "" && IsChatPanelActive && ConsoleChatList.Items.Count == 3,
+            "B should clear filter first");
+        ConsoleChatSearch.Text = "пустой результат";
+        PressChat(ChatSearchClear);
+        CheckPad(ConsoleChatList.Items.Count == 3, "clear filter button");
+        ConsoleChatSearch.Text = "не найдено";
+        Press(0x8000); Press(0x20); Press(0x20);
+        CheckPad(!ReplyKeyboardOpen && ConsoleChatSearch.Text == "" && IsChatPanelActive &&
+            ConsoleChatList.Items.Count == 3, "reopen should show all contacts");
+        Console.WriteLine("Chat search: D-pad, Y, X, B, clear, empty query, reopening and separate reply state passed.");
+    }
 
     internal async Task TestControllerReply()
     {

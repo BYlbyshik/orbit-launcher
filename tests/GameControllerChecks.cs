@@ -108,6 +108,47 @@ sealed partial class GameConsoleWindow
         Console.WriteLine("Gamepad: hot-plug, four slots, independent edges, analog directions, release, stall and hold passed.");
     }
 
+    internal static async Task CheckSlowControllerProbe()
+    {
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ushort keys = 0;
+        int scans = 0;
+        var reader = new GameController(null, slot =>
+        {
+            if (slot == 0) return keys;
+            if (slot != 3 || Interlocked.Increment(ref scans) == 1) return null;
+            entered.TrySetResult();
+            release.Wait(3000);
+            finished.TrySetResult();
+            return null;
+        });
+        reader.Read(0);
+        keys = 0x1000;
+        reader.Read(32);
+        try
+        {
+            // Simulate the dispatcher discarding a >300 ms sample. Do not
+            // sleep on a driver or send any input to the user's desktop.
+            reader.DiscardDelayedSample(1400);
+            CheckPad(reader.Read(1432).Pressed == 0 && scans == 1, "held input replayed or instant re-scan");
+            keys = 0;
+            reader.Read(1464);
+            reader.Read(2400);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            keys = 8;
+            CheckPad(reader.Read(2432).Pressed == 8 && !finished.Task.IsCompleted, "vacant slot blocked the active pad");
+            keys = 0;
+            reader.Read(3460);
+            keys = 0x1000;
+            CheckPad(reader.Read(3492).Pressed == 0x1000 && scans == 2, "overlapping discovery or lost A press");
+        }
+        finally { release.Set(); }
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Console.WriteLine("Gamepad: slow vacant slot isolated, held input ignored, active navigation uninterrupted.");
+    }
+
     void CheckPadCategories()
     {
         void Press(ushort key) { HandleController(key); HandleController(0); }

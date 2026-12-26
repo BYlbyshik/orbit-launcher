@@ -12,13 +12,55 @@ namespace Orbit;
 
 sealed class MobileBoardPreview : Border
 {
-    sealed record BoardColors(Brush Paper, Brush Muted, Brush Accent, Brush Edge, Brush AppSurface, Brush WidgetSurface);
+    sealed record BoardColors(Brush Paper, Brush Muted, Brush Accent, Brush Edge, Brush AppSurface, Brush WidgetSurface,
+        Brush IconSurface, bool UsePalette);
     static readonly Brush[] Emblems = { Brush("#FF285A56"), Brush("#FF325971"), Brush("#FF5C4E75"), Brush("#FF765A43") };
     readonly Viewbox device = new() { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly };
     readonly Dictionary<Guid, (Item App, ImageSource? Image)> icons = new();
     readonly Action<Guid>? select;
     internal event Action<Guid, Guid, bool>? TileDropped;
     bool? lastLandscape;
+    internal MobilePreviewDevice? Phone { get; set; }
+    internal string Computer { get; set; } = "Компьютер";
+    readonly TextBlock details = Label("", 11, Muted);
+    readonly Dictionary<(Guid, bool), (double Offset, Guid Anchor, double Delta)> positions = new();
+    (Guid Id, bool Wide) lastKey;
+    ScrollViewer? currentScroll;
+    List<DropTile>? currentTiles;
+
+    internal void SetSelector(Button selector)
+    {
+        Child = null;
+        var host = new DockPanel();
+        DockPanel.SetDock(selector, Dock.Top);
+        host.Children.Add(selector);
+        details.TextAlignment = TextAlignment.Center;
+        details.TextWrapping = TextWrapping.Wrap;
+        details.Margin = new Thickness(0, 5, 0, 0);
+        DockPanel.SetDock(details, Dock.Bottom);
+        host.Children.Add(details);
+        host.Children.Add(device);
+        Child = host;
+    }
+
+    void PreservePosition(Guid id, bool landscape, ScrollViewer scroll, List<DropTile> tiles)
+    {
+        if (currentScroll is { } previous && previous.ViewportHeight > 0 && currentTiles != null)
+        {
+            double y = previous.VerticalOffset;
+            var anchor = currentTiles.FirstOrDefault(tile => tile.Bounds.Bottom > y);
+            positions[lastKey] = (y, anchor?.Id ?? Guid.Empty, y - (anchor?.Bounds.Top ?? 0));
+        }
+        lastKey = (id, landscape);
+        currentTiles = tiles;
+        currentScroll = scroll;
+        if (positions.TryGetValue(lastKey, out var saved) && saved.Offset > 0)
+        {
+            var tile = tiles.FirstOrDefault(cell => cell.Id == saved.Anchor);
+            double offset = tile == null ? saved.Offset : tile.Bounds.Top + Math.Min(saved.Delta, tile.Bounds.Height - 1);
+            scroll.ScrollToVerticalOffset(Math.Max(0, offset));
+        }
+    }
 
     sealed record DragTile(MobileBoardPreview Board, Guid Id);
     sealed record DropTile(Guid Id, Rect Bounds);
@@ -46,23 +88,40 @@ sealed class MobileBoardPreview : Border
         Color backdropPaper = TextColor(background);
         bool originalSurface = look.Surface == MobileAppearance.Default.Surface;
         byte opacity = (byte)Math.Round(look.Opacity * 2.55, MidpointRounding.AwayFromZero);
+        bool original = originalSurface && look.Accent == MobileAppearance.Default.Accent;
+        var iconSurface = new SolidColorBrush((original ? Color.FromRgb(44, 81, 84) : Blend(surface, accent, .22)) with { A = opacity });
         var colors = new BoardColors(new SolidColorBrush(paper), new SolidColorBrush(Blend(paper, surface, .32)),
             new SolidColorBrush(VisibleAccent(accent, surface, paper)),
             originalSurface ? Brush("#FF2F4C50") : new SolidColorBrush(Blend(surface, paper, .22)),
             new SolidColorBrush(surface with { A = opacity }),
-            new SolidColorBrush((originalSurface ? Color.FromRgb(30, 66, 67) : Blend(surface, accent, .11)) with { A = opacity }));
-        double factor = Math.Clamp(scale, 85, 125) / 100d;
-        int Dp(int value) => (int)Math.Round(value * factor, MidpointRounding.AwayFromZero);
-        int gap = Dp(8);
-        int width = landscape ? 760 : 390;
-        int inset = Dp(landscape ? 14 : 19);
-        int screenHeight = landscape ? 390 : 735;
-        int available = width - 2 * inset;
-        int columns = Math.Clamp(available / Dp(105), 2, landscape ? 6 : 4);
-        int unit = Math.Max(Dp(54), (available + gap) / columns - gap);
+            new SolidColorBrush((originalSurface ? Color.FromRgb(30, 66, 67) : Blend(surface, accent, .11)) with { A = opacity }),
+            iconSurface, original);
+        var measured = Phone?.Screen(landscape);
+        var view = measured ?? MobileViewport.Example(landscape);
+        int effective = view.Scale(scale);
+        double density = view.DensityDpi / 160d;
+        double factor = effective / 100d;
+        int Px(int value) => view.Px(value, scale);
+        double Dp(int value) => Px(value) / density;
+        double gap = Dp(8);
+        double width = view.Width / density;
+        int edge = landscape ? 14 : 19;
+        double inset = Dp(edge);
+        double screenHeight = view.Height / density;
+        int gridWidth = view.Width - 2 * Px(edge);
+        double available = gridWidth / density;
+        int columns = view.Columns(landscape, scale);
+        double pitch = ((gridWidth + Px(8)) / columns) / density;
+        bool hideWidgets = Phone?.Device.CanReadMetrics == false && cells.Any(cell => cell.IsWidget);
+        if (hideWidgets) cells = cells.Where(cell => !cell.IsWidget).ToArray();
+        string info = measured == null ? "Пример" : $"{view.Width} × {view.Height} px";
+        details.Text = $"{info}  ·  Сетка {columns}  ·  {effective}%" +
+            (view.LocalScale == 0 ? "" : " на телефоне") +
+            (Phone != null && measured == null ? "\nПоверните телефон для точного размера" : "") +
+            (hideWidgets ? "\nВиджеты скрыты в правах телефона" : "");
         var outline = new Border
         {
-            Width = width + 15, Height = screenHeight + 15,
+            Width = width + 16, Height = screenHeight + 16,
             CornerRadius = new CornerRadius(32), BorderThickness = new Thickness(2),
             Background = Brush("#FF101A22"), BorderBrush = Brush("#FF456070"), Padding = new Thickness(6)
         };
@@ -79,25 +138,73 @@ sealed class MobileBoardPreview : Border
             layers.Children.Add(new Border { CornerRadius = new CornerRadius(25),
                 Background = new SolidColorBrush(background with { A = shade }), IsHitTestVisible = false });
         }
-        var content = new DockPanel { Margin = new Thickness(inset, Dp(landscape ? 6 : 17), inset, Dp(9)) };
+        var content = new DockPanel { Margin = new Thickness(inset, Dp(landscape ? 6 : 17), inset, landscape ? Dp(4) : 0) };
         layers.Children.Add(content);
         screen.Child = layers;
-        var top = new DockPanel { Height = Dp(landscape ? 47 : 54), Margin = new Thickness(0, 0, 0, Dp(6)) };
+        bool stacked = gridWidth < Px(landscape ? 320 : 260);
+        bool small = gridWidth < Px(landscape ? 430 : 370);
+        var top = new DockPanel { Height = Dp(stacked ? 80 : landscape ? 47 : 54) };
         DockPanel.SetDock(top, Dock.Top);
         content.Children.Add(top);
-        var emblem = Panel(new SolidColorBrush(Blend(surface, accent, .24)), 11, stroke: colors.Edge);
-        emblem.Width = emblem.Height = Dp(40);
+        var emblem = Panel(colors.AppSurface, Dp(13), stroke: colors.Edge);
+        emblem.Width = Dp(42);
+        emblem.Height = Dp(40);
         emblem.Margin = new Thickness(0, 0, Dp(11), 0);
-        emblem.VerticalAlignment = VerticalAlignment.Top;
-        var mark = Glyph("\uE7FC", Dp(22), colors.Accent);
-        mark.HorizontalAlignment = HorizontalAlignment.Center;
-        mark.VerticalAlignment = VerticalAlignment.Center;
-        emblem.Child = mark;
-        top.Children.Add(emblem);
-        var identity = new StackPanel();
-        identity.Children.Add(Label("Orbit Mobile", Dp(landscape ? 19 : 23), new SolidColorBrush(backdropPaper), true));
-        identity.Children.Add(Label("Панель компьютера", Dp(11), new SolidColorBrush(Blend(backdropPaper, background, .28))));
+        emblem.VerticalAlignment = VerticalAlignment.Center;
+        // Same 96-unit vector as the Android launcher panel.
+        var mark = new Canvas { Width = 96, Height = 96 };
+        foreach (var (path, weight, alpha) in new[] { ("M76,42 A28,28 0 1 0 57,75", 5.8, 1d),
+            ("M34,59 C46,45 54,40 65,38", 3.3, .74) })
+            mark.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse(path), Stroke = colors.Accent,
+                StrokeThickness = weight, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, Opacity = alpha });
+        mark.Children.Add(new System.Windows.Shapes.Path { Data = new EllipseGeometry(new Point(69, 55), 7, 7), Fill = colors.Accent });
+        emblem.Child = new Viewbox { Child = mark };
+        if (!small) top.Children.Add(emblem);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Height = Dp(stacked ? 48 : 44), VerticalAlignment = VerticalAlignment.Center };
+        void Key(string text, int w, bool icon = false, int before = 0, int after = 0, bool call = false)
+        {
+            var button = Panel(call ? colors.IconSurface : colors.AppSurface, Dp(12), default, colors.Edge);
+            var glyph = icon ? Glyph(text, Dp(15), colors.Accent) : Label(text, Dp(13), colors.Paper, true);
+            glyph.VerticalAlignment = VerticalAlignment.Center;
+            glyph.HorizontalAlignment = HorizontalAlignment.Center;
+            button.Child = glyph;
+            button.Width = Dp(w);
+            button.Height = Dp(44);
+            button.Margin = new Thickness(Dp(before), 0, Dp(after), 0);
+            actions.Children.Add(button);
+        }
+        if (Phone?.Device.CanUseChats == true) Key("Чаты", 62);
+        if (landscape && Phone?.Device.CanControlMusic == true) Key("\uE8D6", 46, true, 6, 6);
+        if (Phone?.Device.CanControlCalls == true) Key("\uE717", 47, true, after: 6, call: true);
+        Key("\uE712", 48, true);
+        DockPanel.SetDock(actions, stacked ? Dock.Bottom : Dock.Right);
+        top.Children.Add(actions);
+        var identity = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, stacked ? 0 : Dp(6), 0) };
+        var state = Label(Phone == null ? "Панель компьютера" : small ? "На связи" : Computer + " · На связи",
+            Dp(11), Phone == null ? new SolidColorBrush(Blend(backdropPaper, background, .28)) : colors.Accent);
+        state.TextTrimming = TextTrimming.CharacterEllipsis;
+        state.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(state, stacked ? Dock.Right : Dock.Bottom);
+        identity.Children.Add(state);
+        var titleLine = Label(small && Phone != null ? Computer : "Orbit Mobile", Dp(small ? 16 : landscape ? 19 : 23),
+            new SolidColorBrush(backdropPaper), true);
+        titleLine.TextTrimming = TextTrimming.CharacterEllipsis;
+        identity.Children.Add(titleLine);
         top.Children.Add(identity);
+
+        if (!landscape && Phone?.Device.CanControlMusic == true)
+        {
+            var music = Panel(colors.AppSurface, Dp(12), default, colors.Edge);
+            music.Height = Dp(42);
+            music.Margin = new Thickness(0, Dp(5), 0, Dp(6));
+            var text = Label("♪  Музыка на ПК", Dp(13), colors.Paper, true);
+            text.VerticalAlignment = VerticalAlignment.Center;
+            text.HorizontalAlignment = HorizontalAlignment.Center;
+            music.Child = text;
+            DockPanel.SetDock(music, Dock.Bottom);
+            content.Children.Add(music);
+        }
 
         var canvas = new Canvas { Width = available, HorizontalAlignment = HorizontalAlignment.Left, Background = Brushes.Transparent };
         var scroll = new ScrollViewer
@@ -111,8 +218,8 @@ sealed class MobileBoardPreview : Border
         foreach (var cell in cells)
         {
             var slot = placement.Add(cell.Columns, cell.Rows);
-            var (tileWidth, tileHeight) = (slot.Columns * (unit + gap) - gap, slot.Rows * (unit + gap) - gap);
-            var card = cell.IsWidget ? Widget(cell, tileWidth, tileHeight, factor, colors) : App(cell, apps, tileHeight, factor, colors);
+            var (tileWidth, tileHeight) = (slot.Columns * pitch - gap, slot.Rows * pitch - gap);
+            var card = cell.IsWidget ? Widget(cell, tileWidth, tileHeight, factor, colors) : App(cell, apps, tileHeight, factor, colors, landscape);
             FrameworkElement tile = card;
             if (select is not null)
             {
@@ -125,14 +232,14 @@ sealed class MobileBoardPreview : Border
                 System.Windows.Automation.AutomationProperties.SetName(tile, title);
             }
             if (TileDropped is not null) EnableDrag(tile, cell.Id);
-            var bounds = new Rect(slot.Column * (unit + gap), slot.Row * (unit + gap), tileWidth, tileHeight);
+            var bounds = new Rect(slot.Column * pitch, slot.Row * pitch + Dp(6), tileWidth, tileHeight);
             dropTargets.Add(new DropTile(cell.Id, bounds));
             tile.Width = bounds.Width;
             tile.Height = bounds.Height;
             Canvas.SetLeft(tile, bounds.X);
             Canvas.SetTop(tile, bounds.Y);
             canvas.Children.Add(tile);
-            canvas.Height = Math.Max(double.IsNaN(canvas.Height) ? 0 : canvas.Height, (slot.Row + slot.Rows) * (unit + gap));
+            canvas.Height = Math.Max(double.IsNaN(canvas.Height) ? 0 : canvas.Height, bounds.Bottom + gap);
         }
         if (cells.Count == 0)
         {
@@ -143,6 +250,7 @@ sealed class MobileBoardPreview : Border
             canvas.Children.Add(empty);
         }
         if (TileDropped is not null && dropTargets.Count > 1) EnableDrop(canvas, scroll, dropTargets, colors.Accent);
+        PreservePosition(Phone?.Device.Id ?? Guid.Empty, landscape, scroll, dropTargets);
         device.Child = outline;
         if (lastLandscape.HasValue && lastLandscape != landscape && IsVisible && SystemParameters.ClientAreaAnimation)
         {
@@ -234,10 +342,10 @@ sealed class MobileBoardPreview : Border
         return x * x + y * y;
     }
 
-    Border App(MobilePanelCell cell, IReadOnlyDictionary<Guid, Item> apps, double height, double scale, BoardColors colors)
+    Border App(MobilePanelCell cell, IReadOnlyDictionary<Guid, Item> apps, double height, double scale, BoardColors colors, bool landscape)
     {
         var item = apps[cell.Id];
-        var frame = Panel(colors.AppSurface, 19, new Thickness(7, 6, 7, 8), colors.Edge);
+        var frame = Panel(colors.AppSurface, 19 * scale, new Thickness(7 * scale, 6 * scale, 7 * scale, 8 * scale), colors.Edge);
         var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
         if (!icons.TryGetValue(cell.Id, out var saved) || saved.App != item)
             icons[cell.Id] = saved = (item, MobileImLauncher.Icon(item));
@@ -245,17 +353,21 @@ sealed class MobileBoardPreview : Border
         string badge = MobileImLauncher.Badge(item);
         bool compact = height < 152 * scale;
         if (badge.Length > 0) size = Math.Min(size, Math.Max(22 * scale, height - (compact ? 65 : 79) * scale));
-        FrameworkElement icon;
+        var icon = Panel(colors.IconSurface, 13 * scale, default);
         if (saved.Image is { } source)
-            icon = new Image { Source = source, Stretch = Stretch.Uniform };
+            icon.Child = new Image { Source = source, Stretch = Stretch.Uniform, Margin = new Thickness(6 * scale) };
         else
         {
-            var emblem = Panel(Emblems[(int)(unchecked((uint)cell.Id.GetHashCode()) % (uint)Emblems.Length)], 12);
-            var initial = Label(item.Name.Length == 0 ? "?" : item.Name[..1], 23, Brush("#FFE5F4F4"), true);
+            // Android hashes the lowercase string representation of the UUID.
+            int hash = 0;
+            foreach (char c in cell.Id.ToString("D")) hash = unchecked(hash * 31 + c);
+            if (colors.UsePalette) icon.Background = Emblems[(int)((uint)hash % Emblems.Length)];
+            string name = MobileImLauncher.Title(item);
+            var initial = Label(name.Length == 0 ? "?" : System.Globalization.StringInfo.GetNextTextElement(name).ToUpperInvariant(),
+                (landscape ? 22 : 24) * scale, new SolidColorBrush(TextColor(((SolidColorBrush)icon.Background).Color)), true);
             initial.HorizontalAlignment = HorizontalAlignment.Center;
             initial.VerticalAlignment = VerticalAlignment.Center;
-            emblem.Child = initial;
-            icon = emblem;
+            icon.Child = initial;
         }
         icon.Width = icon.Height = size;
         icon.HorizontalAlignment = HorizontalAlignment.Center;
@@ -264,7 +376,7 @@ sealed class MobileBoardPreview : Border
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         title.TextWrapping = TextWrapping.Wrap;
         title.MaxHeight = (compact && badge.Length > 0 ? 16 : 32) * scale;
-        title.Margin = new Thickness(0, 6, 0, 0);
+        title.Margin = new Thickness(0, 6 * scale, 0, 0);
         stack.Children.Add(icon);
         stack.Children.Add(title);
         if (badge.Length > 0)

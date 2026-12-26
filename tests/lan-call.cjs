@@ -195,6 +195,119 @@ function capturePage() {
   return app;
 }
 
+async function groupCapturePage() {
+  const app = capturePage();
+  await app.eval('Promise.all([join(1),join(2)])');
+  app.eval(`
+    const healthy = links.get(1), peer = links.get(2);
+    const timers = new Map(), delays = [];
+    function setTimeout(fn, delay) {
+      delays.push(delay);
+      timers.set(delays.length, fn);
+      return delays.length;
+    }
+    function clearTimeout(id) { timers.delete(id); }
+    function retry() {
+      const callbacks = Array.from(timers.values());
+      timers.clear();
+      for (const fn of callbacks) fn();
+      return settled();
+    }
+    function failBindings(sender, failures) {
+      const original = sender.replaceTrack;
+      sender.attempts = 0;
+      sender.replaceTrack = async function(track) {
+        if (track && ++sender.attempts <= failures) throw new Error('sender rejected an attachment');
+        return original.call(this, track);
+      };
+    }
+  `);
+  return app;
+}
+
+test('group voice retries only the failing sender and publishes per-peer mute until it attaches', async () => {
+  const app = await groupCapturePage();
+  await app.eval(`
+    failBindings(peer.voiceSender, 2);
+    failBindings(healthy.voiceSender, 0);
+    const opening = connectMicrophone(1, false), mic = grant(0);
+    opening;
+  `);
+  assert.equal(app.eval('mic.enabled && healthy.voiceSender.track === mic && !healthy.control.last.muted'), true);
+  assert.equal(app.eval('peer.control.last.muted && peer.voiceSender.track === null && timers.size === 1'), true);
+  await app.eval('mute(true); mute(false); peer.syncVoice()');
+  assert.equal(app.eval('peer.control.last.muted && peer.voiceSender.attempts === 1'), true);
+  await app.eval('retry()');
+  assert.equal(app.eval('peer.control.last.muted && peer.voiceSender.attempts === 2'), true);
+  await app.eval('retry()');
+  assert.equal(app.eval('all(link => !link.control.last.muted && link.voiceSender.track === mic)'), true);
+  assert.equal(app.eval('healthy.voiceSender.attempts === 1 && peer.voiceSender.attempts === 3 && !timers.size'), true);
+  assert.equal(app.eval('delays.join()'), '350,1300');
+  assert.equal(app.eval('events.join()'), 'mic-ready:1');
+});
+
+test('group camera retries are bounded, respect hidden video and reset on a new source', async () => {
+  const app = await groupCapturePage();
+  await app.eval('const audio = connectMicrophone(1,false), mic = grant(0); audio');
+  await app.eval(`
+    failBindings(peer.cameraSender, 3);
+    const opening = useCamera(true, false, 1), front = grant(1);
+    opening;
+  `);
+  assert.equal(app.eval('healthy.cameraSender.track === front && healthy.control.last.camera && !peer.control.last.camera'), true);
+  await app.eval('peer.remote.receivingCamera = false; peer.syncCamera()');
+  await app.eval('retry()');
+  assert.equal(app.eval('peer.control.last.camera && !peer.cameraSender.track && peer.cameraSender.attempts === 1'), true);
+  await app.eval('peer.remote.receivingCamera = true; peer.syncCamera()');
+  await app.eval('retry()');
+  await app.eval('peer.syncCamera(); retry()');
+  assert.equal(app.eval('!peer.control.last.camera && !timers.size && peer.cameraSender.attempts === 3'), true);
+  assert.equal(app.eval("self.srcObject === camera && front.readyState === 'live' && healthy.cameraSender.track === front"), true);
+  assert.equal(app.eval('all(link => link.voiceSender.track === mic && !link.control.last.muted)'), true);
+  await app.eval('const change = useCamera(true, true, 2), rear = grant(2); change');
+  assert.equal(app.eval('all(link => link.cameraSender.track === rear && link.control.last.camera)'), true);
+  assert.equal(app.eval('events.join()'), 'mic-ready:1');
+});
+
+test('group binding timers cannot revive ended tracks or a dropped participant', async () => {
+  const app = await groupCapturePage();
+  await app.eval(`
+    failBindings(peer.voiceSender, 1);
+    failBindings(peer.cameraSender, 1);
+    const audio = connectMicrophone(1,false), oldMic = grant(0);
+    const video = useCamera(true,false,1), oldCamera = grant(1);
+    Promise.all([audio,video]);
+  `);
+  assert.equal(app.eval('timers.size'), 2);
+  await app.eval('const stale = Array.from(timers.values()); oldMic.end(); oldCamera.end(); settled()');
+  assert.equal(app.eval('timers.size === 0 && silent() && !self.srcObject'), true);
+  await app.eval(`
+    const newAudio = connectMicrophone(2,true), mic = grant(2);
+    const newVideo = useCamera(true,true,2), rear = grant(3);
+    Promise.all([newAudio,newVideo]);
+  `);
+  await app.eval('for (const fn of stale) fn(); settled()');
+  assert.equal(app.eval('!mic.enabled && all(link => link.voiceSender.track === mic && link.cameraSender.track === rear)'), true);
+  await app.eval(`
+    failBindings(peer.cameraSender, 2);
+    const reopening = useCamera(true,false,3), front = grant(4);
+    reopening;
+  `);
+  assert.equal(app.eval('timers.size'), 1);
+  await app.eval(`
+    const afterDrop = Array.from(timers.values())[0];
+    peer.connection.close = () => {};
+    for (const player of [peer.screen,peer.camera,peer.screenAudio,peer.audio={}])
+      Object.assign(player,{pause(){},remove(){}});
+    drop(2);
+    join(2);
+  `);
+  await app.eval('afterDrop(); settled()');
+  assert.equal(app.eval('!timers.size && peer.cameraSender.attempts === 1 && links.get(2) !== peer'), true);
+  assert.equal(app.eval('all(link => link.cameraSender.track === front && link.voiceSender.track === mic)'), true);
+  assert.equal(app.eval('events.join()'), 'mic-ready:1,mic-lost:1,camera-error:1,mic-ready:2');
+});
+
 test('listen-only negotiation and microphone loss keep all peers, retry starts muted and ignores old events', async () => {
   const app = capturePage();
   await app.eval('Promise.all([join(1),join(2)])');

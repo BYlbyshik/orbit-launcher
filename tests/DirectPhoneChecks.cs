@@ -137,13 +137,15 @@ sealed partial class LocalCall
     internal Task<string> DirectProbe(string expression) =>
         Probe("((p)=>(" + expression + "))([...peers.values()][0])");
 
-    internal async Task<int> ProjectionCount(CancellationToken token, bool sound = false, bool camera = false)
+    internal async Task<int> ProjectionCount(CancellationToken token, bool sound = false, bool camera = false, string? name = null)
     {
         string media = sound ? "screenAudio" : camera ? "camera" : "screen";
         string field = sound ? "packetsReceived" : "framesDecoded";
-        await DirectProbe("(() => { window.directCount = null; const track=p." + media + ".srcObject.getTracks()[0]; " +
+        string peer = name == null ? "[...peers.values()][0]" :
+            "[...peers.values()].find(p => p.name === " + System.Text.Json.JsonSerializer.Serialize(name) + ")";
+        await Probe("((p) => { window.directCount = null; const track=p." + media + ".srcObject.getTracks()[0]; " +
             "p.connection.getStats(track).then(stats=>{window.directCount=[...stats.values()].find(s=>s.type==='inbound-rtp')?." +
-            field + "??0;}); })()");
+            field + "??0;}); })(" + peer + ")");
         for (int i = 0; i < 80; i++)
         {
             await Task.Delay(25, token);

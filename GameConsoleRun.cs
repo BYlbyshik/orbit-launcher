@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -90,10 +91,35 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
         return app is not null && window is not null && Matches(app, window, prior, launcher) ? window : null;
     }
 
+    // Resolve only on an explicit resume request. A game can recreate its main HWND
+    // hours after launch, well after the startup observation deadline.
+    internal static RunningWindow? FindResumeWindow(RunningWindow previous)
+    {
+        if (!RunningApps.GameProcessStillRunning(previous)) return null;
+        if (RunningApps.CanPreview(previous)) return previous;
+        // A shared host (e.g. ApplicationFrameHost) can own other apps' windows.
+        // Leave those to the normal foreground inspection path.
+        if (previous.OwnerProcessId != previous.AppProcessId) return null;
+        try
+        {
+            using var process = Process.GetProcessById((int)previous.AppProcessId);
+            var candidate = previous with { Handle = process.MainWindowHandle };
+            return RunningApps.CanPreview(candidate) && RunningApps.GameProcessStillRunning(candidate) ? candidate : null;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or
+            ArgumentException or NotSupportedException) { return null; }
+    }
+
     internal bool Matches(RunningApp app, RunningWindow window, RunningWindow? prior, string? launcher)
     {
-        if (prior is not null && prior.AppProcessId == window.AppProcessId && prior.ProcessStarted == window.ProcessStarted)
-            return true;
+        if (prior is not null)
+        {
+            if (prior.AppProcessId == window.AppProcessId)
+                return prior.ProcessStarted > 0 && prior.ProcessStarted == window.ProcessStarted;
+            // Do not hand a long-running session to another copy of the same
+            // executable or a helper from the same Steam directory.
+            if (Environment.TickCount64 >= ObserveUntil) return false;
+        }
         switch (Entry.Kind)
         {
             case GameConsoleKind.Steam:
@@ -267,16 +293,41 @@ sealed partial class OrbitSession
         ApplyDesktopFocus();
     }
 
+    void ResumeWindowUnavailable(GameConsoleRun run, RunningWindow window)
+    {
+        // Keep the process identity while no HWND is available. The next
+        // foreground change or manual retry can recover the same game.
+        run.ChangeCandidate(0);
+        if (!RunningApps.GameProcessStillRunning(window)) EndConsoleRun();
+        else
+        {
+            run.Foreground = false;
+            ApplyDesktopFocus();
+        }
+    }
+
     async Task ResumeConsoleGame()
     {
         if (restoringConsoleGame || gameConsole is not { } console || gameRun is not { Window: { } window } run) return;
         restoringConsoleGame = true;
         try
         {
-            var result = await Task.Run(() => RunningApps.Restore(window, () =>
-                !Volatile.Read(ref exiting) && ReferenceEquals(Volatile.Read(ref gameRun), run) &&
-                ReferenceEquals(Volatile.Read(ref gameConsole), console)));
-            if (exiting || !ReferenceEquals(gameConsole, console) || !ReferenceEquals(gameRun, run)) return;
+            var target = await Task.Run(() => GameConsoleRun.FindResumeWindow(window));
+            if (exiting || !ReferenceEquals(gameConsole, console) || !ReferenceEquals(gameRun, run) ||
+                !ReferenceEquals(run.Window, window)) return;
+            if (target is not null && target.Handle != window.Handle)
+            {
+                run.ChangeCandidate(0);
+                run.Window = window = target;
+                run.Foreground = false;
+                ApplyDesktopFocus();
+            }
+            var result = target is null ? WindowActivation.Unavailable :
+                await Task.Run(() => RunningApps.Restore(window, () =>
+                    !Volatile.Read(ref exiting) && ReferenceEquals(Volatile.Read(ref gameRun), run) &&
+                    ReferenceEquals(Volatile.Read(ref gameConsole), console) && ReferenceEquals(run.Window, window)));
+            if (exiting || !ReferenceEquals(gameConsole, console) || !ReferenceEquals(gameRun, run) ||
+                !ReferenceEquals(run.Window, window)) return;
             if (result == WindowActivation.Foreground)
             {
                 console.MinimizeForGame();
@@ -284,14 +335,7 @@ sealed partial class OrbitSession
             }
             else if (result is WindowActivation.Unavailable or WindowActivation.Background)
             {
-                run.ChangeCandidate(0);
-                if (!RunningApps.GameProcessStillRunning(window)) EndConsoleRun();
-                else
-                {
-                    run.Window = null;
-                    run.Foreground = false;
-                    ApplyDesktopFocus();
-                }
+                ResumeWindowUnavailable(run, window);
                 console.ShowFailure("Окно игры пока недоступно.");
             }
             else console.ShowFailure(result == WindowActivation.Busy ? "Окно игры пока не отвечает." : "Windows ждёт подтверждения в панели задач.");

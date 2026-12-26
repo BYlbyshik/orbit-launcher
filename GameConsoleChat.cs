@@ -113,8 +113,10 @@ sealed partial class GameConsoleWindow
     void CloseChatPanel(bool returnFocus = true)
     {
         if (!chatPanelOpen) return;
+        if (ReplyKeyboardOpen) ShowReplyKeyboard(false, focus: false);
         LeaveThread(false);
         chatPanelOpen = false;
+        ConsoleChatSearch.Clear();
         UpdateChatPanelActivity();
         transitions.Finish(ChatCard);
         ChatCard.Visibility = Visibility.Collapsed;
@@ -221,7 +223,25 @@ sealed partial class GameConsoleWindow
     void ConsoleChatSearchChanged(object sender, TextChangedEventArgs e)
     {
         ConsoleChatSearchHint.Visibility = ConsoleChatSearch.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ChatSearchClear.Visibility = ConsoleChatSearch.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (chatPanelOpen) PaintChatRows();
+    }
+
+    void ClearChatFilter(object sender, RoutedEventArgs e)
+    {
+        ConsoleChatSearch.Clear();
+        if (ReplyKeyboardOpen) replyKeys[replyIndex].Focus();
+        else FocusChatList();
+    }
+
+    void ChatFilterKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Down or Key.Enter) || SelectedChat == null) return;
+        e.Handled = true;
+        if (e.IsRepeat) return;
+        if (ReplyKeyboardOpen) ShowReplyKeyboard(false, focus: false);
+        if (e.Key == Key.Enter) OpenSelectedConsoleChat();
+        else FocusChatList();
     }
 
     void ConsoleChatSelectionChanged(object sender, SelectionChangedEventArgs e)

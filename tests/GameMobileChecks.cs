@@ -74,7 +74,8 @@ sealed partial class OrbitSession
         MobileHost Start(int port)
         {
             var host = mobileHost = new MobileHost("host", IPAddress.Loopback, DispatchMobileLaunch,
-                port: port, readStatus: _ => "Свободен");
+                port: port, readStatus: _ => "Свободен",
+                dispatchCall: (_, _, _, _) => Task.FromResult(new MobileCallResult("call", new MobileCallInfo(null, "idle", ""))));
             host.UpdateShortcuts(new[] { shortcut }, portraitLayout: new[] { small, status },
                 landscapeLayout: new[] { large, status });
             PublishMobileGame();
@@ -93,9 +94,17 @@ sealed partial class OrbitSession
             var pending = host.Pending!;
             Mark("comparison", pending.Comparison);
             await Marker("approve");
-            Require(host.Approve(pending.Id, allowLaunch: true, allowMetrics: true), "pair");
+            bool sizing = File.Exists("panel-sizing");
+            if (sizing) PublishTestPanel(host, 125);
+            Require(host.Approve(pending.Id, allowLaunch: true, allowMetrics: true,
+                allowChat: sizing, allowCalls: sizing, allowMusic: sizing), "pair");
             await Until(() => host.PhoneOnline(pending.Id));
             Mark("paired");
+            if (sizing)
+            {
+                await CheckMeasuredPanel(host, pending.Id, limit.Token);
+                return;
+            }
             await Marker("handle.txt");
             window = nint.Parse(File.ReadAllText("handle.txt"));
             Require(child != null && launches == 1, "launch");

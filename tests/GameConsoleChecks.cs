@@ -29,15 +29,44 @@ static class GameConsoleChecks
         }
         if (TaskbarRecoveryChecks.FixtureProcess(args) is int result) return result;
         var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        if (args is ["--test-window"] or ["--mobile-window"])
+        if (args is ["--test-window"] or ["--mobile-window"] or ["--recreate-window"])
         {
-            var child = new Window
+            static Window CreateFixture() => new Window
             {
                 Width = 96, Height = 96, ShowActivated = false, Opacity = 0, ShowInTaskbar = false,
                 WindowStyle = WindowStyle.None, Title = "Orbit window fixture"
             };
-            child.Closed += (_, _) => application.Shutdown();
+            var child = CreateFixture();
+            void Shutdown(object? sender, EventArgs e) => application.Shutdown();
+            child.Closed += Shutdown;
             child.Show();
+            if (args[0] == "--recreate-window")
+            {
+                var swap = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+                swap.Tick += (_, _) =>
+                {
+                    if (!File.Exists("recreate")) return;
+                    swap.Stop();
+                    var old = child;
+                    child = CreateFixture();
+                    child.Closed += Shutdown;
+                    var next = new WindowInteropHelper(child).EnsureHandle();
+                    old.Closed -= Shutdown;
+                    old.Close();
+                    File.WriteAllText("gap", "ready");
+                    var show = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+                    show.Tick += (_, _) =>
+                    {
+                        if (!File.Exists("show-replacement")) return;
+                        show.Stop();
+                        child.Show();
+                        File.WriteAllText("new.tmp", next.ToString());
+                        File.Move("new.tmp", "new.txt");
+                    };
+                    show.Start();
+                };
+                swap.Start();
+            }
             File.WriteAllText("handle.tmp", new WindowInteropHelper(child).Handle.ToString());
             File.Move("handle.tmp", "handle.txt");
             var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(args[0] == "--mobile-window" ? 600 : 25) };
@@ -273,6 +302,7 @@ sealed partial class OrbitSession
         Check(GameLaunchProfile.For(settings, program) == new GameLaunchProfile(false, false, false) &&
             GameLaunchProfile.For(settings, pack) == new GameLaunchProfile(true, false, true), "Profile defaults");
         GameConsoleWindow.CheckControllerReader();
+        await GameConsoleWindow.CheckSlowControllerProbe();
 
         var console = gameConsole = new GameConsoleWindow(0, settings, _ => Task.CompletedTask, _ => { }, () => { }, Save);
         AttachConsoleRun(console);
@@ -357,7 +387,7 @@ sealed partial class OrbitSession
         Check(!longGame.WaitForReplacement(60001), "No splash delay on normal game exit");
 
         string second = Directory.CreateDirectory("main-game-window").FullName;
-        using var mainGame = Process.Start(new ProcessStartInfo(exe, "--test-window")
+        using var mainGame = Process.Start(new ProcessStartInfo(exe, "--recreate-window")
         {
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = second
         })!;
@@ -392,8 +422,35 @@ sealed partial class OrbitSession
         await GameConsoleChecks.Until(() => !foreign.Inspecting);
         Check(!foreign.Foreground && !GameRequiresQuiet && !GamePausesCharts &&
             !foreign.ShouldReturn(Environment.TickCount64, GameConsoleChecks.GetShellWindow()), "Unrelated app retained the game profile or auto-return");
-        gameRun = run;
+        // A display-mode change recreates an HWND without ending the process.
+        // Simulate elapsed play time and supply foreground events directly.
+        long now = Environment.TickCount64;
+        gameRun = run = new GameConsoleRun(entry, new(true, true, true), now - 130000);
+        run.Match(mainWindow, now - 125000);
         ApplyDesktopFocus();
+        Check(!run.Matches(app, found, mainWindow, null) &&
+            !run.Matches(app, mainWindow with { ProcessStarted = mainWindow.ProcessStarted + 1 }, mainWindow, null),
+            "old session accepted another process or reused PID");
+        File.WriteAllText(Path.Combine(second, "recreate"), "");
+        await GameConsoleChecks.Until(() => File.Exists(Path.Combine(second, "gap")));
+        Check(RunningApps.GameProcessStillRunning(mainWindow) && !RunningApps.IsSameGameWindow(mainWindow) &&
+            GameConsoleRun.FindResumeWindow(mainWindow) is null, "lost HWND still resolvable in the gap");
+        ResumeWindowUnavailable(run, mainWindow);
+        CheckConsoleGameLifetime();
+        Check(gameRun == run && !run.Foreground && !GameRequiresQuiet &&
+            Equals(((Button)console.FindName("PlayButton")).Content, "Продолжить"),
+            "resume failure forgot a live process after the startup deadline");
+
+        File.WriteAllText(Path.Combine(second, "show-replacement"), "");
+        await GameConsoleChecks.Until(() => File.Exists(Path.Combine(second, "new.txt")));
+        nint replacement = (nint)long.Parse(File.ReadAllText(Path.Combine(second, "new.txt")));
+        ObserveConsoleGame(replacement);
+        await GameConsoleChecks.Until(() => !run.Inspecting);
+        mainWindow = run.Window ?? throw new InvalidOperationException("Lost live game");
+        Check(replacement != mainHandle && mainWindow.Handle == replacement && mainWindow.AppProcessId == mainGame.Id &&
+            GameConsoleRun.FindResumeWindow(mainWindow) == mainWindow && run.Foreground && GameRequiresQuiet && GamePausesCharts &&
+            Equals(((Button)console.FindName("PlayButton")).Content, "Продолжить"), "replacement HWND was not adopted");
+        Console.WriteLine("Game resume: same-process HWND recreation after 130 seconds and foreign identity guards passed.");
         Check(RunningApps.Close(mainWindow), "Closing the second game window");
         await mainGame.WaitForExitAsync();
         CheckConsoleGameLifetime();

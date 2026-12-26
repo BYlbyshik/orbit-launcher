@@ -636,13 +636,26 @@
           </Border>
           <Border x:Name="FindChatFrame" Grid.Row="2" Margin="0,0,0,8" CornerRadius="11" BorderThickness="1"
                   BorderBrush="{DynamicResource ConsoleEdge}" Background="{DynamicResource ConsoleControl}">
-            <Grid>
+            <DockPanel>
+              <Button x:Name="ChatSearchType" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}"
+                      Padding="0" Margin="2,2,3,2" Width="36" Background="Transparent" Click="ToggleReplyKeyboard"
+                      ToolTip="Поиск с геймпада · Y" AutomationProperties.Name="Клавиатура поиска чатов">
+                <TextBlock Text="&#xE765;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17"/>
+              </Button>
+              <Button x:Name="ChatSearchClear" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}"
+                      Padding="0" Margin="0,2" Width="30" Background="Transparent" Click="ClearChatFilter"
+                      Visibility="Collapsed" ToolTip="Очистить · B" AutomationProperties.Name="Очистить поиск чатов">
+                <TextBlock Text="&#xE711;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"/>
+              </Button>
+              <Grid>
               <TextBlock x:Name="ConsoleChatSearchHint" Text="Найти контакт или группу" Margin="12,0,10,0"
                          VerticalAlignment="Center" IsHitTestVisible="False" FontSize="14" Foreground="{DynamicResource ConsoleMuted}" />
               <TextBox x:Name="ConsoleChatSearch" Background="Transparent" BorderThickness="0" Padding="10,8"
+                       MaxLength="100" PreviewKeyDown="ChatFilterKeyDown"
                        FontSize="15" Foreground="{DynamicResource ConsoleText}" CaretBrush="{DynamicResource ConsoleAccent}"
                        AutomationProperties.Name="Найти контакт или группу" TextChanged="ConsoleChatSearchChanged" />
-            </Grid>
+              </Grid>
+            </DockPanel>
           </Border>
           <ListBox x:Name="ConsoleChatList" Grid.Row="3" Background="Transparent" BorderThickness="0"
                    Foreground="{DynamicResource ConsoleText}" ItemContainerStyle="{StaticResource MeterListRow}"
@@ -797,14 +810,14 @@
                 <TextBlock Text="&#xE724;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="19"/>
               </Button>
             </Grid>
-            <StackPanel x:Name="ThreadKeyboard" Grid.Row="4" Visibility="Collapsed" Margin="0,6,0,0"
-                        AutomationProperties.Name="Клавиатура для ответа">
-              <UniformGrid x:Name="ReplyLetters" Columns="11" Rows="4" />
-              <UniformGrid x:Name="ReplySpecials" Columns="4" Rows="1"/>
-              <TextBlock Text="LB / RB  язык     X  стереть     B  свернуть" FontSize="11"
-                         Foreground="{DynamicResource ConsoleMuted}" HorizontalAlignment="Center" Margin="0,3,0,0"/>
-            </StackPanel>
           </Grid>
+          <StackPanel x:Name="ThreadKeyboard" Grid.Row="4" Visibility="Collapsed" Margin="0,6,0,0"
+                      AutomationProperties.Name="Клавиатура чата">
+            <UniformGrid x:Name="ReplyLetters" Columns="11" Rows="4" />
+            <UniformGrid x:Name="ReplySpecials" Columns="4" Rows="1"/>
+            <TextBlock Text="LB / RB  язык     X  стереть     B  свернуть" FontSize="11"
+                       Foreground="{DynamicResource ConsoleMuted}" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+          </StackPanel>
           <StackPanel x:Name="ChatsFooter" Grid.Row="4" Margin="0,7,0,0">
             <TextBlock x:Name="ConsoleChatStatus" Foreground="{DynamicResource ConsoleAccent}" TextWrapping="Wrap"
                        Margin="1,0,0,5" Visibility="Collapsed" />
