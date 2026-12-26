@@ -86,6 +86,10 @@ public final class ScreenProjectionService extends Service {
 
         boolean wantsFrames() { return !closed && SystemClock.elapsedRealtime() - lastFetch < 1800; }
 
+        // A new subscriber starts with after=0. Never satisfy that request
+        // with a JPEG superseded by a rotation or a newer unencoded image.
+        synchronized void invalidateFrame() { frame = null; }
+
         synchronized void publish(byte[] jpeg) {
             if (closed) return;
             frame = new Frame(++sequence, jpeg);
@@ -246,6 +250,7 @@ public final class ScreenProjectionService extends Service {
             replacement.close();
             throw error;
         }
+        share.invalidateFrame();
         rememberFrame(null);
         if (reader != null) reader.close();
         reader = replacement;
@@ -261,7 +266,10 @@ public final class ScreenProjectionService extends Service {
             Image image = source.acquireLatestImage();
             if (image == null) return;
             rememberFrame(image);
-            if (!share.wantsFrames()) return;
+            if (!share.wantsFrames()) {
+                share.invalidateFrame();
+                return;
+            }
             long now = SystemClock.elapsedRealtimeNanos();
             if (now >= nextFrame) publishWaitingFrame();
             else {

@@ -28,6 +28,7 @@ final class MobileCallSheet {
     private final LinearLayout header;
     private final TextView expand, source;
     private boolean enlarged;
+    private Runnable onSourceChange;
     private CallCameraPicker cameraPicker;
 
     void previewCamera(java.util.function.Consumer<Boolean> publish) {
@@ -123,7 +124,9 @@ final class MobileCallSheet {
         strip.setGravity(Gravity.CENTER_VERTICAL);
         strip.setPadding(dp(6), dp(6), dp(6), 0);
         stage.addView(strip, new FrameLayout.LayoutParams(MATCH, WRAP));
-        source = videoButton("", null);
+        source = videoButton("", button -> {
+            if (onSourceChange != null) onSourceChange.run();
+        });
         source.setVisibility(View.GONE);
         strip.addView(source, new LinearLayout.LayoutParams(WRAP, WRAP));
         strip.addView(new View(activity), new LinearLayout.LayoutParams(0, 0, 1));
@@ -162,11 +165,17 @@ final class MobileCallSheet {
         return control;
     }
 
+    // Call state is polled even while the sheet is idle. Avoid a new text
+    // layout and accessibility event on every unchanged network heartbeat.
+    static void setLabel(TextView view, String text) {
+        if (!TextUtils.equals(view.getText(), text)) view.setText(text);
+    }
+
     void source(String label, Runnable change) {
         source.setVisibility(label == null ? View.GONE : View.VISIBLE);
-        source.setText(label == null ? "" : label + (change == null ? "" : "  ▾"));
+        setLabel(source, label == null ? "" : label + (change == null ? "" : "  ▾"));
         source.setContentDescription(change == null ? label : "Сменить источник видео");
-        source.setOnClickListener(change == null ? null : button -> change.run());
+        onSourceChange = change;
         source.setClickable(change != null);
         source.setFocusable(change != null);
     }

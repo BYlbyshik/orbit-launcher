@@ -947,41 +947,41 @@ final class LanCalls implements AutoCloseable {
         boolean preview = media && (call.camera || viewing);
         String label = selected != null ? selected.label : !grid ? null : cameras.size() == 1
                 ? cameras.get(0).label : "Сетка камер · " + cameras.size();
-        title.setText(call == null ? "Локальные звонки" : group ? call.room.name : name(call.caller));
+        MobileCallSheet.setLabel(title, call == null ? "Локальные звонки" : group ? call.room.name : name(call.caller));
         String text = state == null ? "Откройте чат, чтобы позвонить." : ringing ? group ? "Приглашает " + name(call.caller) : "Входящий звонок" :
                 online > 0 ? group ? "На связи · " + (online + 1) : remoteMuted ? "На связи · микрофон собеседника выключен" : "На связи" :
                 recovering || call.resumingFrom != null ? "Восстанавливаем соединение…" :
                         state == State.DIALING || call.links.isEmpty() ?
                         "Ожидаем ответа…" : "Подключаем звонок…";
-        caption.setText(text);
+        MobileCallSheet.setLabel(caption, text);
         roster.setVisibility(group && !users.isEmpty() ? View.VISIBLE : View.GONE);
-        roster.setText(String.join("\n", users));
-        status.setText(feedback);
+        MobileCallSheet.setLabel(roster, String.join("\n", users));
+        MobileCallSheet.setLabel(status, feedback);
         status.setVisibility(feedback.isEmpty() ? View.GONE : View.VISIBLE);
         primary.setVisibility(ringing || media ? View.VISIBLE : View.GONE);
         primary.setEnabled(call != null && !call.permissionPending);
-        primary.setText(ringing ? group ? "Присоединиться" : "Ответить" :
+        MobileCallSheet.setLabel(primary, ringing ? group ? "Присоединиться" : "Ответить" :
                 media && call.muted ? "Включить микрофон" : "Выключить микрофон");
         camera.setVisibility(media ? View.VISIBLE : View.GONE);
         camera.setEnabled(media && !call.cameraPending);
-        camera.setText(media && call.camera ? "Выключить камеру" : "Включить камеру");
+        MobileCallSheet.setLabel(camera, media && call.camera ? "Выключить камеру" : "Включить камеру");
         watch.setVisibility(media && !sources.isEmpty() ? View.VISIBLE : View.GONE);
         boolean singleScreen = sources.size() == 1 && cameras.isEmpty();
-        watch.setText(viewing ? selected != null && selected.screen ? "Скрыть показ" : "Скрыть видео"
+        MobileCallSheet.setLabel(watch, viewing ? selected != null && selected.screen ? "Скрыть показ" : "Скрыть видео"
                 : singleScreen ? "Смотреть показ" : sources.size() == 1 ? "Смотреть камеру" : "Видео · " + sources.size());
         choose.setVisibility(viewing && sources.size() > 1 ? View.VISIBLE : View.GONE);
-        choose.setText("Видео · " + sources.size());
+        MobileCallSheet.setLabel(choose, "Видео · " + sources.size());
         choose.setContentDescription("Видео участников · " + sources.size());
         screen.setVisibility(media ? View.VISIBLE : View.GONE);
         screen.setEnabled(media && !call.screenPrompt && (online > 0 || call.projection != null));
-        screen.setText(media && call.projection != null ? "Остановить показ" : "Показать экран");
+        MobileCallSheet.setLabel(screen, media && call.projection != null ? "Остановить показ" : "Показать экран");
         screen.setContentDescription(media && call.projection != null ? "Остановить показ экрана" : "Показать экран");
         updateLevels(call);
         volume.setVisibility(levels.hasParticipants() ? View.VISIBLE : View.GONE);
-        volume.setText("Громкость");
+        MobileCallSheet.setLabel(volume, "Громкость");
         volume.setContentDescription(group ? "Громкость участников" : "Громкость собеседника");
         end.setVisibility(call != null ? View.VISIBLE : View.GONE);
-        end.setText(ringing ? "Отклонить" : state == State.DIALING ? "Отменить вызов" : group ? "Выйти" : "Завершить");
+        MobileCallSheet.setLabel(end, ringing ? "Отклонить" : state == State.DIALING ? "Отменить вызов" : group ? "Выйти" : "Завершить");
         end.setContentDescription(ringing ? "Отклонить" : state == State.DIALING ? "Отменить вызов" : group ? "Выйти из звонка" : "Завершить звонок");
         minimize.setVisibility(media && call.voiceService != null && call.voiceService.open() ? View.VISIBLE : View.GONE);
         sheet.source(label, sources.size() > 1 ? this::chooseSource : null);

@@ -67,13 +67,14 @@ static class GameConsoleChecks
                     exitCode = 0;
                     return;
                 }
-                if (args is ["--game-chat"] or ["--phone-viewer"])
+                if (args is ["--game-chat"] or ["--phone-viewer"] or ["--direct-phone"])
                 {
                     MenuTheme.Install(application);
                     Catalog.Save(new Preferences { CallNotifications = false, UseWindowsAccent = false,
                         GameConsoleTheme = GameConsoleTheme.Violet });
                     using var desktop = new OrbitSession(application, preview: false, desktopPreview: true);
-                    await desktop.CheckGameChat(args[0] == "--phone-viewer");
+                    if (args[0] == "--direct-phone") await desktop.CheckDirectPhone();
+                    else await desktop.CheckGameChat(args[0] == "--phone-viewer");
                     exitCode = 0;
                     return;
                 }

@@ -1,7 +1,9 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
-    [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming, [switch]$PhoneViewer)
+    [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
+    [switch]$PhoneViewer, [switch]$DirectPhone)
 $ErrorActionPreference = 'Stop'
-if ($PhoneViewer) { $GameChat = $true }
+if ($DirectPhone -and $PhoneViewer) { throw 'Choose standalone or assistant mode.' }
+if ($PhoneViewer -or $DirectPhone) { $GameChat = $true }
 $root = Split-Path -Parent $PSScriptRoot
 $work = Join-Path ([IO.Path]::GetTempPath()) ('orbit-console-' + [guid]::NewGuid().ToString('N'))
 $code = Join-Path $work 'code'
@@ -20,6 +22,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'QuickLaunchChecks.cs') -Destina
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopWindowChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameChatChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneViewerChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DirectPhoneChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameIslandChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FrameTimingChecks.cs') -Destination $code
 if ($FrameTiming) {
@@ -118,8 +121,9 @@ if ($GameChat) {
 }
 if ($FrameTiming) { $mode = @('--frame-timing') }
 if ($PhoneViewer) { $mode = @('--phone-viewer') }
+if ($DirectPhone) { $mode = @('--direct-phone') }
 $test = Start-Process -FilePath $exe -ArgumentList $mode -WorkingDirectory $work -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $errors
-if ($MobileEmulator -or $PhoneViewer) {
+if ($MobileEmulator -or $PhoneViewer -or $DirectPhone) {
     Write-Output "Android emulator fixture directory: $work"
     return
 }

@@ -7,6 +7,9 @@ param(
     [int]$AdbPort = 5037,
     [switch]$ImLauncher,
     [switch]$PhoneViewer,
+    [switch]$DirectPhone,
+    [switch]$AllowEmulatorProjection,
+    [switch]$VirtualCameras,
     [switch]$Isolated,
     [switch]$PhoneRestart,
     [switch]$Screenshots
@@ -14,6 +17,10 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($PhoneRestart -and (!$Isolated -or !$PhoneViewer)) {
     throw 'The restart test requires -PhoneViewer -Isolated on a disposable Android emulator.'
+}
+if ($VirtualCameras -and !$DirectPhone) { throw 'Virtual camera checks require -DirectPhone.' }
+if ($DirectPhone -and (!$Isolated -or !$AllowEmulatorProjection -or $PhoneViewer -or $ImLauncher)) {
+    throw 'Use -DirectPhone -Isolated -AllowEmulatorProjection only on an empty Android 14 test emulator.'
 }
 $package = if ($Isolated) { 'dev.orbit.launcher.mobile.preview' } else { 'dev.orbit.launcher.mobile' }
 $remote = '/sdcard/orbit-emulator-' + [guid]::NewGuid().ToString('N') + '.xml'
@@ -28,10 +35,10 @@ if ((Invoke-OrbitEmulator shell settings get system user_rotation) -ne '0' -or
     throw 'Set portrait orientation and disable auto-rotate in the test emulator.'
 }
 
-function Read-OrbitScreen {
-    Invoke-OrbitEmulator shell uiautomator dump $remote | Out-Null
+function Read-OrbitScreen([string]$Owner = $package) {
+    if ((Invoke-OrbitEmulator shell uiautomator dump $remote) -notmatch 'dumped to:') { return }
     [xml]$tree = Invoke-OrbitEmulator shell cat $remote
-    $tree.SelectNodes('//node') | Where-Object { $_.package -eq $package }
+    $tree.SelectNodes('//node') | Where-Object { $_.package -eq $Owner }
 }
 function Find-OrbitControl([string]$Label, [string]$Enabled = 'true') {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -44,8 +51,8 @@ function Find-OrbitControl([string]$Label, [string]$Enabled = 'true') {
     } while ($clock.Elapsed.TotalSeconds -lt 24)
     throw "Android control missing: $Label ($Enabled)"
 }
-function Tap-OrbitControl($Node) {
-    if ($Node.package -ne $package -or $Node.bounds -notmatch '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
+function Tap-OrbitControl($Node, [string]$Owner = $package) {
+    if ($Node.package -ne $Owner -or $Node.bounds -notmatch '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
         throw 'Unexpected Android screen.'
     }
     $x = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
@@ -68,17 +75,18 @@ function Save-OrbitViewer([string]$Name) {
         Invoke-OrbitEmulator shell screencap -p $image
         Invoke-OrbitEmulator pull $image $local | Out-Null
         if ((Get-Item -LiteralPath $local).Length -lt 9000) { throw 'Enable rendering in the disposable emulator before taking screenshots.' }
-        if ($Name -notin 'expanded','camera') { return }
+        if ($Name -notin 'expanded','camera','direct') { return }
         # The synthetic feeds are teal and pink. Check pixels arriving on Android,
         # since a successful sender-side track replacement does not prove delivery.
         Add-Type -AssemblyName System.Drawing
         $frame = [System.Drawing.Bitmap]::new($local)
         try {
             $matchesFeed = 0
+            $row = if ($Name -eq 'direct') { .4 } else { .56 }
             foreach ($x in 40,45,50,55,60) {
-                $c = $frame.GetPixel([int]($frame.Width * $x / 100), [int]($frame.Height * .56))
+                $c = $frame.GetPixel([int]($frame.Width * $x / 100), [int]($frame.Height * $row))
                 if (($Name -eq 'camera' -and $c.R -gt $c.G + 40) -or
-                    ($Name -eq 'expanded' -and $c.G -gt $c.R + 40)) { $matchesFeed++ }
+                    ($Name -ne 'camera' -and $c.G -gt $c.R + 40)) { $matchesFeed++ }
             }
             if ($matchesFeed -ge 3) { return }
         } finally { $frame.Dispose() }
@@ -90,6 +98,10 @@ function Wait-OrbitMarker([string]$Name) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $path = Join-Path $work $Name
     while (!(Test-Path -LiteralPath $path) -or !(Get-Item -LiteralPath $path).Length) {
+        $errors = Join-Path $work 'errors.txt'
+        if ($DirectPhone -and (Test-Path -LiteralPath $errors) -and (Get-Item -LiteralPath $errors).Length) {
+            throw (Get-Content -LiteralPath $errors -Raw)
+        }
         if ($clock.Elapsed.TotalSeconds -gt 24) {
             Get-Content -LiteralPath (Join-Path $work 'errors.txt')
             throw "Timed out waiting for $Name"
@@ -102,6 +114,10 @@ function Set-OrbitMarker([string]$Name) {
 }
 try {
     $null = Find-OrbitControl 'Код Orbit'
+    if ($DirectPhone) {
+        . (Join-Path $PSScriptRoot 'DirectPhone.ps1')
+        return
+    }
     if ($PhoneViewer -and $ImLauncher) { throw 'Use one scenario at a time.' }
     $result = & (Join-Path $PSScriptRoot 'Check-GameConsole.ps1') -MobileEmulator:(!$PhoneViewer) -PhoneViewer:$PhoneViewer
     if ($result[-1] -notmatch '^Android emulator fixture directory: (.+)$') { throw 'No emulator host.' }

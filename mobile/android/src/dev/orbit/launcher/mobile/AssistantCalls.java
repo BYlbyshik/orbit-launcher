@@ -200,17 +200,17 @@ final class AssistantCalls {
         if (sheet == null) return;
         boolean offline = reconnecting();
         refreshActions(offline);
-        heading.setText(call == null ? selectedName == null ? "Звонки на ПК" : selectedName : call.optString("title"));
-        body.setText(call == null
+        MobileCallSheet.setLabel(heading, call == null ? selectedName == null ? "Звонки на ПК" : selectedName : call.optString("title"));
+        MobileCallSheet.setLabel(body, offline ? "Восстанавливаем связь с ПК…" : call == null
                 ? selectedPeer == null ? "Открой чат на телефоне, чтобы позвонить." : "Звук идёт через микрофон и динамики ПК."
                 : phase() + "  ·  " + (voice.connected() ? "Звук на телефоне" :
                     call.optBoolean("phoneAudio") ? "Звук на другом телефоне" : "Микрофон и динамики компьютера"));
-        if (offline) body.setText("Восстанавливаем связь с ПК…");
+
         String note = offline ? voice.connected() ?
                 (voice.microphoneOpen() ? "Микрофон телефона включён" : "Микрофон телефона выключен")
                 : "Orbit повторит попытку автоматически."
                 : acting ? "Передаём команду…" : voice.connecting() ? "Подключаем звук телефона…" : feedback;
-        notice.setText(note);
+        MobileCallSheet.setLabel(notice, note);
         notice.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
 
         boolean ringing = "ringing".equals(type());
@@ -223,30 +223,30 @@ final class AssistantCalls {
         String micDevice = voice.connected() ? " телефона" : call != null && call.optBoolean("phoneAudio") ? "" : " ПК";
         String primaryLabel = offline ? "Повторить" : ringing ? "Ответить" : idle ? "Позвонить с ПК" :
                 call != null && call.optBoolean("muted") ? "Включить микрофон" : "Выключить микрофон";
-        primary.setText(primaryLabel);
+        MobileCallSheet.setLabel(primary, primaryLabel);
         primary.setContentDescription(offline || ringing || idle ? primaryLabel : primaryLabel + micDevice);
         end.setVisibility(call != null && call.has("id") ? View.VISIBLE : View.GONE);
         end.setEnabled(!offline && !acting && !denied);
         end.setAlpha(end.isEnabled() ? 1f : .4f);
-        end.setText(ringing ? "Отклонить" : "Завершить");
+        MobileCallSheet.setLabel(end, ringing ? "Отклонить" : "Завершить");
         end.setContentDescription(ringing ? "Отклонить" : "Завершить звонок");
         boolean canMove = voiceAllowed && call != null && call.optBoolean("canMoveAudio") && !call.optBoolean("phoneAudio");
         audio.setVisibility(!offline && canMove || voice.active() ? View.VISIBLE : View.GONE);
         audio.setEnabled(voice.active() || !offline && !acting && !denied);
-        audio.setText(offline ? "Отключить звук телефона" :
+        MobileCallSheet.setLabel(audio, offline ? "Отключить звук телефона" :
                 voice.active() ? voice.connected() ? "Звук на ПК" : "Отменить перенос" : "Звук на телефоне");
         audio.setContentDescription(!offline && voice.connected() ? "Вернуть звук на ПК" : audio.getText());
         participants.setVisibility(showVolumes ? View.VISIBLE : View.GONE);
         if (offline || !voice.canUseVideo()) sheet.closeCameraPreview();
         camera.setVisibility(!offline && voice.canUseVideo() ? View.VISIBLE : View.GONE);
-        camera.setText(voice.camera() ? "Выключить камеру" : "Включить камеру");
+        MobileCallSheet.setLabel(camera, voice.camera() ? "Выключить камеру" : "Включить камеру");
         camera.setContentDescription(voice.camera() ? "Выключить камеру телефона" : "Включить камеру телефона");
         camera.setEnabled(!voice.changingVideo());
         video.setVisibility(!offline && voice.canUseVideo() ? View.VISIBLE : View.GONE);
         var options = voice.sources();
         if (offline || !foreground || options == null) closePicker();
         if (picker != null) picker.update(options);
-        video.setText(voice.viewing() ? "Скрыть видео" : options == null || options.isEmpty()
+        MobileCallSheet.setLabel(video, voice.viewing() ? "Скрыть видео" : options == null || options.isEmpty()
                 ? "Видео участников" : "Видео · " + options.size());
         video.setContentDescription(!voice.viewing() && options != null && !options.isEmpty()
                 ? "Видео участников · " + options.size() : video.getText());
@@ -256,7 +256,7 @@ final class AssistantCalls {
         sheet.showVideo(preview);
         voice.bindVideo(preview ? sheet.video : null);
         screen.setVisibility(!offline && voice.canShareScreen() || voice.screenFlow() ? View.VISIBLE : View.GONE);
-        screen.setText(voice.sharingScreen() ? "Остановить показ" : "Показать экран");
+        MobileCallSheet.setLabel(screen, voice.sharingScreen() ? "Остановить показ" : "Показать экран");
         screen.setContentDescription(voice.sharingScreen() ? "Остановить показ экрана" : "Показать экран телефона");
         screen.setEnabled(!voice.requestingScreen() && (!voice.changingVideo() || voice.sharingScreen()));
         minimize.setVisibility(backgroundAudio() && voice.connected() ? View.VISIBLE : View.GONE);

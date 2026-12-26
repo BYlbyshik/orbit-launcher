@@ -4,9 +4,37 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Android Preview 21
+
+Build with `./mobile/android/Build-Preview.ps1 -Isolated`. The desktop companion for this APK is still Desktop Preview 20. Production builds use a separate package and profile.
+
+The call controls skip unchanged text on network heartbeats in both phone modes. During a standalone screen share, rotating the phone while a viewer was unsubscribed could send one landscape frame on return to a portrait screen. Orbit now drops the cached JPEG on resize and when a newer image arrives while nobody is watching. An unchanged, static screen can still resume without waiting for motion.
+
+### Direct Windows and Android call
+
+Use a disposable Android 14 emulator in English with a fresh **Orbit Preview** profile on the pairing screen. Start in portrait with auto-rotate off, rendering enabled and microphone permission granted. Use synthetic input and no personal content. The following test grants Android screen capture **inside the emulator**, toggles local networking and creates a test contact. It requires a free loopback TCP port 45918.
+
+```powershell
+./tests/Check-GameMobile.ps1 -Serial emulator-5554 -Isolated -DirectPhone -AllowEmulatorProjection -Screenshots
+```
+
+Replace the serial with the test emulator's serial. The Windows peer uses a generated canvas and audio with local playback muted. The test exchanges local contact codes without pairing the phone, initiates a direct call from Android and checks both directions of the screen share. The emulator's temporary port mapping is removed at the end. Discard its test profile after the run.
+
+| Action | Expected result |
+| --- | --- |
+| Open the Windows stream on Android, then hide it | The image reaches Android. Both Windows sender tracks detach on hide. |
+| Start Android screen sharing with sound | Windows shows a silent thumbnail. Screen audio packets arrive only when the viewer expands the stream. |
+| Rotate during playback, collapse, hide and rotate back | The Windows video changes shape. After in-flight frames drain, decoded frames and screen audio packets stop increasing. |
+| Reopen the preview | The first frame is already portrait and playback stays silent until expanded. |
+| End the share | Voice remains connected until the caller hangs up. |
+
+Add `-VirtualCameras` with camera permission granted and both cameras set to `emulated` on an AOSP test emulator. The test checks the private front camera preview, cancels, reopens and switches to the rear camera. Windows must decode zero camera frames before confirmation, receive video afterward and stay connected after the camera stops.
+
+On Android 14 ATD, Windows decoded 15 frames by the time the subscription stopped, 15 after the hidden rotation and 16 on return. The first resumed frame measured 720 × 1280. The screen audio counter went from zero in the preview to 97 packets while expanded and stopped increasing after collapse and drain. These are counts from one local run with virtual devices. Real speaker volume, microphone quality and physical Wi-Fi behavior still require device testing.
+
 ## Desktop and Android Preview 20
 
-Build both test clients from the same commit using `./Build-Network-Preview.ps1 -Desktop` and `./mobile/android/Build-Preview.ps1 -Isolated`. The latter creates a debug-signed APK with the launcher label **Orbit Preview**, package `dev.orbit.launcher.mobile.preview`, its own providers and local identity. It skips release update checks. Install it alongside Orbit Mobile and pair it separately. The Windows preview uses the existing `%LOCALAPPDATA%\OrbitGamePreview` profile. A previous desktop preview may already have contacts there.
+The Preview 20 pair is available at commit `87bbe83f`. Build the test clients using `./Build-Network-Preview.ps1 -Desktop` and `./mobile/android/Build-Preview.ps1 -Isolated`. The latter creates a debug-signed APK with the launcher label **Orbit Preview**, package `dev.orbit.launcher.mobile.preview`, its own providers and local identity. It skips release update checks. Install it alongside Orbit Mobile and pair it separately. The Windows preview uses the existing `%LOCALAPPDATA%\OrbitGamePreview` profile. A previous desktop preview may already have contacts there.
 
 1. Start a call on the Windows preview. In its phone settings, enable call control and audio for the paired test phone. Enable video separately to try viewing a screen.
 2. Move the call audio to the phone. The new input starts muted. Try both microphone controls and return audio to the PC. A delayed unmute from an earlier input must leave the new one muted, even after switching back to the same PC. Both peers need Preview 20 for the mobile input check. Older phones still send commands without an input revision.
