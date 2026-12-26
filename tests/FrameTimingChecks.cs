@@ -32,8 +32,8 @@ sealed class FrameTimingChecks(Process scene)
             var test = new FrameTimingChecks(child);
             nint handle = (nint)long.Parse(await test.Receive(), CultureInfo.InvariantCulture);
             await test.Measure("reference");
-            Catalog.Save(new Preferences { GameConsoleTheme = GameConsoleTheme.Violet,
-                GameConsoleAppearance = new GameConsoleAppearance(IslandSeconds: 0, Backdrop: GameConsoleBackdrop.Matte),
+            Catalog.Save(new Preferences { GameConsoleTheme = GameConsoleTheme.Crimson, GameQuickWidgets = true,
+                GameConsoleAppearance = new GameConsoleAppearance(IslandSeconds: 0, Backdrop: GameConsoleBackdrop.Liquid),
                 AutoCheckUpdates = false, ContinuousMonitoring = false, UseWindowsAccent = false,
                 CallNotifications = false, IslandEnabled = false });
             using (var desktop = new OrbitSession(application, preview: false, desktopPreview: true))

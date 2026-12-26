@@ -21,7 +21,7 @@ sealed partial class OrbitSession
         // Only the isolated profile's settings panel, never the desktop or real shortcuts.
         var canvas = new Border
         {
-            Background = Visuals.Brush(settings.ThemeBackground),
+            Background = DesktopLiquid ? backdrop?.Background : Visuals.Brush(settings.ThemeBackground),
             Child = SettingsPage(), Padding = new Thickness(22)
         };
         var size = new Size(width, height);
@@ -32,7 +32,7 @@ sealed partial class OrbitSession
         bitmap.Render(canvas);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        using var output = File.Create($"desktop-theme-{width}.png");
+        using var output = File.Create($"desktop-{(DesktopLiquid ? "liquid" : "theme")}-{width}.png");
         encoder.Save(output);
     }
 
@@ -72,8 +72,30 @@ sealed partial class OrbitSession
         launcher.UpdateLayout();
         var originalMobile = settings.MobileLook;
         var originalGame = settings.GameConsoleTheme;
+        Press(Named(chrome, "Жидкое стекло") ?? throw new InvalidOperationException("Liquid swatch missing."));
+        launcher.UpdateLayout();
+        if (!SystemParameters.HighContrast)
+        {
+            await GameConsoleChecks.Until(() => backdrop?.Background is ImageBrush { ImageSource: BitmapSource { PixelWidth: 1680 } });
+            Check(DesktopLiquid && Catalog.Load().DesktopLiquid && settings.GameConsoleTheme == originalGame &&
+                settings.MobileLook == originalMobile, "liquid preset isolation");
+            CapturePaletteSettings(1000, 715);
+            CapturePaletteSettings(685, 740);
+            SetBackdrop("glass");
+            Check(desktopLiquidImage == null && backdrop?.Background is not ImageBrush, "respect manual background");
+            SetBackdrop("satin");
+            launcher.UpdateLayout();
+            Press(Named(chrome, "Общая тема · Жидкое стекло") ?? throw new InvalidOperationException("Share glass missing."));
+            launcher.UpdateLayout();
+            Check(settings.GameConsoleAppearance?.Backdrop == GameConsoleBackdrop.Liquid &&
+                settings.MobileLook == originalMobile.WithTheme(GameConsoleTheme.Crimson), "shared glass and phone colors");
+            settings.MobileLook = originalMobile;
+            settings.GameConsoleAppearance = null;
+            settings.GameConsoleTheme = originalGame;
+        }
         Press(Named(chrome, "Рубин") ?? throw new InvalidOperationException("Ruby swatch missing."));
         launcher.UpdateLayout();
+        Check(!DesktopLiquid && desktopLiquidImage is null, "liquid leaked into ruby");
         Check(settings.MobileLook == originalMobile && settings.GameConsoleTheme == originalGame,
             "selecting a desktop theme also changed another surface");
         var cards = Visuals.Chrome(ThemeTone.Surface, "#A72C3B55");

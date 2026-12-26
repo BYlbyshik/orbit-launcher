@@ -142,6 +142,11 @@ sealed partial class GameConsoleWindow
     void ToggleQuick(object sender, RoutedEventArgs e)
     {
         if (QuickOpen) { CloseQuick(); return; }
+        OpenQuick(null);
+    }
+
+    void OpenQuick(string? keep)
+    {
         if (closed || launching || resumingGame) return;
         ClosePhone();
         CloseQueue(returnFocus: false);
@@ -151,11 +156,12 @@ sealed partial class GameConsoleWindow
         CloseAppearance(commit: false, returnFocus: false);
         QuickLayer.Visibility = Visibility.Visible;
         ConsoleShell.Visibility = Visibility.Collapsed;
+        SyncQuickWidgets();
         UpdateChatPanelActivity();
         FitCompactPanels(ActualHeight);
         FitQuick();
         if (IsConsoleForeground) QuickSearch.Focus();
-        UpdateQuick(true);
+        UpdateQuick(true, keep);
         if (ConsoleMotion && IsConsoleForeground) transitions.Fade(QuickLayer, .5, 150);
     }
 
@@ -177,6 +183,7 @@ sealed partial class GameConsoleWindow
         if (appearance.Backdrop == GameConsoleBackdrop.Game) UpdateScene();
         quickMatches = Array.Empty<GameConsoleEntry>();
         ConsoleShell.Visibility = Visibility.Visible;
+        SyncQuickWidgets();
         UpdateChatPanelActivity();
         FitCompactPanels(ActualHeight);
         if (focus) FocusLibrary();
@@ -211,6 +218,7 @@ sealed partial class GameConsoleWindow
         pendingQuickHover.Stop();
         QuickGrid.IsHitTestVisible = false;
         QuickAction.IsEnabled = false;
+        if (QuickWidgetsActive) PresetButton.IsEnabled = false;
         for (int i = 0; i < QuickTabs.Children.Count; i++)
             QuickHighlight((Button)QuickTabs.Children[i], i == quickTab);
         string text = QuickSearch.Text.Trim();
@@ -231,6 +239,7 @@ sealed partial class GameConsoleWindow
             quickMatches = results;
             quickQuery = null;
             QuickGrid.IsHitTestVisible = true;
+            if (QuickWidgetsActive) PresetButton.IsEnabled = true;
             DrawQuickPage(quickFocusPending);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
@@ -246,11 +255,12 @@ sealed partial class GameConsoleWindow
         if (!QuickOpen) return;
         double w = ActualWidth - QuickLayer.Margin.Left - QuickLayer.Margin.Right;
         double h = ActualHeight - QuickLayer.Margin.Top - QuickLayer.Margin.Bottom;
-        QuickTitle.Visibility = w >= 910 ? Visibility.Visible : Visibility.Collapsed;
-        QuickHomeText.Visibility = w >= 1060 ? Visibility.Visible : Visibility.Collapsed;
+        QuickTitle.Visibility = w >= 990 + 310 * Math.Max(0, consoleTextScale - 1) ? Visibility.Visible : Visibility.Collapsed;
+        QuickHomeText.Visibility = w >= 1240 ? Visibility.Visible : Visibility.Collapsed;
+        QuickWidgetsText.Visibility = w >= 860 ? Visibility.Visible : Visibility.Collapsed;
         QuickKeyboard.Height = Math.Clamp(h * .42, 145, 332);
         QuickLensText.MaxWidth = Math.Clamp(w * .43, 165, 395);
-        QuickLens.Visibility = !quickEditing && h >= 497 && quickMatches.Length != 0 ? Visibility.Visible : Visibility.Collapsed;
+        QuickLens.Visibility = !quickEditing && h >= (QuickWidgetsActive ? 570 : 497) && quickMatches.Length != 0 ? Visibility.Visible : Visibility.Collapsed;
         QuickHeader.Margin = QuickFilters.Margin = new Thickness(4, 0, 4, h < 570 ? 7 : 14);
         PaintQuickHints();
     }
@@ -271,6 +281,7 @@ sealed partial class GameConsoleWindow
         bool resume = trackedEntry?.Key == entry.Key;
         bool changed = lensEntry?.Key != entry.Key;
         lensEntry = entry;
+        if (changed && QuickWidgetsActive) ApplyPreset();
         if (appearance.Backdrop == GameConsoleBackdrop.Game) UpdateScene();
         QuickActionTitle.Text = entry.Name;
         QuickActionDetail.Text = resume ? "Окно уже открыто" : entry.Detail;
@@ -306,10 +317,10 @@ sealed partial class GameConsoleWindow
     void PaintQuickHints() => QuickHints.Text = quickPadHints
         ? quickEditing
             ? "A   Ввести      X   Стереть      LB / RB   Язык      Menu   Пробел      Y / B   Готово"
-            : "A   Открыть      X   Избранное      Y   Клавиатура      LB / RB   Разделы      B   Назад"
+            : "A   Открыть      X   Избранное      Y   Клавиатура      LB / RB   Разделы      LT / RT   Страницы      Menu   Виджеты      B   Назад"
         : quickEditing
             ? "Стрелки   Выбор клавиши      Enter   Ввести      Esc   Скрыть клавиатуру"
-            : "Ctrl+F   Поиск      Insert   Избранное      PgUp / PgDn   Страницы      Esc   Назад";
+            : "Ctrl+F   Поиск      Insert   Избранное      PgUp / PgDn   Страницы      Ctrl+I   Виджеты      Esc   Назад";
 
     void ResizeQuickStage(object sender, SizeChangedEventArgs e)
     {
@@ -358,7 +369,11 @@ sealed partial class GameConsoleWindow
         int start = quickPage * quickCapacity;
         for (int i = start; i < Math.Min(start + quickCapacity, quickMatches.Length); i++)
             AddQuickCard(quickMatches[i], i, cellHeight, w / cols);
-        if (quickMatches.Length == 0) lensEntry = null;
+        if (quickMatches.Length == 0)
+        {
+            lensEntry = null;
+            if (QuickWidgetsActive) ApplyPreset();
+        }
         else SelectQuickCard(quickIndex);
         FitQuick();
         if (focus && !quickEditing) FocusQuickResult();
@@ -391,7 +406,7 @@ sealed partial class GameConsoleWindow
 
     void PageQuickWheel(object sender, MouseWheelEventArgs e)
     {
-        if (e.Delta == 0 || quickEditing) return;
+        if (e.Delta == 0 || quickEditing || QuickShelf.IsMouseOver) return;
         QuickInputChanged(false);
         MoveQuickPage(e.Delta < 0 ? 1 : -1);
         e.Handled = true;
@@ -405,10 +420,7 @@ sealed partial class GameConsoleWindow
         if (closed || libraryPaused || !QuickOpen || launching || waitingForLaunch || resumingGame || quickQuery is not null ||
             !entries.Contains(entry) || !quickMatches.Contains(entry)) return;
         CloseQuick(false);
-        searchDelay.Stop();
-        LibrarySearch.Clear();
-        searchDelay.Stop();
-        ShowCategory(entry.Kind, entry.Key);
+        SelectQuickInLibrary(entry);
         LaunchSelected();
     }
 }

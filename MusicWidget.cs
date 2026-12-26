@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -24,8 +25,8 @@ sealed partial class OrbitSession
     bool samplingMusic, sendingMusic, readingYandex;
     long nextYandexRead;
     YandexMusicDetails? yandexDetails;
-    bool auraAutoAttempted, auraStarting;
-    AuraLaunchResult? auraLaunchResult;
+    bool auraAutoAttempted, auraStarting, openingYandex;
+    MusicLaunchResult? auraLaunchResult;
     long auraStartedAt;
 
     static bool WantsAura(MenuWidget widget) =>
@@ -38,13 +39,19 @@ sealed partial class OrbitSession
         if (preview || exiting || auraStarting || !explicitRequest && (DesktopWorkPaused || auraAutoAttempted)) return;
         auraAutoAttempted = true;
         auraStarting = true;
+        var groups = runningApps;
+        int request = explicitRequest ? Interlocked.Increment(ref appActivation) : 0;
+        bool Current() => !Volatile.Read(ref exiting) && (!explicitRequest || request == Volatile.Read(ref appActivation));
         UpdateMusicViews();
         try
         {
-            auraLaunchResult = await Task.Run(() => AuraAppLauncher.Start(explicitRequest));
-            if (auraLaunchResult == AuraLaunchResult.Started) auraStartedAt = Environment.TickCount64;
-            if (explicitRequest && auraLaunchResult is AuraLaunchResult.Missing or AuraLaunchResult.Failed)
-                Report(auraLaunchResult == AuraLaunchResult.Missing ? "AURA не найдена в Windows." : "Не удалось открыть AURA.");
+            var result = explicitRequest
+                ? await Task.Run(() => AuraAppLauncher.Open(Current, groups, () => PrepareNotificationArea(Current)))
+                : new MusicOpenResult(await Task.Run(AuraAppLauncher.StartBackground));
+            if (!Current()) return;
+            auraLaunchResult = result.Result;
+            if (auraLaunchResult == MusicLaunchResult.Started) auraStartedAt = Environment.TickCount64;
+            if (explicitRequest && result.Error("AURA") is { } error) Report(error);
         }
         finally
         {
@@ -284,15 +291,28 @@ sealed partial class OrbitSession
         bool seeking = false;
         openQueue.Click += async (_, _) =>
         {
-            if (preview) return;
+            if (preview || exiting || openingYandex) return;
             var target = selected;
-            if (!await Task.Run(() => YandexMusicControls.Open(target, queue: true)))
-                Report("Откройте приложение Яндекс Музыки.");
-            else
+            var groups = runningApps;
+            string source = widget.Source ?? YandexMusicControls.SourceId;
+            int request = Interlocked.Increment(ref appActivation);
+            bool Current() => !Volatile.Read(ref exiting) && request == Volatile.Read(ref appActivation);
+            openingYandex = true;
+            UpdateMusicViews();
+            try
             {
+                var result = await Task.Run(() => YandexMusicControls.Open(target, source, Current, groups,
+                    () => PrepareNotificationArea(Current)));
+                if (!Current()) return;
+                if (result.Error("Яндекс Музыка") is { } error) { Report(error); return; }
                 nextYandexRead = 0;
                 nextSystemMusic = 0;
                 SampleMusic();
+            }
+            finally
+            {
+                openingYandex = false;
+                UpdateMusicViews();
             }
         };
 
@@ -421,7 +441,7 @@ sealed partial class OrbitSession
             {
                 string message = auraStarting || (auraStartedAt != 0 && Environment.TickCount64 - auraStartedAt < 6500)
                     ? "Запускаем AURA…"
-                    : auraLaunchResult == AuraLaunchResult.Missing ? "Установите AURA"
+                    : auraLaunchResult == MusicLaunchResult.Missing ? "Установите AURA"
                     : "Выберите трек в AURA";
                 if (artist.Text != message) artist.Text = message;
             }
@@ -476,6 +496,7 @@ sealed partial class OrbitSession
                 }
                 openQueue.Visibility = (yandex || widget.Kind == MenuWidgetKind.YandexMusic) && known is null
                     ? Visibility.Visible : Visibility.Collapsed;
+                openQueue.IsEnabled = !openingYandex;
             }
             previous.IsEnabled = selected?.CanPrevious == true;
             play.IsEnabled = playing ? selected?.CanPause == true : selected?.CanPlay == true;

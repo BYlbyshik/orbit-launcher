@@ -38,8 +38,8 @@ sealed partial class GameConsoleWindow
     bool colorsTab, islandTab, widgetsTab;
     static bool IsDeepTheme(GameConsoleTheme value) => value is GameConsoleTheme.Crimson or GameConsoleTheme.Violet or GameConsoleTheme.Obsidian;
     bool DeepTheme => IsDeepTheme(theme);
-    int GlassDensity => paint.Density ?? (DeepTheme ? 82 : 64);
-    int SceneLight => paint.Light ?? (DeepTheme ? 13 : 64);
+    int GlassDensity => paint.Density ?? (LiquidEnabled ? 65 : DeepTheme ? 82 : 64);
+    int SceneLight => paint.Light ?? (LiquidEnabled ? 92 : DeepTheme ? 13 : 64);
 
     void LoadConsolePaints()
     {

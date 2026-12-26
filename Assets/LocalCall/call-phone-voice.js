@@ -24,6 +24,19 @@ class CallPhoneVoice {
     return this.returnScreenPeer(state.viewPeer);
   }
 
+  get cameraViewer() {
+    const state = this.current;
+    if (!state?.active || !state.viewing || state.viewPeer && state.viewScreen) return null;
+    // Legacy viewers without an explicit peer follow the presentation, then one camera.
+    const screen = this.screenViewer;
+    if (screen?.connected && !screen.recovering && screen.remote.screen) return null;
+    for (const peer of this.peers()) {
+      if ((!state.viewPeer || peer.id === state.viewPeer) && peer.connected && !peer.recovering && peer.remote.camera)
+        return peer;
+    }
+    return null;
+  }
+
   async open(command, readyAudio) {
     if (this.current) return;
     const state = {

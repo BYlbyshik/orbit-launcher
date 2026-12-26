@@ -13,7 +13,7 @@ sealed partial class GameConsoleWindow
     internal event Action<GameConsoleEntry>? LaunchStarting;
     internal event Action<GameConsoleEntry, GameLaunchProfile>? LaunchProfileChanged;
     internal event Func<Task>? ResumeGameRequested;
-    GameConsoleEntry? trackedEntry, editingEntry;
+    GameConsoleEntry? trackedEntry, editingEntry, monitoringEntry;
     GameLaunchProfile runDraft = new(false, false, false);
     string? resumeShortcut;
     bool runEditorOpen => editingEntry is not null;
@@ -21,9 +21,11 @@ sealed partial class GameConsoleWindow
 
     internal void MinimizeForGame() => MinimizeConsole();
 
-    internal void SetGameRun(GameConsoleEntry? playable, bool waiting, bool chartsPaused)
+    internal void SetGameRun(GameConsoleEntry? playable, bool waiting, bool chartsPaused, GameConsoleEntry? monitoring = null)
     {
         if (closed) return;
+        monitoringEntry = monitoring ?? playable;
+        SetMeterRun(monitoringEntry);
         if (chartsPausedForRun != chartsPaused)
         {
             chartsPausedForRun = chartsPaused;

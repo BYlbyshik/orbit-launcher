@@ -1,8 +1,12 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
     [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
     [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$Sampling, [switch]$Steam, [switch]$Taskbar,
-    [switch]$IsolatedInput, [switch]$ChatOutbox)
+    [switch]$IsolatedInput, [switch]$ChatOutbox, [switch]$Tray)
 $ErrorActionPreference = 'Stop'
+if ($Tray -and (!$IsolatedInput -or $Audio -or $InspectAura -or $MobileEmulator -or $QuickScreens -or $Boards -or
+    $GameChat -or $FrameTiming -or $PhoneViewer -or $DirectPhone -or $Sampling -or $Steam -or $Taskbar -or $ChatOutbox -or $DesktopCycle)) {
+    throw 'Use -Tray only with -IsolatedInput and no other scenario.'
+}
 if ($ChatOutbox) {
     if ($Audio -or $InspectAura -or $QuickScreens -or $Boards -or $DesktopCycle -or $Taskbar -or
         $GameChat -or $FrameTiming -or $PhoneViewer -or $DirectPhone -or $Sampling -or $Steam) {
@@ -34,6 +38,7 @@ foreach ($file in 'Orbit.csproj','Orbit.manifest','GameConsoleWindow.xaml','Game
 }
 Copy-Item -LiteralPath (Join-Path $root 'Installer/LoginStartup.cs') -Destination (Join-Path $code 'Installer')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameConsoleChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TrayRestoreChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameControllerChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'SteamLibraryChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopSessionChecks.cs') -Destination $code
@@ -44,6 +49,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PanelSizingChecks.cs') -Destina
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'QuickLaunchChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopWindowChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameChatChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'HiddenCallChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameAttachmentChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopAttachmentChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneViewerChecks.cs') -Destination $code
@@ -72,6 +78,18 @@ if ($IsolatedInput -or $FrameTiming) {
     Set-FixtureSource 'GameController.cs' 'input is null ? ReadXInput((uint)i, pad.Previous)' 'input is null ? null'
     Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint handle, int id, uint mods, uint key);' 'internal static bool RegisterHotKey(nint handle, int id, uint mods, uint key) => true;'
     Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint handle, int id);' 'internal static bool UnregisterHotKey(nint handle, int id) => true;'
+}
+if ($Tray) {
+    Write-Output "Tray checks: $work"
+    # Never invoke Explorer or start a real app from the test. Only the fixture
+    # process may receive a request to expose its window on the private desktop.
+    Set-FixtureSource 'BackgroundActivation.cs' 'GetForegroundWindow()' 'TrayRestoreChecks.Foreground()'
+    Set-FixtureSource 'BackgroundActivation.cs' 'TrayActivation.Invoke(names,' 'TrayRestoreChecks.Invoke(names,'
+    Set-FixtureSource 'RunningApps.cs' 'SetForegroundWindow(target)' 'TrayRestoreChecks.Focus(target)'
+    Set-FixtureSource 'RunningApps.cs' 'FlashWindowEx(ref info);' '_ = info;'
+    Set-FixtureSource 'RunningApps.cs' 'ShowWindowAsync(handle, restore)' 'TrayRestoreChecks.Show(handle, restore)'
+    Set-FixtureSource 'BackgroundActivation.cs' 'ShowWindowAsync(handle, 4)' 'TrayRestoreChecks.Show(handle, 4)'
+    Set-FixtureSource 'DockRunning.cs' 'Catalog.Launch(item)' 'TrayRestoreChecks.Launch(item)'
 }
 if ($ChatOutbox) {
     # Inject a pause and one broken socket only into this throwaway Windows host.
@@ -180,6 +198,7 @@ if ($FrameTiming) { $mode = @('--frame-timing') }
 if ($Sampling) { $mode = @('--sampling') }
 if ($Steam) { $mode = @('--steam') }
 if ($Taskbar) { $mode = @('--taskbar') }
+if ($Tray) { $mode = @('--tray') }
 if ($PhoneViewer) { $mode = @('--phone-viewer') }
 if ($DirectPhone) { $mode = @('--direct-phone') }
 $test = Start-Process -FilePath $exe -ArgumentList $mode -WorkingDirectory $work -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $errors

@@ -46,6 +46,17 @@ static class Material
         ThemedStop(ThemeTone.Edge, Color.FromArgb(92, 111, 130, 179), 1)
     }, 82);
 
+    public static Brush RubyEdge()
+    {
+        var edge = new LinearGradientBrush(new GradientStopCollection
+        {
+            new(Color.FromArgb(188, 255, 202, 205), 0), new(Color.FromArgb(84, 255, 43, 69), .21),
+            new(Color.FromArgb(55, 243, 181, 185), .72), new(Color.FromArgb(192, 255, 43, 69), 1)
+        }, new Point(.12, 0), new Point(.86, 1));
+        edge.Freeze();
+        return edge;
+    }
+
     public static Border Sheen()
     {
         var light = new RadialGradientBrush

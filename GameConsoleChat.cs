@@ -71,6 +71,12 @@ sealed partial class GameConsoleWindow
         ChatButton.SetResourceReference(ForegroundProperty, ringing ? "ConsoleInk" : "ConsoleText");
         ChatButton.ToolTip = accessible + " · " + consoleChatShortcut + " / View";
         AutomationProperties.SetName(ChatButton, accessible);
+        QuickChatIcon.Text = call is null ? "\uE8BD" : "\uE717";
+        QuickChatText.Text = call is not null ? "Звонок" : unread > 99 ? "99+" : unread.ToString(CultureInfo.CurrentCulture);
+        QuickChatText.Visibility = call is not null || unread > 0 ? Visibility.Visible : Visibility.Collapsed;
+        QuickChat.ToolTip = accessible + " · Ctrl+T / View";
+        AutomationProperties.SetName(QuickChat, accessible);
+        QuickHighlight(QuickChat, ringing || call != null);
     }
 
     internal void SetConversations(GameConsoleConversation[] next, string empty)
@@ -123,7 +129,7 @@ sealed partial class GameConsoleWindow
         LibraryCard.Visibility = Visibility.Visible;
         PaintChatBadge();
         FitLayout();
-        if (returnFocus) ChatButton.Focus();
+        if (!ReturnToQuick(QuickDestination.Chat, returnFocus) && returnFocus) ChatButton.Focus();
     }
 
     void UpdateChatPanelActivity()
@@ -138,7 +144,7 @@ sealed partial class GameConsoleWindow
 
     void FitCompactPanels(double height)
     {
-        bool compact = PhoneOpen || QuickOpen || WindowsOpen || threadId is not null && height < 815 || (chatPanelOpen || appearanceOpen || runEditorOpen) && height < 690;
+        bool compact = PhoneOpen || QuickOpen && !QuickWidgetsActive || WindowsOpen || threadId is not null && height < 815 || (chatPanelOpen || appearanceOpen || runEditorOpen) && height < 690;
         bool hideMeters = compact || queueOpen && height < 720;
         if (compactPanel == compact && metersHidden == hideMeters) return;
         compactPanel = compact;

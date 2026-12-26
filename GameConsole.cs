@@ -49,6 +49,7 @@ sealed partial class OrbitSession
         {
             if (!ReferenceEquals(gameConsole, console)) return;
             gameConsole = null;
+            if (gameRun is { Window: null, Previous: not null } pending) CancelConsoleLaunch(pending);
             KeepGameOnDesktop();
             EndConsoleRun();
             RefreshFullscreen();
@@ -109,6 +110,7 @@ sealed partial class OrbitSession
     async Task LaunchConsoleEntry(GameConsoleEntry entry)
     {
         if (gameConsole is not { } console || exiting) return;
+        var run = gameRun is { } tracking && ReferenceEquals(tracking.Entry, entry) ? tracking : null;
         if (entry.App is { } item)
         {
             await ActivateApp(item, launchError: ShowFailure);
@@ -117,7 +119,6 @@ sealed partial class OrbitSession
         if (entry.Target is not { } target) return;
         try
         {
-            var run = gameRun is { } tracking && tracking.Entry.Key == entry.Key ? tracking : null;
             var catalog = await Task.Run(ImLauncherIntegration.Read);
             if (exiting || !ReferenceEquals(gameConsole, console) || run is not null && !ReferenceEquals(gameRun, run)) return;
             if (catalog is null || !ImLauncherIntegration.Targets(catalog).Any(value => value.Id == target.Id && value.Action == target.Action))
@@ -125,11 +126,7 @@ sealed partial class OrbitSession
                 ShowFailure("Сборка или сервер больше недоступны. Обнови библиотеку.");
                 return;
             }
-            if (run is not null)
-            {
-                run.ImLauncher = catalog.Executable;
-                run.ChangeCandidate(0);
-            }
+            run?.ExpectImLauncher(catalog, target);
             bool started = await Task.Run(() =>
             {
                 using var process = Process.Start(ImLauncherIntegration.Command(catalog, target));
@@ -145,7 +142,7 @@ sealed partial class OrbitSession
         void ShowFailure(string message)
         {
             if (exiting || !ReferenceEquals(gameConsole, console)) return;
-            if (gameRun?.Entry.Key == entry.Key) EndConsoleRun();
+            if (run is not null && !CancelConsoleLaunch(run)) return;
             console.ShowFailure(message);
         }
     }

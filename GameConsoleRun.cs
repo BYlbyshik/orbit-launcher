@@ -15,7 +15,7 @@ sealed record GameLaunchProfile(bool QuietDesktop, bool PauseCharts, bool Return
             ? saved : entry.Kind == GameConsoleKind.Apps ? new(false, false, false) : new(true, false, true);
 }
 
-sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, long start)
+sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, long start, GameConsoleRun? previous = null)
 {
     internal GameConsoleEntry Entry { get; } = entry;
     internal GameLaunchProfile Profile { get; set; } = profile;
@@ -28,7 +28,12 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
     internal long LastActive { get; set; }
     internal bool Foreground { get; set; }
     internal bool InHandoff { get; set; } = true;
-    internal string? ImLauncher { get; set; }
+    // Keep only the last confirmed game while a replacement is still launching.
+    // A chain of failed attempts must not retain older sessions.
+    internal GameConsoleRun? Previous { get; private set; } = previous?.Window is not null ? previous : previous?.Previous;
+    internal string? ImLauncher { get; private set; }
+    Guid? imPack;
+    long imLaunchTime;
     internal long NextInspection { get; private set; }
     int retries;
     long firstMatch, replacementUntil;
@@ -48,11 +53,23 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
     internal void Match(RunningWindow window, long now)
     {
         if (firstMatch == 0) firstMatch = now;
+        Previous = null;
         InHandoff = false;
         Window = window;
         Foreground = true;
         LastActive = now;
         replacementUntil = NextInspection = 0;
+    }
+
+    internal void ExpectImLauncher(ImLauncherCatalog catalog, ImLauncherTarget target)
+    {
+        ImLauncher = catalog.Executable;
+        imPack = target.Action == "launch" ? target.Id :
+            catalog.Servers.FirstOrDefault(server => server?.Id == target.Id)?.Pack;
+        // GetProcessTimes returns a UTC FILETIME. Timestamp only a verified
+        // launch, not a restored desktop session or an existing game window.
+        imLaunchTime = DateTime.UtcNow.ToFileTimeUtc();
+        ChangeCandidate(0);
     }
 
     internal void RetryInspection(long now)
@@ -118,7 +135,8 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
                 return prior.ProcessStarted > 0 && prior.ProcessStarted == window.ProcessStarted;
             // Do not hand a long-running session to another copy of the same
             // executable or a helper from the same Steam directory.
-            if (Environment.TickCount64 >= ObserveUntil) return false;
+            if (Environment.TickCount64 >= ObserveUntil ||
+                Entry.Kind == GameConsoleKind.Packs && RunningApps.GameProcessStillRunning(prior)) return false;
         }
         switch (Entry.Kind)
         {
@@ -129,6 +147,12 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
             case GameConsoleKind.Packs:
                 if (launcher is null || Path.GetFileName(app.Executable).ToLowerInvariant() is not ("java.exe" or "javaw.exe"))
                     return false;
+                // The same launcher can parent several Java games. A pre-existing
+                // process is eligible only when it is the confirmed instance of
+                // this pack (including a server join that reuses the same game).
+                if (window.ProcessStarted < imLaunchTime &&
+                    (imPack is null || Previous is not { Window: { } known } old || old.imPack != imPack ||
+                     known.AppProcessId != window.AppProcessId || known.ProcessStarted != window.ProcessStarted)) return false;
                 return RunningApps.IsLaunchedBy(window, launcher);
             default:
                 return false;
@@ -182,9 +206,27 @@ sealed partial class OrbitSession
         if (entry.Kind == GameConsoleKind.Apps && !profile.QuietDesktop && !profile.PauseCharts &&
             !profile.ReturnToConsole && !profile.ControllerShortcut &&
             gameRun is { Window: not null, Entry.Kind: not GameConsoleKind.Apps }) return;
-        gameRun = new GameConsoleRun(entry, profile, Environment.TickCount64);
+        gameRun = new GameConsoleRun(entry, profile, Environment.TickCount64, gameRun);
         if (!monitor.IsEnabled) gameRunWatch.Start();
         ApplyDesktopFocus();
+    }
+
+    // An error may arrive after a second request, even for the same entry.
+    // Restore only the process identity, never stale focus, an in-flight
+    // inspection, or permission to steal focus on a later process exit.
+    bool CancelConsoleLaunch(GameConsoleRun attempt)
+    {
+        if (!ReferenceEquals(gameRun, attempt) || attempt.Window is not null) return false;
+        if (attempt.Previous is { Window: { } window } prior && RunningApps.GameProcessStillRunning(window))
+        {
+            prior.ChangeCandidate(0);
+            prior.InHandoff = prior.Foreground = false;
+            prior.LastActive = 0;
+            gameRun = prior;
+            ApplyDesktopFocus();
+        }
+        else EndConsoleRun();
+        return true;
     }
 
     void ConsoleRunProfileChanged(GameConsoleEntry entry, GameLaunchProfile profile)
@@ -265,7 +307,7 @@ sealed partial class OrbitSession
             if (returnNow && foreground == Native.GetForegroundWindow()) gameConsole?.Present();
         }
         else if (run.Window is null && now >= run.ObserveUntil)
-            EndConsoleRun();
+            CancelConsoleLaunch(run);
     }
 
     void UpdateConsoleRun()
@@ -273,7 +315,7 @@ sealed partial class OrbitSession
         gameConsole?.UpdateIslandTarget(gameRun is { Foreground: true } ? gameRun.Window : null);
         gameConsole?.WatchGameController(gameRun is { Foreground: true, Profile.ControllerShortcut: true } ? gameRun.Window : null);
         gameConsole?.SetGameRun(gameRun?.Window is not null ? gameRun.Entry : null,
-            waiting: gameRun?.Waiting == true, chartsPaused: GamePausesCharts);
+            waiting: gameRun?.Waiting == true, chartsPaused: GamePausesCharts, monitoring: gameRun?.Entry);
         PublishMobileGame();
     }
 

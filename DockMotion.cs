@@ -18,6 +18,36 @@ sealed class DockMotion(Func<bool> allowMotion)
     TimeSpan? lastFrame;
     bool running;
 
+    RadialGradientBrush? reflection;
+    Border? film;
+    double highlightX;
+
+    internal Border CreateReflection()
+    {
+        reflection = new RadialGradientBrush(new GradientStopCollection
+        {
+            new(Color.FromArgb(204, 255, 182, 183), 0), new(Color.FromArgb(174, 255, 27, 55), .22),
+            new(Color.FromArgb(0, 245, 0, 47), 1)
+        }) { MappingMode = BrushMappingMode.Absolute, RadiusX = 124, RadiusY = 62 };
+        film = new Border { CornerRadius = new(18), Background = reflection, Opacity = 0 };
+        return new Border { CornerRadius = new(18), Child = film, IsHitTestVisible = false,
+            Background = new LinearGradientBrush(Color.FromArgb(40, 255, 218, 228), Color.FromArgb(22, 237, 7, 42), 96) };
+    }
+
+    bool StepReflection(double dt)
+    {
+        if (reflection is null || film is null) return false;
+        double target = pointer.HasValue ? .8 : 0;
+        double next = pointer ?? highlightX;
+        if (film.Opacity == 0) highlightX = next;
+        highlightX += (next - highlightX) * (1 - Math.Exp(-dt / .055));
+        if (Math.Abs(next - highlightX) < .1) highlightX = next;
+        reflection.Center = reflection.GradientOrigin = new Point(highlightX, -2);
+        film.Opacity += (target - film.Opacity) * (1 - Math.Exp(-dt / .07));
+        if (Math.Abs(target - film.Opacity) < .004) film.Opacity = target;
+        return film.Opacity != target || highlightX != next;
+    }
+
     public void Attach(FrameworkElement surface)
     {
         dock = surface;
@@ -51,6 +81,7 @@ sealed class DockMotion(Func<bool> allowMotion)
             CompositionTarget.Rendering -= Frame;
         }
         if (!clear) return;
+        if (film != null) film.Opacity = 0;
         pointer = null;
         sweptMin = double.PositiveInfinity;
         sweptMax = double.NegativeInfinity;
@@ -64,7 +95,7 @@ sealed class DockMotion(Func<bool> allowMotion)
         if (mark == lastFrame) return;
         double dt = Math.Clamp(lastFrame is { } previous ? (mark - previous).TotalSeconds : .016, .001, .05);
         lastFrame = mark;
-        bool moving = false;
+        bool moving = StepReflection(dt);
         foreach (var slot in slots)
         {
             if (!slot.Anchor.IsLoaded) continue;

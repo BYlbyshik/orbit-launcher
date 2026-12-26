@@ -1,0 +1,284 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+class Element extends EventTarget {
+  constructor() {
+    super();
+    this.dataset = {};
+    this.classList = { add() {}, toggle() {} };
+    this.paused = true;
+    this.attributes = new Map();
+    this.children = [];
+  }
+  click() { this.dispatchEvent(new Event('click')); }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  remove() {}
+  focus() {}
+  toggleAttribute(name, on) { if (on) this.setAttribute(name, ''); else this.attributes.delete(name); }
+  setAttribute(name, value) { this.attributes.set(name, value); }
+  getAttribute(name) { return this.attributes.get(name); }
+  querySelector(selector) { return this.children.find(node => node.className?.includes(selector.slice(1))); }
+  async play() { this.paused = false; }
+  pause() { this.paused = true; }
+}
+
+function stream(...ids) {
+  const tracks = ids.map(id => ({
+    id, kind: id.includes('audio') ? 'audio' : 'video', enabled: true, readyState: 'live',
+    getSettings: () => ({ width: 2560, height: 1440 }), applyConstraints: async () => {}
+  }));
+  return {
+    getTracks: () => tracks,
+    getAudioTracks: () => tracks.filter(track => track.kind === 'audio'),
+    getVideoTracks: () => tracks.filter(track => track.kind === 'video')
+  };
+}
+
+function sender(track = null) {
+  return {
+    track, async replaceTrack(next) { this.track = next; },
+    getParameters: () => ({ encodings: [{}] }),
+    async setParameters(value) { this.parameters = value; }
+  };
+}
+
+// Run the real WebView handlers and CallPeer state machine without browser devices or sockets.
+function fixture() {
+  const nodes = new Map(), webview = new EventTarget(), document = new EventTarget();
+  webview.postMessage = () => {};
+  document.hidden = false;
+  document.body = new Element();
+  document.createElement = () => new Element();
+  const byId = document.getElementById = id => {
+    if (!nodes.has(id)) nodes.set(id, new Element());
+    return nodes.get(id);
+  };
+  byId('callQuality').hidden = true;
+  const timeouts = new Set();
+  const sandbox = vm.createContext({
+    document, navigator: {}, chrome: { webview }, window: new EventTarget(), Event,
+    CallActions: class { updateDeviceNotice() {} }, callLayoutDefaults: {}, performance,
+    setTimeout: fn => { timeouts.add(fn); return fn; }, clearTimeout: fn => timeouts.delete(fn),
+    CallOutput: class {}, RTCPeerConnection: class {}, screenAudioLevel: .2,
+    playCallScreenAudio: audio => audio.play(), stopCallScreenAudio: audio => audio.pause(),
+    setInterval: () => 1, clearInterval() {}
+  });
+  const run = script => vm.runInContext(script, sandbox);
+  for (const file of ['call-screen', 'call-phone-voice', 'call-quality', 'call'])
+    run(readFileSync(path.join(__dirname, '../Assets/LocalCall/' + file + '.js'), 'utf8'));
+  const api = run(`
+    context = { createAnalyser: () => ({}) };
+    prefs.overlay = false;
+    ({ peers, CallPeer, phoneVoice, screenChoices, refreshStage, videoForPhone })
+  `);
+  function add(id, camera = true, screen = true) {
+    const peer = new api.CallPeer(id, id, 1);
+    api.peers.set(id, peer);
+    peer.connected = true;
+    peer.camera.srcObject = stream(id + '-camera');
+    peer.screen.srcObject = stream(id + '-screen');
+    peer.screenAudio.srcObject = stream(id + '-screen-audio');
+    peer.audioSender = sender(stream(id + '-voice-audio').getAudioTracks()[0]);
+    peer.cameraSender = sender();
+    peer.screenSender = sender();
+    peer.screenAudioSender = sender();
+    const packets = [];
+    peer.setControl({ readyState: 'open', packets, send: data => packets.push(data) });
+    peer.receive = data => peer.control.onmessage({ data: JSON.stringify({ muted: false, camera, screen, ...data }) });
+    peer.receive();
+    return peer;
+  }
+  function visible(value) {
+    webview.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'call-visibility', visible: value } }));
+  }
+  function hidden(value) {
+    document.hidden = value;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+  async function settle() {
+    await run('Promise.all(videoCommits.values())');
+    await run('Promise.all([...peers.values()].map(peer => peer.screenAudioChanges))');
+    await run('screenUpdate');
+  }
+  return { ...api, add, run, visible, hidden, byId, settle, timeouts };
+}
+
+function demand(peer) {
+  const { receivingCamera, receivingScreen, watchingScreen } = JSON.parse(peer.publishedMedia);
+  assert.ok(peer.publishedMedia.length <= 150);
+  return (receivingCamera ? 'C' : '-') + (receivingScreen ? 'S' : '-') + (watchingScreen ? 'A' : '-');
+}
+
+test('the grid requests every camera but only the selected share, and keeps explicit opt-outs', () => {
+  const call = fixture(), a = call.add('a'), b = call.add('b');
+  assert.deepEqual([demand(a), demand(b)], ['CS-', 'C--']);
+  call.screenChoices.get('b').click();
+  assert.deepEqual([demand(a), demand(b)], ['C--', 'CS-']);
+  b.screen.click();
+  assert.deepEqual([demand(a), demand(b)], ['---', '-SA']);
+  assert.equal(b.screenAudio.paused, false);
+  call.visible(false);
+  assert.deepEqual([demand(a), demand(b)], ['---', '---']);
+  assert.equal(b.screenAudio.paused, true);
+  assert.equal(call.run('voiceTimer'), undefined);
+  call.hidden(true);
+  call.visible(true);
+  assert.equal(demand(b), '---');
+  call.hidden(false);
+  assert.deepEqual([demand(a), demand(b)], ['---', '-SA']);
+  b.screenSlot.subscription.click();
+  assert.deepEqual([demand(a), demand(b)], ['C--', 'C--']);
+  assert.equal(b.screenAudio.paused, true);
+  call.visible(false);
+  call.visible(true);
+  assert.equal(demand(b), 'C--');
+  b.screenSlot.subscription.click();
+  assert.equal(demand(b), 'CS-');
+  b.receive({ screen: false });
+  assert.equal(demand(a), 'CS-');
+  const sent = a.control.packets.length;
+  call.refreshStage();
+  assert.equal(a.control.packets.length, sent);
+});
+
+test('hidden PC requests only the phone viewer choice, even before a track has arrived', () => {
+  const call = fixture(), a = call.add('a'), b = call.add('b');
+  a.screenSlot.subscription.click();
+  call.visible(false);
+  call.phoneVoice.current = { active: true, video: true, hasScreen: false };
+  const choose = (id, screen) => call.phoneVoice.setVideo(false, true, false, id, screen);
+  choose(a.id, true);
+  assert.deepEqual([demand(a), demand(b)], ['-SA', '---']);
+  assert.equal(a.screenAudio.paused, true);
+  assert.equal(a.receivingScreen, false);
+  b.camera.srcObject = null;
+  choose(b.id, false);
+  assert.deepEqual([demand(a), demand(b)], ['---', 'C--']);
+  assert.equal(call.videoForPhone(), null);
+  b.camera.srcObject = stream('b-camera');
+  assert.equal(call.videoForPhone().id, 'b-camera');
+  b.receive({ camera: false });
+  assert.deepEqual([demand(a), demand(b)], ['---', '---']);
+  choose(null, false);
+  assert.equal(call.videoForPhone().id, 'a-screen');
+  a.receive({ screen: false });
+  b.receive({ screen: false, camera: true });
+  assert.deepEqual([demand(a), demand(b)], ['C--', '---']);
+  assert.equal(call.videoForPhone().id, 'a-camera');
+  call.phoneVoice.setVideo(false, false);
+  assert.deepEqual([demand(a), demand(b)], ['---', '---']);
+});
+
+test('a late viewer gets the live track and quality controls, hiding stops only that viewer', async () => {
+  const call = fixture(), a = call.add('a', false, false), b = call.add('b', false, false);
+  const voice = a.audioSender.track;
+  const disabled = { receivingCamera: false, receivingScreen: false, watchingScreen: false };
+  const watch = { receivingCamera: true, receivingScreen: true, watchingScreen: true };
+  a.receive(disabled);
+  b.receive(disabled);
+  await call.settle();
+  call.run('phoneDisplay = peers.get("a").screen.srcObject; phoneCamera = peers.get("b").camera.srcObject');
+  call.run('phoneDisplay.getTracks().push(peers.get("a").screenAudio.srcObject.getAudioTracks()[0])');
+  call.refreshStage();
+  assert.equal(JSON.parse(a.publishedMedia).camera, true);
+  assert.equal(JSON.parse(a.publishedMedia).screen, true);
+  a.receive(watch);
+  b.receive(watch);
+  await call.settle();
+  assert.equal(a.screenSender.track.id, 'a-screen');
+  assert.equal(a.screenAudioSender.track.id, 'a-screen-audio');
+  assert.equal(a.cameraSender.track.id, 'b-camera');
+  assert.equal(a.screenSender.parameters.encodings[0].scaleResolutionDownBy, 2);
+  a.receive(disabled);
+  await call.settle();
+  assert.equal(a.screenSender.track, null);
+  assert.equal(a.cameraSender.track, null);
+  assert.equal(a.screenAudioSender.track, null);
+  assert.equal(a.audioSender.track, voice);
+  assert.equal(b.screenSender.track.id, 'a-screen');
+  assert.equal(b.screenAudioSender.track.id, 'a-screen-audio');
+  a.receive(); // Peers predating subscriptions can still see video, never unsolicited screen audio.
+  await call.settle();
+  assert.equal(a.screenSender.track.id, 'a-screen');
+  assert.equal(a.cameraSender.track.id, 'b-camera');
+  assert.equal(a.screenAudioSender.track, null);
+  a.receive({ screen: true, camera: true });
+  assert.equal(demand(a), 'CS-');
+  call.byId('localScreen').click();
+  assert.deepEqual([demand(a), demand(b)], ['---', '---']);
+  call.visible(false);
+  assert.equal(call.byId('localCamera').srcObject, null);
+  assert.equal(call.byId('localScreen').srcObject, null);
+  assert.equal(b.screenSender.track.id, 'a-screen');
+  call.visible(true);
+  assert.ok(call.byId('localCamera').srcObject);
+  assert.ok(call.byId('localScreen').srcObject);
+});
+
+test('a phone audio handoff never mixes in the desktop-only screen', () => {
+  const call = fixture(), a = call.add('a'), b = call.add('b');
+  a.screen.click();
+  assert.equal(demand(a), '-SA');
+  call.run('phoneMic = peers.get("b").screenAudio.srcObject');
+  call.phoneVoice.current = { active: true, video: true, hasScreen: false };
+  call.phoneVoice.setVideo(false, true, false, 'b', true);
+  assert.deepEqual([demand(a), demand(b)], ['-S-', '-SA']);
+  assert.ok(a.screenAudio.paused && b.screenAudio.paused);
+  call.phoneVoice.setVideo(false, true, false, 'b', false);
+  assert.deepEqual([demand(a), demand(b)], ['-S-', 'C--']);
+  call.phoneVoice.setVideo(false, false);
+  assert.deepEqual([demand(a), demand(b)], ['-S-', '---']);
+  call.run('phoneMic = null');
+  call.refreshStage();
+  assert.equal(demand(a), '-SA');
+  assert.equal(a.screenAudio.paused, false);
+});
+
+test('the assistant only transmits requested screen media after local consent', () => {
+  const call = fixture(), a = call.add('a'), b = call.add('b');
+  const sent = [];
+  call.visible(false);
+  call.phoneVoice.current = { active: true, video: true, hasScreen: true, hasScreenAudio: true,
+    controlsScreenDemand: true, demandChannel: { readyState: 'open', send: value => sent.push(value) } };
+  a.receive({ receivingScreen: false, watchingScreen: true });
+  b.receive({ receivingScreen: false });
+  call.phoneVoice.setVideo(false, false, true);
+  assert.equal(JSON.parse(a.publishedMedia).screen, true);
+  assert.deepEqual(sent, ['off']);
+  b.receive({ receivingScreen: true });
+  a.receive({ receivingScreen: true, watchingScreen: true });
+  call.visible(true);
+  call.visible(false);
+  a.receive({ receivingScreen: false });
+  b.receive({ receivingScreen: false });
+  call.phoneVoice.setVideo(false, false, false);
+  a.receive({ receivingScreen: true, watchingScreen: true });
+  assert.deepEqual(sent, ['off', 'video', 'audio-video', 'video', 'off']);
+});
+
+test('minimization cancels pending statistics, while an enabled voice overlay keeps its meter', async () => {
+  const call = fixture(), peer = call.add('a');
+  let reads = 0;
+  peer.connection.getStats = async () => { reads++; return new Map(); };
+  call.run('prefs.overlay = true');
+  call.byId('callQuality').hidden = false;
+  call.refreshStage();
+  call.hidden(true);
+  call.hidden(false);
+  assert.equal(reads, 1);
+  call.visible(false);
+  await call.settle();
+  assert.equal(call.timeouts.size, 0);
+  assert.ok(call.run('voiceTimer'));
+  call.visible(true);
+  await call.settle();
+  assert.equal(reads, 2);
+  assert.equal(call.timeouts.size, 1);
+  call.visible(false);
+  assert.equal(call.timeouts.size, 0);
+});

@@ -143,7 +143,7 @@ sealed partial class OrbitSession
     }
 
     sealed record DesktopPalette(string Name, string Background, string Buttons, string Accent,
-        GameConsoleTheme? Shared = null);
+        GameConsoleTheme? Shared = null, bool Liquid = false);
 
     static readonly DesktopPalette[] desktopPalettes =
     {
@@ -151,13 +151,14 @@ sealed partial class OrbitSession
         new("Графит", "#262936", "#39445C", "#ADD5FF"),
         new("Сирень", "#382955", "#514071", "#E0C1FF"),
         new("Мята", "#1C3B3B", "#28585B", "#BAF4D3"),
+        new("Жидкое стекло", "#100507", "#351319", "#FF5266", GameConsoleTheme.Crimson, Liquid: true),
         new("Рубин", "#090508", "#2B1319", "#FF6475", GameConsoleTheme.Crimson),
         new("Аметист", "#09060E", "#251835", "#BC8AFF", GameConsoleTheme.Violet),
         new("Обсидиан", "#050506", "#202126", "#E7E8EE", GameConsoleTheme.Obsidian)
     };
 
     // Apply once. Subsequent edits in any one editor stay local to that surface.
-    bool ShareDesktopPalette(GameConsoleTheme next)
+    bool ShareDesktopPalette(GameConsoleTheme next, bool liquid = false)
     {
         if (gameConsole is { EditingAppearance: true })
         {
@@ -181,6 +182,8 @@ sealed partial class OrbitSession
             settings.GameConsoleAppearance = style with { AccentSource = target.Source, CustomAccent = target.Accent };
             settings.GameConsoleTheme = next;
         }
+        if (liquid)
+            settings.GameConsoleAppearance = (settings.GameConsoleAppearance ?? style) with { Backdrop = GameConsoleBackdrop.Liquid };
         var look = MobileAppearance.Normalize(previousLook).WithTheme(next);
         settings.MobileLook = look;
         try { if (!preview) Catalog.Save(settings); }
@@ -193,7 +196,7 @@ sealed partial class OrbitSession
             Report("Не удалось сохранить общую тему. " + ex.Message);
             return false;
         }
-        if (previousTheme != next) gameConsole?.ReloadSavedAppearance();
+        if (previousTheme != next || liquid) gameConsole?.ReloadSavedAppearance();
         mobileHost?.UpdateAppearance(look, MobileWallpaperFor(look), settings.MobileUiScale);
         return true;
     }
@@ -218,16 +221,18 @@ sealed partial class OrbitSession
 
         var presets = new WrapPanel { MaxWidth = 316, HorizontalAlignment = HorizontalAlignment.Right };
         var selected = settings.UseWindowsAccent ? null : desktopPalettes.FirstOrDefault(p =>
-            p.Background == settings.ThemeBackground && p.Buttons == settings.ThemeButtons && p.Accent == settings.Accent);
+            p.Background == settings.ThemeBackground && p.Buttons == settings.ThemeButtons && p.Accent == settings.Accent &&
+            p.Liquid == settings.DesktopLiquid);
         foreach (var palette in desktopPalettes)
         {
-            var (title, background, buttons, accent, _) = palette;
+            var (title, background, buttons, accent, _, liquid) = palette;
             var sample = new StackPanel { Orientation = Orientation.Horizontal };
             sample.Children.Add(new Border { Background = Brush(accent), CornerRadius = new(5), Width = 9, Height = 9,
                 Margin = new(0,0,5,0) });
             sample.Children.Add(Label(title, 12, Brushes.White, true));
             var choice = Button(sample, () =>
             {
+                settings.DesktopLiquid = liquid;
                 settings.ThemeBackground = background;
                 settings.ThemeButtons = buttons;
                 settings.Accent = accent;
@@ -244,21 +249,24 @@ sealed partial class OrbitSession
             }
             System.Windows.Automation.AutomationProperties.SetName(choice, title);
             if (palette.Shared.HasValue) choice.ToolTip = "Эту тему можно применить также в играх и на телефоне";
+            if (liquid) choice.ToolTip = "Красное стекло и подсветка дока. Для переливов в меню выбери фон «Атлас».";
             presets.Children.Add(choice);
         }
         add("Готовые темы", "Меняют фон, кнопки и акцент. Тёмные темы можно перенести в игры и на телефон.", presets);
         if (selected?.Shared is { } shared)
         {
             var look = MobileAppearance.Normalize(settings.MobileLook);
-            bool already = settings.GameConsoleTheme == shared && look == look.WithTheme(shared);
+            bool already = settings.GameConsoleTheme == shared && look == look.WithTheme(shared) &&
+                (!selected.Liquid || settings.GameConsoleAppearance?.Backdrop == GameConsoleBackdrop.Liquid);
             var use = Button(Label(already ? "Применено" : "Применить", 12, already ? Muted : Dark, true), () =>
             {
-                if (ShareDesktopPalette(shared)) BuildLauncher();
+                if (ShareDesktopPalette(shared, selected.Liquid)) BuildLauncher();
             }, already ? Chrome(ThemeTone.Control, "#394B70") : Accent);
             use.IsEnabled = !already;
             System.Windows.Automation.AutomationProperties.SetName(use, "Общая тема · " + selected.Name);
             add("«" + selected.Name + "» в играх и на телефоне",
-                "На телефоне выбери «С компьютера». Обои, прозрачность и правки игровой палитры сохранятся.", use);
+                selected.Liquid ? "В играх появится рубиновое стекло. Телефон получит цвета при выборе «С компьютера»." :
+                    "На телефоне выбери «С компьютера». Обои, прозрачность и правки игровой палитры сохранятся.", use);
         }
 
         Button ColorChoice(string title, string existing, string fallback, Action<string> change)

@@ -90,10 +90,13 @@ sealed partial class GameConsoleWindow
     MeterPicker meterPicker;
     Dictionary<GameConsolePreset, GameConsoleMeterLayout> drafts = new();
     MeterReading[] readings = Array.Empty<MeterReading>();
+    MeterReading[] runCharts = Array.Empty<MeterReading>();
+    string? monitoredGame;
 
     sealed record MeterChoice(string Name, string Detail, WidgetMetric Metric = WidgetMetric.Default, string Source = "");
-    sealed class MeterReading(GameConsoleMeter card, WidgetView view, WidgetMonitor monitor)
+    sealed class MeterReading(GameConsoleMeter card, WidgetView view, WidgetMonitor monitor, GameConsoleMeterLayout schedule)
     {
+        internal readonly int Interval = schedule.IntervalSeconds, Minutes = schedule.HistoryMinutes;
         internal readonly GameConsoleMeter Card = card;
         internal readonly WidgetView View = view;
         internal readonly WidgetMonitor Monitor = monitor;
@@ -123,8 +126,52 @@ sealed partial class GameConsoleWindow
         _ => WidgetMetrics.Label(metric)
     };
 
-    string? SelectedProfileKey => Library.SelectedItem is GameConsoleEntry { Kind: GameConsoleKind.Steam or GameConsoleKind.Packs } game
-        ? game.Key : null;
+    static string? ProfileKey(GameConsoleEntry? game) =>
+        game?.Kind is GameConsoleKind.Steam or GameConsoleKind.Packs ? game.Key : null;
+
+    string? SelectedProfileKey => ProfileKey(QuickWidgetsActive ? lensEntry : Library.SelectedItem as GameConsoleEntry);
+
+    // A phone can start another game without changing the library selection. Keep the
+    // running game's history when the user browses a different game or opens search.
+    void SetMeterRun(GameConsoleEntry? game, bool force = false)
+    {
+        var key = ProfileKey(game);
+        if (!force && monitoredGame == key) return;
+        monitoredGame = key;
+        var old = runCharts;
+        runCharts = Array.Empty<MeterReading>();
+        if (key is not null)
+        {
+            bool assigned = telemetry.TryGamePreset(key, out var selected);
+            var scope = assigned ? telemetry.For(key) : telemetry;
+            if (scope.BackgroundCharts)
+            {
+                var layout = scope.Layout(assigned ? selected : SharedPreset);
+                runCharts = layout.Cards.Where(card => card.View == WidgetView.Chart)
+                    .Select(card => MakeReading(card, layout, true, old.Concat(readings))).ToArray();
+            }
+        }
+        ReleaseUnused(old);
+        UpdateMeterActivity();
+    }
+
+    static MeterReading MakeReading(GameConsoleMeter card, GameConsoleMeterLayout layout, bool background,
+        IEnumerable<MeterReading> available)
+    {
+        var monitor = available.FirstOrDefault(row => row.Card.Metric == card.Metric && row.Card.Source == card.Source &&
+            row.Interval == layout.IntervalSeconds && row.Minutes == layout.HistoryMinutes)?.Monitor
+            ?? new WidgetMonitor(new MenuWidget
+            {
+                Metric = card.Metric, Source = card.Source, IntervalSeconds = layout.IntervalSeconds, HistoryMinutes = layout.HistoryMinutes
+            });
+        return new MeterReading(card, VisibleView(card, background), monitor, layout);
+    }
+
+    void ReleaseUnused(IEnumerable<MeterReading> old)
+    {
+        var retained = readings.Concat(runCharts).Select(row => row.Monitor).ToHashSet();
+        DisposeReadings(old.Where(row => !retained.Contains(row.Monitor)).DistinctBy(row => row.Monitor).ToArray());
+    }
 
     void ApplyPreset()
     {
@@ -141,21 +188,11 @@ sealed partial class GameConsoleWindow
             current.Cards.SequenceEqual(next.Cards)) return;
 
         var old = readings;
-        bool reuse = liveLayout is { } before && before.IntervalSeconds == next.IntervalSeconds && before.HistoryMinutes == next.HistoryMinutes;
         liveLayout = next;
         meterPage = 0;
         liveBackground = scope.BackgroundCharts;
-        readings = next.Cards.Select(card =>
-        {
-            var monitor = (reuse ? old.FirstOrDefault(row => row.Card.Metric == card.Metric && row.Card.Source == card.Source)?.Monitor : null)
-                ?? new WidgetMonitor(new MenuWidget
-                {
-                    Metric = card.Metric, Source = card.Source, IntervalSeconds = next.IntervalSeconds, HistoryMinutes = next.HistoryMinutes
-                });
-            return new MeterReading(card, VisibleView(card, liveBackground), monitor);
-        }).ToArray();
-        var retained = readings.Select(row => row.Monitor).ToHashSet();
-        DisposeReadings(old.Where(row => !retained.Contains(row.Monitor)).ToArray());
+        readings = next.Cards.Select(card => MakeReading(card, next, liveBackground, old.Concat(runCharts))).ToArray();
+        ReleaseUnused(old);
         BuildMeterCards();
         FitMeterStrip();
         UpdateMeterActivity();
@@ -167,20 +204,27 @@ sealed partial class GameConsoleWindow
     // Opening the library briefly should not initialise Windows performance counters.
     // Continuous charts keep their own deadlines even when the library is hidden.
     long MeterDue(MeterReading row) => row.Monitor.NextSampleTime == 0 &&
-        !(liveBackground && row.View == WidgetView.Chart) ? firstMeterDeadline : row.Monitor.NextSampleTime;
+        row.View != WidgetView.Chart ? firstMeterDeadline : row.Monitor.NextSampleTime;
 
     void UpdateMeterActivity()
     {
         sampler.Stop();
         if (closed || sampling) return;
-        long due = readings.Where(ShouldSample).Select(MeterDue).DefaultIfEmpty(long.MaxValue).Min();
+        long due = SamplingRows().Select(MeterDue).DefaultIfEmpty(long.MaxValue).Min();
         if (due == long.MaxValue) return;
         sampler.Interval = TimeSpan.FromMilliseconds(Math.Max(1, due - Environment.TickCount64));
         sampler.Start();
     }
 
     bool ShouldSample(MeterReading row) => consoleActive && !metersHidden && row.OnPage ||
-        !chartsPausedForRun && liveBackground && row.View == WidgetView.Chart;
+        !chartsPausedForRun && monitoredGame is null && liveBackground && row.View == WidgetView.Chart;
+
+    IEnumerable<MeterReading> SamplingRows()
+    {
+        if (monitoredGame == null || chartsPausedForRun || runCharts.Length == 0) return readings.Where(ShouldSample);
+        if (!consoleActive || metersHidden) return runCharts;
+        return readings.Where(ShouldSample).Concat(runCharts).DistinctBy(row => row.Monitor);
+    }
 
     async void Sample()
     {
@@ -188,7 +232,7 @@ sealed partial class GameConsoleWindow
         if (sampling || closed) return;
         var group = readings;
         long tick = Environment.TickCount64;
-        var due = group.Where(row => ShouldSample(row) && MeterDue(row) <= tick).ToArray();
+        var due = SamplingRows().Where(row => MeterDue(row) <= tick).ToArray();
         if (due.Length == 0) { UpdateMeterActivity(); return; }
         sampling = true;
         try
@@ -210,8 +254,8 @@ sealed partial class GameConsoleWindow
 
     void ReleaseReadings()
     {
-        var old = readings;
-        readings = Array.Empty<MeterReading>();
+        var old = readings.Concat(runCharts).DistinctBy(row => row.Monitor).ToArray();
+        readings = runCharts = Array.Empty<MeterReading>();
         DisposeReadings(old);
     }
 
@@ -252,6 +296,7 @@ sealed partial class GameConsoleWindow
     {
         if (consoleTextScale <= 0) return;
         double width = Math.Floor((ActualWidth > 0 ? ActualWidth : Width) - ConsoleShell.Margin.Left - ConsoleShell.Margin.Right);
+        if (QuickWidgetsActive) width = Math.Min(width, QuickLayer.MaxWidth);
         if (width <= 0) return;
         ClockWidthValue.Text = $"{appearance.ClockWidth}%";
         PhotoWidthValue.Text = $"{appearance.PhotoWidth}%";
@@ -296,7 +341,8 @@ sealed partial class GameConsoleWindow
         MeterPageButton.Visibility = meterPageCount > 1 ? Visibility.Visible : Visibility.Collapsed;
         double weight = 0;
         for (int i = first; i < last; i++) weight += Weight(readings[i]);
-        double unit = Math.Clamp((room - 7 * (last - first)) / Math.Max(1, weight), 1, 252 * consoleTextScale);
+        double limit = QuickWidgetsActive && last - first >= 3 ? 392 : 252;
+        double unit = Math.Clamp((room - 7 * (last - first)) / Math.Max(1, weight), 1, limit * consoleTextScale);
         bool changed = false;
         for (int i = 0; i < readings.Length; i++)
         {
@@ -406,9 +452,11 @@ sealed partial class GameConsoleWindow
     {
         if (appearanceOpen || runEditorOpen) return;
         if (meterEditorOpen) { CloseMeterEditor(); return; }
+        var profileKey = SelectedProfileKey;
+        LeaveQuickFor(QuickDestination.Meters);
         CloseQueue(returnFocus: false);
         CloseChatPanel(returnFocus: false);
-        editingGame = SelectedProfileKey;
+        editingGame = profileKey;
         editingForGame = telemetry.TryGamePreset(editingGame, out editingPreset);
         if (!editingForGame) editingPreset = SharedPreset;
         var scope = editingForGame ? telemetry.For(editingGame) : telemetry;
@@ -441,7 +489,7 @@ sealed partial class GameConsoleWindow
         ChatButton.IsEnabled = true;
         ThemeButton.IsEnabled = true;
         FitLayout();
-        if (focus) PresetButton.Focus();
+        if (!ReturnToQuick(QuickDestination.Meters, focus) && focus) PresetButton.Focus();
     }
 
     bool BackFromMeterEditor()
@@ -674,6 +722,7 @@ sealed partial class GameConsoleWindow
             }
         }
         save();
+        SetMeterRun(monitoringEntry, force: true);
         ApplyPreset();
         CloseMeterEditor();
     }

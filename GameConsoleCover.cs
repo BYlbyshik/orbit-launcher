@@ -8,6 +8,78 @@ sealed partial class GameConsoleWindow
 {
     (Color Back, Color Tint, Color Accent)? coverPalette;
 
+    // Missing covers should be recognizable at a glance. Twelve shared, immutable
+    // drawings replace per-game initial letters without downloading artwork.
+    readonly DrawingBrush?[] quickSkies = new DrawingBrush?[12];
+    (Color Theme, Color Back, bool Deep)? quickPalette;
+
+    DrawingBrush QuickLandscape(uint seed, Color themeColor, Color back)
+    {
+        if (quickPalette != (themeColor, back, DeepTheme))
+        {
+            Array.Clear(quickSkies);
+            quickPalette = (themeColor, back, DeepTheme);
+        }
+        int index = (int)(seed % quickSkies.Length);
+        if (quickSkies[index] is { } cached) return cached;
+        var hue = (index % 6) switch
+        {
+            0 => Color.FromRgb(94, 210, 233), 1 => Color.FromRgb(255, 139, 111),
+            2 => Color.FromRgb(136, 158, 255), 3 => Color.FromRgb(241, 130, 212),
+            4 => Color.FromRgb(75, 224, 169), _ => Color.FromRgb(250, 193, 113)
+        };
+        var sky = Blend(themeColor, hue, DeepTheme ? .43 : .82);
+        var night = Blend(back, Color.FromRgb(6, 12, 31), .65);
+        if (index % 4 == 1) return quickSkies[index] = OrbitSky(night, themeColor, sky, small: true);
+
+        var bounds = new Rect(0, 0, 480, 300);
+        var art = new DrawingGroup { ClipGeometry = new RectangleGeometry(bounds) };
+        var rng = new Random(index * 127 + 41);
+        bool ocean = index % 4 == 2;
+        var light = Blend(sky, Colors.White, .78);
+        var sun = new Point(175 + rng.Next(142), ocean ? 154 : 108 + rng.Next(46));
+        using (var dc = art.Open())
+        {
+            dc.DrawRectangle(new LinearGradientBrush(new GradientStopCollection
+            {
+                new(night, 0), new(Blend(night, sky, .49), .32), new(sky, .57), new(night, 1)
+            }, new Point(.5, 0), new Point(.5, 1)), null, bounds);
+            var glow = new RadialGradientBrush(WithAlpha(light, 190), WithAlpha(sky, 0));
+            dc.DrawEllipse(glow, null, sun, 190, 152);
+            var white = new SolidColorBrush(WithAlpha(light, 185));
+            for (int i = 0; i < 38; ++i)
+            {
+                double r = .45 + rng.NextDouble() * 1.05;
+                dc.DrawEllipse(white, null, new Point(rng.Next(480), rng.Next(118)), r, r);
+            }
+            double radius = ocean ? 63 : 27 + rng.Next(35);
+            dc.DrawEllipse(new LinearGradientBrush(Colors.White, WithAlpha(light, 62), 90), null, sun, radius, radius);
+            if (index % 4 == 3)
+                dc.DrawEllipse(null, new Pen(white, 1.6), sun, radius + 11, radius + 11);
+            for (int layer = 0; layer < 4; layer++)
+            {
+                var ridge = new StreamGeometry();
+                using (var path = ridge.Open())
+                {
+                    path.BeginFigure(new Point(0, 310), true, true);
+                    for (int x = 0; x <= 480; x += 8)
+                    {
+                        double peak = Math.Sin(x / 39d + index + layer) * 17 + Math.Sin(x / 17d + layer * 4) * 9;
+                        double y = 164 + layer * 29 - Math.Abs(x - sun.X) * .28 + peak + rng.Next(-6, 7);
+                        path.LineTo(new Point(x, y), true, false);
+                    }
+                    path.LineTo(new Point(480, 310), true, false);
+                }
+                dc.DrawGeometry(new LinearGradientBrush(Blend(night, sky, .63 - layer * .19), night, 75), null, ridge);
+                if (!ocean || layer != 1) continue;
+                dc.DrawRectangle(new LinearGradientBrush(Blend(night, sky, .6), night, 90), null, new Rect(0, 168, 480, 140));
+                for (int i = 0; i < 36; ++i)
+                    dc.DrawRectangle(white, null, new Rect(sun.X - 30 + rng.Next(45), 168 + rng.Next(64), rng.Next(7, 37), 1));
+            }
+        }
+        return quickSkies[index] = Frozen(new DrawingBrush(art) { Stretch = Stretch.UniformToFill });
+    }
+
     // A single frozen vector drawing per palette, reused across all missing covers.
     // No bitmap downloads, per-frame rendering loop or per-title art cache.
     void SetDefaultCover(Color back, Color tint, Color accent)
@@ -20,8 +92,13 @@ sealed partial class GameConsoleWindow
         }
         if (coverPalette == (back, tint, accent)) return;
         coverPalette = (back, tint, accent);
+        Resources["ConsoleDefaultCover"] = OrbitSky(back, tint, accent);
+    }
+
+    static DrawingBrush OrbitSky(Color back, Color tint, Color accent, bool small = false)
+    {
         var bounds = new Rect(0, 0, 1440, 768);
-        var planet = new Point(1014, 321);
+        var planet = new Point(small ? 775 : 1014, 321);
         const double radius = 226;
         var light = Blend(accent, Colors.White, .78);
         var mid = Blend(tint, accent, .53);
@@ -89,15 +166,15 @@ sealed partial class GameConsoleWindow
             dc.DrawEllipse(moonShade, null, moon, 29, 29);
             dc.DrawEllipse(Radial(new(light, 0), new(WithAlpha(accent, 50), .19),
                 new(WithAlpha(mid, 0), 1)), null, new Point(864, 152), 144, 125);
-            dc.DrawRectangle(new LinearGradientBrush(new GradientStopCollection
+            if (!small) dc.DrawRectangle(new LinearGradientBrush(new GradientStopCollection
             {
                 new(WithAlpha(back, 224), 0), new(WithAlpha(back, 165), .31), new(WithAlpha(back, 0), .54)
             }, new Point(0, .74), new Point(1, .26)), null, bounds);
         }
-        Resources["ConsoleDefaultCover"] = Frozen(new DrawingBrush(sky)
+        return Frozen(new DrawingBrush(sky)
         {
             ViewboxUnits = BrushMappingMode.Absolute, Viewbox = bounds, Stretch = Stretch.UniformToFill,
-            AlignmentX = AlignmentX.Right, AlignmentY = AlignmentY.Center
+            AlignmentX = small ? AlignmentX.Center : AlignmentX.Right, AlignmentY = AlignmentY.Center
         });
     }
 }

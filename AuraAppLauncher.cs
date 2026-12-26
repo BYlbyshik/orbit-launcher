@@ -1,64 +1,101 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 
 namespace Orbit;
 
-enum AuraLaunchResult { Started, Running, Missing, Failed }
+enum MusicLaunchResult { Started, Running, Missing, Failed, Ambiguous }
+
+readonly record struct MusicOpenResult(MusicLaunchResult Result, WindowActivation? Activation = null)
+{
+    internal string? Error(string name) => Activation switch
+    {
+        WindowActivation.Background => $"«{name}» работает в фоне. Откройте плеер через значок в трее.",
+        WindowActivation.Busy => $"«{name}» пока не отвечает.",
+        WindowActivation.AttentionRequired => $"Выберите окно «{name}» на панели задач.",
+        WindowActivation.Unavailable => $"Окно «{name}» изменилось. Нажмите ещё раз.",
+        _ when Result == MusicLaunchResult.Missing => $"«{name}» не найдена в Windows.",
+        _ when Result == MusicLaunchResult.Failed => $"Не удалось открыть «{name}».",
+        _ when Result == MusicLaunchResult.Ambiguous => $"Найдено несколько версий «{name}». Выберите плеер в Windows.",
+        _ => null
+    };
+}
+
+static class MusicAppLauncher
+{
+    // Called on a worker. Only an installed path provided by Orbit may start a new process.
+    internal static async Task<MusicOpenResult> Open(Item app, Func<bool> current, bool allowStart,
+        IReadOnlyList<RunningApp>? groups, Func<Task>? beforeTray)
+    {
+        if (!current()) return new(MusicLaunchResult.Failed);
+        var activation = await RunningApps.ActivateExisting(app, current, groups, beforeTray: beforeTray).ConfigureAwait(false);
+        if (activation is not null) return new(MusicLaunchResult.Running, activation);
+        if (!current()) return new(MusicLaunchResult.Failed);
+        if (!allowStart || !Path.IsPathFullyQualified(app.Target) || !File.Exists(app.Target)) return new(MusicLaunchResult.Missing);
+        if (!RunningApps.ReserveLaunch(app)) return new(MusicLaunchResult.Running);
+        bool started = false;
+        try
+        {
+            if (!current()) return new(MusicLaunchResult.Failed);
+            using var process = Process.Start(new ProcessStartInfo(app.Target)
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(app.Target)!
+            });
+            started = process is not null;
+            return new(started ? MusicLaunchResult.Started : MusicLaunchResult.Failed);
+        }
+        finally { if (!started) RunningApps.ForgetLaunch(app); }
+    }
+
+    internal static bool LaunchError(Exception ex) => ex is Win32Exception or InvalidOperationException or
+        IOException or UnauthorizedAccessException or System.Security.SecurityException or COMException or ArgumentException;
+}
 
 static class AuraAppLauncher
 {
     internal static bool IsInstalled()
     {
         try { return FindExecutable() is not null; }
-        catch (Exception ex) when (LaunchError(ex)) { return false; }
+        catch (Exception ex) when (MusicAppLauncher.LaunchError(ex)) { return false; }
     }
 
-    internal static AuraLaunchResult Start(bool openWindow)
+    internal static async Task<MusicOpenResult> Open(Func<bool> current, IReadOnlyList<RunningApp>? groups = null,
+        Func<Task>? beforeTray = null)
     {
         try
         {
-            if (!openWindow && IsRunning()) return AuraLaunchResult.Running;
-            if (FindExecutable() is not { } executable) return AuraLaunchResult.Missing;
-            return Launch(executable, openWindow);
+            string? executable = FindExecutable();
+            var item = new Item("AURA", executable ?? @"shell:AppsFolder\app.aura.music");
+            return await MusicAppLauncher.Open(item, current, allowStart: executable is not null, groups, beforeTray).ConfigureAwait(false);
         }
-        catch (Exception ex) when (LaunchError(ex))
+        catch (Exception ex) when (MusicAppLauncher.LaunchError(ex))
         {
-            return AuraLaunchResult.Failed;
+            return new(MusicLaunchResult.Failed);
         }
     }
 
-    internal static AuraLaunchResult? OpenFromShortcut(Item item, Func<bool> current)
+    internal static MusicLaunchResult StartBackground()
     {
-        if (!current()) return null;
-        string? executable;
-        try { executable = FindExecutable(); }
-        catch (Exception ex) when (LaunchError(ex)) { return null; }
-        if (executable is null) return null;
-        const string modelId = "app.aura.music";
-        const string appTarget = @"shell:AppsFolder\app.aura.music";
-        var installed = new RunningApp(appTarget, new Item("AURA", appTarget), executable, modelId, Array.Empty<RunningWindow>());
-        if (!RunningApps.Matches(item, installed) || !current()) return null;
-        // AURA's single-instance handler restores and focuses the first process.
-        try { return Launch(executable, openWindow: true); }
-        catch (Exception ex) when (LaunchError(ex)) { return AuraLaunchResult.Failed; }
-    }
-
-    static AuraLaunchResult Launch(string executable, bool openWindow)
-    {
-        using var process = Process.Start(new ProcessStartInfo(executable)
+        try
         {
-            UseShellExecute = true,
-            WorkingDirectory = Path.GetDirectoryName(executable)!,
-            WindowStyle = openWindow ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden
-        });
-        return process is null ? AuraLaunchResult.Failed : AuraLaunchResult.Started;
+            if (IsRunning()) return MusicLaunchResult.Running;
+            if (FindExecutable() is not { } executable) return MusicLaunchResult.Missing;
+            using var process = Process.Start(new ProcessStartInfo(executable)
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(executable)!,
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+            return process is null ? MusicLaunchResult.Failed : MusicLaunchResult.Started;
+        }
+        catch (Exception ex) when (MusicAppLauncher.LaunchError(ex)) { return MusicLaunchResult.Failed; }
     }
-
-    static bool LaunchError(Exception ex) => ex is Win32Exception or InvalidOperationException or
-        IOException or UnauthorizedAccessException or System.Security.SecurityException;
 
     static bool IsRunning()
     {

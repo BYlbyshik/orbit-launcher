@@ -106,6 +106,13 @@ sealed partial class LocalCall
         await Task.Delay(350, token);
         if (!MicMuted) throw new Exception("Stale PC command unmuted the phone");
         await CheckMedia("phoneVoice.current.active && muted");
+        var callHandle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        if (window.ShowActivated || window.ShowInTaskbar || window.Opacity != 0 || callHandle == 0)
+            throw new Exception("Test requires a hidden and non-activating call window.");
+        ShowFixtureWithoutFocus(callHandle, 7); // SW_SHOWMINNOACTIVE
+        await CheckMedia("!windowVisible && !callVisible() && [...peers.values()].every(p => !JSON.parse(p.publishedMedia).receivingCamera)");
+        if (window.WindowState != System.Windows.WindowState.Minimized) throw new Exception("Expected a minimized host.");
+        Console.WriteLine("Assistant transfers continue with the desktop call minimized.");
         Mark("input-off");
         if (relay)
         {

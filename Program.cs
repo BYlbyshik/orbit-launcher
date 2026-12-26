@@ -105,6 +105,8 @@ sealed partial class OrbitSession : IDisposable
     HwndSource? dockSource;
     Border? shell;
     Border? backdrop, launcherSheen;
+    bool DesktopLiquid => settings.DesktopLiquid && !settings.UseWindowsAccent && !SystemParameters.HighContrast;
+    Task<BitmapSource>? desktopLiquidImage;
     Brush? launcherMaterial;
     (string? Mode, string? Path, string? Tint, bool Windows) launcherMaterialKey;
     readonly TranslateTransform fly = new();
@@ -725,7 +727,9 @@ sealed partial class OrbitSession : IDisposable
         surface.IsHitTestVisible = preview || dockWanted;
         var layers = new Grid();
         surface.Child = layers;
-        var dockSkin = Panel(Material.Surface("glass", null, settings.ThemeBackground), 19, stroke: Material.Edge());
+        var dockSkin = Panel(Material.Surface("glass", null, settings.ThemeBackground), 19,
+            stroke: DesktopLiquid ? Material.RubyEdge() : Material.Edge());
+        if (DesktopLiquid) dockSkin.Child = motion.CreateReflection();
         dockSkin.Margin = new Thickness(0, settings.DockEffects ? 14 : 0, 0, 0);
         dockSkin.Opacity = Math.Clamp(settings.DockOpacity, .35, 1);
         dockSkin.IsHitTestVisible = false;
@@ -922,7 +926,15 @@ sealed partial class OrbitSession : IDisposable
     void ApplyLauncherMaterial()
     {
         if (backdrop is null || launcherSheen is null) return;
+        bool liquid = DesktopLiquid && settings.MenuBackground == "satin";
+        if (!liquid) desktopLiquidImage = null;
         if (DesktopWorkPaused) backdrop.Background = Chrome(ThemeTone.Window, "#182137");
+        else if (liquid)
+        {
+            desktopLiquidImage ??= GameConsoleWindow.LiquidImage();
+            backdrop.Background = Chrome(ThemeTone.Window, "#14050A");
+            ApplyLiquidImage(backdrop, desktopLiquidImage);
+        }
         else
         {
             var key = (settings.MenuBackground, settings.BackgroundPath, settings.ThemeBackground, OrbitPalette.FollowsWindows);
@@ -935,6 +947,22 @@ sealed partial class OrbitSession : IDisposable
         }
         backdrop.Opacity = DesktopWorkPaused ? 1 : settings.Opacity;
         launcherSheen.Visibility = DesktopWorkPaused ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    async void ApplyLiquidImage(Border target, Task<BitmapSource> job)
+    {
+        try
+        {
+            var image = await job;
+            if (exiting || DesktopWorkPaused || target != backdrop || job != desktopLiquidImage || !DesktopLiquid) return;
+            var brush = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+            brush.Freeze();
+            target.Background = brush;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            if (desktopLiquidImage == job) desktopLiquidImage = null;
+        }
     }
 
     void BuildLauncher()
@@ -952,7 +980,7 @@ sealed partial class OrbitSession : IDisposable
         chrome.Children.Add(shell);
         var layers = new Grid();
         shell.Child = layers;
-        backdrop = Panel(Brushes.Transparent, 29, stroke: Material.Edge());
+        backdrop = Panel(Brushes.Transparent, 29, stroke: DesktopLiquid ? Material.RubyEdge() : Material.Edge());
         launcherSheen = Material.Sheen();
         ApplyLauncherMaterial();
         layers.Children.Add(backdrop);

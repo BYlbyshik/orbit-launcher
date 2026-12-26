@@ -134,7 +134,8 @@ function qualityReportText(capture, rows) {
   return [capture, ...blocks].filter(Boolean).join('\n\n');
 }
 
-function bindCallQuality(button, panel, list, capture, empty, copy, copyStatus, members, source, requestRoute, requestCopy) {
+function bindCallQuality(button, panel, list, capture, empty, copy, copyStatus, members, source, requestRoute, requestCopy,
+  visible = () => !document.hidden) {
   const previous = new Map();
   const elements = new Map();
   let generation = 0;
@@ -151,7 +152,7 @@ function bindCallQuality(button, panel, list, capture, empty, copy, copyStatus, 
     empty.hidden = false;
     copy.disabled = true;
     copyStatus.textContent = '';
-    if (!panel.hidden && !document.hidden) void refresh(generation);
+    if (!panel.hidden && visible()) void refresh(generation);
   }
 
   async function refresh(current) {
@@ -163,7 +164,7 @@ function bindCallQuality(button, panel, list, capture, empty, copy, copyStatus, 
         return peerCallQuality(report, peer, previous.get(peer));
       } catch { return null; }
     }));
-    if (current !== generation || panel.hidden || document.hidden) return;
+    if (current !== generation || panel.hidden || !visible()) return;
     const observed = results.find(data => data?.screenSource)?.screenSource;
     const { track, mode } = source();
     const caption = track ? [
@@ -253,12 +254,13 @@ function bindCallQuality(button, panel, list, capture, empty, copy, copyStatus, 
   window.addEventListener('pagehide', () => { generation++; clearTimeout(timer); });
 
   return message => {
+    if (message.type === 'call-visibility') return reset();
     if (message.type === 'quality-report-copied') {
       if (!panel.hidden) copyStatus.textContent = message.ok ? 'Скопировано' : 'Не удалось скопировать. Попробуйте ещё раз.';
       return;
     }
     const entry = [...elements.values()].find(row => row.routeRequest === message.request);
-    if (!entry || !entry.routeKey || panel.hidden || document.hidden) return;
+    if (!entry || !entry.routeKey || panel.hidden || !visible()) return;
     entry.adapter.hidden = !message.adapter;
     entry.routeLabel = !message.adapter ? '' : (message.windowsRoute
       ? 'Маршрут Windows · ' : 'Интерфейс медиа · ') + message.adapter;

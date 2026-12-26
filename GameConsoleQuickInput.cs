@@ -23,6 +23,7 @@ sealed partial class GameConsoleWindow
         quickEditing = show;
         QuickKeyboard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         QuickHighlight(QuickType, show);
+        SyncQuickWidgets();
         FitQuick();
         if (show)
         {
@@ -113,6 +114,7 @@ sealed partial class GameConsoleWindow
     bool NavigateQuick(int direction)
     {
         if (quickEditing) { NavigateQuickKeys(direction); return true; }
+        if (MoveQuickShelf(direction)) return true;
         if (!QuickGrid.IsKeyboardFocusWithin)
         {
             if (direction != 2 || quickCards.Count == 0) return false;
@@ -133,6 +135,11 @@ sealed partial class GameConsoleWindow
     {
         if (!QuickOpen) return false;
         if (e.Key == Key.Escape) { if (!e.IsRepeat) QuickBackAction(); return true; }
+        if (e.Key == Key.I && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            if (!e.IsRepeat && !quickEditing) ToggleQuickWidgets(this, e);
+            return true;
+        }
         if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {
             QuickSearch.Focus();
@@ -180,7 +187,19 @@ sealed partial class GameConsoleWindow
             else if (quickQuery is null && quickIndex < quickMatches.Length) PinQuick(quickMatches[quickIndex]);
             return;
         }
-        if (quickEditing && (pressed & 0x10) != 0) { TypeQuickKey(45); return; }
+        if ((pressed & 0x10) != 0)
+        {
+            if (quickEditing) TypeQuickKey(45);
+            else ToggleQuickWidgets(this, new RoutedEventArgs());
+            return;
+        }
+        int page = pressed & (GameController.LT | GameController.RT);
+        if (!quickEditing && page != 0)
+        {
+            if (page == GameController.LT) MoveQuickPage(-1);
+            if (page == GameController.RT) MoveQuickPage(1);
+            return;
+        }
         if ((pressed & 0x1000) != 0)
         {
             if (quickEditing) TypeQuickKey(quickKeyIndex);

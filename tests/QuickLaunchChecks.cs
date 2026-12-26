@@ -184,6 +184,7 @@ sealed partial class GameConsoleWindow
             Check(window.liveLayout?.IntervalSeconds == 2 && !window.liveBackground, "profile leaked into second game");
             window.Library.SelectedIndex = 0;
             Check(window.liveLayout?.IntervalSeconds == 5, "return to profile");
+            await window.CheckRunMonitoring(entries[0], entries[1]);
             window.OpenMeterEditor(window, e);
             window.TogglePresetScope(window, e);
             window.CommitMeterPreset(window, e);
@@ -285,9 +286,183 @@ sealed partial class GameConsoleWindow
                 Check(window.meterPage == start && seen.Count == all.Length && seen.Distinct().Count() == all.Length, "all cards reachable");
             }
             Console.WriteLine("Widget sizing, crop, cancellation, 18 layouts, meter pages and background chart checks passed.");
+            await window.CheckQuickBoard(entries);
             Console.WriteLine("Phone preview, profile isolation, clock, photo and responsive console checks passed.");
         }
         finally { window.Close(); }
+    }
+
+    async Task CheckRunMonitoring(GameConsoleEntry a, GameConsoleEntry b)
+    {
+        static void Check(bool ok, string step)
+        {
+            if (!ok) throw new InvalidOperationException("Run monitoring: " + step);
+        }
+        CheckForeground(false);
+        var saved = telemetry.Profiles[a.Key];
+        telemetry.Profiles[a.Key] = new GameConsoleMeterSets
+        {
+            BackgroundCharts = true, Presets = { [GameConsolePreset.Balanced] = new(new[] {
+                new GameConsoleMeter(WidgetMetric.Memory, WidgetView.Chart), new GameConsoleMeter(WidgetMetric.Cpu) }, 1, 3) }
+        };
+        ApplyPreset();
+        Check(SamplingRows().Single().Card.Metric == WidgetMetric.Memory, "no game fallback");
+        SetGameRun(null, true, false, b);
+        Check(!SamplingRows().Any() && !sampler.IsEnabled, "launch without background permission inherited A");
+        SetGameRun(b, false, false);
+        Check(!SamplingRows().Any(), "browse A while playing B");
+        CheckForeground(true);
+        Library.SelectedIndex = 1;
+        CheckForeground(false);
+        SetGameRun(null, true, false, a);
+        var reader = SamplingRows().Single();
+        Check(reader.Interval == 1 && reader.Minutes == 3 && !liveBackground && reader.Monitor.Capacity == 181,
+            $"phone handoff: {reader.Interval}s, {reader.Minutes}m, {reader.Monitor.Capacity} samples, library={SelectedProfileKey}, background={liveBackground}, paused={libraryPaused}");
+        SetGameRun(a, false, false);
+        await GameConsoleChecks.Until(() => reader.Monitor.Revision > 0 && !sampling);
+        Check(reader.Monitor.History.Count > 0, "inactive sampler did not record data");
+        CheckForeground(true);
+        Library.SelectedIndex = 0;
+        Check(SamplingRows().Select(r => r.Monitor).Distinct().Count() == SamplingRows().Count(), "duplicate live counters");
+        CheckForeground(false);
+        Check(readings[0].Monitor == reader.Monitor && SamplingRows().Count() == 1, "history lost or sampled twice");
+        CheckForeground(true);
+        Library.SelectedIndex = 1;
+        CheckForeground(false);
+        Check(SamplingRows().Single().Monitor == reader.Monitor, "lost active game on selection change");
+        SetGameRun(a, false, true);
+        Check(!SamplingRows().Any() && !sampler.IsEnabled, "run pause");
+        SetGameRun(a, false, false);
+        Check(SamplingRows().Single().Monitor == reader.Monitor && sampler.IsEnabled, "resume schedule");
+        SetGameRun(null, false, false);
+        Check(!SamplingRows().Any() && !sampler.IsEnabled && runCharts.Length == 0, "release after exit");
+        telemetry.Profiles[a.Key] = saved;
+        CheckForeground(true);
+        Library.SelectedIndex = 0;
+        Console.WriteLine("Phone handoff, active game history, independent library selection, pause and exit passed.");
+    }
+
+    async Task CheckQuickBoard(GameConsoleEntry[] source)
+    {
+        static void Check(bool ok, string step)
+        {
+            if (!ok) throw new InvalidOperationException("Quick widgets: " + step);
+        }
+        async Task Settle()
+        {
+            await GameConsoleChecks.Until(() => quickQuery is null);
+            UpdateLayout();
+        }
+        var e = new RoutedEventArgs();
+        ResumeLibrary();
+        appearance = appearance with { Scale = 100, SafeArea = 0, Motion = false, ClockWidth = 100, PhotoWidth = 100 };
+        telemetry.BackgroundCharts = false;
+        settings.GameConsolePreset = GameConsolePreset.Balanced;
+        telemetry.Presets[GameConsolePreset.Balanced] = new(new[] {
+            new GameConsoleMeter(WidgetMetric.Cpu, WidgetView.Bar), new GameConsoleMeter(WidgetMetric.Gpu, WidgetView.Bar),
+            new GameConsoleMeter(WidgetMetric.Memory, WidgetView.Bar) });
+        telemetry.Games[source[3].Key] = GameConsolePreset.Minimal;
+        SetEntries(source.Select((entry, i) => i == 0 ? entry :
+            new GameConsoleEntry(entry.Key, entry.Name, "В библиотеке", GameConsoleKind.Steam))
+            .Append(new GameConsoleEntry("fixture-pack", "Архипелаг", "Личная сборка", GameConsoleKind.Packs,
+                Target: new ImLauncherTarget("launch", Guid.NewGuid(), "Архипелаг", "Личная сборка", "Играть"))).ToArray());
+        FitLayout();
+        ToggleAppearance(this, e);
+        var red = SceneChoices.Children.OfType<Button>().Single(b => Equals(b.Tag, "Liquid"));
+        red.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!SystemParameters.HighContrast)
+        {
+            await GameConsoleChecks.Until(() => SceneArtwork.Background is ImageBrush { ImageSource: BitmapSource { PixelWidth: 1680 } });
+            Check(LiquidEnabled && theme == GameConsoleTheme.Crimson, "ruby preview");
+        }
+        await CaptureQuick("ruby-settings", 1280, 720);
+        SaveAppearance(this, e);
+        Check(Catalog.Load().GameConsoleAppearance?.Backdrop == GameConsoleBackdrop.Liquid, "save ruby");
+        ToggleAppearance(this, e);
+        SceneChoices.Children.OfType<Button>().Single(b => Equals(b.Tag, "Matte")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!LiquidEnabled, "matte preview");
+        CancelAppearance(this, e);
+        Check(appearance.Backdrop == GameConsoleBackdrop.Liquid, "cancel to ruby");
+        ResumeLibrary();
+        await CaptureQuick("ruby-library", 1280, 720);
+        ToggleQuick(this, e);
+        await Settle();
+        Check(!QuickWidgetsActive && metersHidden, "initial compact mode");
+        HandleQuickPad(0x10, 0x10);
+        UpdateLayout();
+        Check(Catalog.Load().GameQuickWidgets && !metersHidden && QuickShelf.IsVisible &&
+            MusicBar.Parent == QuickShelf && BoardClock.IsVisible, "enable and persist");
+        SetChatBadge(null, 17);
+        Check(QuickChatText.Text == "17" && QuickChatText.IsVisible, "unread indicator");
+        var media = new AuraMusic("fixture", new MusicTrack("1", "fixture", "Северное сияние", "Полюс", null,
+            false, true, false, true, true, false, 74, 174, 1, DateTimeOffset.UtcNow), null, "one", null, null);
+        PaintPlayer(media, true, false);
+        int n = 0;
+        foreach (var row in readings) row.Monitor.SetPreviewHistory(new[] { new[] { 24d, 61d, 48d }[n++] });
+        RefreshMeters();
+        foreach (var (w,h,scale) in new[] { (3440,1440,100), (1280,720,100), (800,540,100), (720,480,140), (1920,1080,140) })
+        {
+            appearance = appearance with { Scale = scale, SafeArea = scale == 140 ? 6 : 0 };
+            Width = w;
+            Height = h;
+            FitLayout();
+            await CaptureQuick("quick-board-" + w, w, h);
+            UpdateLayout();
+            Check(MusicBar.IsVisible && QuickStage.ActualHeight >= 82 && QuickSearchBox.ActualWidth >= 124,
+                $"short layout {w}: stage={QuickStage.ActualHeight}, search={QuickSearchBox.ActualWidth}");
+            Check(QuickShelf.ActualHeight + QuickStage.ActualHeight <= QuickLayer.ActualHeight &&
+                Metrics.Children.OfType<Border>().Where(b => b.IsVisible).Sum(b => b.ActualWidth + b.Margin.Right)
+                <= Metrics.ActualWidth + 1, $"clipped at {w}");
+            SetChatBadge(new GameConsoleCall(Guid.NewGuid(), "Север", "Входящий", true, false, false,
+                "fixture", 2, null, false, Guid.NewGuid()), 17);
+            UpdateLayout();
+            Check(QuickChatText.IsVisible && QuickSearchBox.ActualWidth >= 124, $"incoming call at {w}");
+            SetChatBadge(null, 17);
+        }
+        QuickSearch.Text = "свет";
+        await Settle();
+        Check(lensEntry?.Key == source[3].Key && readings.Length == 2, "wrong game preset");
+        SetQuickKeys(true);
+        UpdateLayout();
+        Check(!QuickShelf.IsVisible && metersHidden && !musicTimer.IsEnabled, "keyboard did not reclaim shelf");
+        SetQuickKeys(false);
+        UpdateLayout();
+        Check(QuickShelf.IsVisible && QuickSearch.Text == "свет", "restore after keyboard");
+        PresetButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(meterEditorOpen && !QuickOpen && editingGame == source[3].Key, "edit selected game");
+        CancelMeterEditor(this, e);
+        await Settle();
+        Check(QuickOpen && QuickSearch.Text == "свет" && lensEntry?.Key == source[3].Key, "return from meters");
+        QueueButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(queueOpen && !QuickOpen, "open queue");
+        CloseQueue();
+        await Settle();
+        Check(QuickOpen && QuickSearch.Text == "свет", "return from queue");
+        QuickChat.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(chatPanelOpen && !QuickOpen, "open chats");
+        CloseChatPanel();
+        await Settle();
+        Check(QuickOpen && QuickSearch.Text == "свет", "return from chats");
+        CheckForeground(true);
+        Check(boardClockTimer.IsEnabled && musicTimer.IsEnabled, "active timers");
+        QuickWidgets.ApplyTemplate();
+        var gleam = (Border)QuickWidgets.Template.FindName("Glint", QuickWidgets);
+        LiquidPulse(QuickWidgets, false);
+        Check(gleam.Background is null, "motion disabled");
+        appearance = appearance with { Motion = true };
+        LiquidPulse(QuickWidgets, false);
+        LiquidPulse(QuickWidgets, true);
+        if (ConsoleMotion && LiquidEnabled)
+            Check(transitions.Running && gleam.Background is not null, "liquid press");
+        CheckForeground(false);
+        Check(!transitions.Running && gleam.Background is null, "liquid suspended");
+        Check(!boardClockTimer.IsEnabled && !musicTimer.IsEnabled && !sampler.IsEnabled, "hidden timers");
+        HandleQuickPad(0x10,0x10);
+        Check(!Catalog.Load().GameQuickWidgets && metersHidden && !QuickWidgetsActive, "toggle off");
+        CloseQuick(false);
+        Check(!metersHidden && MusicBar.Parent == ConsoleShell && ConsoleFooter.Parent == ConsoleShell &&
+            ConsoleStatus.IsVisible, "normal controls not returned");
+        Console.WriteLine("Quick widgets, five screen sizes, music, chat, keyboard, profiles, return navigation and timer suspension passed.");
     }
 
     internal static async Task CheckQuickLaunch(bool screenshots)
@@ -343,6 +518,15 @@ sealed partial class GameConsoleWindow
             window.ShowCategory(GameConsoleKind.Steam);
             window.ToggleHeroPin(window, new RoutedEventArgs());
             Check(state.GameQuickPins.SequenceEqual(new[] { game.Key }), "hero pin");
+            var play = window.CaptureTarget(window.PlayButton);
+            window.ShowCategory(GameConsoleKind.Packs);
+            Check(play.Filter(0x1008, window.CaptureTarget(window.PlayButton)) == 8, "delayed A launched a different game");
+            window.ShowCategory(GameConsoleKind.Steam);
+            Check(play.Filter(0x1000, window.CaptureTarget(window.PlayButton)) == 0x1000, "valid press was dropped");
+            window.SetGameRun(game, false, false);
+            var resume = window.CaptureTarget(window.PlayButton);
+            window.SetGameRun(null, false, false);
+            Check(resume.Filter(0x1000, window.CaptureTarget(window.PlayButton)) == 0, "delayed resume became a cold launch");
             window.ToggleAppearance(window, new RoutedEventArgs());
             window.SelectScene(new Button { Tag = "Matte" }, new RoutedEventArgs());
             Check(!window.GlassEnabled && window.SceneLayer.Visibility == Visibility.Collapsed, "matte option");
@@ -390,7 +574,12 @@ sealed partial class GameConsoleWindow
             Check(Catalog.Load().GameQuickHome && Catalog.Load().GameQuickPins.Single() == game.Key, "saved options");
             window.MoveQuickPage(1);
             Check(window.quickPage == 1 && window.quickIndex == window.quickCapacity, "next page");
-            window.MoveQuickPage(-1);
+            var quickAction = window.CaptureTarget(window.QuickAction);
+            Press(GameController.LT);
+            Check(window.quickPage == 0 && quickAction.Filter(0x1000, window.CaptureTarget(window.QuickAction)) == 0,
+                "quick action changed under delayed A");
+            Press(GameController.LT | GameController.RT);
+            Check(window.quickPage == 0, "both triggers should cancel");
             Press(0x0200);
             await Settle();
             Check(window.quickMatches.SequenceEqual(new[] { game }), "favorites");

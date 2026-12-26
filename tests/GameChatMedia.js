@@ -14,9 +14,15 @@ navigator.mediaDevices.getUserMedia = async constraints => {
   return destination.stream;
 };
 // Synthetic streams only. No desktop, microphone or camera is read.
+const fixtureVideoSources = new Map();
 window.checkViewerSource = (screen, enabled) => {
   const change = screen ? usePhoneScreen : usePhoneCamera;
-  if (!enabled) { change(null); return; }
+  if (!enabled || fixtureVideoSources.has(screen)) {
+    change(null);
+    fixtureVideoSources.get(screen)?.();
+    fixtureVideoSources.delete(screen);
+    if (!enabled) return;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 640;
   canvas.height = 360;
@@ -45,16 +51,65 @@ window.checkViewerSource = (screen, enabled) => {
   paint();
   const stream = canvas.captureStream(10);
   const timer = setInterval(paint, 100);
+  let tone;
   if (screen) {
     const source = context.createOscillator(), gain = context.createGain();
+    tone = source;
     const destination = context.createMediaStreamDestination();
     gain.gain.value = .02;
     source.connect(gain).connect(destination);
     source.start();
     stream.addTrack(destination.stream.getAudioTracks()[0]);
   }
+  fixtureVideoSources.set(screen, () => {
+    clearInterval(timer);
+    tone?.stop();
+    for (const track of stream.getTracks()) track.stop();
+  });
   stream.getVideoTracks()[0].addEventListener('ended', () => clearInterval(timer));
   change(stream);
+};
+// Read the actual RTCRtpSenders on the other two clients, including the dedicated
+// screen-audio transceiver. A local hidden <video> element alone cannot pass.
+window.fixtureRoute = id => {
+  const peer = peers.get(id);
+  if (!peer?.connected || peer.recovering || peer.control?.readyState !== 'open') return 'connecting';
+  const parts = [];
+  for (const [kind, requested, sender, source] of [
+    ['screen', peer.remote.receivingScreen, peer.screenSender, outgoingScreen()],
+    ['camera', peer.remote.receivingCamera, peer.cameraSender, outgoingCamera()],
+    ['sound', peer.remote.watchingScreen, peer.screenAudioSender, outgoingScreenAudio()]
+  ]) {
+    if (typeof requested !== 'boolean' || !sender || sender.track !== (requested ? source : null) ||
+        (requested && source?.readyState !== 'live'))
+      return kind + ': requested=' + requested + ', sender=' + sender?.track?.readyState;
+    if (requested) parts.push(kind);
+  }
+  return parts.join('+') || 'off';
+};
+
+// Model only the assistant's selection. The actual Android transport is exercised
+// separately by -PhoneViewer. Subscription logic and all desktop RTP are real.
+window.fixturePhoneView = (peer, screen) => {
+  if (phoneVoice.current && !phoneVoice.current.fixture) throw new Error('Unexpected real assistant');
+  if (peer) phoneVoice.current ??= { fixture: true, active: true, video: true, hasScreen: false };
+  phoneVoice.setVideo(false, !!peer, false, peer ?? null, !!screen);
+  if (!peer) phoneVoice.current = null;
+};
+
+// Only the first transceiver carries speech. Screen sound must not be counted.
+window.sampleFixtureSpeech = () => {
+  window.fixtureSpeech = null;
+  const ordered = [...peers.values()].sort((a, b) => a.id.localeCompare(b.id));
+  Promise.all(ordered.map(async peer => {
+    const voice = peer.connection.getTransceivers()[0].receiver;
+    const stats = await voice.getStats();
+    let packets = 0;
+    stats.forEach(r => {
+      if (r.type === 'inbound-rtp' && r.kind === 'audio') packets += r.packetsReceived || 0;
+    });
+    return packets;
+  })).then(samples => { window.fixtureSpeech = samples; }, () => { window.fixtureSpeech = []; });
 };
 window.checkOrbitPackets = () => {
   window.orbitPackets = null;

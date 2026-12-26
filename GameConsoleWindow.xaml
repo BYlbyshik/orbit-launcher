@@ -9,6 +9,9 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True" KeyboardNavigation.TabNavigation="Cycle">
   <Window.Resources>
     <Style x:Key="QuickCover" TargetType="Button">
+      <EventSetter Event="MouseEnter" Handler="HighlightLiquid"/>
+      <EventSetter Event="GotKeyboardFocus" Handler="HighlightLiquid"/>
+      <EventSetter Event="PreviewMouseLeftButtonDown" Handler="PressLiquid"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}" />
       <Setter Property="Foreground" Value="White" />
       <Setter Property="Template">
@@ -16,6 +19,7 @@
           <ControlTemplate TargetType="Button">
             <Grid>
               <ContentPresenter Margin="4" />
+              <Border x:Name="Glint" IsHitTestVisible="False" CornerRadius="19" Margin="4" Opacity="0" />
               <Border x:Name="Frame" BorderThickness="1" CornerRadius="19" Margin="4"
                       IsHitTestVisible="False" BorderBrush="#32FFFFFF"/>
               <Border x:Name="Pressed" Background="#38000000" CornerRadius="19" Margin="4"
@@ -82,6 +86,9 @@
       </Border>
     </DataTemplate>
     <Style x:Key="ConsoleButton" TargetType="Button">
+      <EventSetter Event="MouseEnter" Handler="HighlightLiquid"/>
+      <EventSetter Event="GotKeyboardFocus" Handler="HighlightLiquid"/>
+      <EventSetter Event="PreviewMouseLeftButtonDown" Handler="PressLiquid"/>
       <Setter Property="Background" Value="{DynamicResource ConsoleControl}" />
       <Setter Property="Foreground" Value="{DynamicResource ConsoleText}" />
       <Setter Property="BorderBrush" Value="{DynamicResource ConsoleEdge}" />
@@ -98,6 +105,8 @@
                       BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
                 <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Border>
+              <Border CornerRadius="12" IsHitTestVisible="False" Background="{DynamicResource LiquidSheen}"/>
+              <Border x:Name="Glint" IsHitTestVisible="False" CornerRadius="12" Opacity="0" />
               <Border x:Name="FocusRing" CornerRadius="12" BorderBrush="{DynamicResource ConsoleFocus}" BorderThickness="2"
                       IsHitTestVisible="False" Opacity="0" />
             </Grid>
@@ -970,13 +979,27 @@
               <StackPanel x:Name="AppearanceStyle">
               <UniformGrid x:Name="ThemeChoices" Columns="3" Margin="0,0,-6,5"/>
               <TextBlock Text="Фон и стекло" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,5" />
-              <UniformGrid x:Name="SceneChoices" Columns="4" Margin="0,0,0,10">
+              <Grid x:Name="SceneChoices" Margin="0,0,0,10">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                 <Button Tag="Matte" Content="Матовый" Style="{StaticResource ConsoleAccentOption}" Click="SelectScene" ToolTip="Сплошной фон темы"/>
-                <Button Tag="Silk" Content="Шёлк" Style="{StaticResource ConsoleAccentOption}" Click="SelectScene" ToolTip="Стекло на фоне Orbit"/>
-                <Button Tag="Game" Content="Игра" Style="{StaticResource ConsoleAccentOption}" Click="SelectScene" ToolTip="Мягкий фон из обложки выбранной игры"/>
-                <Button Tag="Desktop" Content="Обои" Style="{StaticResource ConsoleAccentOption}" Click="SelectScene" Margin="0"
+                <Button Grid.Column="1" Tag="Silk" Content="Шёлк" Style="{StaticResource ConsoleAccentOption}" Click="SelectScene" ToolTip="Стекло на фоне Orbit"/>
+                <Button Grid.Column="2" Tag="Game" Content="Игра" Style="{StaticResource ConsoleAccentOption}" Click="SelectScene" ToolTip="Мягкий фон из обложки выбранной игры"/>
+                <Button Grid.Column="3" Tag="Desktop" Content="Обои" Style="{StaticResource ConsoleAccentOption}" Click="SelectScene" Margin="0"
                         ToolTip="Обои Windows. Если они недоступны, используется «Шёлк»."/>
-              </UniformGrid>
+                <Button Grid.Row="1" Grid.ColumnSpan="4" Tag="Liquid" Style="{StaticResource ConsoleAccentOption}" Click="SelectScene" Margin="0,6,0,0"
+                        AutomationProperties.Name="Жидкое стекло · рубин" ToolTip="Рубиновый фон и блики при выборе. Цвета можно менять в палитре.">
+                  <StackPanel Orientation="Horizontal">
+                    <Ellipse Width="16" Height="16" Margin="0,0,9,0">
+                      <Ellipse.Fill><RadialGradientBrush GradientOrigin="0.28,0.12">
+                        <GradientStop Color="#FFFFCCCB" Offset="0"/><GradientStop Color="#FFFF173E" Offset=".45"/>
+                        <GradientStop Color="#FF71021A" Offset=".9"/><GradientStop Color="#FFFF7B88" Offset="1"/>
+                      </RadialGradientBrush></Ellipse.Fill>
+                    </Ellipse>
+                    <TextBlock Text="Жидкое стекло · Рубин"/>
+                  </StackPanel>
+                </Button>
+              </Grid>
               <TextBlock Text="Компоновка" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,5" />
               <UniformGrid x:Name="LayoutChoices" Columns="3" Margin="0,0,0,10">
                 <Button Tag="Showcase" Style="{StaticResource ConsoleAccentOption}" Click="SelectConsoleLayout" ToolTip="Крупная обложка и список сбоку">
@@ -1311,7 +1334,7 @@
                 ToolTip="Следующие показатели · можно листать колесом" Click="NextMeterPage" />
         <StackPanel x:Name="Metrics" Orientation="Horizontal" Background="Transparent"/>
       </DockPanel>
-      <DockPanel Grid.Row="1" Margin="0,7,0,0">
+      <DockPanel x:Name="ConsoleStatus" Grid.Row="1" Margin="0,7,0,0">
         <TextBlock x:Name="ExitHint" DockPanel.Dock="Right" Foreground="{DynamicResource ConsoleMuted}" FontSize="11.5" />
         <TextBlock x:Name="RunLaunchStatus" DockPanel.Dock="Left" Foreground="{DynamicResource ConsoleAccent}" FontSize="11.5"
                    Margin="0,0,10,0" TextTrimming="CharacterEllipsis" />
@@ -1361,6 +1384,20 @@
           <StackPanel Orientation="Horizontal">
             <TextBlock Text="&#xE80F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" VerticalAlignment="Center"/>
             <TextBlock x:Name="QuickHomeText" Text="При входе" Margin="8,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+        <Button x:Name="QuickChat" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}" Padding="12,8" Margin="8,0,0,0"
+                Click="ShowQuickChat" ToolTip="Чаты · Ctrl+T / View" AutomationProperties.Name="Чаты">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock x:Name="QuickChatIcon" Text="&#xE8BD;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" VerticalAlignment="Center"/>
+            <TextBlock x:Name="QuickChatText" Margin="7,0,0,0" FontSize="13" VerticalAlignment="Center" Visibility="Collapsed"/>
+          </StackPanel>
+        </Button>
+        <Button x:Name="QuickWidgets" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}" Padding="12,8" Margin="8,0,0,0"
+                Click="ToggleQuickWidgets">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" VerticalAlignment="Center"/>
+            <TextBlock x:Name="QuickWidgetsText" Text="Виджеты" Margin="7,0,0,0" VerticalAlignment="Center" FontSize="14"/>
           </StackPanel>
         </Button>
         <Button x:Name="QuickType" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}" Padding="14,9" Margin="9,0,0,0"
@@ -1427,6 +1464,7 @@
           </StackPanel>
         </DockPanel>
       </Border>
+      <StackPanel x:Name="QuickShelf" Visibility="Collapsed" />
       <Viewbox Margin="6,10,6,0" StretchDirection="DownOnly" HorizontalAlignment="Center">
         <TextBlock x:Name="QuickHints" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ConsoleMuted}"/>
       </Viewbox>

@@ -231,6 +231,7 @@ sealed partial class OrbitSession
             }
             return;
         }
+        await active.CheckHiddenVideo(second.localCall!, third.localCall!, limit.Token);
         async Task TransferDuringCall()
         {
             const string transfer = "call-transfer.bin";

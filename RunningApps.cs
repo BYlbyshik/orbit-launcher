@@ -23,11 +23,11 @@ record RunningApp(string Key, Item Item, string Executable, string ModelId, IRea
 
 enum WindowActivation { Unavailable, Foreground, AttentionRequired, Background, Busy }
 
-static class RunningApps
+static partial class RunningApps
 {
     const string AppsFolder = @"shell:AppsFolder\";
     static readonly ConcurrentDictionary<string, string> AppNames = new(StringComparer.OrdinalIgnoreCase);
-    static readonly ConcurrentDictionary<string, string> ShortcutPaths = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, ShortcutDestination> ShortcutPaths = new(StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<RunningApp> Snapshot() => Snapshot(null);
 
@@ -58,22 +58,7 @@ static class RunningApps
 
     internal static bool GameProcessStillRunning(RunningWindow window) => ProcessStillRunning(window);
 
-    internal static (RunningWindow? Window, bool HasInstance) ResolveActivation(Item item,
-        IReadOnlyList<RunningApp> groups, RunningApp? group, RunningWindow? selected)
-    {
-        if (selected is not null && OwnsWindow(selected)) return (selected, true);
-        group ??= groups.FirstOrDefault(candidate => Matches(item, candidate));
-        var window = PickWindow(group);
-        if (window is not null && IsWindowVisible(window.Handle)) return (window, true);
 
-        if (IsAppTarget(item.Target))
-        {
-            var fresh = Snapshot(item).FirstOrDefault(candidate => Matches(item, candidate));
-            window = PickWindow(fresh) ?? window;
-        }
-        return (window, window is not null || group?.Windows.Any(ProcessStillRunning) == true ||
-            selected is not null && ProcessStillRunning(selected) || HasRunningProcess(item));
-    }
 
     static RunningWindow? PickWindow(RunningApp? group)
     {
@@ -97,30 +82,39 @@ static class RunningApps
         window.Handle != 0 && GetWindowThreadProcessId(window.Handle, out uint owner) != 0 &&
         owner == window.OwnerProcessId && (window.ProcessStarted == 0 || ProcessStillRunning(window));
 
-    static bool HasRunningProcess(Item item)
+    static RunningWindow? BackgroundProcess(Item item, out bool uncertain)
     {
-        string target = item.Target;
-        if (target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) target = ResolveShortcut(target);
-        if (!target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
-
-        string name = Path.GetFileName(target);
-        if (SystemHosts.Contains(name)) return false;
+        uncertain = false;
+        string target = ResolveLaunchKey(item);
+        bool packaged = target.StartsWith(AppsFolder, StringComparison.OrdinalIgnoreCase);
+        if (!packaged && (!target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            SystemHosts.Contains(Path.GetFileName(target)))) return null;
         using var owner = Process.GetCurrentProcess();
         int session = owner.SessionId;
-        bool found = false;
-        foreach (var process in System.Diagnostics.Process.GetProcessesByName(Path.GetFileNameWithoutExtension(name)))
+        RunningWindow? found = null;
+        var processes = packaged ? Process.GetProcesses() : Process.GetProcessesByName(Path.GetFileNameWithoutExtension(target));
+        foreach (var process in processes)
         {
             using (process)
             {
-                if (found) continue;
+                if (found != null) continue;
                 try
                 {
                     if (process.Id == Environment.ProcessId || process.SessionId != session || process.HasExited) continue;
-                    var (path, modelId, _) = ProcessIdentity((uint)process.Id);
-                    found = path.Length > 0 && Matches(item,
-                        new RunningApp("", new Item("", ""), path, modelId, Array.Empty<RunningWindow>()));
+                    uint id = (uint)process.Id;
+                    var (path, modelId, started) = ProcessIdentity(id);
+                    if (started == 0 || path.Length == 0)
+                    {
+                        uncertain |= !packaged;
+                        continue;
+                    }
+                    if (SystemHosts.Contains(Path.GetFileName(path))) continue;
+                    if (packaged ? modelId.Length > 0 && target.Equals(AppsFolder + modelId, StringComparison.OrdinalIgnoreCase)
+                        : Matches(item, new RunningApp(path, new Item("", path), path, modelId, Array.Empty<RunningWindow>())))
+                        found = new(0, "") { InBackground = true, OwnerProcessId = id, AppProcessId = id, ProcessStarted = started };
                 }
-                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
+                catch (Win32Exception) { uncertain |= !packaged; }
+                catch (InvalidOperationException) { } // Exited during enumeration.
             }
         }
         return found;
@@ -347,7 +341,11 @@ static class RunningApps
         if (!IsWindowVisible(handle)) return WindowActivation.Background;
         target = ActivePopup(handle, window.OwnerProcessId);
         if (GetForegroundWindow() == target || SetForegroundWindow(target))
-            return WindowActivation.Foreground;
+        {
+            if (!current() || !OwnsWindow(window)) return WindowActivation.Unavailable;
+            if (!IsWindowVisible(handle)) return WindowActivation.Background;
+            if (!IsIconic(handle)) return WindowActivation.Foreground;
+        }
         return RequestAttention(target);
     }
 
@@ -442,29 +440,69 @@ static class RunningApps
         if (target.Equals("ms-settings:", StringComparison.OrdinalIgnoreCase))
             return Path.GetFileName(app.Executable).Equals("SystemSettings.exe", StringComparison.OrdinalIgnoreCase);
 
-        if (target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) target = ResolveShortcut(target);
+        if (target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+        {
+            var link = ResolveShortcut(target);
+            if (link.Versioned) return link.MatchesVersion(app.Executable);
+            target = link.Executable;
+        }
         if (!target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || app.Executable.Length == 0) return false;
         target = Environment.ExpandEnvironmentVariables(target);
         if (Path.IsPathRooted(target))
-        {
-            if (string.Equals(target, app.Executable, StringComparison.OrdinalIgnoreCase)) return true;
-            if (!target.StartsWith(Environment.SystemDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                return false;
-        }
+            return string.Equals(target, app.Executable, StringComparison.OrdinalIgnoreCase);
         return string.Equals(Path.GetFileName(target), Path.GetFileName(app.Executable), StringComparison.OrdinalIgnoreCase);
     }
 
-    static string ResolveShortcut(string path)
+    // Squirrel shortcuts point to Update.exe --processStart "Name.exe".
+    // Derive an identity for matching only. Launch still uses the original
+    // shortcut, and arbitrary arguments never become executable paths.
+    internal readonly record struct ShortcutDestination(string Executable, bool Versioned = false)
+    {
+        internal bool MatchesVersion(string file)
+        {
+            if (!Versioned || !Path.IsPathFullyQualified(file) ||
+                !Path.GetFileName(Executable).Equals(Path.GetFileName(file), StringComparison.OrdinalIgnoreCase))
+                return false;
+            string? parent = Path.GetDirectoryName(file);
+            var folder = Path.GetFileName(parent);
+            return folder is { Length: > 4 } && folder.StartsWith("app-", StringComparison.OrdinalIgnoreCase) &&
+                Version.TryParse(folder[4..].Split('-', 2)[0], out _) &&
+                string.Equals(Path.GetDirectoryName(parent), Path.GetDirectoryName(Executable), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    internal static ShortcutDestination UpdaterDestination(string updater, string arguments)
+    {
+        const string option = "--processStart";
+        var plain = new ShortcutDestination(updater);
+        if (!Path.IsPathFullyQualified(updater) || !Path.GetFileName(updater).Equals("Update.exe", StringComparison.OrdinalIgnoreCase))
+            return plain;
+        string args = arguments.TrimStart();
+        if (args.Length <= option.Length || !args.StartsWith(option, StringComparison.OrdinalIgnoreCase) ||
+            args[option.Length] is not (' ' or '=' or '\t')) return plain;
+        args = args[(option.Length + 1)..].TrimStart();
+        int end = args.StartsWith('"') ? args.IndexOf('"', 1) : args.IndexOfAny(new[] { ' ', '\t' });
+        if (args.StartsWith('"') && (end < 2 || end + 1 < args.Length && !char.IsWhiteSpace(args[end + 1]))) return plain;
+        string name = args.StartsWith('"') ? args[1..end] : end < 0 ? args : args[..end];
+        if (name.Length <= 4 || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            name.Equals("Update.exe", StringComparison.OrdinalIgnoreCase)) return plain;
+        return new(Path.Combine(Path.GetDirectoryName(updater)!, name), true);
+    }
+
+    static ShortcutDestination ResolveShortcut(string path)
     {
         if (ShortcutPaths.TryGetValue(path, out var saved)) return saved;
-        string resolved = "";
+        var resolved = new ShortcutDestination("");
         object? shell = null;
         object? link = null;
         try
         {
             shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!);
             link = ((dynamic)shell!).CreateShortcut(path);
-            resolved = (string)((dynamic)link!).TargetPath;
+            string target = (string)((dynamic)link!).TargetPath ?? "";
+            resolved = Path.GetFileName(target).Equals("Update.exe", StringComparison.OrdinalIgnoreCase)
+                ? UpdaterDestination(target, (string)((dynamic)link!).Arguments ?? "") : new ShortcutDestination(target);
         }
         catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or ArgumentNullException) { }
         finally
@@ -472,7 +510,8 @@ static class RunningApps
             if (link is not null && Marshal.IsComObject(link)) Marshal.ReleaseComObject(link);
             if (shell is not null && Marshal.IsComObject(shell)) Marshal.ReleaseComObject(shell);
         }
-        return ShortcutPaths[path] = resolved;
+        if (resolved.Executable.Length != 0) ShortcutPaths[path] = resolved;
+        return resolved;
     }
 
     public static bool Close(RunningWindow window) =>

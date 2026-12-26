@@ -154,7 +154,8 @@ sealed class GameController(RunningWindow? game, Func<uint, ushort?>? input = nu
 
 // Snapshot the action, not the changing speaker, cover art or playback position.
 readonly record struct ControllerTarget(IInputElement? Control, CallButtonState? Call = null, long Confirmation = 0,
-    string? Session = null, string? Track = null, bool? Playing = null, bool? Favorite = null)
+    string? Session = null, string? Track = null, bool? Playing = null, bool? Favorite = null,
+    string? LaunchKey = null, bool Resume = false)
 {
     internal static ControllerTarget Player(IInputElement? control, AuraMusic? music, bool like = false) =>
         new(control, Session: music?.Session, Track: music?.TrackKey, Playing: music?.Track.Playing,
@@ -174,6 +175,15 @@ sealed partial class GameConsoleWindow
     ControllerTarget CaptureTarget(IInputElement? focus)
     {
         if (gameIsland is { } island) return island.PadTarget;
+        // The same focused control can change from Resume to Launch during a slow
+        // poll, or the cursor can select a different Quick Action before A arrives.
+        var entry = focus == ResumeGameButton ? trackedEntry :
+            focus == PlayButton || focus == HeroPin || focus == RunProfileButton || focus == Library ||
+            focus is System.Windows.Controls.ListBoxItem && Library.IsKeyboardFocusWithin
+                ? Library.SelectedItem as GameConsoleEntry :
+            focus == QuickAction || focus == PresetButton && QuickWidgetsActive ? lensEntry :
+            (focus as System.Windows.Controls.Button)?.Tag as GameConsoleEntry;
+        if (entry is not null) return new(focus, LaunchKey: entry.Key, Resume: trackedEntry?.Key == entry.Key);
         if (focus == PreviousButton || focus == MusicPlayButton || focus == NextButton || focus == LikeButton)
             return ControllerTarget.Player(focus, consoleTrack, focus == LikeButton);
         return focus == AnswerConsoleCallButton || focus == MuteConsoleCallButton ||

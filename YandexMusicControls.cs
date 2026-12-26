@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Automation;
 
 namespace Orbit;
@@ -77,38 +78,48 @@ static class YandexMusicControls
         return false;
     }
 
-    internal static bool Open(MusicTrack? track, bool queue)
+    internal static async Task<MusicOpenResult> Open(MusicTrack? track, string source, Func<bool> current,
+        IReadOnlyList<RunningApp>? groups = null, Func<Task>? beforeTray = null)
     {
         try
         {
-            var window = Windows(track?.Id ?? SourceId).FirstOrDefault();
-            if (window == 0)
-            {
-                string appId = track?.Id.EndsWith(".mod", StringComparison.OrdinalIgnoreCase) == true
-                    ? "ru.yandex.desktop.music.mod" : "ru.yandex.desktop.music";
-                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Programs", appId.EndsWith(".mod", StringComparison.Ordinal) ? "YandexMusicMod" : "YandexMusic");
-                string exe = Path.Combine(folder, "Яндекс Музыка.exe");
-                if (!File.Exists(exe)) return false;
-                using var launched = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
-                return launched is not null;
-            }
-            ShowWindowAsync(window, IsIconic(window) ? 9 : 5);
-            SetForegroundWindow(window);
-            if (queue && track is not null)
-            {
-                var app = AutomationElement.FromHandle(window);
-                var player = FindPlayer(app, track);
-                if (player is not null && ReadQueue(app, track) is null)
-                {
-                    var toggle = FindButton(player, QueueNames) ?? FindButton(app, QueueNames);
-                    if (toggle is not null && toggle.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke))
-                        ((InvokePattern)invoke).Invoke();
-                }
-            }
-            return true;
+            source = track?.Id ?? source;
+            if (!IsSource(source)) source = SourceId;
+            var live = PlayerProcesses(source).Select(p => p.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (live.Length > 1) return new(MusicLaunchResult.Ambiguous);
+            string programs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+            string installed = Path.Combine(programs, "YandexMusic", "Яндекс Музыка.exe");
+            string mod = Path.Combine(programs, "YandexMusicMod", "Яндекс Музыка.exe");
+            if (IsMod(source) || source == SourceId && !File.Exists(installed)) installed = mod;
+            string executable = live.FirstOrDefault() ?? installed;
+            if (Path.IsPathFullyQualified(source) && !source.Equals(executable, StringComparison.OrdinalIgnoreCase))
+                return new(MusicLaunchResult.Missing);
+            // Never execute a path received from a media session or discovered in the process list.
+            var result = await MusicAppLauncher.Open(new Item("Яндекс Музыка", executable), current,
+                allowStart: live.Length == 0, groups, beforeTray).ConfigureAwait(false);
+            if (result.Activation == WindowActivation.Foreground && track is not null && current())
+                TryShowQueue(track, source, executable, current);
+            return result;
         }
-        catch (Exception ex) when (Unavailable(ex)) { return false; }
+        catch (Exception ex) when (MusicAppLauncher.LaunchError(ex)) { return new(MusicLaunchResult.Failed); }
+    }
+
+    static void TryShowQueue(MusicTrack track, string source, string executable, Func<bool> current)
+    {
+        // Queue controls are optional. Never replace a successful activation with a UI Automation failure.
+        try
+        {
+            var window = RunningApps.GetForegroundWindow();
+            if (window == 0 || !Windows(source, executable).Contains(window)) return;
+            var app = AutomationElement.FromHandle(window);
+            var player = FindPlayer(app, track);
+            if (player is null || ReadQueue(app, track) is not null) return;
+            var toggle = FindButton(player, QueueNames) ?? FindButton(app, QueueNames);
+            if (toggle is not null && toggle.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke) &&
+                current() && RunningApps.GetForegroundWindow() == window)
+                ((InvokePattern)invoke).Invoke();
+        }
+        catch (Exception ex) when (Unavailable(ex) || MusicAppLauncher.LaunchError(ex)) { }
     }
 
     static AutomationElement? FindPlayer(AutomationElement app, MusicTrack track, bool requireHeart = false)
@@ -205,26 +216,40 @@ static class YandexMusicControls
         return null;
     }
 
-    static nint[] Windows(string source)
+    static bool IsMod(string source) => source.EndsWith(".mod", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Path.GetFileName(Path.GetDirectoryName(source)), "YandexMusicMod", StringComparison.OrdinalIgnoreCase);
+
+    static IEnumerable<(uint Pid, string Path)> PlayerProcesses(string source)
     {
-        var pids = new HashSet<uint>();
-        bool mod = source.EndsWith(".mod", StringComparison.OrdinalIgnoreCase);
+        bool mod = IsMod(source);
+        using var owner = Process.GetCurrentProcess();
+        int session = owner.SessionId;
         foreach (var name in new[] { "Яндекс Музыка", "Yandex.Music", "YandexMusic" })
         {
             foreach (var process in Process.GetProcessesByName(name))
             {
                 using (process)
                 {
+                    string? path;
                     try
                     {
-                        string? folder = Path.GetDirectoryName(process.MainModule?.FileName);
-                        bool isMod = Path.GetFileName(folder)?.Equals("YandexMusicMod", StringComparison.OrdinalIgnoreCase) == true;
-                        if (isMod == mod || source == SourceId) pids.Add((uint)process.Id);
+                        if (process.SessionId != session || process.HasExited) continue;
+                        path = process.MainModule?.FileName;
                     }
-                    catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
+                    catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { continue; }
+                    if (string.IsNullOrEmpty(path) || source != SourceId && IsMod(path) != mod) continue;
+                    if (Path.IsPathFullyQualified(source) && !source.Equals(path, StringComparison.OrdinalIgnoreCase)) continue;
+                    yield return ((uint)process.Id, path);
                 }
             }
         }
+    }
+
+    static nint[] Windows(string source, string? executable = null)
+    {
+        var pids = PlayerProcesses(source)
+            .Where(p => executable is null || p.Path.Equals(executable, StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.Pid).ToHashSet();
         if (pids.Count == 0) return Array.Empty<nint>();
         var windows = new List<nint>();
         EnumWindows((window, _) =>
@@ -251,7 +276,4 @@ static class YandexMusicControls
     [DllImport("user32.dll")] static extern bool EnumWindows(VisitWindow callback, nint state);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint window, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(nint window, System.Text.StringBuilder name, int capacity);
-    [DllImport("user32.dll")] static extern bool ShowWindowAsync(nint window, int command);
-    [DllImport("user32.dll")] static extern bool IsIconic(nint window);
-    [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint window);
 }

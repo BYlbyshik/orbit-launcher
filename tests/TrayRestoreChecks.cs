@@ -1,0 +1,418 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+
+namespace Orbit;
+
+// Compiled only into the integration fixture. Two processes run on a separate
+// Win32 desktop without Explorer. Neither SwitchDesktop nor Shell_NotifyIcon is used.
+static class TrayRestoreChecks
+{
+    const string DesktopFile = "tray-desktop.txt", Report = "tray-result.txt", Ready = "tray-ready.txt";
+    const int Callback = 0x8000 + 141;
+    const int ReadHandle = 1, Hide = 2, Destroy = 3, Quit = 4, ReadClicks = 5, Release = 6, DoubleClick = 0x203;
+    static nint receiver;
+    static uint fixturePid;
+    static bool hasIcon = true;
+    static int clicks, shows, starts, focus, attempts;
+
+    static void Check(bool success, string message)
+    {
+        if (!success) throw new InvalidOperationException("Tray: " + message);
+    }
+
+    static string PrivateDesktop()
+    {
+        var name = new StringBuilder(160);
+        string expected = File.ReadAllText(DesktopFile);
+        Check(expected.StartsWith("OrbitTray-", StringComparison.Ordinal) &&
+            GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()), 2, name, name.Capacity * 2, out _) &&
+            name.ToString() == expected, "refusing to run fixture windows on the user's desktop");
+        return expected;
+    }
+
+    // Keep the handle returned by CreateProcess. Reopening by PID loses the
+    // child's exit status if it quits before Process obtains its own handle.
+    sealed class Child(nint handle, int id) : IDisposable
+    {
+        internal int Id => id;
+        internal bool HasExited => WaitForExit(0);
+        internal bool WaitForExit(uint milliseconds) => WaitForSingleObject(handle, milliseconds) switch
+        {
+            0 => true,
+            258 => false,
+            _ => throw new Win32Exception(Marshal.GetLastWin32Error())
+        };
+        internal Task WaitForExitAsync() => Task.Run(() => Check(WaitForExit(4000), "fixture exit timed out"));
+        internal int ExitCode => GetExitCodeProcess(handle, out int status)
+            ? status : throw new Win32Exception(Marshal.GetLastWin32Error());
+        public void Dispose() => CloseHandle(handle);
+    }
+
+    static Child Start(string executable, string option, string desktop)
+    {
+        var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Desktop = desktop };
+        if (!CreateProcess(executable, new StringBuilder($"\"{executable}\" {option}"), 0, 0, false,
+            0x08000000, 0, Environment.CurrentDirectory, ref startup, out var created))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        CloseHandle(created.Thread);
+        return new Child(created.Process, created.ProcessId);
+    }
+
+    // Use a clean thread for CreateDesktop. Both child startup records specify
+    // this same private desktop; desktop permissions are inherited unchanged.
+    static void Bootstrap()
+    {
+        string name = "OrbitTray-" + Guid.NewGuid().ToString("N");
+        nint desktop = CreateDesktop(name, 0, 0, 0, 0x000F01FF, 0);
+        if (desktop == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            File.WriteAllText(DesktopFile, name);
+            using var worker = Start(Environment.ProcessPath!, "--tray", name);
+            Check(worker.WaitForExit(48000), "isolated worker timed out");
+            string details = File.Exists(Report) ? File.ReadAllText(Report) : "worker exited without a report";
+            Check(worker.ExitCode == 0 && File.Exists(Report), $"worker {worker.ExitCode}: {details}");
+            Console.WriteLine(details);
+        }
+        finally { CloseDesktop(desktop); }
+    }
+
+    internal static async Task Run(Application application)
+    {
+        if (!File.Exists(DesktopFile))
+        {
+            await Task.Factory.StartNew(Bootstrap, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            return;
+        }
+
+        try
+        {
+            string desktop = PrivateDesktop();
+            CheckNames();
+            string executable = Path.Combine(AppContext.BaseDirectory, "TrayStar.exe");
+            File.Copy(Environment.ProcessPath!, executable);
+            using var child = Start(executable, "--tray-fixture", desktop);
+            fixturePid = (uint)child.Id;
+            try
+            {
+                await GameConsoleChecks.Until(() => File.Exists(Ready) || child.HasExited);
+                Check(!child.HasExited, "child exited before creating its callback window");
+                receiver = nint.Parse(File.ReadAllText(Ready));
+                Check(Owned(receiver), "wrong callback owner");
+                using var session = new OrbitSession(application, preview: false);
+                await TestActivation(session, child, executable);
+                File.WriteAllText(Report, "Tray: isolated desktop, process without prior HWND, same HWND, recreated HWND in same process, " +
+                    "rapid clicks, stale process identity, missing icon, cold launch and name selection passed.");
+            }
+            finally
+            {
+                if (!child.HasExited && Owned(receiver)) Send(Quit);
+                await child.WaitForExitAsync();
+            }
+        }
+        catch (Exception ex) { File.WriteAllText(Report, ex.ToString()); throw; }
+    }
+
+    // This is the only program the scenario starts. The message-only HWND owns
+    // the synthetic icon even when there is no top-level window left.
+    internal static int? Fixture(string[] args)
+    {
+        if (args is not ["--tray-fixture"]) return null;
+        PrivateDesktop();
+        Check(Path.GetFileName(Environment.ProcessPath) == "TrayStar.exe", "wrong fixture executable");
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        Window? surface = null;
+        void Open()
+        {
+            surface ??= new Window
+            {
+                Width = 180, Height = 96, Title = "TrayStar", ShowActivated = false,
+                Opacity = 0, IsHitTestVisible = false, ShowInTaskbar = true
+            };
+            surface.Show();
+        }
+        using var source = new HwndSource(new HwndSourceParameters("TrayStar callback")
+            { ParentWindow = (nint)(-3), WindowStyle = 0, Width = 1, Height = 1 });
+        int deliveries = 0;
+        bool released = false;
+        var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        delay.Tick += (_, _) =>
+        {
+            if (deliveries > 1 && !released) return;
+            delay.Stop();
+            Open();
+        };
+        nint Hook(nint handle, int message, nint wParam, nint lParam, ref bool handled)
+        {
+            if (message != Callback || wParam != 1) return 0;
+            handled = true;
+            switch ((int)lParam)
+            {
+                case ReadHandle: return surface == null ? 0 : new WindowInteropHelper(surface).Handle;
+                case ReadClicks: return deliveries;
+                case Release: released = true; break;
+                case Hide: surface!.Hide(); break;
+                case Destroy: surface!.Close(); surface = null; break;
+                case DoubleClick: deliveries++; delay.Start(); break;
+                case Quit: app.Dispatcher.BeginInvoke(() => app.Shutdown()); break;
+                default: return 0;
+            }
+            return 1;
+        }
+        HwndSourceHook handler = Hook;
+        source.AddHook(handler);
+        var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(36) };
+        timeout.Tick += (_, _) => app.Shutdown(3);
+        timeout.Start();
+        File.WriteAllText(Ready + ".tmp", source.Handle.ToString());
+        File.Move(Ready + ".tmp", Ready);
+        int exitCode = app.Run();
+        GC.KeepAlive(handler);
+        return exitCode;
+    }
+
+    static void CheckNames()
+    {
+        string[] names = { "YandexMusic" };
+        var updater = Path.Combine(AppContext.BaseDirectory, "Update.exe");
+        var forwarded = RunningApps.UpdaterDestination(updater, "--processStart \"Tray Star.exe\" --process-start-args demo");
+        Check(forwarded.MatchesVersion(Path.Combine(AppContext.BaseDirectory, "app-1.2.3", "Tray Star.exe")) &&
+            !forwarded.MatchesVersion(Path.Combine(AppContext.BaseDirectory, "other", "app-1.2.3", "Tray Star.exe")) &&
+            !forwarded.MatchesVersion(Path.Combine(AppContext.BaseDirectory, "app-1.2.3", "Other.exe")) &&
+            !RunningApps.UpdaterDestination(updater, @"--processStart ..\Other.exe").Versioned &&
+            !RunningApps.UpdaterDestination(updater, "--processStartXYZ fake.exe").Versioned, "updater identity");
+        var foreign = Path.Combine(AppContext.BaseDirectory, "TrayStar.exe");
+        Check(!RunningApps.Matches(new Item("TrayStar", Path.Combine(Environment.SystemDirectory, "TrayStar.exe")),
+            new RunningApp(foreign, new Item("TrayStar", foreign), foreign, "", Array.Empty<RunningWindow>())),
+            "same name in different directory");
+        foreach (string alias in new[] { "Яндекс Музыка", "Яндекс.Музыка", "Yandex Music", "YandexMusic" })
+        {
+            Check(TrayActivation.Matches(names, alias), "missed " + alias);
+            Check(TrayActivation.Select(names, new[] { "Другой плеер", alias }) == 1, "wrong choice for " + alias);
+        }
+        Check(TrayActivation.Select(names, new[] { "Яндекс Музыка", "YandexMusic" }) == -1, "ambiguous player");
+        Check(TrayActivation.Select(names, new[] { "Браузер", "Другой плеер" }) == -1, "unrelated player");
+        Check(TrayActivation.Select(new[] { "TrayStar" }, new[] { "TrayStar", "TrayStar" }) == -1, "duplicate icon");
+        Check(TrayActivation.Select(new[] { "TrayStar.exe" }, new[] { "TrayStar Helper", "TrayStar — на связи" }) == 1,
+            "status suffix or false prefix");
+        Check(!TrayActivation.Matches(names, "Другой плеер — Yandex Music") &&
+            !TrayActivation.Matches(new[] { "Explorer.exe" }, "Explorer"), "foreign notification or shell icon");
+    }
+
+    static bool Owned(nint handle) => handle != 0 && fixturePid != 0 &&
+        GetWindowThreadProcessId(handle, out uint pid) != 0 && pid == fixturePid;
+
+    static nint Send(int action)
+    {
+        Check(Owned(receiver), "refusing callback to foreign HWND");
+        if (SendMessageTimeout(receiver, Callback, 1, action, 0x23, 2000, out nint result) == 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Synthetic tray callback unavailable");
+        return result;
+    }
+
+    // Only the copied project redirects these OS boundaries. No real notification
+    // area, foreground activation, attention flash, shortcut or external launch.
+    static int switched, changeFocus;
+    internal static nint Foreground() => Volatile.Read(ref switched) == 1 ? -1 : 0;
+
+    internal static bool Invoke(string[] names, Func<bool> current)
+    {
+        if (!current()) return false;
+        Interlocked.Increment(ref attempts);
+        if (Volatile.Read(ref changeFocus) == 1) Volatile.Write(ref switched, 1);
+        if (!Volatile.Read(ref hasIcon)) return false;
+        Check(TrayActivation.Select(names, new[] { "Unrelated", "TrayStar" }) == 1,
+            "wrong tooltip candidates: " + string.Join(", ", names));
+        if (!current()) return false;
+        Check(Send(DoubleClick) == 1, "click rejected");
+        Interlocked.Increment(ref clicks);
+        return true;
+    }
+
+    internal static bool Focus(nint handle)
+    {
+        Check(Owned(handle) && IsWindowVisible(handle), "attempted to focus a foreign or hidden window");
+        Interlocked.Increment(ref focus);
+        return true;
+    }
+
+    internal static bool Show(nint handle, int command)
+    {
+        Check(Owned(handle), "attempted to show a foreign window");
+        Interlocked.Increment(ref shows);
+        return ShowWindowAsync(handle, 4); // SW_SHOWNOACTIVATE
+    }
+
+    internal static void Launch(Item item)
+    {
+        Check(item.Target == Path.Combine(AppContext.BaseDirectory, "TrayStar.exe"), "unexpected launch target");
+        Interlocked.Increment(ref starts);
+    }
+
+    static async Task TestActivation(OrbitSession session, Child child, string executable)
+    {
+        var pin = new Item("TrayStar", executable);
+        RunningApp Snapshot()
+        {
+            var app = RunningApps.Snapshot().Single(group => RunningApps.Matches(pin, group));
+            var main = app.Windows.Single();
+            Check(Owned(main.Handle) && main.Handle == Send(ReadHandle) && main.ProcessStarted > 0 &&
+                main.AppProcessId == fixturePid && !main.InBackground, "incorrect window identity");
+            return app;
+        }
+        RunningApp Background(RunningApp app, bool destroyed)
+        {
+            Check(Send(destroyed ? Destroy : Hide) == 1, "child could not enter background");
+            var groups = RunningApps.IncludeBackground(Array.Empty<RunningApp>(), new[] { app });
+            var prior = groups.Single().Windows.Single();
+            Check(prior.InBackground && prior.Handle == (destroyed ? 0 : app.Windows.Single().Handle) &&
+                !IsWindowVisible(prior.Handle) && !RunningApps.CanPreview(prior), "lost or previewed a background entry");
+            return groups.Single();
+        }
+        async Task Click(RunningApp? group, RunningWindow? selected = null)
+        {
+            await session.ActivateTrayFixture(pin, group, selected).WaitAsync(TimeSpan.FromSeconds(6));
+        }
+        // The helper was already alive when Orbit started. Its message-only
+        // endpoint is not a main window and nothing has appeared in the dock.
+        Check(Send(ReadHandle) == 0 && !RunningApps.Snapshot().Any(app => RunningApps.Matches(pin, app)),
+            "fixture unexpectedly had an initial window");
+        await Click(null);
+        await GameConsoleChecks.Until(() => IsWindowVisible(Send(ReadHandle)));
+        Check(clicks == 1 && Send(ReadClicks) == 1 && starts == 0 && shows == 0, "could not restore without prior HWND");
+        int initialAttempts = attempts;
+        var original = Snapshot();
+        var first = original.Windows.Single();
+        var hidden = Background(original, false);
+        var seen = hidden.Windows.Single();
+        foreach (var stale in new[] { seen with { ProcessStarted = seen.ProcessStarted + 1 },
+            seen with { OwnerProcessId = (uint)Environment.ProcessId } })
+        {
+            Check(await RunningApps.Restore(stale, () => true) == WindowActivation.Unavailable, "accepted stale identity");
+            await Click(hidden, stale);
+            Check(attempts == initialAttempts && shows == 0 && starts == 0 && !IsWindowVisible(first.Handle), "stale choice touched live app");
+        }
+
+        // A fresh scan may see the same HWND, but without prior dock history it
+        // must never expose an arbitrary hidden helper when no icon is available.
+        Volatile.Write(ref hasIcon, false);
+        await Click(null);
+        Check(shows == 0 && starts == 0 && !IsWindowVisible(first.Handle), "exposed an unobserved background surface");
+        Volatile.Write(ref hasIcon, true);
+        var opening = Click(hidden);
+        await GameConsoleChecks.Until(() => Volatile.Read(ref clicks) == 2 || opening.IsFaulted);
+        Check(!IsWindowVisible(first.Handle), "callback was not asynchronous");
+        var repeat = Click(hidden);
+        var latest = Click(hidden);
+        Check(Send(Release) == 1, "could not release delayed callback");
+        await Task.WhenAll(opening, repeat, latest);
+        await GameConsoleChecks.Until(() => IsWindowVisible(first.Handle));
+        var returned = Snapshot();
+        Check(returned.Windows.Single().Handle == first.Handle && clicks == 2 && Send(ReadClicks) == 2 &&
+            starts == 0 && shows == 0, "duplicate click, duplicate launch or direct show before callback");
+
+        var gone = Background(returned, true);
+        Volatile.Write(ref hasIcon, false);
+        int before = attempts;
+        await Click(gone);
+        Check(attempts > before && starts == 0 && shows == 0 && Send(ReadHandle) == 0 && !child.HasExited,
+            "no HWND and no icon must remain in background");
+
+        Volatile.Write(ref hasIcon, true);
+        await Click(gone);
+        await GameConsoleChecks.Until(() => IsWindowVisible(Send(ReadHandle)));
+        var replacement = Snapshot();
+        var next = replacement.Windows.Single();
+        Check(next.Handle != first.Handle && next.ProcessStarted == first.ProcessStarted &&
+            clicks == 3 && Send(ReadClicks) == 3 && starts == 0 && shows == 0, "window was not recreated by the same process");
+
+        var fallback = Background(replacement, false);
+        Volatile.Write(ref hasIcon, false);
+        Volatile.Write(ref changeFocus, 1);
+        await Click(fallback);
+        Check(switched == 1 && shows == 0 && !IsWindowVisible(next.Handle) && starts == 0,
+            "stole focus after user switched to another app");
+        Volatile.Write(ref changeFocus, 0);
+        Volatile.Write(ref switched, 0);
+        before = attempts;
+        await Click(fallback);
+        await GameConsoleChecks.Until(() => IsWindowVisible(next.Handle));
+        Check(attempts > before && shows == 1 && clicks == 3 && starts == 0 && focus > 0,
+            "previously seen hidden window was not restored without an icon");
+
+        Check(Send(Quit) == 1, "exit command failed");
+        await child.WaitForExitAsync();
+        Check(child.ExitCode == 0 && !RunningApps.GameProcessStillRunning(next) &&
+            RunningApps.IncludeBackground(Array.Empty<RunningApp>(), new[] { replacement }).Count == 0,
+            "closed process stayed in background list");
+        before = attempts;
+        await Click(replacement, next);
+        await Click(replacement);
+        await session.ActivateExpiredFixture(pin);
+        Check(starts == 0 && attempts == before, "explicit stale selection relaunched the application");
+        await Click(null);
+        Check(starts == 1 && attempts == before, "expected exactly one simulated cold launch after exit");
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct StartupInfo
+    {
+        internal int Size;
+        internal string? Reserved, Desktop, Title;
+        internal int X, Y, Width, Height, Columns, Rows, Attributes, Flags;
+        internal short Show, ReservedSize;
+        internal nint ReservedData, Input, Output, Error;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo
+    {
+        internal nint Process, Thread;
+        internal int ProcessId, ThreadId;
+    }
+
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(nint handle);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(nint handle, uint timeout);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(nint process, out int status);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateProcess(string application, StringBuilder line, nint processSecurity, nint threadSecurity,
+        bool inherit, uint flags, nint environment, string directory, ref StartupInfo startup, out ProcessInfo process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern nint CreateDesktop(string name, nint device, nint mode, uint flags, uint access, nint security);
+    [DllImport("user32.dll")] static extern bool CloseDesktop(nint desktop);
+    [DllImport("user32.dll")] static extern nint GetThreadDesktop(uint id);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool GetUserObjectInformation(nint handle, int index, StringBuilder value, int bytes, out int needed);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint handle, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(nint handle);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(nint handle, int command);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern nint SendMessageTimeout(nint handle, int message, nint wParam, nint lParam, uint flags, uint timeout, out nint result);
+}
+
+sealed partial class OrbitSession
+{
+    internal Task ActivateExpiredFixture(Item item)
+    {
+        runningApps = Array.Empty<RunningApp>();
+        return ActivateApp(item, runningOnly: true, launchError: _ => { });
+    }
+
+    internal Task ActivateTrayFixture(Item item, RunningApp? group, RunningWindow? selected)
+    {
+        runningApps = group == null ? Array.Empty<RunningApp>() : new[] { group };
+        return ActivateApp(item, group: group, selected: selected, launchError: _ => { });
+    }
+}

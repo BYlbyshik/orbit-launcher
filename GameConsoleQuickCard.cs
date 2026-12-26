@@ -24,6 +24,8 @@ sealed partial class GameConsoleWindow
             4 => Color.FromRgb(115, 206, 253), _ => Color.FromRgb(233, 142, 175)
         }, DeepTheme ? .13 : .72);
         var center = new Point(.31 + seed % 37 / 100d, -.04);
+        if (entry.Kind == GameConsoleKind.Steam && !SystemParameters.HighContrast)
+            return QuickLandscape(seed, theme, back);
         byte alpha = GlassEnabled ? (byte)Math.Round(GlassDensity * 2.4) : (byte)255;
         return Frozen(new RadialGradientBrush(new GradientStopCollection
         {
@@ -93,6 +95,7 @@ sealed partial class GameConsoleWindow
             HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, height * (entry.Target is null ? .09 : .16))
         };
         symbol.Foreground = Brushes.White;
+        if (art.Background is DrawingBrush) symbol.Visibility = Visibility.Collapsed;
         if (!compact || height > 116)
         {
             if (entry is { Target: not null, PhoneTile: { } tileItem })

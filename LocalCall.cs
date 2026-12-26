@@ -457,7 +457,20 @@ sealed partial class LocalCall
         DockChanged?.Invoke();
         content.Children.Add(browser.View);
         content.Children.Add(loading);
-        browser.Ready += () => content.Children.Remove(loading);
+        // A composition WebView can stay visible to the DOM while WPF is minimized.
+        // Publish the current state before pending offers are delivered to the page.
+        void PublishVisibility()
+        {
+            if (!ended && browser is { IsReady: true } view)
+                view.Post(new { type = "call-visibility", visible = window.IsVisible && window.WindowState != WindowState.Minimized });
+        }
+        window.StateChanged += (_, _) => PublishVisibility();
+        window.IsVisibleChanged += (_, _) => PublishVisibility();
+        browser.Ready += () =>
+        {
+            content.Children.Remove(loading);
+            PublishVisibility();
+        };
         window.Height = Math.Max(window.Height, 470);
         window.MinHeight = 270;
         window.Width = Math.Max(window.Width, room is null ? 560 : 640);

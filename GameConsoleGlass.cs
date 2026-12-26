@@ -28,7 +28,14 @@ sealed partial class GameConsoleWindow
             !Enum.TryParse<GameConsoleBackdrop>(tag, out var mode)) return;
         if (mode == GameConsoleBackdrop.Desktop) { wallpaper = null; sceneChoice = null; }
         appearance = appearance with { Backdrop = mode };
-        PaintAppearanceChoices();
+        if (mode == GameConsoleBackdrop.Liquid && theme != GameConsoleTheme.Crimson)
+        {
+            StashConsolePaint();
+            theme = GameConsoleTheme.Crimson;
+            UsePaint(paints.GetValueOrDefault(theme.ToString()) ?? new());
+            return;
+        }
+        SyncAppearanceEditor();
         ApplyTheme(animate: true);
     }
 
@@ -51,6 +58,7 @@ sealed partial class GameConsoleWindow
             }, new Point(.2, 0), new Point(.72, 1)));
         }
         else Resources["ConsoleGlassEdge"] = FindResource("ConsoleEdge");
+        PaintLiquidGlass();
         UpdateScene();
     }
 
@@ -100,6 +108,11 @@ sealed partial class GameConsoleWindow
                 bitmap = wallpaper ?? await Task.Run(() => ReadSceneImage(true), token);
                 if (token.IsCancellationRequested) return;
                 wallpaper = bitmap;
+            }
+            if (mode == GameConsoleBackdrop.Liquid)
+            {
+                bitmap = await (liquidImage ??= LiquidImage());
+                if (token.IsCancellationRequested) return;
             }
             if (bitmap == null)
             {

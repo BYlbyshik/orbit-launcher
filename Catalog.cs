@@ -98,6 +98,7 @@ sealed class Preferences
     public Dictionary<string, GameConsolePaint>? GameConsolePaints { get; set; }
     public List<string> GameQuickPins { get; set; } = new();
     public bool GameQuickHome { get; set; }
+    public bool GameQuickWidgets { get; set; }
     public Dictionary<string, GameLaunchProfile> GameLaunchProfiles { get; set; } = new(StringComparer.Ordinal);
     public GameConsolePreset GameConsolePreset { get; set; } = GameConsolePreset.Balanced;
     public GameConsoleTelemetryOptions? GameConsoleTelemetry { get; set; }
@@ -164,6 +165,7 @@ sealed class Preferences
     public bool CallNotifications { get; set; } = true;
     public bool CallNotificationsInFullscreen { get; set; }
     public double Opacity { get; set; } = 0.92;
+    public bool DesktopLiquid { get; set; }
     public string ThemeBackground { get; set; } = "";
     public string ThemeButtons { get; set; } = "";
     public double ButtonOpacity { get; set; } = 1;

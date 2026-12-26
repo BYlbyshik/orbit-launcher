@@ -40,7 +40,7 @@ sealed partial class OrbitSession
 
     volatile bool scanningWindows;
     int appActivation;
-    readonly Dictionary<string, long> recentLaunches = new(StringComparer.OrdinalIgnoreCase);
+
     long nextActivationNotice;
 
     bool DockPointerHeld => Mouse.Captured is DependencyObject captured && ReferenceEquals(Window.GetWindow(captured), dock);
@@ -91,11 +91,11 @@ sealed partial class OrbitSession
         var group = entry.WindowGroup is { } key
             ? runningApps.FirstOrDefault(app => string.Equals(key, app.Key, StringComparison.OrdinalIgnoreCase))
             : null;
-        _ = ActivateApp(entry.Item, origin, group);
+        _ = ActivateApp(entry.Item, origin, group, runningOnly: entry.WindowGroup is not null);
     }
 
     async Task ActivateApp(Item item, FrameworkElement? origin = null, RunningApp? group = null, RunningWindow? selected = null,
-        Action<string>? launchError = null)
+        Action<string>? launchError = null, bool runningOnly = false)
     {
         int request = Interlocked.Increment(ref appActivation);
         bool Current() => !Volatile.Read(ref exiting) && request == Volatile.Read(ref appActivation);
@@ -106,37 +106,21 @@ sealed partial class OrbitSession
             if (!Current()) return;
 
             var snapshot = runningApps;
-            var (target, hasInstance) = await Task.Run(() => Current()
-                ? RunningApps.ResolveActivation(item, snapshot, group, selected) : default);
+            var restored = await Task.Run(() => RunningApps.ActivateExisting(item, Current, snapshot, group, selected,
+                () => dock.Dispatcher.InvokeAsync(() => { if (Current()) HideLauncherImmediately(); }).Task,
+                () => PrepareNotificationArea(Current)));
             if (!Current()) return;
-
-            if (target is not null)
+            if (restored is { } result)
             {
-                var restored = await Task.Run(() => RunningApps.Restore(target, Current));
-                if (!Current()) return;
-                HideLauncherImmediately();
-                if (restored is WindowActivation.Background or WindowActivation.Unavailable &&
-                    await OpenBackgroundAura()) return;
-                if (Current() && restored != WindowActivation.Foreground)
-                    ReportActivation(item, restored, launchError);
+                if (result != WindowActivation.Foreground) ReportActivation(item, result, launchError);
                 RefreshRunningDock();
                 return;
             }
 
-            if (hasInstance)
-            {
-                HideLauncherImmediately();
-                if (!await OpenBackgroundAura() && Current()) ReportActivation(item, WindowActivation.Background, launchError);
-                return;
-            }
-
-            if (item.Target.Length == 0) { RefreshRunningDock(); return; }
-            long now = Environment.TickCount64;
-            foreach (string expired in recentLaunches.Where(pair => now - pair.Value >= 1800).Select(pair => pair.Key).ToArray())
-                recentLaunches.Remove(expired);
-            if (recentLaunches.ContainsKey(item.Target)) return;
-
-            recentLaunches[item.Target] = now;
+            // A running-only tile can outlive its process while the pointer holds
+            // the dock still. It must never become an implicit launcher.
+            if (runningOnly || group != null || item.Target.Length == 0) { RefreshRunningDock(); return; }
+            if (!RunningApps.ReserveLaunch(item)) return;
             starting = true;
             HideLauncher();
             if (origin is not null) ShowDockLaunch(item, origin);
@@ -144,7 +128,7 @@ sealed partial class OrbitSession
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
         {
-            if (starting) recentLaunches.Remove(item.Target);
+            if (starting) RunningApps.ForgetLaunch(item);
             if (!Current()) return;
             string message = "Не удалось открыть «" + item.Name + "». " + ex.Message;
             if (launchError is not null) launchError(message);
@@ -161,25 +145,13 @@ sealed partial class OrbitSession
             }
         }
 
-        async Task<bool> OpenBackgroundAura()
-        {
-            var result = await Task.Run(() => AuraAppLauncher.OpenFromShortcut(item, Current));
-            if (!Current() || result is null) return false;
-            if (result == AuraLaunchResult.Failed)
-            {
-                if (launchError is not null) launchError("Не удалось открыть AURA.");
-                else Report("Не удалось открыть AURA.");
-            }
-            else RefreshRunningDock();
-            return true;
-        }
     }
 
     void ReportActivation(Item item, WindowActivation result, Action<string>? launchError)
     {
         string message = result switch
         {
-            WindowActivation.Background => $"«{item.Name}» работает в фоне. Если значок в трее, откройте приложение через него.",
+            WindowActivation.Background => $"«{item.Name}» работает в фоне. Не удалось вернуть окно. Проверьте значок в трее.",
             WindowActivation.Busy => $"«{item.Name}» пока не отвечает. Повторите, когда окно станет доступно.",
             WindowActivation.Unavailable => $"Окно «{item.Name}» изменилось. Нажмите на значок ещё раз.",
             _ => $"Окно «{item.Name}» можно выбрать на панели задач."
@@ -239,6 +211,21 @@ sealed partial class OrbitSession
         Fill();
         menu.Opened += (_, _) => Fill();
         return menu;
+    }
+
+    // Let our own compact tray finish revealing before asking Explorer for its
+    // visible buttons. Don't send a shortcut, move the cursor or take focus.
+    async Task PrepareNotificationArea(Func<bool> current)
+    {
+        bool revealing = await dock.Dispatcher.InvokeAsync(() =>
+        {
+            if (!current() || !compact || !settings.AutoHideTray || otherDock || DesktopWorkPaused || desktopPreview)
+                return false;
+            trayHoldUntil = Math.Max(trayHoldUntil, Environment.TickCount64 + 2000);
+            UpdateProximity();
+            return trayReveal < 1;
+        });
+        if (revealing) await Task.Delay(235).ConfigureAwait(false);
     }
 
     void RevealNotificationArea()

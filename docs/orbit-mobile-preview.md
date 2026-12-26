@@ -4,6 +4,28 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 29 with Android Preview 26
+
+### Ruby glass
+
+On Windows, choose **Настройки → Оформление → Готовые темы → Жидкое стекло**. The dock has a moving red highlight when dock effects are enabled. The menu uses the ruby artwork with the **Атлас** background. A custom photo or a plain glass background keeps its place. The optional **Применить** action also switches Game Mode to ruby glass and sends the matching palette to phones that follow the PC.
+
+To try it only in Game Mode, open **Оформление → Тема и вид → Фон и стекло → Жидкое стекло · Рубин** and save. The backdrop is generated once on a worker and shared while in use. Highlights run on hover, focus and press. Minimize stops them, and Windows reduced motion disables them. Games with missing covers get a local illustration.
+
+Open **Быстрый запуск** with **Ctrl+K** or **L3**. Use **Виджеты**, **Ctrl+I** or **Menu** to show the player, photo, clock and meters. **LT / RT** switch pages. The on-screen keyboard temporarily uses the space taken by the shelf. Returning from chats, queue or meter settings restores the search and selection. Background charts follow the game actually running, even if a different entry is selected.
+
+### Reopen a running application
+
+Select an application in the dock or launcher, or open a player from its music widget. Orbit looks for a live window first. If the matching process is still running in the background, Orbit requests its notification icon's default action through Windows UI Automation. The hidden icons panel may open briefly. Orbit checks the process lifetime again before accepting a new window. A previously visible main window can be restored directly if its handle is still valid. Repeated clicks share an in-flight recovery.
+
+Some programs expose no accessible action, use an unrelated tooltip, or open a context menu. Orbit cannot guarantee restoration in those cases. A recognized live process prevents a second launch. If the tray label is ambiguous, open the icon manually. Standard executable shortcuts and Squirrel shortcuts using an Update.exe processStart argument are supported. Other launcher wrappers can conceal the identity of the actual app.
+
+### Call visibility and checks
+
+Minimizing the desktop call suspends video subscriptions for that viewer. Other people and a paired phone keep their independent choices. Voice stays connected. Returning restores the requested view unless it was paused or permission was revoked.
+
+Run `tests/Check-GameConsole.ps1 -IsolatedInput` separately with each of `-Tray`, `-Boards`, `-DesktopCycle`, `-QuickScreens`, `-GameChat` and `-FrameTiming`. For the board screenshots add `-FixtureCover Assets/Gateway.png`. The tray test uses a real helper process on a private desktop and substitutes the Explorer action, foreground request and cold launch. For a live compatibility check, compare the PID and start time before and after restoring an app from a pinned icon and from overflow. Repeat while switching focus. The timing test uses an offscreen Direct3D scene. It does not measure a specific game's performance.
+
 ## Desktop Preview 28 and Android Preview 26
 
 ### Fit the launcher to a paired phone

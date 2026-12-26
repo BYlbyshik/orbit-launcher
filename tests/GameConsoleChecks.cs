@@ -27,6 +27,7 @@ static class GameConsoleChecks
             File.AppendAllText("im-" + args[1] + ".txt", target + Environment.NewLine);
             return 0;
         }
+        if (TrayRestoreChecks.Fixture(args) is int fixture) return fixture;
         if (TaskbarRecoveryChecks.FixtureProcess(args) is int result) return result;
         var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         if (args is ["--test-window"] or ["--mobile-window"] or ["--recreate-window"])
@@ -82,6 +83,12 @@ static class GameConsoleChecks
             {
                 typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                     .SetValue(null, Path.GetFullPath("profile"));
+                if (args is ["--tray"])
+                {
+                    await TrayRestoreChecks.Run(application);
+                    exitCode = 0;
+                    return;
+                }
                 if (args is ["--taskbar"])
                 {
                     await TaskbarRecoveryChecks.Run();
@@ -368,6 +375,28 @@ sealed partial class OrbitSession
             !widgetTimer.IsEnabled, "Restore after Alt+Tab with no visible widgets");
         ObserveConsoleGame(handle);
         Check(run.Foreground && !run.Inspecting, "Return should reuse the confirmed window");
+
+        // The same button may start another attempt for the same key before an
+        // old asynchronous error arrives. Keep the confirmed game, not a chain
+        // of abandoned launches or permission to steal focus from the desktop.
+        ConsoleRunProfileChanged(entry, new(true, true, true));
+        var otherGame = entry with { Key = "steam://rungameid/9999918" };
+        BeginConsoleRun(otherGame);
+        var firstAttempt = gameRun!;
+        BeginConsoleRun(otherGame);
+        gameRunWatch.Stop();
+        var nextAttempt = gameRun!;
+        Check(firstAttempt != nextAttempt && !CancelConsoleLaunch(firstAttempt) && gameRun == nextAttempt,
+            "A late failure cancelled another attempt");
+        Check(CancelConsoleLaunch(nextAttempt) && gameRun == run && run.Window == found &&
+            !run.Foreground && !run.Quiet && !run.PauseCharts && !run.ShouldReturn(Environment.TickCount64, GameConsoleChecks.GetShellWindow()) &&
+            Equals(((Button)console.FindName("PlayButton")).Content, "Продолжить"), "A failed replacement lost the game or stale focus survived");
+        gameRun = new GameConsoleRun(otherGame, new(true, false, true), Environment.TickCount64 - 125000, run);
+        CheckConsoleGameLifetime();
+        Check(gameRun == run && GameConsoleRun.FindResumeWindow(found) == found, "Timed-out launch lost resume");
+        ObserveConsoleGame(handle);
+        Check(run.Foreground && GameRequiresQuiet && GamePausesCharts, "Restored profile did not follow its window");
+
         var late = new GameConsoleRun(entry, new(true, false, true), 1);
         late.RetryInspection(100);
         Check(late.NextInspection == 450, "Retry before window metadata is ready");
@@ -386,6 +415,35 @@ sealed partial class OrbitSession
         longGame.LastActive = 60000;
         Check(!longGame.WaitForReplacement(60001), "No splash delay on normal game exit");
 
+        // Two real child processes with the same parent. Only the executable
+        // label is synthetic, as in the Java ancestry check above.
+        var a = new ImLauncherPack(Guid.NewGuid(), "Demo", "1.21");
+        var b = new ImLauncherPack(Guid.NewGuid(), "Demo", "1.21");
+        var server = new ImLauncherServer(Guid.NewGuid(), "Demo", a.Id, true);
+        var catalog = new ImLauncherCatalog(1, exe, new[] { a, b }, new[] { server });
+        var choices = ImLauncherIntegration.Targets(catalog).Select(MobileImLauncher.Entry).ToArray();
+        var firstPack = choices.Single(row => row.Target!.Id == a.Id);
+        var secondPack = choices.Single(row => row.Target!.Id == b.Id);
+        var join = choices.Single(row => row.Target!.Action == "join");
+        var host = choices.Single(row => row.Target!.Action == "host");
+        BeginConsoleRun(firstPack);
+        gameRunWatch.Stop();
+        var playing = gameRun!;
+        playing.ExpectImLauncher(catalog, firstPack.Target!);
+        playing.Match(found, Environment.TickCount64);
+        BeginConsoleRun(host);
+        Check(gameRun == playing, "Hosting a server displaced its game");
+        BeginConsoleRun(join);
+        gameRunWatch.Stop();
+        var joining = gameRun!;
+        joining.ExpectImLauncher(catalog, join.Target!);
+        Check(joining.Matches(java, found, null, exe) && CancelConsoleLaunch(joining) &&
+            gameRun == playing, "Joining a linked server rejected its existing pack or forgot it on failure");
+        BeginConsoleRun(secondPack);
+        gameRunWatch.Stop();
+        var launchingPack = gameRun!;
+        launchingPack.ExpectImLauncher(catalog, secondPack.Target!);
+        Check(!launchingPack.Matches(java, found, null, exe), "A different pack stole an existing Java process");
         string second = Directory.CreateDirectory("main-game-window").FullName;
         using var mainGame = Process.Start(new ProcessStartInfo(exe, "--recreate-window")
         {
@@ -393,10 +451,25 @@ sealed partial class OrbitSession
         })!;
         await GameConsoleChecks.Until(() => File.Exists(Path.Combine(second, "handle.txt")));
         nint mainHandle = (nint)long.Parse(File.ReadAllText(Path.Combine(second, "handle.txt")));
+        var nextApp = RunningApps.InspectGameWindow(mainHandle) ?? throw new InvalidOperationException("No second window");
+        var nextWindow = nextApp.Windows.Single();
+        var nextJava = nextApp with { Executable = java.Executable };
+        Check(launchingPack.Matches(nextJava, nextWindow, null, exe), "The newly launched Java process was rejected");
+        launchingPack.Match(nextWindow, Environment.TickCount64);
+        Check(!launchingPack.Matches(java, found, nextWindow, exe) &&
+            launchingPack.Matches(nextJava, nextWindow, nextWindow, exe) &&
+            launchingPack.Previous is null && !CancelConsoleLaunch(launchingPack),
+            "A confirmed pack changed process or rolled back after success");
+        gameRun = run;
+        ObserveConsoleGame(handle);
+        Console.WriteLine("Failed replacement, timeout, late callbacks, same-launcher Java isolation and server reuse passed.");
         Check(RunningApps.ClosePreview(found), "Closing the test window");
         await child.WaitForExitAsync();
         Check(!RunningApps.CanPreview(found) && !RunningApps.ClosePreview(found) &&
             await RunningApps.Restore(found, () => true) == WindowActivation.Unavailable, "Stale window target");
+        gameRun = new GameConsoleRun(otherGame, new(true, false, true), Environment.TickCount64, playing);
+        Check(CancelConsoleLaunch(gameRun) && gameRun is null, "Failure restored an exited game process");
+        gameRun = run;
         ConsoleRunProfileChanged(entry, new(true, true, true));
         ApplyForegroundWindow(0);
         SetDesktopTimers(DesktopWorkPaused);

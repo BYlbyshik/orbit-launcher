@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -114,7 +115,7 @@ sealed partial class GameConsoleWindow
         }
         MusicPlayButton.Content = track?.Playing == true ? "\uE769" : "\uE768";
         string playback = track?.Playing == true ? "Пауза" : "Воспроизвести";
-        MusicPlayButton.ToolTip = playback + " · X";
+        MusicPlayButton.ToolTip = QuickWidgetsActive ? playback : playback + " · X";
         AutomationProperties.SetName(MusicPlayButton, playback);
         UpdateMusicButtons();
         if (queueOpen) PaintQueue(media, queueRequested);
@@ -171,6 +172,7 @@ sealed partial class GameConsoleWindow
     {
         if (meterEditorOpen || appearanceOpen || runEditorOpen) return;
         if (queueOpen) { CloseQueue(); return; }
+        LeaveQuickFor(QuickDestination.Queue);
         CloseChatPanel(returnFocus: false);
         queueOpen = true;
         LibraryCard.Visibility = Visibility.Collapsed;
@@ -196,7 +198,7 @@ sealed partial class GameConsoleWindow
         FitLayout();
         spectrum.SetFrame(null, Colors.Transparent);
         SetMusicInterval();
-        if (returnFocus) QueueButton.Focus();
+        if (!ReturnToQuick(QuickDestination.Queue, returnFocus) && returnFocus) QueueButton.Focus();
     }
 
     void BackOrExit()
@@ -259,15 +261,16 @@ sealed partial class GameConsoleWindow
 
     async void OpenAura(object sender, RoutedEventArgs e)
     {
-        if (openingAura || !auraInstalled) return;
+        if (closed || openingAura || !auraInstalled) return;
         openingAura = true;
         UpdateMusicButtons();
         MinimizeConsole();
+        var dispatcher = Dispatcher;
+        bool Current() => !Volatile.Read(ref closed) && !Volatile.Read(ref consoleActive) && !dispatcher.HasShutdownStarted;
         try
         {
-            var result = await Task.Run(() => AuraAppLauncher.Start(openWindow: true));
-            if (!closed && result is AuraLaunchResult.Missing or AuraLaunchResult.Failed)
-                ShowFailure(result == AuraLaunchResult.Missing ? "AURA не найдена в Windows." : "Не удалось открыть AURA.");
+            var result = await Task.Run(() => AuraAppLauncher.Open(Current));
+            if (Current() && result.Error("AURA") is { } error) ShowFailure(error);
         }
         finally
         {

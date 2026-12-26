@@ -14,7 +14,7 @@ namespace Orbit;
 
 enum GameConsoleLayout { Showcase, Library, Television }
 enum GameConsoleAccent { Theme, Cover, Custom, Scene }
-enum GameConsoleBackdrop { Matte, Silk, Game, Desktop }
+enum GameConsoleBackdrop { Matte, Silk, Game, Desktop, Liquid }
 
 sealed record GameConsoleAppearance(GameConsoleLayout Layout = GameConsoleLayout.Showcase,
     GameConsoleAccent AccentSource = GameConsoleAccent.Theme, string CustomAccent = "#A6E5FF",
@@ -422,7 +422,7 @@ sealed partial class GameConsoleWindow
     ThemeTones ResolveTones(GameConsoleTheme theme, GameConsolePaint paint, GameConsoleAccent source, string customHex, Color? cover)
     {
         bool deep = IsDeepTheme(theme);
-        int density = paint.Density ?? (deep ? 82 : 64);
+        int density = paint.Density ?? (LiquidEnabled ? 65 : deep ? 82 : 64);
         var (accentHex, backHex, panelHex, controlHex, edgeHex, glowHex) = ConsoleColors(theme);
         Color original = ConsoleColor(accentHex);
         Color? seed = source switch

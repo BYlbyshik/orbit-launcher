@@ -133,7 +133,7 @@ sealed partial class GameConsoleWindow : Window
             if (e.Key == Key.T && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 e.Handled = true;
-                if (!e.IsRepeat) { CloseQuick(false); ClosePhone(); ToggleChatPanel(); }
+                if (!e.IsRepeat) { LeaveQuickFor(QuickDestination.Chat); ClosePhone(); ToggleChatPanel(); }
                 return;
             }
             if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
@@ -488,6 +488,8 @@ sealed partial class GameConsoleWindow : Window
         thumbnail.Background = null;
         if (pendingThumbnails.Add(thumbnail)) thumbnail.Unloaded += ForgetThumbnail;
         if (libraryPaused) return;
+        if (thumbnail.DataContext is GameConsoleEntry { Kind: GameConsoleKind.Steam } steam && !SystemParameters.HighContrast)
+            thumbnail.Background = QuickBackdrop(steam);
         if (thumbnail.DataContext is GameConsoleEntry { Target: not null, PhoneTile: { } tile })
         {
             ForgetThumbnail(thumbnail, null);
@@ -605,7 +607,7 @@ sealed partial class GameConsoleWindow : Window
         }
         if (QuickOpen)
         {
-            if ((pressed & 0x0020) != 0) { CloseQuick(false); ToggleChatPanel(); }
+            if ((pressed & 0x0020) != 0) ShowQuickChat(this, new RoutedEventArgs());
             else HandleQuickPad(pressed, buttons);
             return;
         }
