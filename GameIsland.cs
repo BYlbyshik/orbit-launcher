@@ -411,7 +411,7 @@ sealed partial class GameIsland : Window
         busy = true;
         confirmUntil = 0;
         if (action == GameConsoleCallAction.Open) Close();
-        try { await host.IslandCall(call.Session, action); }
+        try { await host.IslandCall(call.Buttons, action); }
         finally { busy = false; if (!closed) Paint(); }
     }
 }

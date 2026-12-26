@@ -18,12 +18,16 @@ sealed record GameConsoleConversation(string Id, string Name, bool Group, string
 }
 
 sealed record GameConsoleCall(Guid Session, string Name, string Detail, bool Ringing, bool HasMedia, bool Muted,
-    string Conversation, int Participants, string? Speaker, bool PlaybackPaused);
+    string Conversation, int Participants, string? Speaker, bool PlaybackPaused)
+{
+    internal CallButtonState Buttons => new(Session, Ringing, HasMedia, Muted);
+}
 enum GameConsoleCallAction { Answer, ToggleMic, End, Open }
 
 sealed partial class GameConsoleWindow
 {
     GameConsoleCall? consoleCall;
+    readonly CallPress consolePress;
     GameConsoleConversation[] conversations = Array.Empty<GameConsoleConversation>();
     bool chatPanelOpen, chatPanelWatching, compactPanel, metersHidden, placingChatRows, beginningCall;
     int chatUnread;
@@ -32,7 +36,7 @@ sealed partial class GameConsoleWindow
     internal event Action<bool>? ForegroundChanged;
     internal event Action<bool>? ChatPanelActivityChanged;
     internal event Func<string, Task>? ConversationCallRequested;
-    internal event Func<Guid, GameConsoleCallAction, Task>? CallActionRequested;
+    internal event Func<CallButtonState, GameConsoleCallAction, Task>? CallActionRequested;
     internal bool IsConsoleForeground => consoleActive && !closed;
     internal bool IsChatPanelActive => chatPanelWatching && !closed;
     internal string? SelectedChat => (ConsoleChatList.SelectedItem as GameConsoleConversation)?.Id;
@@ -181,6 +185,7 @@ sealed partial class GameConsoleWindow
     void PaintActiveCall()
     {
         var call = consoleCall;
+        consolePress.Displayed = call?.Buttons ?? default;
         bool wasInCall = ConsoleCallFrame.IsKeyboardFocusWithin;
         ConsoleCallFrame.Visibility = call is null ? Visibility.Collapsed : Visibility.Visible;
         if (call is not null)
@@ -285,8 +290,8 @@ sealed partial class GameConsoleWindow
 
     async void RunConsoleCallAction(GameConsoleCallAction action)
     {
-        if (consoleCall is not { } call || CallActionRequested is not { } control) return;
+        if (consoleCall is not { } call || !consolePress.Matches(call.Buttons) || CallActionRequested is not { } control) return;
         if (action == GameConsoleCallAction.Open) MinimizeConsole();
-        await control(call.Session, action);
+        await control(call.Buttons, action);
     }
 }

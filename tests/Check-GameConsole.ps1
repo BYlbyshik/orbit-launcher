@@ -36,6 +36,9 @@ if ($GameChat -or $FrameTiming) {
         if (!$text.Contains($old)) { throw "Update media isolation for $file before testing." }
         [IO.File]::WriteAllText($path, $text.Replace($old, $new))
     }
+    # Pace just the synthetic upload. This keeps a transfer in flight on loopback while a text and RTP arrive.
+    Set-FixtureSource 'LocalMessengerFiles.cs' 'await output.WriteAsync(buffer.AsMemory(0, read), budget.Token)' 'if (item.Outgoing && item.Name == "call-transfer.bin") await Task.Delay(32, budget.Token).ConfigureAwait(false); await output.WriteAsync(buffer.AsMemory(0, read), budget.Token)'
+    Set-FixtureSource 'MusicWidget.cs' 'if (exiting || preview || DesktopWorkPaused || musicViews.Count == 0)' 'if (settings.IslandPlayer.Source == "fixture-player" || exiting || preview || DesktopWorkPaused || musicViews.Count == 0)'
     Set-FixtureSource 'LocalCall.cs' 'ShowActivated = !incoming' 'ShowActivated = false, ShowInTaskbar = false, Opacity = 0'
     Set-FixtureSource 'LocalCall.cs' 'window.SourceInitialized +=' 'window.SourceInitialized += (_, _) => Native.MakeOverlayClickThrough(new WindowInteropHelper(window).Handle); window.SourceInitialized +='
     Set-FixtureSource 'LocalCallBrowser.cs' 'var browser = View.CoreWebView2;' 'var browser = View.CoreWebView2; browser.IsMuted = true;'
@@ -60,6 +63,8 @@ if ($GameChat -or $FrameTiming) {
 if ($DesktopCycle -or $GameChat -or $FrameTiming) {
     if ($MobileEmulator) { throw 'Use one integration scenario at a time.' }
     # Keep the test surfaces off the user's screen. Modify only the sources in the temporary directory.
+    # A fixture registration should not compete with another hidden console over the same F9 shortcuts.
+    # Run the desktop cycle separately from the chat and phone scenarios.
     if ($DesktopCycle) {
         # The hidden launcher cannot become foreground. Feed its HWND to the same desktop focus logic.
         # The separate desktop-session test covers both the host's real foreground and a windowed child.

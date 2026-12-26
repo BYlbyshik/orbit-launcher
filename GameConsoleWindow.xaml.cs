@@ -69,6 +69,7 @@ sealed partial class GameConsoleWindow : Window
         musicBridge = music ?? new();
         auraAudio = audio ?? new AppAudioSession(AuraAppLauncher.FindExecutable);
         InitializeComponent();
+        consolePress = new CallPress(ConsoleCallFrame);
         ConfigureAppearanceEditor();
         ApplyTheme();
         ConfigureQuick();

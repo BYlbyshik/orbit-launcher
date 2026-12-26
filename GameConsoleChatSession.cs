@@ -91,9 +91,9 @@ sealed partial class OrbitSession
             if (localCall is null) console.ReportConsoleChat("Звонок не начался.", onlyIfClear: true);
         }
 
-        async Task Control(Guid session, GameConsoleCallAction action)
+        async Task Control(CallButtonState displayed, GameConsoleCallAction action)
         {
-            if (localCall is not { } call || call.SessionId != session) return;
+            if (localCall is not { } call || call.Buttons != displayed) return;
             switch (action)
             {
                 case GameConsoleCallAction.Answer when call.Ringing:
@@ -101,7 +101,7 @@ sealed partial class OrbitSession
                     await call.Answer();
                     break;
                 case GameConsoleCallAction.ToggleMic when call.HasMedia:
-                    call.ToggleMic();
+                    call.SetCallMicMuted(!displayed.Muted);
                     break;
                 case GameConsoleCallAction.End:
                     call.Shutdown();

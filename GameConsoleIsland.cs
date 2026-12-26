@@ -128,11 +128,11 @@ sealed partial class GameConsoleWindow
         SendPlayerCommand(command);
     }
 
-    internal async Task IslandCall(Guid session, GameConsoleCallAction action)
+    internal async Task IslandCall(CallButtonState displayed, GameConsoleCallAction action)
     {
-        if (closed || consoleCall?.Session != session || CallActionRequested is not { } control) return;
+        if (closed || consoleCall?.Buttons != displayed || CallActionRequested is not { } control) return;
         if (action == GameConsoleCallAction.Open && IsConsoleForeground) MinimizeConsole();
-        await control(session, action);
+        await control(displayed, action);
     }
 
     internal void RevealIslandChats()

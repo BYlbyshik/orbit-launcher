@@ -5,10 +5,41 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using static Orbit.Visuals;
 
 namespace Orbit;
+
+// Speaker, elapsed time and connection quality can change without changing button meanings.
+readonly record struct CallButtonState(Guid Session, bool Ringing, bool HasMedia, bool Muted);
+
+sealed class CallPress
+{
+    readonly FrameworkElement surface;
+    CallButtonState? mouse, keyboard;
+    internal CallButtonState Displayed { get; set; }
+
+    internal CallPress(FrameworkElement surface)
+    {
+        this.surface = surface;
+        surface.PreviewMouseLeftButtonDown += (_, _) => mouse = Displayed;
+        surface.PreviewKeyDown += (_, e) =>
+        {
+            if (!e.IsRepeat && e.Key is Key.Space or Key.Enter) keyboard = Displayed;
+        };
+        // ButtonBase handles release and raises Click before it bubbles back to the panel.
+        surface.AddHandler(UIElement.MouseLeftButtonUpEvent, new MouseButtonEventHandler((_, _) => mouse = null), true);
+        surface.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler((_, e) =>
+        {
+            if (e.Key is Key.Space or Key.Enter) keyboard = null;
+        }), true);
+        surface.LostKeyboardFocus += (_, _) => keyboard = null;
+    }
+
+    internal bool Matches(CallButtonState current) => surface.IsLoaded && surface.IsVisible &&
+        Displayed == current && (mouse is null || mouse == current) && (keyboard is null || keyboard == current);
+}
 
 sealed partial class OrbitSession
 {
@@ -17,6 +48,8 @@ sealed partial class OrbitSession
     FrameworkElement CallControls(Action? dismiss = null)
     {
         var row = new DockPanel { MinHeight = 38 };
+        var press = new CallPress(row);
+        LocalCall? Current() => localCall is { } call && press.Matches(call.Buttons) ? call : null;
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -26,12 +59,15 @@ sealed partial class OrbitSession
         row.Children.Add(actions);
         var answer = CallAction("\uE717", "Ответить", async () =>
         {
-            if (localCall is not { Ringing: true } call) return;
+            if (Current() is not { Ringing: true } call) return;
             dismiss?.Invoke();
             await call.Answer();
         }, Chrome(ThemeTone.Selected, "#8C405C7A"));
-        var mic = CallAction("\uE720", "Выключить микрофон", () => localCall?.ToggleMic());
-        var end = CallAction("\uE137", "Завершить звонок", () => localCall?.Shutdown(),
+        var mic = CallAction("\uE720", "Выключить микрофон", () =>
+        {
+            if (Current() is { HasMedia: true } call) call.SetCallMicMuted(!press.Displayed.Muted);
+        });
+        var end = CallAction("\uE137", "Завершить звонок", () => Current()?.Shutdown(),
             Chrome(ThemeTone.Inset, "#703A2942"), Chrome(ThemeTone.Danger, "#FFC1C7"));
         actions.Children.Add(answer);
         actions.Children.Add(mic);
@@ -46,6 +82,7 @@ sealed partial class OrbitSession
         labels.Children.Add(status);
         var details = Button(labels, () =>
         {
+            if (!press.Matches(localCall?.Buttons ?? default)) return;
             dismiss?.Invoke();
             OpenChatsOrCall();
         }, Brushes.Transparent, new Thickness(5, 2, 4, 2));
@@ -55,6 +92,7 @@ sealed partial class OrbitSession
         void Refresh()
         {
             var call = localCall;
+            press.Displayed = call?.Buttons ?? default;
             name.Text = call?.DockTitle ?? "Звонков нет";
             status.Text = call?.Ringing == true ? call.IncomingCaption : call?.DockStatus ?? "Открыть чаты";
             if (call?.MicMuted == true) status.Text += " · микрофон выключен";

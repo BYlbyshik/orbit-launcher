@@ -63,8 +63,9 @@ sealed partial class OrbitSession
         Native.MakeOverlayClickThrough(new WindowInteropHelper(launcher).Handle);
         Start(null, null, login: false);
         await GameConsoleChecks.Until(() => launcher.IsVisible && !appsLoading && !steamLoading);
-        Check(desktopReady && !dock.IsVisible && !compact && windowsKey is null && monitor.IsEnabled &&
-            !updateTimer.IsEnabled && desktopGameShortcut is not null, "startup or shared hotkey");
+        Check(desktopReady && monitor.IsEnabled && !updateTimer.IsEnabled, "startup timers");
+        Check(!dock.IsVisible && !compact && windowsKey is null, "preview interfered with the installed desktop");
+        Check(desktopGameShortcut is not null, "no free F9 shortcut for the desktop preview");
         settingsGroup = SettingsGroup.Appearance;
         Open("Настройки");
         launcher.UpdateLayout();

@@ -29,13 +29,26 @@ sealed partial class OrbitSession
         menu.Opened += (_, _) =>
         {
             menu.Items.Clear();
+            menu.Tag = localCall?.Buttons;
             if (localCall is { } call)
             {
-                if (call.Ringing) AddMenu(menu, "Ответить", async () => await call.Answer());
-                AddMenu(menu, "Открыть звонок", OpenChatsOrCall);
+                var displayed = call.Buttons;
+                LocalCall? Current() => localCall is { } current && current.Buttons == displayed ? current : null;
+                if (displayed.Ringing) AddMenu(menu, "Ответить", async () =>
+                {
+                    if (Current() is { Ringing: true } incoming) await incoming.Answer();
+                });
+                AddMenu(menu, "Открыть звонок", () =>
+                {
+                    if (Current() is { } active) OpenTrackedCall(active);
+                });
                 if (call.HasMedia)
-                    AddMenu(menu, call.MicMuted ? "Включить микрофон" : "Выключить микрофон", call.ToggleMic);
-                AddMenu(menu, call.Ringing ? "Отклонить звонок" : "Завершить звонок", call.Shutdown);
+                {
+                    bool mute = !displayed.Muted;
+                    AddMenu(menu, mute ? "Выключить микрофон" : "Включить микрофон", () =>
+                        Current()?.SetCallMicMuted(mute));
+                }
+                AddMenu(menu, displayed.Ringing ? "Отклонить звонок" : "Завершить звонок", () => Current()?.Shutdown());
                 menu.Items.Add(new Separator());
             }
             AddMenu(menu, "Открыть чаты", ChatFromMenu);
@@ -90,6 +103,8 @@ sealed partial class OrbitSession
         if (chatEntry is not { } entry) return;
         var (button, icon, caption, badge) = entry;
         var call = localCall;
+        if (button.ContextMenu is { IsOpen: true } menu && !Equals(menu.Tag, call?.Buttons))
+            menu.IsOpen = false;
         icon.Text = call is null ? "\uE8BD" : "\uE717";
         icon.Foreground = call is not null || dockUnread > 0 ? Accent : Text;
         caption.Text = call is null ? Ui("Чаты", "Chats") : Ui("Звонок", "Call");
@@ -198,7 +213,7 @@ sealed partial class LocalCall
         _ => "Подключаем звонок"
     };
 
-    internal void ToggleMic() => browser?.Post(new { type = "toggle-mute" });
+    internal CallButtonState Buttons => new(SessionId, Ringing, HasMedia, MicMuted);
     internal void SetCallMicMuted(bool muted) => browser?.Post(new { type = "set-mute", muted });
 
     internal void OpenVoiceSettings()

@@ -16,13 +16,14 @@ try {
     $payload = Join-Path (Join-Path $PSScriptRoot 'artifacts') $payloadName
     $configuration = if ($Game) { 'GamePreview' } elseif ($Mobile) { 'MobilePreview' } else { 'NetworkPreview' }
     $entryPoint = if ($Game) { 'ORBIT_GAME_PREVIEW' } elseif ($Mobile) { 'ORBIT_MOBILE_PREVIEW' } else { 'ORBIT_NETWORK_PREVIEW' }
-    $gamePreview = 18
+    $gamePreview = if ($Desktop) { 19 } else { 18 }
+    $baseVersion = if ($Desktop) { '3.0.3' } else { '3.0.0' }
     $filename = if ($Game) { "Orbit-Game-Mode-Preview.$gamePreview-x64.exe" } elseif ($Mobile) { 'Orbit-Mobile-Assistant-Windows-x64.exe' } else { 'Orbit-2.1-Network-Test-x64.exe' }
     if ($Desktop) {
         $configuration = 'DesktopPreview'
         $entryPoint = 'ORBIT_DESKTOP_PREVIEW'
         $payload = Join-Path $PSScriptRoot 'artifacts\desktop-preview-payload'
-        $filename = "Orbit-3.0-Desktop-Preview.$gamePreview-x64.exe"
+        $filename = "Orbit-$baseVersion-Desktop-Preview.$gamePreview-x64.exe"
     }
     $packages = Join-Path $PSScriptRoot 'artifacts\packages'
     $dist = Join-Path $PSScriptRoot 'dist'
@@ -42,12 +43,12 @@ try {
     if ($Game -or $Desktop) {
         if ($Desktop) {
             $properties += '-p:StartupObject=Orbit.DesktopPreview'
-            $properties += "-p:Version=3.0.0-desktop-preview.$gamePreview"
+            $properties += "-p:Version=$baseVersion-desktop-preview.$gamePreview"
         } else {
-            $properties += "-p:Version=3.0.0-game-preview.$gamePreview"
+            $properties += "-p:Version=$baseVersion-game-preview.$gamePreview"
         }
-        $properties += "-p:FileVersion=3.0.0.$gamePreview"
-        $properties += "-p:AssemblyVersion=3.0.0.$gamePreview"
+        $properties += "-p:FileVersion=$baseVersion.$gamePreview"
+        $properties += "-p:AssemblyVersion=$baseVersion.$gamePreview"
         $properties += '-p:IncludeSourceRevisionInInformationalVersion=false'
     }
 

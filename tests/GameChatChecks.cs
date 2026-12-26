@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -8,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 
 namespace Orbit;
@@ -163,6 +165,38 @@ sealed partial class OrbitSession
             }
             return;
         }
+        async Task TransferDuringCall()
+        {
+            const string transfer = "call-transfer.bin";
+            const string received = "call-received.bin";
+            var data = new byte[8 * 1024 * 1024];
+            new Random(73).NextBytes(data);
+            await File.WriteAllBytesAsync(transfer, data, limit.Token);
+            await b.OfferFile(c.Id, Path.GetFullPath(transfer), limit.Token);
+            await Wait(() => c.Profile.Attachments.Any(f => !f.Outgoing && f.Name == transfer), "in-call file offer");
+            var offer = c.Profile.Attachments.Single(f => !f.Outgoing && f.Name == transfer);
+            AssertChat(offer.State == ChatFileState.Offered && offer.Path is null && c.FileProgress(offer.Id) == 0,
+                "in-call transfer started before acceptance");
+            c.AcceptFile(offer.Id, Path.GetFullPath(received));
+            await Wait(() => c.FileProgress(offer.Id) > 0, "in-call transfer start");
+            int during = await third.localCall!.InboundAudioForTest();
+            const string transferMessage = "Отправляю карту. Видишь маршрут?";
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            AssertChat(await b.Send(c.Id, transferMessage, limit.Token), "text alongside file");
+            await Wait(() => c.Profile.Messages.Any(m => m.Text == transferMessage), "in-call text delivery");
+            watch.Stop();
+            await Task.Delay(250, limit.Token);
+            int later = await third.localCall!.InboundAudioForTest();
+            long position = c.FileProgress(offer.Id);
+            AssertChat(position > 0 && position < data.Length && later > during && active.ConnectedForTest == 2,
+                $"file starved voice or text at {position} bytes, audio {during} -> {later}, text {watch.ElapsedMilliseconds}ms");
+            await Wait(() => c.Profile.Attachments.Any(f => f.Id == offer.Id && f.State == ChatFileState.Complete),
+                "in-call file completion", 20);
+            AssertChat((await File.ReadAllBytesAsync(received, limit.Token)).SequenceEqual(data) &&
+                c.Profile.Messages.Count(m => m.Text == transferMessage) == 1, "in-call file bytes or duplicate message");
+            Console.WriteLine($"Transfer: 8 MiB paced loopback, text {watch.ElapsedMilliseconds}ms at {position} bytes, audio {during} -> {later}, exact bytes passed.");
+        }
+        await TransferDuringCall();
         GameConsoleWindow.PressChat(panel.MuteConsoleCallButton);
         await Wait(() => active.MicMuted && MobileCallSnapshot()?.Muted == true, "mute in console");
         await panel.CaptureThreadForTest();
@@ -178,12 +212,76 @@ sealed partial class OrbitSession
         panel.Close();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         AssertChat(gameConsole is null && localCall == active && active.ConnectedForTest == 2, "closing console disconnected group");
+        // Exercise the real footer, cards and compact island with synthetic player metadata.
+        var widgets = new List<MenuWidget> { new() { Kind = MenuWidgetKind.LocalCall } };
+        var tile = BuildWidget(widgets, widgets[0]);
+        var entry = new DesktopMenuWidget { Widget = widgets[0].Copy() };
+        var desktopCard = BuildWidget(new(), entry.Widget, entry);
+        var islandPage = IslandChatPage(() => { });
+        var footer = new Button { Content = new StackPanel() };
+        ConfigureChatEntry(footer, new TextBlock(), new TextBlock());
+        var bar = chatEntry!.Value;
+        var surfaces = new StackPanel { Children = { tile, desktopCard, islandPage, footer } };
+        int subscriptions = CallControlsChanged?.GetInvocationList().Length ?? 0;
+        var host = new Window { Width = 480, Height = 760, Content = surfaces };
+        ShowCallFixture(host);
+        settings.IslandPlayer.Source = "fixture-player";
+        settings.IslandPrioritizeCalls = true;
+        systemTracks = new[] { new MusicTrack("fixture-player", "Fixture", "На орбите", "Студия", null,
+            true, true, true, true, true, true, 12, 180, 0, DateTimeOffset.UtcNow) };
+        var previousWindows = app.Windows.Cast<Window>().ToHashSet();
+        using var compact = island = new IslandSurface(this);
+        var pillWindow = app.Windows.Cast<Window>().Single(w => !previousWindows.Contains(w));
+        ShowCallFixture(pillWindow);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        bool PillShows(string text) => CallTree<TextBlock>(pillWindow).Any(t => t.IsVisible && t.Text == text);
+        bool AllShow(string action) => new FrameworkElement[] { tile, desktopCard, islandPage }
+            .All(view => CallTree<Button>(view).Any(b => b.IsVisible && Equals(b.ToolTip, action)));
+        AssertChat(AllShow("Включить микрофон") && PillShows(active.DockTitle) &&
+            bar.Caption.Text == Ui("Звонок", "Call"), "desktop group controls");
+        settings.IslandPrioritizeCalls = false;
+        compact.RefreshCall();
+        AssertChat(PillShows("На орбите"), "disabled priority hid player");
+        settings.IslandPrioritizeCalls = true;
+        compact.RefreshCall();
+        MenuItem FooterAction(string label)
+        {
+            var menu = footer.ContextMenu!;
+            menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent));
+            return menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, label));
+        }
+        var oldUnmute = FooterAction("Включить микрофон");
+        var heldMic = CallButton(desktopCard, "Включить микрофон");
+        var callRow = (FrameworkElement)((FrameworkElement)heldMic.Parent).Parent;
+        CallMouse(callRow, UIElement.PreviewMouseLeftButtonDownEvent);
         var command = new MobileCallCommand("call-mute", active.SessionId, null, false);
         var blocked = await DispatchMobileCall(phone, command, () => false, limit.Token);
         AssertChat(blocked.State == "denied" && active.MicMuted, "unpermitted mobile action");
         var accepted = await DispatchMobileCall(phone, command, () => true, limit.Token);
         AssertChat(accepted.State == "accepted", "phone command rejected");
         await Wait(() => !active.MicMuted, "unmute after return to desktop");
+        oldUnmute.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        GameConsoleWindow.PressChat(heldMic);
+        CallMouse(callRow, UIElement.MouseLeftButtonUpEvent);
+        await Task.Delay(350);
+        AssertChat(!active.MicMuted && AllShow("Выключить микрофон"), "old unmute reversed mobile command");
+        var oldMute = FooterAction("Выключить микрофон");
+        var spaceMic = CallButton(islandPage, "Выключить микрофон");
+        var islandRow = (FrameworkElement)((FrameworkElement)spaceMic.Parent).Parent;
+        CallSpace(islandRow, UIElement.PreviewKeyDownEvent);
+        GameConsoleWindow.PressChat(CallButton(desktopCard, "Выключить микрофон"));
+        await Wait(() => active.MicMuted && AllShow("Включить микрофон"), "mute from desktop widget");
+        oldMute.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        GameConsoleWindow.PressChat(spaceMic);
+        CallSpace(islandRow, UIElement.KeyUpEvent);
+        await Task.Delay(350);
+        AssertChat(active.MicMuted && AllShow("Включить микрофон"), "old mute opened microphone");
+        GameConsoleWindow.PressChat(CallButton(islandPage, "Включить микрофон"));
+        await Wait(() => !active.MicMuted && AllShow("Выключить микрофон"), "unmute from island");
+        var oldEnd = CallButton(tile, "Завершить звонок");
+        surfaces.Children.Remove(tile);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        AssertChat(!oldEnd.IsVisible, "detached card still visible");
         panel = StartPanel();
         await panel.OpenThreadForTest(room.Conversation);
         await Task.Delay(480);
@@ -201,6 +299,11 @@ sealed partial class OrbitSession
         AssertChat(a.Profile.Attachments.All(x => x.State == ChatFileState.Offered), "file accepted merely by reading");
         await third.CallContactAsync(a.Id, background: true);
         await Wait(() => localCall?.Ringing == true && panel.AnswerConsoleCallButton.IsVisible, "incoming while reading");
+        AssertChat(bar.Badge.Text == "●" && CallButton(desktopCard, "Ответить").IsVisible, "incoming on desktop");
+        var oldDecline = FooterAction("Отклонить звонок");
+        var heldDecline = CallButton(desktopCard, "Отклонить звонок");
+        CallMouse(callRow, UIElement.PreviewMouseLeftButtonDownEvent);
+        CallMouse(panel.ConsoleCallFrame, UIElement.PreviewMouseLeftButtonDownEvent);
         panel.FixtureForeground = new System.Windows.Interop.WindowInteropHelper(panel).Handle;
         var ringing = await panel.CheckIslandShortcut();
         AssertChat(ringing.Answer.IsVisible && !ringing.Mic.IsVisible && !ringing.Switch.IsVisible, "ringing actions");
@@ -208,6 +311,19 @@ sealed partial class OrbitSession
         GameConsoleWindow.PressChat(ringing.Answer);
         await Wait(() => localCall?.ConnectedForTest == 1 && third.localCall?.ConnectedForTest == 1, "personal call", 20);
         AssertChat(panel.ThreadPanel.IsVisible && panel.WindowState == WindowState.Normal, "left game panel on answer");
+        oldDecline.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        AssertChat(localCall?.ConnectedForTest == 1, "old decline ended answered call");
+        GameConsoleWindow.PressChat(heldDecline);
+        CallMouse(callRow, UIElement.MouseLeftButtonUpEvent);
+        AssertChat(localCall?.ConnectedForTest == 1, "held widget decline ended answered call");
+        GameConsoleWindow.PressChat(panel.EndConsoleCallButton);
+        CallMouse(panel.ConsoleCallFrame, UIElement.MouseLeftButtonUpEvent);
+        AssertChat(localCall?.ConnectedForTest == 1, "held console decline ended answered call");
+        GameConsoleWindow.PressChat(oldEnd);
+        AssertChat(localCall?.ConnectedForTest == 1, "removed card ended next call");
+        surfaces.Children.Insert(0, tile);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        AssertChat(AllShow("Завершить звонок") && bar.Badge.Text != "●", "restored card retained previous call");
         AssertChat((await DispatchMobileCall(phone, command with { Kind = "call-end" }, () => true, limit.Token)).State == "changed",
             "late group control ended personal call");
         GameConsoleWindow.PressChat(ringing.End);
@@ -215,6 +331,15 @@ sealed partial class OrbitSession
         GameConsoleWindow.PressChat(ringing.End);
         await Wait(() => localCall is null && third.localCall is null, "end personal call");
         AssertChat(!ringing.CallActions.IsVisible, "stale call actions");
+        if (!pillWindow.IsVisible) compact.Layout(SystemParameters.WorkArea, true);
+        AssertChat(PillShows("На орбите") && AllShow("Открыть чаты") && !AllShow("Завершить звонок") &&
+            bar.Caption.Text == Ui("Чаты", "Chats"), "return to music and idle after hangup");
+        host.Close();
+        island = null;
+        pillWindow.Hide();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        AssertChat((CallControlsChanged?.GetInvocationList().Length ?? 0) == subscriptions, "leaked call controls");
+        Console.WriteLine("Desktop + menu widgets, island priority, player return, footer and stale call commands passed.");
         GameConsoleWindow.PressChat(ringing.Dismiss);
         // Exercise the same photo packet used by a paired phone, without reading any personal files.
         var photo = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = 85 };
@@ -280,6 +405,33 @@ sealed partial class OrbitSession
         Console.WriteLine("In-call group messaging, offline queue, single delivery after reconnection and block passed.");
         Console.WriteLine("Personal incoming, explicit answer, consent for file, stale call controls and hangup passed.");
     }
+
+    // Routed events only. No input is sent to the desktop.
+    static void CallMouse(FrameworkElement panel, RoutedEvent evt) =>
+        panel.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            { RoutedEvent = evt });
+
+    static void CallSpace(FrameworkElement panel, RoutedEvent evt) =>
+        panel.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(panel),
+            Environment.TickCount, Key.Space) { RoutedEvent = evt });
+
+    static void ShowCallFixture(Window window)
+    {
+        window.Opacity = 0;
+        window.IsHitTestVisible = window.ShowActivated = window.ShowInTaskbar = window.Topmost = false;
+        Native.MakeOverlayClickThrough(new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle());
+        window.Show();
+    }
+
+    static IEnumerable<T> CallTree<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T match) yield return match;
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach (var descendant in CallTree<T>(child)) yield return descendant;
+    }
+
+    static Button CallButton(DependencyObject root, string action) =>
+        CallTree<Button>(root).Single(b => b.IsVisible && Equals(b.ToolTip, action));
 
     static void AssertChat(bool ok, string detail)
     {
