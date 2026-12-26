@@ -1,8 +1,6 @@
 using System;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
 
@@ -10,13 +8,7 @@ namespace Orbit;
 
 sealed class Taskbar : IDisposable
 {
-    readonly string stateName = $@"Local\Orbit.Taskbar.{Environment.ProcessId}";
-    EventWaitHandle? armed;
-    EventWaitHandle? ready;
-    Process? watchdog;
-    nint clipped;
-    long nextWatchdogAttempt;
-    RectI lastRegion;
+    readonly TaskbarRecovery recovery = new();
 
     RectI trayBounds;
 
@@ -44,24 +36,7 @@ sealed class Taskbar : IDisposable
             Top = height - (int)Math.Round(height * Math.Clamp(reveal, 0, 1)),
             Bottom = height
         };
-        if (clipped == bar && region.Equals(lastRegion)) return true;
-        if (clipped != bar) Restore();
-        if (!StartWatchdog()) return false;
-        nint mask = region.Top == region.Bottom
-            ? CreateRectRgn(0, 0, 0, 0)
-            : CreateRoundRectRgn(region.Left, region.Top, region.Right + 1, region.Bottom + 1, 21, 21);
-        if (mask == 0) return false;
-        armed!.Set();
-        if (SetWindowRgn(bar, mask, true) == 0)
-        {
-            if (clipped != bar) armed.Reset();
-            DeleteObject(mask);
-            return clipped == bar;
-        }
-
-        clipped = bar;
-        lastRegion = region;
-        return true;
+        return recovery.Apply(bar, region);
     }
 
     public bool IsNear(System.Drawing.Point cursor, bool expanded)
@@ -72,77 +47,15 @@ sealed class Taskbar : IDisposable
                cursor.Y >= trayBounds.Top - (expanded ? 54 : 26) && cursor.Y < trayBounds.Bottom;
     }
 
-    bool StartWatchdog()
-    {
-        if (watchdog is { HasExited: false }) return ready?.WaitOne(0) == true;
-        long now = Environment.TickCount64;
-        if (now < nextWatchdogAttempt) return false;
-        nextWatchdogAttempt = now + 5000;
-        watchdog?.Dispose();
-        watchdog = null;
-        string? executable = Environment.ProcessPath;
-        if (executable is null || System.IO.Path.GetFileNameWithoutExtension(executable)
-            .Equals("dotnet", StringComparison.OrdinalIgnoreCase)) return false;
-        try
-        {
-            armed ??= new EventWaitHandle(false, EventResetMode.ManualReset, stateName);
-            ready ??= new EventWaitHandle(false, EventResetMode.ManualReset, stateName + ".Ready");
-            ready.Reset();
-            watchdog = Process.Start(new ProcessStartInfo(executable, $"--watch-taskbar {Environment.ProcessId}")
-            { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden });
-            return watchdog is not null && ready.WaitOne(0);
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or UnauthorizedAccessException) { return false; }
-    }
-
-    public static void Watch(int pid)
-    {
-        try
-        {
-            using var armed = EventWaitHandle.OpenExisting($@"Local\Orbit.Taskbar.{pid}");
-            using var ready = EventWaitHandle.OpenExisting($@"Local\Orbit.Taskbar.{pid}.Ready");
-            ready.Set();
-            try
-            {
-                using var owner = Process.GetProcessById(pid);
-                owner.WaitForExit();
-            }
-            catch (ArgumentException) { }
-            if (armed.WaitOne(0)) Clear(FindWindow("Shell_TrayWnd", null));
-        }
-        catch (WaitHandleCannotBeOpenedException) { }
-    }
-
     public void Disable() => Restore();
-
-    void Restore()
-    {
-        if (clipped == 0 || !Clear(clipped)) return;
-        clipped = 0;
-        armed?.Reset();
-    }
-
-    static bool Clear(nint handle) => handle == 0 || !IsWindow(handle) ||
-        (handle == FindWindow("Shell_TrayWnd", null) && SetWindowRgn(handle, 0, true) != 0);
-
-    public void Dispose()
-    {
-        Restore();
-        watchdog?.Dispose();
-        armed?.Dispose();
-        ready?.Dispose();
-    }
+    void Restore() => recovery.Restore();
+    public void Dispose() => recovery.Dispose();
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct RectI { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint FindWindow(string cls, string? name);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindowEx(nint parent, nint after, string cls, string? name);
     [DllImport("user32.dll")] static extern bool GetWindowRect(nint handle, out RectI rect);
-    [DllImport("user32.dll")] static extern bool IsWindow(nint handle);
-    [DllImport("user32.dll")] static extern int SetWindowRgn(nint handle, nint region, bool redraw);
-    [DllImport("gdi32.dll")] static extern nint CreateRectRgn(int left, int top, int right, int bottom);
-    [DllImport("gdi32.dll")] static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
-    [DllImport("gdi32.dll")] static extern bool DeleteObject(nint handle);
 }
 
 static class Native
@@ -172,7 +85,7 @@ static class Native
         SetWindowLong(handle, extendedStyle, GetWindowLong(handle, extendedStyle) | noActivate | flags);
     }
 
-    internal static void PlaceOverlayAtWorkArea(nint handle, nint anchor, int padding, bool right = true, bool bottom = false)
+    internal static void PlaceOverlayAtWorkArea(nint handle, nint anchor, int padding, bool right = true, bool bottom = false, bool center = false)
     {
         const uint nearestMonitor = 2;
         const uint keepSizeOrderAndFocus = 0x15;
@@ -183,24 +96,42 @@ static class Native
         var work = info.WorkArea;
         int maxLeft = Math.Max(work.Left, work.Right - (bounds.Right - bounds.Left));
         int maxTop = Math.Max(work.Top, work.Bottom - (bounds.Bottom - bounds.Top));
-        int left = right ? Math.Max(work.Left, maxLeft - padding) : Math.Min(maxLeft, work.Left + padding);
+        int left = center ? work.Left + (maxLeft - work.Left) / 2 :
+            right ? Math.Max(work.Left, maxLeft - padding) : Math.Min(maxLeft, work.Left + padding);
         int top = bottom ? Math.Max(work.Top, maxTop - padding) : Math.Min(maxTop, work.Top + padding);
         if (bounds.Left != left || bounds.Top != top)
             SetWindowPos(handle, 0, left, top, 0, 0, keepSizeOrderAndFocus);
     }
 
-    internal static Taskbar.RectI? MonitorBounds(nint handle)
+    internal static int OverlayWorkWidth(nint anchor)
+    {
+        nint monitor = MonitorFromWindow(anchor, 2);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        return monitor != 0 && GetMonitorInfo(monitor, ref info) ? info.WorkArea.Right - info.WorkArea.Left : 0;
+    }
+
+    internal static bool CenterInWorkArea(nint handle, double fraction)
     {
         nint monitor = MonitorFromWindow(handle, 2);
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        return monitor != 0 && GetMonitorInfo(monitor, ref info) ? info.Bounds : null;
+        if (monitor == 0 || !GetMonitorInfo(monitor, ref info)) return false;
+        var work = info.WorkArea;
+        int availableWidth = work.Right - work.Left;
+        int availableHeight = work.Bottom - work.Top;
+        int width = Math.Max(1, (int)Math.Round(availableWidth * fraction));
+        int height = Math.Max(1, (int)Math.Round(availableHeight * fraction));
+        const uint keepOrderAndFocus = 0x14;
+        return SetWindowPos(handle, 0, work.Left + (availableWidth - width) / 2,
+            work.Top + (availableHeight - height) / 2, width, height, keepOrderAndFocus);
     }
 
-    internal static void FillMonitor(nint handle, Taskbar.RectI monitor)
+    internal static bool PlaceFullscreenConsole(nint handle, nint anchor)
     {
-        const uint keepOrderAndFocus = 0x14;
-        SetWindowPos(handle, 0, monitor.Left, monitor.Top, monitor.Right - monitor.Left,
-            monitor.Bottom - monitor.Top, keepOrderAndFocus);
+        nint monitor = MonitorFromWindow(anchor == 0 ? handle : anchor, 2);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (monitor == 0 || !GetMonitorInfo(monitor, ref info)) return false;
+        var bounds = info.Bounds;
+        return SetWindowPos(handle, 0, bounds.Left, bounds.Top, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, 0x14);
     }
 
     internal static void PlaceOverlay(nint handle, Point center, Size pixels)
@@ -212,6 +143,14 @@ static class Native
 
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+
+    internal static void PrepareWindowPicker(nint handle)
+    {
+        const int extendedStyle = -20;
+        SetWindowLong(handle, extendedStyle, GetWindowLong(handle, extendedStyle) | 0x08000000 | 0x80);
+        int round = 2;
+        DwmSetWindowAttribute(handle, 33, ref round, sizeof(int));
+    }
 
     internal static void SetDarkTitle(Window window, bool dark)
     {
@@ -234,6 +173,14 @@ static class Native
     internal static bool IsOwnWindow(nint window) =>
         GetWindowThreadProcessId(window, out uint pid) != 0 && pid == Environment.ProcessId;
 
+    internal static bool IsDesktopWindow(nint window)
+    {
+        if (window == 0 || window == GetShellWindow()) return true;
+        var name = new StringBuilder(96);
+        return GetClassName(window, name, name.Capacity) != 0 &&
+            name.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+    }
+
     internal static bool IsFullscreenWindow(nint window)
     {
         const int extendedFrameBounds = 9;
@@ -253,9 +200,7 @@ static class Native
             DwmGetWindowAttribute(window, cloakedAttribute, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
             return false;
 
-        var name = new StringBuilder(96);
-        return GetClassName(window, name, name.Capacity) == 0 ||
-            name.ToString() is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd");
+        return !IsDesktopWindow(window);
     }
 
     internal static bool CoversMonitor(Taskbar.RectI bounds, Taskbar.RectI monitor)

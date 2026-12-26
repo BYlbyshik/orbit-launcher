@@ -31,6 +31,33 @@ static class RunningApps
 
     public static IReadOnlyList<RunningApp> Snapshot() => Snapshot(null);
 
+    internal static bool CanPreview(RunningWindow window) =>
+        !window.InBackground && window.OwnerProcessId != 0 && IsWindowVisible(window.Handle) &&
+        GetWindowThreadProcessId(window.Handle, out uint pid) != 0 && pid == window.OwnerProcessId &&
+        (DwmGetWindowAttribute(window.Handle, 14, out int cloaked, sizeof(int)) != 0 || cloaked == 0);
+
+    internal static bool ClosePreview(RunningWindow window) => CanPreview(window) && OwnsWindow(window) && Close(window);
+
+    internal static RunningApp? InspectGameWindow(nint window)
+    {
+        if (window == 0 || !IsWindowVisible(window) || IsIconic(window) ||
+            GetWindowThreadProcessId(window, out uint pid) == 0 || pid == Environment.ProcessId) return null;
+        var (path, modelId, started) = ProcessIdentity(pid);
+        if (started <= 0 || path.Length == 0) return null;
+        if (Path.GetFileName(path).Equals("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase))
+            return Snapshot().FirstOrDefault(app => app.Windows.Any(candidate => candidate.Handle == window));
+        string target = modelId.Length > 0 ? AppsFolder + modelId : path;
+        return new(target, new("", target), path, modelId, new[]
+        {
+            new RunningWindow(window, "") { OwnerProcessId = pid, AppProcessId = pid, ProcessStarted = started }
+        });
+    }
+
+    internal static bool IsSameGameWindow(RunningWindow window) =>
+        window.Handle != 0 && GetWindowThreadProcessId(window.Handle, out uint pid) != 0 && pid == window.OwnerProcessId;
+
+    internal static bool GameProcessStillRunning(RunningWindow window) => ProcessStillRunning(window);
+
     internal static (RunningWindow? Window, bool HasInstance) ResolveActivation(Item item,
         IReadOnlyList<RunningApp> groups, RunningApp? group, RunningWindow? selected)
     {
@@ -102,6 +129,42 @@ static class RunningApps
     static bool IsAppTarget(string target) => target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
         target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ||
         target.StartsWith(AppsFolder, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsLaunchedBy(RunningWindow window, string executable)
+    {
+        using var snapshot = CreateToolhelp32Snapshot(2, 0);
+        if (snapshot.IsInvalid) return false;
+        var parents = new Dictionary<uint, uint>();
+        var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>() };
+        if (!Process32First(snapshot, ref entry)) return false;
+        do { parents[entry.Process] = entry.Parent; } while (Process32Next(snapshot, ref entry));
+        uint current = window.AppProcessId;
+        long childStarted = window.ProcessStarted;
+        for (int depth = 0; depth < 6 && parents.TryGetValue(current, out uint parent) && parent > 0 && parent != current; depth++)
+        {
+            var (path, _, started) = ProcessIdentity(parent);
+            if (started <= 0 || started > childStarted) return false;
+            if (string.Equals(path, executable, StringComparison.OrdinalIgnoreCase)) return true;
+            current = parent;
+            childStarted = started;
+        }
+        return false;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ProcessEntry
+    {
+        internal uint Size, Usage, Process;
+        internal nuint Heap;
+        internal uint Module, Threads, Parent;
+        internal int BasePriority;
+        internal uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] internal string Executable;
+    }
+
+    [DllImport("kernel32.dll")] static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint process);
+    [DllImport("kernel32.dll", EntryPoint = "Process32FirstW")] static extern bool Process32First(Microsoft.Win32.SafeHandles.SafeFileHandle snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", EntryPoint = "Process32NextW")] static extern bool Process32Next(Microsoft.Win32.SafeHandles.SafeFileHandle snapshot, ref ProcessEntry entry);
 
     static IReadOnlyList<RunningApp> Snapshot(Item? includeHiddenFor)
     {
@@ -323,13 +386,37 @@ static class RunningApps
         if (process == 0) return ("", "", 0);
         try
         {
-            var name = new StringBuilder(32768);
+            var name = new StringBuilder(512);
             int length = name.Capacity;
-            string path = QueryFullProcessImageName(process, 0, name, ref length) ? name.ToString() : "";
+            bool found = QueryFullProcessImageName(process, 0, name, ref length);
+            if (!found && Marshal.GetLastWin32Error() == 122) // ERROR_INSUFFICIENT_BUFFER
+            {
+                name = new StringBuilder(32768);
+                length = name.Capacity;
+                found = QueryFullProcessImageName(process, 0, name, ref length);
+            }
+            string path = found ? name.ToString() : "";
             var model = new StringBuilder(512);
             uint modelLength = (uint)model.Capacity;
             GetProcessTimes(process, out long started, out _, out _, out _);
             return (path, GetApplicationUserModelId(process, ref modelLength, model) == 0 ? model.ToString() : "", started);
+        }
+        finally { CloseHandle(process); }
+    }
+
+    // Audio scans need only an exact path match and the lifetime of the process that owns it.
+    // A longer executable name cannot be a match, so this also bounds the per-session allocation.
+    internal static long MatchingProcessStart(uint id, string path)
+    {
+        nint process = OpenProcess(0x1000, false, id);
+        if (process == 0) return 0;
+        try
+        {
+            var name = new StringBuilder(path.Length + 1);
+            int length = name.Capacity;
+            if (!QueryFullProcessImageName(process, 0, name, ref length) || length != path.Length ||
+                !path.Equals(name.ToString(), StringComparison.OrdinalIgnoreCase)) return 0;
+            return GetProcessTimes(process, out long started, out _, out _, out _) ? started : 0;
         }
         finally { CloseHandle(process); }
     }
@@ -453,7 +540,7 @@ static class RunningApps
     [DllImport("kernel32.dll")] static extern bool TerminateProcess(nint process, uint exitCode);
     [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(nint process, out uint exitCode);
     [DllImport("user32.dll")] static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool QueryFullProcessImageName(nint process, int flags, StringBuilder name, ref int length);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int GetApplicationUserModelId(nint process, ref uint length, StringBuilder modelId);

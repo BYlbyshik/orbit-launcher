@@ -3,7 +3,6 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Shapes;
 using System.Windows.Threading;
 using static Orbit.Visuals;
 
@@ -11,15 +10,20 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    Button? chatDockButton;
+    (Button Button, TextBlock Icon, TextBlock Caption, TextBlock Badge)? chatEntry;
     Window? voiceSettingsWindow;
     ChatProfile? unreadDockProfile;
     int unreadDockRefreshQueued;
     int dockUnread;
 
-    void ConfigureChatDock(Button button)
+    void ConfigureChatEntry(Button button, TextBlock icon, TextBlock caption)
     {
-        chatDockButton = button;
+        var badge = Label("", 9, Accent, true);
+        badge.Margin = new Thickness(5, 0, 0, 0);
+        badge.VerticalAlignment = VerticalAlignment.Center;
+        badge.IsHitTestVisible = false;
+        ((StackPanel)button.Content).Children.Add(badge);
+        chatEntry = (button, icon, caption, badge);
         var menu = new ContextMenu();
         button.ContextMenu = menu;
         menu.Opened += (_, _) =>
@@ -28,7 +32,7 @@ sealed partial class OrbitSession
             if (localCall is { } call)
             {
                 if (call.Ringing) AddMenu(menu, "Ответить", async () => await call.Answer());
-                AddMenu(menu, "Открыть звонок", () => OpenTrackedCall(call));
+                AddMenu(menu, "Открыть звонок", OpenChatsOrCall);
                 if (call.HasMedia)
                     AddMenu(menu, call.MicMuted ? "Включить микрофон" : "Выключить микрофон", call.ToggleMic);
                 AddMenu(menu, call.Ringing ? "Отклонить звонок" : "Завершить звонок", call.Shutdown);
@@ -37,22 +41,28 @@ sealed partial class OrbitSession
             AddMenu(menu, "Открыть чаты", ChatFromMenu);
             AddMenu(menu, "Настройки голоса", OpenVoiceSettings);
         };
-        RefreshChatDock();
+        RefreshChatEntry();
     }
 
     void TrackCall(LocalCall call)
     {
         localCall = call;
         call.DockChanged += CallDockChanged;
+        call.SpeakerChanged += RefreshConsoleSpeaker;
         CallDockChanged();
     }
 
     void CallDockChanged()
     {
+        Volatile.Write(ref mobileCallStatus, localCall?.DockStatus ?? "Нет звонка");
+        PublishMobileIncomingCall();
         if (localCall?.HasMedia == true) voiceSettingsWindow?.Close();
-        RefreshChatDock();
+        RefreshChatEntry();
+        RefreshConsoleChatBadge();
         RefreshIncomingCallNotice();
         QueueChatPresenceRender();
+        island?.RefreshCall();
+        CallControlsChanged?.Invoke();
     }
 
     void QueueUnreadDockRefresh()
@@ -70,42 +80,21 @@ sealed partial class OrbitSession
             int unread = profile?.UnreadCounts.Values.Sum() ?? 0;
             if (unread == dockUnread) return;
             dockUnread = unread;
-            RefreshChatDock();
+            RefreshChatEntry();
+            RefreshConsoleChatBadge();
         }, DispatcherPriority.Background);
     }
 
-    void RefreshChatDock()
+    void RefreshChatEntry()
     {
-        if (chatDockButton is not { } button) return;
+        if (chatEntry is not { } entry) return;
+        var (button, icon, caption, badge) = entry;
         var call = localCall;
-        var icon = Glyph(call is null ? "\uE8BD" : "\uE717", 15, OrbitPalette.Accent);
-        if (call?.Ringing == true)
-        {
-            var incoming = new Grid { Width = 22, Height = 22 };
-            incoming.Children.Add(icon);
-            incoming.Children.Add(new Ellipse
-            {
-                Width = 8, Height = 8, Fill = OrbitPalette.Accent, Stroke = Chrome(ThemeTone.Window, "#182137"),
-                StrokeThickness = 1.5, HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false
-            });
-            button.Content = incoming;
-        }
-        else if (dockUnread > 0)
-        {
-            var activity = new Grid { Width = 27, Height = 23 };
-            icon.HorizontalAlignment = HorizontalAlignment.Left;
-            icon.VerticalAlignment = VerticalAlignment.Bottom;
-            activity.Children.Add(icon);
-            var badge = Panel(Accent, 6, new Thickness(3, 0, 3, 0), Chrome(ThemeTone.Window, "#182137"));
-            badge.HorizontalAlignment = HorizontalAlignment.Right;
-            badge.VerticalAlignment = VerticalAlignment.Top;
-            badge.IsHitTestVisible = false;
-            badge.Child = Label(dockUnread > 99 ? "99+" : dockUnread.ToString(), 8.5, Dark, true);
-            activity.Children.Add(badge);
-            button.Content = activity;
-        }
-        else button.Content = icon;
+        icon.Text = call is null ? "\uE8BD" : "\uE717";
+        icon.Foreground = call is not null || dockUnread > 0 ? Accent : Text;
+        caption.Text = call is null ? Ui("Чаты", "Chats") : Ui("Звонок", "Call");
+        badge.Text = call?.Ringing == true ? "●" : dockUnread > 99 ? "99+" : dockUnread > 0 ? dockUnread.ToString() : "";
+        badge.Visibility = badge.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         string info = call is null ? (chatHotkey ? "Чаты · " + ChatHotkeyLabel() : "Чаты") :
             call.DockStatus + " · " + call.DockTitle + (call.MicMuted ? " · микрофон выключен" : "");
         if (dockUnread > 0) info += " · непрочитанных: " + dockUnread;
@@ -113,10 +102,11 @@ sealed partial class OrbitSession
         AutomationProperties.SetName(button, info);
     }
 
-    void ChatOrCallFromDock()
+    void OpenChatsOrCall()
     {
-        if (localCall is { } call) OpenTrackedCall(call);
-        else ChatFromMenu();
+        if (localCall is not { } call) { ChatFromMenu(); return; }
+        HideLauncher();
+        OpenTrackedCall(call);
     }
 
     void OpenTrackedCall(LocalCall call)
@@ -187,16 +177,29 @@ sealed partial class LocalCall
     internal event System.Action? DockChanged;
     internal bool HasMedia => browser is not null && !ended;
     internal bool MicMuted { get; private set; }
+    internal bool PlaybackPaused { get; private set; }
+    internal int ParticipantCount => links.Values.Count(link => link.Phase == Phase.Connected) + 1;
+    internal event System.Action? SpeakerChanged;
+    internal string? CurrentSpeaker { get; private set; }
     internal bool Ringing => ringing;
     internal string DockTitle => Title;
     internal string Conversation => room?.Conversation ?? caller!.Id;
-    internal string IncomingCaption => room is null ? "Входящий звонок" : "Приглашает " + caller!.Name;
-    internal string DockStatus => ringing ? "Входящий звонок" :
-        links.Any(link => link.Value.Phase == Phase.Connected) ? "В звонке" :
-        rejoiningDirect.HasValue || lastDirectRejoin.HasValue || links.Any(link => link.Value.Phase == Phase.Reconnecting)
-            ? "Восстанавливаем связь" : "Подключаем звонок";
+    internal string IncomingCaption => room is null ? "Входящий звонок" : "Приглашает " + caller!.DisplayName;
+    internal string CallPhase => ringing ? "ringing" :
+        links.Values.Any(link => link.Phase == Phase.Connected) ? "connected" :
+        rejoiningDirect.HasValue || lastDirectRejoin.HasValue || links.Values.Any(link => link.Phase == Phase.Reconnecting)
+            ? "reconnecting" : "connecting";
+    internal string DockStatus => CallPhase switch
+    {
+        "ringing" => "Входящий звонок",
+        "connected" when PlaybackPaused => "Включи звук в окне звонка",
+        "connected" => "В звонке",
+        "reconnecting" => "Восстанавливаем связь",
+        _ => "Подключаем звонок"
+    };
 
     internal void ToggleMic() => browser?.Post(new { type = "toggle-mute" });
+    internal void SetCallMicMuted(bool muted) => browser?.Post(new { type = "set-mute", muted });
 
     internal void OpenVoiceSettings()
     {

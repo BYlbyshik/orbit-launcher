@@ -9,7 +9,7 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    sealed record ChatPresenceView(Func<LocalMessenger, IEnumerable<string>> Targets, Action Render);
+    sealed record ChatPresenceView(Func<LocalMessenger, IEnumerable<string>> Targets, Action Render, bool DuringFullscreen = false);
 
     readonly HashSet<ChatPresenceView> chatPresenceViews = new();
     DispatcherTimer? chatPresenceTimer;
@@ -18,8 +18,8 @@ sealed partial class OrbitSession
     int chatPresenceRenderQueued;
     int chatPresenceViewCount;
 
-    bool CanProbeChatPresence => chatPresenceViews.Count > 0 && !preview && !fullscreen && !exiting &&
-        !app.Dispatcher.HasShutdownStarted;
+    bool CanProbeChatPresence => !preview && !exiting && !app.Dispatcher.HasShutdownStarted &&
+        chatPresenceViews.Any(view => !DesktopWorkPaused || view.DuringFullscreen);
 
     void WatchChatPresence(ChatPresenceView view, bool visible)
     {
@@ -66,7 +66,8 @@ sealed partial class OrbitSession
         if (localChat is not { Listening: true } service) return;
 
         var known = service.Profile.Contacts.Select(contact => contact.Id).ToHashSet(StringComparer.Ordinal);
-        var peers = chatPresenceViews.SelectMany(view => view.Targets(service)).Distinct(StringComparer.Ordinal)
+        var peers = chatPresenceViews.Where(view => !DesktopWorkPaused || view.DuringFullscreen)
+            .SelectMany(view => view.Targets(service)).Distinct(StringComparer.Ordinal)
             .Where(peer => known.Contains(peer) && service.PresenceNeedsRefresh(peer)).ToArray();
         if (peers.Length == 0) return;
 

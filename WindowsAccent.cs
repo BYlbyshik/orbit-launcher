@@ -17,8 +17,9 @@ sealed partial class OrbitSession
         if (!settings.UseWindowsAccent)
         {
             StopWindowsAccent();
-            OrbitPalette.Apply(null, false, ManualAccent());
-            MenuTheme.SetWindowsControls(app, false);
+            OrbitPalette.Apply(null, false, ManualAccent(), ReadThemeColor(settings.ThemeBackground),
+                ReadThemeColor(settings.ThemeButtons));
+            MenuTheme.SetWindowsControls(app, OrbitPalette.UsesDarkPalette);
             return;
         }
 

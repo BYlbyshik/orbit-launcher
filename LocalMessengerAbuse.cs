@@ -34,7 +34,7 @@ sealed partial class LocalMessenger
             if (IsBlocked(value, peer) == blocked) return value;
             if (!blocked)
                 return value with { BlockedContacts = value.BlockedContacts.Where(contact => contact.Id != peer).ToArray() };
-            string name = value.Contacts.FirstOrDefault(contact => contact.Id == peer)?.Name ?? nearbyName ??
+            string name = value.Contacts.FirstOrDefault(contact => contact.Id == peer)?.DisplayName ?? nearbyName ??
                 throw new InvalidOperationException("Контакт больше недоступен.");
             if (value.BlockedContacts.Length >= BlockLimit)
                 throw new InvalidOperationException("Список заблокированных заполнен.");
@@ -54,12 +54,14 @@ sealed partial class LocalMessenger
         });
         if (blocked)
         {
+            announcedNames.TryRemove(peer, out _);
             seen.TryRemove(peer, out _);
             reachableRoutes.TryRemove(peer, out _);
             ForgetRouteHints(peer);
             System.Threading.Volatile.Read(ref discovery)?.CancelPair(peer);
             CancelPeerFiles(peer);
         }
+        if (!blocked) WakeNameSync();
         incomingLimits.TryRemove(peer, out _);
         WakeOutbox();
     }

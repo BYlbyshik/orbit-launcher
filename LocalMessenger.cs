@@ -55,10 +55,14 @@ sealed partial class LocalMessenger : IDisposable
                 throw new InvalidDataException("Профиль чатов превышает допустимый размер.");
             profile = JsonSerializer.Deserialize<ChatProfile>(File.ReadAllBytes(profilePath))
                 is { Name: not null, Contacts: not null, Messages: not null, Groups: not null, Receipts: not null,
-                    BlockedContacts: not null, Attachments: not null, FileCancellations: not null } loaded
+                    BlockedContacts: not null, Attachments: not null, FileCancellations: not null, RemovedFileCancellations: not null,
+                    RemovedFileReceipts: not null, DeletedSubmissions: not null, HistoryRevision: >= 0 } loaded
                 ? loaded : throw new InvalidDataException("Профиль чатов повреждён.");
         }
         Id = ChatIdentity.Fingerprint(certificate);
+        RemoveOrphanedClipboardImages();
+        foreach (var kind in Enum.GetValues<ChatCacheKind>()) RemoveOrphanedMediaFiles(kind);
+        nameSyncTimer = new Timer(state => { _ = AnnounceName(); });
         outboxTimer = new Timer(state => { _ = DrainOutbox(); });
         fileTimer = new Timer(state => { _ = RunFileQueue(); });
         LoadRouteHints();
@@ -70,12 +74,12 @@ sealed partial class LocalMessenger : IDisposable
     internal bool Listening => Volatile.Read(ref routes).Length != 0;
     internal event Action? Changed;
 
-    internal static LocalMessenger Open(string folder)
+    internal static LocalMessenger Open(string folder, int port = Port)
     {
         var certificate = ChatIdentity.Open(folder);
         try
         {
-            var service = new LocalMessenger(folder, certificate);
+            var service = new LocalMessenger(folder, certificate, port: port);
             service.networkRefresh = new Timer(_ => service.RefreshNetwork());
             NetworkChange.NetworkAddressChanged += service.OnAddressesChanged;
             return service;
@@ -100,14 +104,6 @@ sealed partial class LocalMessenger : IDisposable
         return new ChatContact(Id, Profile.Name, current) { TailnetName = vpn }.Code();
     }
 
-    internal void Rename(string text)
-    {
-        string name = text.Trim();
-        if (name.Length is < 1 or > 48 || name.Any(char.IsControl))
-            throw new FormatException("Имя должно содержать от 1 до 48 знаков.");
-        Change(value => value.Name == name ? value : value with { Name = name });
-    }
-
     internal ChatContact AddContact(string code)
     {
         var contact = ChatContact.FromCode(code);
@@ -117,9 +113,16 @@ sealed partial class LocalMessenger : IDisposable
             if (IsBlocked(value, contact.Id)) throw new InvalidOperationException("Сначала разблокируйте контакт.");
             var others = value.Contacts.Where(item => item.Id != contact.Id).ToArray();
             if (others.Length >= ContactLimit) throw new InvalidOperationException("Достигнут лимит контактов.");
+            if (value.Contacts.FirstOrDefault(item => item.Id == contact.Id) is { } existing)
+                contact = contact with
+                {
+                    Alias = existing.Alias, NameRevision = existing.NameRevision,
+                    Name = existing.NameRevision > 0 ? existing.Name : contact.Name
+                };
             return value with { Contacts = others.Append(contact).ToArray() };
         });
         WakeOutbox();
+        WakeNameSync();
         return contact;
     }
 
@@ -133,6 +136,7 @@ sealed partial class LocalMessenger : IDisposable
                 : !WaitsFor(row, peer) ? row : row.GroupId.HasValue ? SettleRecipient(row, peer, declined: true) : Cancel(row)))
         });
         WakeOutbox();
+        announcedNames.TryRemove(peer, out _);
         seen.TryRemove(peer, out _);
         reachableRoutes.TryRemove(peer, out _);
         ForgetRouteHints(peer);
@@ -181,6 +185,7 @@ sealed partial class LocalMessenger : IDisposable
         }
         WakeOutbox();
         WakeFiles();
+        WakeNameSync();
         Changed?.Invoke();
     }
 
@@ -207,6 +212,7 @@ sealed partial class LocalMessenger : IDisposable
             if (!changed) return;
             WakeOutbox();
             WakeFiles();
+            WakeNameSync();
             Changed?.Invoke();
         }
         catch (Exception ex) when (NetworkError(ex) || ex is NetworkInformationException)
@@ -255,9 +261,11 @@ sealed partial class LocalMessenger : IDisposable
     void StopListeners()
     {
         Volatile.Write(ref routes, Array.Empty<ChatRoute>());
+        nameSyncTimer.Change(Timeout.Infinite, Timeout.Infinite);
         outboxTimer.Change(Timeout.Infinite, Timeout.Infinite);
         fileTimer.Change(Timeout.Infinite, Timeout.Infinite);
         deliveryDelays.Clear();
+        announcedNames.Clear();
         StopDiscovery();
         listening?.Cancel();
         listening?.Dispose();
@@ -327,6 +335,7 @@ sealed partial class LocalMessenger : IDisposable
                 };
                 if (reply is null || Contact(peer) is null || token.IsCancellationRequested) return;
                 RememberRouteHints(peer, frame);
+                RememberName(peer, frame);
                 seen[peer] = Environment.TickCount64;
                 int localPort = (client.Client.LocalEndPoint as IPEndPoint)?.Port ?? 0;
                 await Write(stream, WithRouteHints(reply, localPort), budget.Token).ConfigureAwait(false);
@@ -367,6 +376,7 @@ sealed partial class LocalMessenger : IDisposable
             seen[contact.Id] = Environment.TickCount64;
             RememberRoute(contact.Id, result.Route);
             if (result.Reply.ListenPort == result.Route.Port) RememberRouteHints(contact.Id, result.Reply);
+            RememberName(contact.Id, result.Reply);
             Changed?.Invoke();
             return result.Reply;
         }
@@ -555,8 +565,13 @@ sealed partial class LocalMessenger : IDisposable
             updated = !ReferenceEquals(next, profile);
             if (updated)
             {
+                var previousAttachments = profile.Attachments;
                 ChatIdentity.ReplaceFile(profilePath, JsonSerializer.SerializeToUtf8Bytes(next));
                 Volatile.Write(ref profile, next);
+                if (!ReferenceEquals(previousAttachments, next.Attachments) &&
+                    previousAttachments.Length >= FileHistoryLimit - PendingFileLimit &&
+                    previousAttachments.Any(row => row.CachedMedia))
+                    RemoveRetiredMediaFiles(previousAttachments, next.Attachments);
             }
         }
         if (updated) Changed?.Invoke();
@@ -602,7 +617,13 @@ sealed partial class LocalMessenger : IDisposable
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         Guid? CallTarget = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        FilePacket? File = null);
+        FilePacket? File = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? AdvertisedName = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        long NameRevision = 0,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool CallScreenAudio = false);
 
     sealed class ListeningEndpoint(TcpListener listener, ChatRoute route) : IDisposable
     {
@@ -641,6 +662,7 @@ sealed partial class LocalMessenger : IDisposable
             }
             discoverNearby = false;
             StopListeners();
+            nameSyncTimer.Dispose();
             outboxTimer.Dispose();
             fileTimer.Dispose();
             CloseRouteCache();

@@ -1,0 +1,1463 @@
+package dev.orbit.launcher.mobile;
+
+import android.app.AlertDialog;
+import android.content.ClipboardManager;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.LruCache;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AbsListView;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import dev.orbit.launcher.mobile.LanAttachment.Kind;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+final class MobileChatScreen {
+    private static final int PAGE_SIZE = 16;
+    private final MainActivity activity;
+    private final Runnable leave;
+    private final Runnable denied;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService reads = Executors.newSingleThreadExecutor();
+    private final ExecutorService writes = Executors.newSingleThreadExecutor();
+    private final ExecutorService mediaReads = Executors.newSingleThreadExecutor();
+    private final LruCache<String, Bitmap> inlinePhotos = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
+    };
+    private final HashSet<String> photoRequests = new HashSet<>();
+    private final HashSet<String> missingPhotos = new HashSet<>();
+    private final ArrayList<JSONObject> conversations = new ArrayList<>();
+    private final ArrayList<JSONObject> history = new ArrayList<>();
+    private final HashMap<String, Draft> drafts = new HashMap<>();
+    private final HashSet<String> acknowledged = new HashSet<>();
+    private ChatBackend link;
+    private final LanMessenger standalone;
+    private final LanChatOptions localOptions;
+    private final ChatVoicePlayer voicePlayer;
+    private ChatVoiceRecording recording;
+    private boolean microphonePending;
+    private int voicePlaybackGeneration;
+    private String voicePlaybackKey;
+    private TextView networkState, chatTitle;
+    private LinearLayout groupInvite;
+    private JSONObject conversation;
+    private boolean active, closed, polling, sending, marking, preparingAttachment, photoAction, moreChats, moreHistory;
+    private int viewGeneration, linkGeneration, historyMutation;
+    private long historyRevision = -1;
+    private boolean deleting;
+    private int chatPages = 1;
+    private String latestPage = "", chatPage = "", notice = "", attachmentNotice = "";
+    private TextView status, send, attach, removePhoto;
+    private TextView recordVoice, voiceLabel, voicePlay, voiceRemove;
+    private LinearLayout voiceTray;
+    private ProgressBar voiceMeter;
+    private LinearLayout photoTray;
+    private ImageView photoThumbnail;
+    private EditText input;
+    private ListView list;
+    private Rows adapter;
+
+    private static final class Draft {
+        String text = "";
+        String request = "";
+        ChatPhotoDraft photo;
+        ChatAudioDraft audio;
+        ChatFileDraft file;
+        byte[] voice;
+        boolean hasAttachment() { return photo != null || voice != null || audio != null || file != null; }
+    }
+
+    private boolean exportingFile;
+
+    private final Runnable poll = () -> refresh();
+    private final Runnable acknowledge = () -> markVisible();
+    private final Runnable voiceClock = () -> refreshRecording();
+
+    MobileChatScreen(MainActivity owner, ChatBackend link, Runnable leave, Runnable denied) {
+        activity = owner;
+        this.link = link;
+        this.leave = leave;
+        this.denied = denied;
+        standalone = link instanceof LanMessenger ? (LanMessenger) link : null;
+        localOptions = standalone == null ? null : new LanChatOptions(owner, standalone, this::localChanged);
+        voicePlayer = new ChatVoicePlayer(owner);
+    }
+
+    void changeLink(OrbitLink value) {
+        link = value;
+        linkGeneration++;
+        inlinePhotos.evictAll();
+        photoRequests.clear();
+        missingPhotos.clear();
+        polling = sending = marking = preparingAttachment = photoAction = deleting = exportingFile = false;
+        setAttachmentNotice("");
+        historyRevision = -1;
+        latestPage = chatPage = "";
+        schedule(0);
+    }
+
+    void active(boolean value) {
+        active = value;
+        if (value) schedule(0);
+        else {
+            ui.removeCallbacks(poll);
+            ui.removeCallbacks(acknowledge);
+            cancelRecording();
+            stopVoicePlayback();
+        }
+    }
+
+    void close() {
+        active(false);
+        closed = true;
+        ui.removeCallbacksAndMessages(null);
+        conversations.clear();
+        history.clear();
+        for (var draft : drafts.values()) if (draft.file != null) draft.file.discard();
+        drafts.clear();
+        acknowledged.clear();
+        reads.shutdownNow();
+        writes.shutdownNow();
+        mediaReads.shutdownNow();
+        inlinePhotos.evictAll();
+        photoRequests.clear();
+        missingPhotos.clear();
+    }
+
+    void back() {
+        if (conversation == null) { leave.run(); return; }
+        cancelRecording();
+        stopVoicePlayback();
+        viewGeneration++;
+        conversation = null;
+        history.clear();
+        historyRevision = -1;
+        latestPage = chatPage = "";
+        moreHistory = false;
+        notice = attachmentNotice = "";
+        draw();
+        schedule(0);
+    }
+
+    private TextView localCallButton;
+
+    void draw() {
+        var root = activity.column();
+        root.setPadding(dp(13), dp(8), dp(13), dp(8));
+        activity.showThemedRoot(root);
+
+        var header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(header, new LinearLayout.LayoutParams(-1, dp(51)));
+        var back = activity.button("‹", false, view -> back());
+        back.setContentDescription(conversation == null ? "Вернуться к пульту" : "Вернуться к списку чатов");
+        header.addView(back, new LinearLayout.LayoutParams(dp(47), dp(44)));
+        var text = chatTitle = activity.label(conversation == null ? standalone == null ? "Чаты на ПК" : "Локальные чаты" : conversation.optString("name"), 20, MainActivity.PAPER, true);
+        activity.paintHeader(text, MainActivity.PAPER);
+        text.setSingleLine(true);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        var title = new LinearLayout.LayoutParams(0, -2, 1);
+        title.leftMargin = dp(11);
+        header.addView(text, title);
+        boolean callable = conversation != null && conversation.optBoolean("canSend");
+        if (standalone == null) activity.addCallButton(header, callable ? conversation.optString("id") : null,
+                callable ? conversation.optString("name") : null);
+        else {
+            localCallButton = activity.addLanCallButton(header, conversation == null ? null : conversation.optString("id"),
+                    conversation == null ? null : conversation.optString("name"));
+            if (localCallButton != null) localCallButton.setEnabled(conversation == null || callable);
+            if (conversation != null) header.addView(activity.button("⋯", false, view -> {
+                String id = conversation.optString("id");
+                if (conversation.optBoolean("group")) localOptions.group(id, this::back);
+                else localOptions.contact(id);
+            }), new LinearLayout.LayoutParams(dp(46), dp(44)));
+        }
+        var reload = activity.button("↻", false, view -> refresh());
+        reload.setContentDescription("Обновить");
+        header.addView(reload, new LinearLayout.LayoutParams(dp(48), dp(44)));
+
+        if (standalone != null && conversation == null) {
+            var actions = new LinearLayout(activity);
+            for (TextView button : new TextView[] {activity.button("Добавить", true, view -> localOptions.add()),
+                    activity.button("Мой код", false, view -> localOptions.code()),
+                    activity.button("Группа", false, view -> localOptions.createGroup()),
+                    activity.button("Настройки", false, view -> localOptions.settings())}) {
+                var position = new LinearLayout.LayoutParams(0, dp(44), 1);
+                button.setTextSize(12);
+                if (actions.getChildCount() != 0) position.leftMargin = dp(6);
+                actions.addView(button, position);
+            }
+            activity.add(root, actions, 8);
+            networkState = activity.label(networkText(), 12, MainActivity.MINT, false);
+            activity.paintHeader(networkState, MainActivity.MINT);
+            activity.add(root, networkState, 6);
+        } else networkState = null;
+        groupInvite = null;
+        if (standalone != null && conversation != null && conversation.optBoolean("group")) {
+            String chat = conversation.optString("id");
+            groupInvite = activity.column();
+            activity.add(groupInvite, activity.label("Приглашение в группу", 13, MainActivity.PAPER, true), 0);
+            var choices = new LinearLayout(activity);
+            var join = activity.button("Принять", true, view -> localOptions.decide(chat, true, this::localChanged));
+            var decline = activity.button("Отклонить", false, view -> localOptions.decide(chat, false, this::back));
+            choices.addView(join, new LinearLayout.LayoutParams(0, dp(44), 1));
+            var second = new LinearLayout.LayoutParams(0, dp(44), 1);
+            second.leftMargin = dp(6);
+            choices.addView(decline, second);
+            activity.add(groupInvite, choices, 5);
+            groupInvite.setVisibility(conversation.optBoolean("invited") ? View.VISIBLE : View.GONE);
+            activity.add(root, groupInvite, 9);
+        }
+        status = activity.label("", 12, MainActivity.MUTED, false);
+        activity.paintHeader(status, MainActivity.MUTED);
+        activity.add(root, status, 5);
+        showNotice();
+
+        list = new ListView(activity);
+        list.setDivider(null);
+        list.setSelector(android.R.color.transparent);
+        list.setClipToPadding(false);
+        list.setPadding(0, dp(5), 0, dp(5));
+        list.setStackFromBottom(conversation != null);
+        list.setTranscriptMode(ListView.TRANSCRIPT_MODE_DISABLED);
+        adapter = new Rows(conversation != null);
+        list.setAdapter(adapter);
+        root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (conversation == null) {
+                if (position == conversations.size() && moreChats) readChats(true);
+                else if (position < conversations.size()) select(conversations.get(position));
+            } else if (moreHistory && position == 0) readHistory(true);
+        });
+        list.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int state) { scheduleRead(); }
+            @Override public void onScroll(AbsListView view, int first, int visible, int total) { scheduleRead(); }
+        });
+
+        if (conversation == null) { input = null; send = null; return; }
+        photoTray = new LinearLayout(activity);
+        photoTray.setGravity(Gravity.CENTER_VERTICAL);
+        photoTray.setPadding(dp(6), dp(4), dp(6), dp(4));
+        photoTray.setBackground(activity.shape(0xFF1B363E, 13, MainActivity.STROKE));
+        activity.add(root, photoTray, 5);
+        photoThumbnail = new ImageView(activity);
+        photoThumbnail.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        photoThumbnail.setContentDescription("Предпросмотр фото");
+        photoTray.addView(photoThumbnail, new LinearLayout.LayoutParams(dp(54), dp(44)));
+        TextView photoLabel = activity.label("Фото в черновике", 12, MainActivity.PAPER, true);
+        photoLabel.setPadding(dp(7), 0, dp(7), 0);
+        photoTray.addView(photoLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        removePhoto = activity.button("×", false, view -> removePhoto());
+        removePhoto.setContentDescription("Убрать фото");
+        photoTray.addView(removePhoto, new LinearLayout.LayoutParams(dp(43), dp(44)));
+        makeVoiceTray(root);
+
+        var composer = new LinearLayout(activity);
+        composer.setGravity(Gravity.BOTTOM);
+        root.addView(composer, new LinearLayout.LayoutParams(-1, -2));
+        String id = conversation.optString("id");
+        Draft draft = drafts.computeIfAbsent(id, key -> new Draft());
+        input = new EditText(activity) {
+            @Override public boolean onTextContextMenuItem(int id) {
+                if (id == android.R.id.paste && pasteAttachment()) return true;
+                return super.onTextContextMenuItem(id);
+            }
+
+            @Override public boolean onKeyShortcut(int keyCode, KeyEvent event) {
+                if (keyCode == KeyEvent.KEYCODE_V && event.hasModifiers(KeyEvent.META_CTRL_ON) && isEnabled())
+                    return onTextContextMenuItem(android.R.id.paste);
+                return super.onKeyShortcut(keyCode, event);
+            }
+        };
+        input.setHint("Сообщение");
+        input.setTextColor(activity.themeColor(MainActivity.PAPER));
+        input.setHintTextColor(activity.themeColor(MainActivity.MUTED));
+        input.setTextSize(activity.sp(15));
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setMaxLines(4);
+        input.setMinHeight(dp(48));
+        input.setPadding(dp(12), dp(8), dp(11), dp(8));
+        input.setBackground(activity.shape(0xFF17303A, 15, MainActivity.STROKE));
+        input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(2000) });
+        input.setText(draft.text);
+        attach = activity.button("+", false, view -> chooseAttachment());
+        attach.setContentDescription("Добавить вложение");
+        var attachPlace = new LinearLayout.LayoutParams(dp(43), dp(48));
+        attachPlace.rightMargin = dp(6);
+        composer.addView(attach, attachPlace);
+        composer.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        recordVoice = activity.button("🎙", false, view -> toggleRecording());
+        recordVoice.setContentDescription("Записать голосовое сообщение");
+        var voicePlace = new LinearLayout.LayoutParams(dp(43), dp(48));
+        voicePlace.leftMargin = dp(6);
+        composer.addView(recordVoice, voicePlace);
+        send = activity.button("➤", true, view -> sendDraft());
+        send.setContentDescription("Отправить сообщение");
+        var sendPlace = new LinearLayout.LayoutParams(dp(48), dp(48));
+        sendPlace.leftMargin = dp(7);
+        composer.addView(send, sendPlace);
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                String text = value.toString();
+                if (!text.trim().equals(draft.text.trim())) draft.request = "";
+                draft.text = text;
+                updateComposer();
+            }
+            @Override public void afterTextChanged(Editable value) { }
+        });
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
+        updateComposer();
+        if (!history.isEmpty()) list.setSelection(adapter.getCount() - 1);
+    }
+
+    private void updateComposer() {
+        if (conversation == null || send == null) return;
+        boolean writable = conversation.optBoolean("canSend");
+        boolean busy = sending || preparingAttachment || recording != null;
+        input.setEnabled(writable && recording == null);
+        var draft = drafts.get(conversation.optString("id"));
+        var photo = draft == null ? null : draft.photo;
+        var voice = draft == null ? null : draft.voice;
+        var audio = draft == null ? null : draft.audio;
+        var file = draft == null ? null : draft.file;
+        input.setHint(photo != null ? "Подпись к фото" : voice != null || audio != null ? "Подпись к аудио" :
+                file != null ? "Подпись к файлу" : "Сообщение");
+        send.setEnabled(writable && !busy && (voice == null && audio == null || soundAvailable()) &&
+                (file == null || filesAvailable()) &&
+                (draft != null && draft.hasAttachment() || !input.getText().toString().trim().isEmpty()));
+        attach.setVisibility(photoAvailable() || soundAvailable() || filesAvailable() ? View.VISIBLE : View.GONE);
+        attach.setEnabled(writable && !busy && voice == null && audio == null && file == null);
+        photoTray.setVisibility(photo == null ? View.GONE : View.VISIBLE);
+        photoThumbnail.setImageBitmap(photo == null ? null : photo.thumbnail);
+        removePhoto.setEnabled(!busy);
+        send.setAlpha(send.isEnabled() ? 1f : .45f);
+        updateVoiceTray(writable && !preparingAttachment && !sending, photo != null, voice, audio, file);
+    }
+
+    private void makeVoiceTray(LinearLayout root) {
+        voiceTray = new LinearLayout(activity);
+        voiceTray.setGravity(Gravity.CENTER_VERTICAL);
+        voiceTray.setPadding(dp(7), dp(5), dp(6), dp(5));
+        voiceTray.setBackground(activity.shape(0xFF1B363E, 13, MainActivity.STROKE));
+        activity.add(root, voiceTray, 5);
+        var details = activity.column();
+        voiceLabel = activity.label("", 12, MainActivity.PAPER, true);
+        voiceLabel.setSingleLine(true);
+        voiceLabel.setEllipsize(TextUtils.TruncateAt.END);
+        details.addView(voiceLabel);
+        voiceMeter = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        voiceMeter.setMax(100);
+        voiceMeter.setProgressTintList(android.content.res.ColorStateList.valueOf(MainActivity.MINT));
+        details.addView(voiceMeter, new LinearLayout.LayoutParams(-1, dp(7)));
+        voiceTray.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
+        voicePlay = activity.button("▶", false, view -> {
+            var draft = conversation == null ? null : drafts.get(conversation.optString("id"));
+            if (draft == null) return;
+            if (draft.voice != null) toggleSound("draft", draft.voice, false);
+            else if (draft.audio != null) toggleSound("draft", draft.audio.bytes, true);
+        });
+        voiceTray.addView(voicePlay, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        voiceRemove = activity.button("×", false, view -> removeVoice());
+        voiceTray.addView(voiceRemove, new LinearLayout.LayoutParams(dp(44), dp(44)));
+    }
+
+    private void updateVoiceTray(boolean writable, boolean photo, byte[] voice, ChatAudioDraft audio, ChatFileDraft file) {
+        if (recordVoice == null || voiceTray == null) return;
+        boolean capturing = recording != null;
+        recordVoice.setVisibility(soundAvailable() ? View.VISIBLE : View.GONE);
+        recordVoice.setText(capturing ? "■" : "🎙");
+        recordVoice.setContentDescription(capturing ? "Закончить запись" : "Записать голосовое сообщение");
+        recordVoice.setEnabled(capturing ? !recording.stopping() : writable && !photo && voice == null && audio == null && file == null && !microphonePending);
+        voiceTray.setVisibility(capturing || voice != null || audio != null || file != null ? View.VISIBLE : View.GONE);
+        voiceMeter.setVisibility(capturing ? View.VISIBLE : View.GONE);
+        voicePlay.setVisibility(capturing || file != null ? View.GONE : View.VISIBLE);
+        voicePlay.setEnabled(!sending);
+        voicePlay.setText("draft".equals(voicePlaybackKey) ? "■" : "▶");
+        voicePlay.setContentDescription("draft".equals(voicePlaybackKey) ? "Остановить запись" : "Прослушать черновик");
+        voiceRemove.setEnabled(!sending);
+        voiceRemove.setContentDescription(capturing ? "Отменить запись" : "Убрать вложение");
+        if (capturing) updateRecordingMeter();
+        else if (voice != null) voiceLabel.setText("Голосовой черновик  ·  " + ChatVoiceClip.duration(ChatVoiceClip.milliseconds(voice.length)));
+        else if (audio != null) voiceLabel.setText(audio.name);
+        else if (file != null) voiceLabel.setText(file.name + "  ·  " + android.text.format.Formatter.formatShortFileSize(activity, file.length));
+    }
+
+    private void toggleRecording() {
+        if (recording != null) {
+            recording.finish();
+            updateComposer();
+            return;
+        }
+        var selected = conversation;
+        if (!soundAvailable() || !active || selected == null || microphonePending || !selected.optBoolean("canSend")) return;
+        var draft = drafts.get(selected.optString("id"));
+        if (draft == null || draft.hasAttachment()) return;
+        if (drafts.values().stream().filter(Draft::hasAttachment).count() >= 3) {
+            setNotice("Убери или отправь вложение из другого черновика.");
+            return;
+        }
+        stopVoicePlayback();
+        microphonePending = true;
+        updateComposer();
+        activity.requestCallMedia(android.Manifest.permission.RECORD_AUDIO, allowed -> {
+            microphonePending = false;
+            if (closed || !active || selected != conversation || !soundAvailable()) return;
+            if (!allowed) {
+                setNotice("Для записи нужен доступ к микрофону.");
+                updateComposer();
+                return;
+            }
+            var capture = new ChatVoiceRecording();
+            recording = capture;
+            setNotice("");
+            refreshRecording();
+            updateComposer();
+            new Thread(() -> {
+                try {
+                    byte[] wav = capture.capture();
+                    ui.post(() -> recordingFinished(capture, selected, draft, wav, false));
+                } catch (Exception error) {
+                    ui.post(() -> recordingFinished(capture, selected, draft, null, true));
+                }
+            }, "orbit-chat-microphone").start();
+        });
+    }
+
+    private void refreshRecording() {
+        ui.removeCallbacks(voiceClock);
+        if (recording == null || !active || closed) return;
+        updateRecordingMeter();
+        ui.postDelayed(voiceClock, 100);
+    }
+
+    private void updateRecordingMeter() {
+        if (recording == null || voiceLabel == null) return;
+        long started = recording.started();
+        if (started == 0) voiceLabel.setText("Подключаем микрофон…");
+        else {
+            int elapsed = (int)Math.min(ChatVoiceClip.MAX_SECONDS * 1000L, SystemClock.elapsedRealtime() - started);
+            voiceLabel.setText("●  Запись  ·  " + ChatVoiceClip.duration(elapsed));
+        }
+        voiceMeter.setProgress(recording.level());
+    }
+
+    private void recordingFinished(ChatVoiceRecording capture, JSONObject selected, Draft draft, byte[] wav, boolean failed) {
+        if (recording != capture) return;
+        recording = null;
+        ui.removeCallbacks(voiceClock);
+        if (closed || !active || selected != conversation || !soundAvailable()) return;
+        if (wav != null) {
+            draft.voice = wav;
+            draft.request = "";
+        } else setNotice(failed ? "Не удалось записать голос. Проверь микрофон." : "Запись получилась слишком короткой.");
+        updateComposer();
+    }
+
+    private void cancelRecording() {
+        if (recording == null) return;
+        recording.discard();
+        recording = null;
+        ui.removeCallbacks(voiceClock);
+    }
+
+    private void removeVoice() {
+        if (recording != null) {
+            cancelRecording();
+            updateComposer();
+            return;
+        }
+        if (conversation == null || sending) return;
+        var draft = drafts.get(conversation.optString("id"));
+        if (draft == null) return;
+        if ("draft".equals(voicePlaybackKey)) stopVoicePlayback();
+        draft.voice = null;
+        draft.audio = null;
+        if (draft.file != null) draft.file.discard();
+        draft.file = null;
+        draft.request = "";
+        setAttachmentNotice("");
+        updateComposer();
+    }
+
+    private void stopVoicePlayback() {
+        voicePlaybackGeneration++;
+        if (voicePlaybackKey == null) return;
+        voicePlaybackKey = null;
+        voicePlayer.stop();
+        updateComposer();
+        if (adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    private void toggleSound(String key, byte[] bytes, boolean audio) {
+        if (key.equals(voicePlaybackKey)) {
+            stopVoicePlayback();
+            return;
+        }
+        stopVoicePlayback();
+        if (recording != null || !active) return;
+        if (bytes == null) {
+            setNotice("Аудио пока недоступно.");
+            return;
+        }
+        try {
+            Runnable finished = () -> {
+                if (!key.equals(voicePlaybackKey)) return;
+                voicePlaybackKey = null;
+                updateComposer();
+                if (adapter != null) adapter.notifyDataSetChanged();
+            };
+            if (audio) voicePlayer.playAudio(bytes, finished, () -> setNotice("Не удалось воспроизвести аудиофайл."));
+            else voicePlayer.play(bytes, finished);
+            voicePlaybackKey = key;
+            setNotice("");
+            updateComposer();
+            if (adapter != null) adapter.notifyDataSetChanged();
+        } catch (Exception error) { setNotice("Не удалось воспроизвести запись."); }
+    }
+
+    private void select(JSONObject row) {
+        stopVoicePlayback();
+        viewGeneration++;
+        conversation = row;
+        history.clear();
+        historyRevision = -1;
+        moreHistory = false;
+        latestPage = "";
+        notice = "Загружаем переписку…";
+        attachmentNotice = "";
+        draw();
+        schedule(0);
+    }
+
+    private void schedule(long delay) {
+        ui.removeCallbacks(poll);
+        if (active && !closed) ui.postDelayed(poll, delay);
+    }
+
+    private void refresh() {
+        if (!active || closed) return;
+        if (networkState != null) networkState.setText(networkText());
+        if (standalone != null && conversation != null && !refreshLocalChat()) return;
+        if (polling) { schedule(400); return; }
+        if (conversation == null) readChats(false);
+        else readHistory(false);
+    }
+
+    private boolean refreshLocalChat() {
+        String id = conversation.optString("id");
+        try {
+            if (conversation.optBoolean("group")) {
+                var room = standalone.group(id);
+                if (room == null || room.state == LanGroup.LEFT) { back(); return false; }
+                boolean invited = room.state == LanGroup.INVITED;
+                if (groupInvite != null) groupInvite.setVisibility(invited ? View.VISIBLE : View.GONE);
+                conversation.put("invited", invited).put("canSend", standalone.canWrite(room));
+            } else {
+                var peer = standalone.contacts().stream().filter(item -> item.id.equals(id)).findFirst().orElse(null);
+                if (peer == null) { back(); return false; }
+                if (!peer.displayName().contentEquals(chatTitle.getText())) chatTitle.setText(peer.displayName());
+                conversation.put("canSend", !peer.blocked);
+            }
+            if (localCallButton != null) localCallButton.setEnabled(conversation.optBoolean("canSend"));
+            updateComposer();
+            return true;
+        } catch (Exception error) {
+            setNotice("Не удалось прочитать состояние чата.");
+            schedule(3000);
+            return false;
+        }
+    }
+
+    private void localChanged() {
+        notice = attachmentNotice = "";
+        showNotice();
+        if (networkState != null) networkState.setText(networkText());
+        schedule(0);
+    }
+
+    private String networkText() {
+        return standalone.listening() ? "Сеть включена · «" + standalone.title() + "»" :
+                standalone.enabled() ? "Ждём Wi-Fi или VPN" : "Сеть выключена · сообщения остаются в очереди";
+    }
+
+    private boolean photoAvailable() { return standalone != null || activity.canUseChatPhotos(); }
+    private boolean soundAvailable() { return standalone != null || activity.canUseChatSound(); }
+    private boolean filesAvailable() { return standalone != null || activity.canUseChatFiles(); }
+
+    private void readChats(boolean older) {
+        if (!active || polling) return;
+        int offset = older ? conversations.size() : 0;
+        var current = link;
+        int view = viewGeneration;
+        polling = true;
+        run(reads, () -> current.chats(offset), result -> {
+            polling = false;
+            if (view == viewGeneration && active && accept(result, "chats")) {
+                JSONArray rows = result.optJSONArray("chats");
+                if (rows != null && (older || !rows.toString().equals(chatPage) ||
+                        chatPages == 1 && moreChats != result.optBoolean("more"))) {
+                    var existing = new ArrayList<>(conversations);
+                    var unique = new HashSet<String>();
+                    conversations.clear();
+                    if (older) appendChats(existing, unique);
+                    appendChats(items(rows), unique);
+                    if (older) chatPages++;
+                    else {
+                        chatPage = rows.toString();
+                        if (chatPages > 1 && result.optBoolean("more")) appendChats(existing, unique);
+                    }
+                    int at = list.getFirstVisiblePosition();
+                    moreChats = (older || chatPages == 1) ? result.optBoolean("more") : moreChats;
+                    adapter.notifyDataSetChanged();
+                    if (at > 0) list.setSelection(at);
+                }
+                setNotice(conversations.isEmpty() ? standalone == null ? "Добавьте контакт или группу в Orbit на ПК." :
+                        "Обменяйтесь кодами с другим устройством Orbit, чтобы открыть чат." : "");
+            }
+            schedule(view == viewGeneration ? 3000 : 0);
+        }, error -> readFailed(error, view));
+    }
+
+    private void appendChats(List<JSONObject> rows, HashSet<String> unique) {
+        for (JSONObject row : rows) if (unique.add(row.optString("id"))) conversations.add(row);
+    }
+
+    private void readHistory(boolean older) {
+        var selected = conversation;
+        if (!active || polling || selected == null) return;
+        var current = link;
+        int view = viewGeneration;
+        String id = selected.optString("id");
+        String before = older && !history.isEmpty() ? history.get(0).optString("key") : null;
+        int mutation = historyMutation;
+        polling = true;
+        run(reads, () -> current.messages(id, before), result -> {
+            polling = false;
+            if (mutation != historyMutation) { schedule(0); return; }
+            if (view == viewGeneration && active && accept(result, "history")) {
+                long revision = result.optLong("historyRevision", -1);
+                boolean changed = revision >= 0 && historyRevision >= 0 && revision != historyRevision;
+                historyRevision = revision;
+                if (changed) {
+                    inlinePhotos.evictAll();
+                    missingPhotos.clear();
+                    history.clear();
+                    latestPage = "";
+                    moreHistory = false;
+                    if (before != null) {
+                        adapter.notifyDataSetChanged();
+                        schedule(0);
+                        return;
+                    }
+                }
+                JSONArray rows = result.optJSONArray("messages");
+                if (rows != null && (before != null || !rows.toString().equals(latestPage))) {
+                    boolean bottom = list.getLastVisiblePosition() >= adapter.getCount() - 1;
+                    int first = Math.max(0, list.getFirstVisiblePosition());
+                    int top = list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop();
+                    String anchor = adapter.keyAt(first);
+                    var incoming = items(rows);
+                    if (before != null) {
+                        var known = new HashSet<String>();
+                        for (var entry : history) known.add(entry.optString("key"));
+                        incoming.removeIf(entry -> !known.add(entry.optString("key")));
+                        history.addAll(0, incoming);
+                        moreHistory = result.optBoolean("more");
+                    } else {
+                        latestPage = rows.toString();
+                        int overlap = incoming.isEmpty() ? -1 : indexOf(incoming.get(0).optString("key"));
+                        if (overlap < 0) history.clear();
+                        else history.subList(overlap, history.size()).clear();
+                        if (history.isEmpty()) moreHistory = result.optBoolean("more");
+                        history.addAll(incoming);
+                    }
+                    adapter.notifyDataSetChanged();
+                    int anchorAt = anchor == null ? -1 : indexOf(anchor);
+                    if (bottom && before == null) list.setSelection(Math.max(0, adapter.getCount() - 1));
+                    else if (anchorAt >= 0) list.setSelectionFromTop(anchorAt + adapter.historyOffset(), top);
+                    else if (before != null) list.setSelection(Math.max(0, incoming.size() + adapter.historyOffset()));
+                }
+                if (!sending) {
+                    if (conversation.optBoolean("invited")) setNotice("");
+                    else if (standalone != null && conversation.optBoolean("group") && !conversation.optBoolean("canSend"))
+                        setNotice("Добавь к себе контакты участников, чтобы отправлять им сообщения.");
+                    else setNotice(history.isEmpty() ? "Сообщений пока нет." : "");
+                }
+                scheduleRead();
+            }
+            schedule(view == viewGeneration ? 2200 : 0);
+        }, error -> readFailed(error, view));
+    }
+
+    private void readFailed(Exception error, int view) {
+        polling = false;
+        if (view == viewGeneration && active) setNotice(standalone == null ? MainActivity.networkMessage(error) : "Не удалось прочитать локальную переписку.");
+        schedule(view == viewGeneration ? 4400 : 0);
+    }
+
+    private boolean accept(JSONObject response, String expected) {
+        String state = response.optString("state");
+        if (expected.equals(state)) return true;
+        if ("denied".equals(state)) { denied.run(); return false; }
+        setNotice(standalone == null ? "Переписка недоступна на ПК." : "Локальный чат недоступен.");
+        return false;
+    }
+
+    private boolean pasteAttachment() {
+        var clipboard = activity.getSystemService(ClipboardManager.class);
+        var clip = clipboard == null ? null : clipboard.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return false;
+        var item = clip.getItemAt(0);
+        Uri uri = item.getUri();
+        if (item.getText() != null || uri == null || !"content".equals(uri.getScheme())) return false;
+
+        if (clip.getItemCount() > 1) {
+            setAttachmentNotice("Можно вставить одно вложение в сообщение.");
+            return true;
+        }
+        if (conversation == null || !conversation.optBoolean("canSend") || preparingAttachment ||
+                sending || recording != null) return true;
+        String chat = conversation.optString("id");
+        var draft = drafts.get(chat);
+        if (draft != null && draft.hasAttachment()) {
+            setAttachmentNotice("Убери или отправь текущее вложение, чтобы вставить новое.");
+            return true;
+        }
+        prepareAttachment(chat, uri, null, () -> { });
+        return true;
+    }
+
+    private void chooseAttachment() {
+        if (conversation == null || preparingAttachment || sending || recording != null) return;
+        String chat = conversation.optString("id");
+        var options = new ArrayList<String>();
+        if (photoAvailable()) { options.add("Камера"); options.add("Галерея"); }
+        if (soundAvailable()) options.add("Аудиофайл");
+        if (filesAvailable()) options.add("Файл");
+        options.add("Вставить из буфера");
+        new AlertDialog.Builder(activity).setTitle("Добавить вложение")
+                .setItems(options.toArray(new String[0]), (dialog, selected) -> {
+                    setAttachmentNotice("");
+                    String option = options.get(selected);
+                    if ("Вставить из буфера".equals(option)) {
+                        if (input != null && input.isEnabled()) {
+                            input.requestFocus();
+                            input.onTextContextMenuItem(android.R.id.paste);
+                        }
+                        return;
+                    }
+                    Kind kind = "Аудиофайл".equals(option) ? Kind.AUDIO :
+                            "Файл".equals(option) ? Kind.FILE : Kind.PHOTO;
+                    preparingAttachment = true;
+                    updateComposer();
+                    int route = linkGeneration;
+                    java.util.function.BiConsumer<Uri, Runnable> picked = (uri, cleanup) -> {
+                        if (closed || route != linkGeneration) {
+                            cleanup.run();
+                            return;
+                        }
+                        if (uri == null) {
+                            cleanup.run();
+                            preparingAttachment = false;
+                            updateComposer();
+                            return;
+                        }
+                        prepareAttachment(chat, uri, kind, cleanup);
+                    };
+                    boolean opened;
+                    if (kind == Kind.AUDIO) opened = activity.pickChatAudio(picked);
+                    else if (kind == Kind.FILE) opened = activity.pickChatFile(picked);
+                    else opened = activity.pickChatPhoto("Камера".equals(option), picked);
+                    if (!opened) {
+                        preparingAttachment = false;
+                        setAttachmentNotice("Не удалось открыть «" + option + "».");
+                        updateComposer();
+                    }
+                }).show();
+    }
+
+    private void prepareAttachment(String chat, Uri uri, Kind kind, Runnable cleanup) {
+        preparingAttachment = true;
+        updateComposer();
+        setAttachmentNotice("Готовим вложение…");
+        boolean photos = photoAvailable(), audio = soundAvailable(), files = filesAvailable();
+        var resolver = activity.getContentResolver();
+        run(writes, () -> {
+            try {
+                Kind selected = kind;
+                if (selected == null) {
+                    String mime = resolver.getType(uri);
+                    if (photos && mime != null && mime.startsWith("image/")) selected = Kind.PHOTO;
+                    else if (audio && mime != null && mime.startsWith("audio/")) selected = Kind.AUDIO;
+                    else if (files) selected = Kind.FILE;
+                    else throw new IOException("Этот тип вложения недоступен в чате.");
+                }
+                var attachment = new Draft();
+                switch (selected) {
+                    case PHOTO:
+                        attachment.photo = ChatPhotoDraft.read(resolver, uri);
+                        break;
+                    case AUDIO:
+                        try { attachment.audio = ChatAudioDraft.read(resolver, uri); }
+                        catch (IOException error) {
+                            if (kind != null || !files) throw error;
+                            attachment.file = ChatFileDraft.read(activity, uri);
+                        }
+                        break;
+                    case FILE:
+                        attachment.file = ChatFileDraft.read(activity, uri);
+                        break;
+                    default:
+                        throw new IOException("Этот тип вложения недоступен в чате.");
+                }
+                return attachment;
+            } finally {
+                cleanup.run();
+            }
+        }, attachment -> {
+            preparingAttachment = false;
+            var draft = drafts.computeIfAbsent(chat, key -> new Draft());
+            long others = drafts.values().stream().filter(entry -> entry != draft && entry.hasAttachment()).count();
+            if (others >= 3 || draft.voice != null || draft.audio != null || draft.file != null) {
+                if (attachment.file != null) attachment.file.discard();
+                setAttachmentNotice("Убери или отправь вложение из черновика.");
+            } else {
+                draft.photo = attachment.photo;
+                draft.audio = attachment.audio;
+                draft.file = attachment.file;
+                draft.request = "";
+                setAttachmentNotice("");
+            }
+            updateComposer();
+        }, error -> {
+            preparingAttachment = false;
+            String detail = error.getMessage();
+            setAttachmentNotice(error instanceof IOException && detail != null ? detail : "Не удалось открыть вложение.");
+            updateComposer();
+        }, attachment -> {
+            if (attachment.file != null) attachment.file.discard();
+        });
+    }
+
+    private void removePhoto() {
+        if (conversation == null || sending) return;
+        var draft = drafts.get(conversation.optString("id"));
+        if (draft == null) return;
+        draft.photo = null;
+        draft.request = "";
+        setAttachmentNotice("");
+        updateComposer();
+    }
+
+    private void sendDraft() {
+        var selected = conversation;
+        if (!active || sending || selected == null || !selected.optBoolean("canSend")) return;
+        String id = selected.optString("id");
+        Draft draft = drafts.get(id);
+        if (draft == null || preparingAttachment || recording != null || !draft.hasAttachment() && draft.text.trim().isEmpty() ||
+                !soundAvailable() && (draft.voice != null || draft.audio != null) || draft.file != null && !filesAvailable()) return;
+        var photo = draft.photo;
+        var voice = draft.voice;
+        var audio = draft.audio;
+        var file = draft.file;
+        if ((voice != null || audio != null) && "draft".equals(voicePlaybackKey)) stopVoicePlayback();
+        String text = draft.text.trim();
+        if (draft.request.isEmpty()) draft.request = UUID.randomUUID().toString();
+        String request = draft.request;
+        int view = viewGeneration;
+        var current = link;
+        sending = true;
+        attachmentNotice = "";
+        updateComposer();
+        setNotice(standalone == null ? "Отправляем на ПК…" : "Сохраняем сообщение…");
+        run(writes, () -> {
+            if (voice != null) return current.sendSound(id, text, request, voice, null);
+            if (audio != null) return current.sendSound(id, text, request, audio.bytes, audio.name);
+            if (photo != null) return current.sendPhoto(id, text, request, photo.jpeg);
+            if (file != null) return current.sendFile(id, text, request, file);
+            return current.sendText(id, text, request);
+        }, response -> {
+            sending = false;
+            String state = response.optString("state");
+            if ("denied".equals(state)) { denied.run(); return; }
+            if ("queued".equals(state)) {
+                if (photo != null && draft.photo == photo) draft.photo = null;
+                if (voice != null && draft.voice == voice) draft.voice = null;
+                if (audio != null && draft.audio == audio) draft.audio = null;
+                if (file != null && draft.file == file) { file.discard(); draft.file = null; }
+                if (draft.request.equals(request) && draft.text.trim().equals(text)) {
+                    draft.text = "";
+                    draft.request = "";
+                    if (view == viewGeneration && input != null) input.setText("");
+                }
+                if (view == viewGeneration) {
+                    setNotice(standalone == null ? "Сохранено в очереди ПК." : "Сохранено в локальной очереди.");
+                    if (list != null) list.setSelection(Math.max(0, adapter.getCount() - 1));
+                }
+                schedule(0);
+            } else if (view == viewGeneration && "no-space".equals(state)) {
+                setNotice("На ПК недостаточно места для файла.");
+            } else if (view == viewGeneration) setNotice("busy".equals(state) ?
+                    "Слишком много сообщений. Повторите отправку чуть позже." :
+                    "Не удалось поставить сообщение в очередь. Черновик сохранён.");
+            updateComposer();
+        }, failure -> {
+            sending = false;
+            if (view == viewGeneration) setNotice(standalone == null ? "Ответ ПК не получен. Нажмите отправку ещё раз." :
+                    failure instanceof IllegalStateException ? failure.getMessage() : "Не удалось сохранить сообщение. Черновик сохранён.");
+            updateComposer();
+        });
+    }
+
+    private void scheduleRead() {
+        ui.removeCallbacks(acknowledge);
+        if (active && !closed && conversation != null) ui.postDelayed(acknowledge, 300);
+    }
+
+    private void markVisible() {
+        if (!active || marking || !activity.hasWindowFocus() || conversation == null || list == null) return;
+        List<String> keys = new ArrayList<>();
+        for (int position = list.getFirstVisiblePosition(); position <= list.getLastVisiblePosition() && keys.size() < PAGE_SIZE; position++) {
+            JSONObject item = adapter.at(position);
+            if (item != null && item.optBoolean("unread")) {
+                String key = item.optString("key");
+                if (!acknowledged.contains(key)) keys.add(key);
+            }
+        }
+        if (keys.isEmpty()) return;
+        marking = true;
+        String id = conversation.optString("id");
+        var current = link;
+        run(writes, () -> current.markRead(id, keys), response -> {
+            marking = false;
+            if ("read".equals(response.optString("state"))) {
+                if (acknowledged.size() > 900) acknowledged.clear();
+                acknowledged.addAll(keys);
+                scheduleRead();
+            } else if ("denied".equals(response.optString("state"))) denied.run();
+        }, error -> marking = false);
+    }
+
+    private int indexOf(String key) {
+        for (int i = 0; i < history.size(); i++) if (key.equals(history.get(i).optString("key"))) return i;
+        return -1;
+    }
+
+    private void setNotice(String value) {
+        notice = value;
+        showNotice();
+    }
+
+    private void setAttachmentNotice(String value) {
+        attachmentNotice = value;
+        showNotice();
+    }
+
+    private void showNotice() {
+        if (status == null) return;
+        String value = attachmentNotice.isEmpty() ? notice : attachmentNotice;
+        if (!TextUtils.equals(status.getText(), value)) status.setText(value);
+        int visibility = value.isEmpty() ? View.GONE : View.VISIBLE;
+        if (status.getVisibility() != visibility) status.setVisibility(visibility);
+    }
+
+    private static ArrayList<JSONObject> items(JSONArray rows) {
+        var result = new ArrayList<JSONObject>();
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject item = rows.optJSONObject(i);
+            if (item != null) result.add(item);
+        }
+        return result;
+    }
+
+    private <T> void run(ExecutorService executor, Callable<T> operation, Consumer<T> success, Consumer<Exception> failure) {
+        run(executor, operation, success, failure, ignored -> { });
+    }
+
+    private <T> void run(ExecutorService executor, Callable<T> operation, Consumer<T> success,
+                         Consumer<Exception> failure, Consumer<T> discard) {
+        int route = linkGeneration;
+        executor.execute(() -> {
+            try {
+                T value = operation.call();
+                activity.runOnUiThread(() -> {
+                    if (!closed && linkGeneration == route) success.accept(value);
+                    else discard.accept(value);
+                });
+            } catch (Exception error) {
+                ui.post(() -> { if (!closed && linkGeneration == route) failure.accept(error); });
+            }
+        });
+    }
+
+    private int dp(int value) { return activity.dp(value); }
+
+    private final class Rows extends BaseAdapter {
+        private final boolean detail;
+
+        Rows(boolean detail) { this.detail = detail; }
+
+        int historyOffset() { return detail && moreHistory ? 1 : 0; }
+
+        JSONObject at(int index) {
+            int row = index - historyOffset();
+            var data = detail ? history : conversations;
+            return row >= 0 && row < data.size() ? data.get(row) : null;
+        }
+
+        String keyAt(int index) {
+            JSONObject row = at(index);
+            return row == null ? null : row.optString("key");
+        }
+
+        @Override public int getCount() {
+            return detail ? history.size() + historyOffset() : conversations.size() + (moreChats ? 1 : 0);
+        }
+
+        @Override public Object getItem(int position) { return at(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        @Override public View getView(int position, View recycled, ViewGroup parent) {
+            JSONObject row = at(position);
+            if (row == null) {
+                var more = activity.label(detail ? "Показать ранние сообщения" : "Ещё чаты", 13, MainActivity.MINT, true);
+                more.setGravity(Gravity.CENTER);
+                more.setPadding(dp(8), dp(13), dp(8), dp(13));
+                return more;
+            }
+            return detail ? bubble(parent, row) : chatRow(row);
+        }
+    }
+
+    private View chatRow(JSONObject row) {
+        var frame = new LinearLayout(activity);
+        frame.setPadding(0, dp(3), 0, dp(3));
+        var title = activity.label(row.optString("name"), 15, MainActivity.PAPER, true);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        var detail = activity.label(row.optBoolean("invited") ? "Приглашение" : row.optBoolean("group") ? "Группа" : "Личный чат", 11, MainActivity.MUTED, false);
+        var name = activity.column();
+        name.addView(title);
+        activity.add(name, detail, 2);
+        var bar = new LinearLayout(activity);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(12), dp(9), dp(12), dp(9));
+        bar.setBackground(activity.shape(0xFF19343B, 13, MainActivity.STROKE));
+        bar.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        int unread = row.optInt("unread");
+        if (unread > 0) {
+            var badge = activity.label(unread > 99 ? "99+" : Integer.toString(unread), 12, MainActivity.MINT, true);
+            badge.setContentDescription(unread + " непрочитанных");
+            badge.setPadding(dp(8), dp(4), dp(8), dp(4));
+            badge.setBackground(activity.shape(0xFF295553, 13, 0));
+            bar.addView(badge);
+        }
+        frame.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        return frame;
+    }
+
+    private void bindAttachment(LinearLayout card, JSONObject attachment, boolean outgoing, Kind kind) {
+        boolean photo = kind == Kind.PHOTO, playable = attachment.optBoolean("canView");
+        if (photo && playable) addInlinePhoto(card, attachment);
+        if (!photo || !playable) {
+            String title = photo ? "Фото" : kind == Kind.VOICE ?
+                    "Голосовое  ·  " + ChatVoiceClip.duration(attachment.optInt("duration")) : attachment.optString("name");
+            var name = activity.label(title, 14, MainActivity.PAPER, true);
+            name.setMaxWidth((int)(activity.getResources().getDisplayMetrics().widthPixels * .71));
+            name.setMaxLines(2);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            activity.add(card, name, 1);
+        }
+        var actions = new LinearLayout(activity);
+        String state = attachment.optString("state");
+        if (kind == Kind.FILE) {
+            activity.add(card, activity.label(android.text.format.Formatter.formatShortFileSize(activity, attachment.optLong("length")),
+                    11, MainActivity.MUTED, false), 2);
+        }
+        if (kind == Kind.FILE && playable) {
+            actions.addView(activity.button("Сохранить…", false, view -> exportFile(attachment)));
+        } else if (!photo && playable) {
+            boolean playing = attachment.optString("id").equals(voicePlaybackKey);
+            actions.addView(activity.button(playing ? "Остановить" : "Слушать", false,
+                    view -> requestAttachment(attachment, "view", kind)));
+        } else if (!outgoing && "offered".equals(state)) {
+            actions.addView(activity.button("Принять", true, view -> requestAttachment(attachment, "accept", kind)));
+            var decline = activity.button("Отклонить", false, view -> requestAttachment(attachment, "decline", kind));
+            var position = new LinearLayout.LayoutParams(-2, -2);
+            position.leftMargin = dp(5);
+            actions.addView(decline, position);
+        }
+        if (actions.getChildCount() != 0) activity.add(card, actions, 4);
+        String label = "";
+        if ("queued".equals(state)) label = "В очереди";
+        else if ("offered".equals(state)) label = outgoing ? "Ждём согласия" : "";
+        else if ("accepted".equals(state)) label = standalone == null ? "Передаётся через ПК" : "Передаётся";
+        else if ("complete".equals(state) && outgoing && standalone != null) label = "Получено";
+        else if ("partial".equals(state)) label = "Получено не всеми";
+        else if ("declined".equals(state)) label = "Отклонено";
+        else if ("cancelled".equals(state)) label = "Отменено";
+        else if ("failed".equals(state)) label = "Не доставлено";
+        if (!label.isEmpty()) activity.add(card, activity.label(label, 11, MainActivity.MUTED, false), 3);
+    }
+
+    private void addInlinePhoto(LinearLayout card, JSONObject photo) {
+        if (conversation == null) return;
+        String chat = conversation.optString("id");
+        String id = photo.optString("id");
+        String key = chat + "/" + id;
+        Bitmap bitmap = inlinePhotos.get(key);
+        if (bitmap == null && missingPhotos.contains(key)) {
+            activity.add(card, activity.button("Открыть фото", false, view -> requestPhoto(photo, "view")), 3);
+            return;
+        }
+        var preview = new ImageView(activity);
+        preview.setContentDescription("Открыть фото");
+        preview.setBackground(activity.shape(0xFF17303A, 10, MainActivity.STROKE));
+        preview.setClipToOutline(true);
+        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        preview.setImageBitmap(bitmap);
+        preview.setOnClickListener(view -> requestPhoto(photo, "view"));
+        int available = list == null || list.getWidth() == 0 ? activity.getResources().getDisplayMetrics().widthPixels : list.getWidth();
+        int width = Math.min(dp(245), Math.max(dp(112), available * 7 / 10 - dp(18)));
+        card.addView(preview, new LinearLayout.LayoutParams(width, width * 3 / 5));
+        if (bitmap != null || photoRequests.size() >= 3 || !active || !photoRequests.add(key)) return;
+        var current = link;
+        int view = viewGeneration;
+        int mutation = historyMutation;
+        run(mediaReads, () -> {
+            var reply = current.viewPhoto(chat, id);
+            return reply.bytes == null ? null : ChatPhotoDraft.preview(reply.bytes);
+        }, image -> {
+            photoRequests.remove(key);
+            if (view == viewGeneration && mutation == historyMutation && active) {
+                if (image == null) rememberMissingPhoto(key);
+                else inlinePhotos.put(key, image);
+                if (adapter != null) adapter.notifyDataSetChanged();
+            }
+        }, error -> {
+            photoRequests.remove(key);
+            if (view == viewGeneration && mutation == historyMutation && active) {
+                rememberMissingPhoto(key);
+                if (adapter != null) adapter.notifyDataSetChanged();
+            }
+        });
+    }
+
+    private void rememberMissingPhoto(String key) {
+        if (missingPhotos.size() >= 96) missingPhotos.clear();
+        missingPhotos.add(key);
+    }
+
+    private void requestAttachment(JSONObject attachment, String action, Kind kind) {
+        if (kind == Kind.PHOTO) requestPhoto(attachment, action);
+        else if (kind == Kind.FILE) requestFile(attachment, "accept".equals(action));
+        else requestSound(attachment, action, kind == Kind.AUDIO);
+    }
+
+    private void requestFile(JSONObject attachment, boolean accept) {
+        if (!active || photoAction || conversation == null) return;
+        var current = link;
+        int view = viewGeneration;
+        String chat = conversation.optString("id"), id = attachment.optString("id");
+        photoAction = true;
+        run(writes, () -> current.decideFile(chat, id, accept), response -> {
+            photoAction = false;
+            if (!active || view != viewGeneration) return;
+            String result = response.optString("state");
+            if ("denied".equals(result)) { denied.run(); return; }
+            if ("updated".equals(result)) {
+                setNotice(accept ? "Ждём файл от отправителя." : "Файл отклонён.");
+                schedule(0);
+            } else setNotice("busy".equals(result) ? "Хранилище вложений заполнено. Освободи место в чате." :
+                    "Файл уже недоступен.");
+        }, error -> {
+            photoAction = false;
+            if (active && view == viewGeneration) setNotice("Не удалось обновить передачу файла.");
+        });
+    }
+
+    private void exportFile(JSONObject attachment) {
+        if (!active || exportingFile || conversation == null) return;
+        var current = link;
+        int view = viewGeneration, route = linkGeneration;
+        String chat = conversation.optString("id"), id = attachment.optString("id"), name = attachment.optString("name");
+        long length = attachment.optLong("length", -1);
+        if (!ChatFileDraft.validName(name) || !ChatFileDraft.validSize(length)) return;
+        exportingFile = true;
+        if (activity.saveChatFile(name, (uri, cleanup) -> {
+            cleanup.run();
+            if (uri == null || closed || route != linkGeneration) {
+                if (route == linkGeneration) exportingFile = false;
+                return;
+            }
+            if (view == viewGeneration) setNotice("Сохраняем файл…");
+            run(mediaReads, () -> {
+                boolean saved = false;
+                try {
+                    String state;
+                    try (var output = activity.getContentResolver().openOutputStream(uri, "wt")) {
+                        if (output == null) throw new IOException("Хранилище недоступно.");
+                        state = current.downloadFile(chat, id, length, output).optString("state");
+                    }
+                    saved = "file".equals(state);
+                    return state;
+                } finally {
+                    if (!saved) discardIncompleteExport(uri);
+                }
+            }, state -> {
+                exportingFile = false;
+                if ("denied".equals(state)) { denied.run(); return; }
+                if (view != viewGeneration) return;
+                setNotice("");
+                String message = "file".equals(state) ? "Файл сохранён." : "Файл ещё недоступен.";
+                android.widget.Toast.makeText(activity, message, android.widget.Toast.LENGTH_SHORT).show();
+            }, error -> {
+                exportingFile = false;
+                if (view != viewGeneration) return;
+                setNotice("");
+                android.widget.Toast.makeText(activity, "Не удалось сохранить файл.", android.widget.Toast.LENGTH_SHORT).show();
+            });
+        })) return;
+        exportingFile = false;
+        setNotice("Выбор места сохранения недоступен.");
+    }
+
+    private void discardIncompleteExport(Uri uri) {
+        var resolver = activity.getContentResolver();
+        try {
+            if (android.provider.DocumentsContract.deleteDocument(resolver, uri)) return;
+        } catch (Exception ignored) { }
+        try (var incomplete = resolver.openOutputStream(uri, "wt")) {
+            // Providers that cannot delete the newly created document may still truncate it.
+        } catch (Exception ignored) { }
+    }
+
+    private void requestSound(JSONObject attachment, String action, boolean audio) {
+        if (!active || conversation == null) return;
+        int view = viewGeneration;
+        String chat = conversation.optString("id");
+        String id = attachment.optString("id");
+        var current = link;
+        if (!"view".equals(action)) {
+            if (photoAction) return;
+            boolean accept = "accept".equals(action);
+            photoAction = true;
+            run(writes, () -> current.decideSound(chat, id, accept, audio), response -> {
+                photoAction = false;
+                if (!active || view != viewGeneration) return;
+                if ("denied".equals(response.optString("state"))) { denied.run(); return; }
+                if ("updated".equals(response.optString("state"))) {
+                    setNotice(accept ? "Ждём аудио от отправителя." : "Аудио отклонено.");
+                    schedule(0);
+                } else setNotice("Аудио уже недоступно.");
+            }, error -> {
+                photoAction = false;
+                if (active && view == viewGeneration) setNotice("Не удалось обновить вложение.");
+            });
+            return;
+        }
+        if (id.equals(voicePlaybackKey)) {
+            stopVoicePlayback();
+            return;
+        }
+        if (recording != null) return;
+        int generation = ++voicePlaybackGeneration;
+        run(mediaReads, () -> current.viewSound(chat, id, audio), result -> {
+            if (!active || view != viewGeneration || generation != voicePlaybackGeneration) return;
+            if ("denied".equals(result.status.optString("state"))) { denied.run(); return; }
+            byte[] bytes = result.bytes;
+            if (bytes != null && !(audio ? ChatAudioDraft.valid(attachment.optString("name"), bytes) : ChatVoiceClip.valid(bytes))) {
+                setNotice("Аудиовложение повреждено.");
+                return;
+            }
+            toggleSound(id, bytes, audio);
+        }, error -> {
+            if (active && view == viewGeneration && generation == voicePlaybackGeneration)
+                setNotice("Не удалось открыть аудио.");
+        });
+    }
+
+    private void requestPhoto(JSONObject photo, String action) {
+        if (photoAction || !active || conversation == null) return;
+        var current = link;
+        int view = viewGeneration;
+        String chat = conversation.optString("id");
+        String id = photo.optString("id");
+        photoAction = true;
+        boolean opening = "view".equals(action);
+        setNotice(opening ? "Открываем фото…" : "Обновляем вложение…");
+        run(writes, () -> {
+            if (!opening) return new ImageResult(current.decidePhoto(chat, id, "accept".equals(action)), null);
+            var result = current.viewPhoto(chat, id);
+            return new ImageResult(result.status, result.bytes == null ? null : ChatPhotoDraft.view(result.bytes));
+        }, result -> {
+            photoAction = false;
+            if (view != viewGeneration || !active) return;
+            if ("denied".equals(result.status.optString("state"))) { denied.run(); return; }
+            if (result.bitmap != null) {
+                var image = new ImageView(activity);
+                image.setImageBitmap(result.bitmap);
+                image.setAdjustViewBounds(true);
+                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                image.setMaxHeight((int)(activity.getResources().getDisplayMetrics().heightPixels * .66));
+                new AlertDialog.Builder(activity).setTitle("Фото").setView(image).setPositiveButton("Закрыть", null).show();
+                setNotice("");
+            } else if ("updated".equals(result.status.optString("state"))) {
+                setNotice(standalone == null ? "Запрос передан на ПК." :
+                        "accept".equals(action) ? "Ждём фото от отправителя." : "Фото отклонено.");
+                schedule(0);
+            } else setNotice("Фото пока недоступно.");
+        }, error -> {
+            photoAction = false;
+            if (view == viewGeneration && active) setNotice(standalone == null ?
+                    "Не удалось открыть фото через ПК." : "Не удалось открыть фото.");
+        });
+    }
+
+    private static final class ImageResult {
+        final JSONObject status;
+        final Bitmap bitmap;
+        ImageResult(JSONObject status, Bitmap bitmap) { this.status = status; this.bitmap = bitmap; }
+    }
+
+    private boolean canDelete() { return standalone != null || activity.canDeleteChatMessages(); }
+
+    private boolean messageOptions(View anchor, JSONObject row) {
+        if (!canDelete() || !active) return false;
+        var menu = new android.widget.PopupMenu(activity, anchor);
+        menu.getMenu().add("Удалить у себя");
+        menu.setOnMenuItemClickListener(item -> { confirmDelete(row); return true; });
+        menu.show();
+        return true;
+    }
+
+    private void confirmDelete(JSONObject row) {
+        var selected = conversation;
+        if (selected == null || deleting || !active || !canDelete()) return;
+        new AlertDialog.Builder(activity).setTitle("Удалить у себя?")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Удалить", (dialog, button) -> {
+                    if (selected == conversation && active) deleteMessage(selected.optString("id"), row.optString("key"));
+                }).show();
+    }
+
+    private void deleteMessage(String chat, String key) {
+        if (key.isEmpty() || deleting) return;
+        int view = viewGeneration;
+        var current = link;
+        deleting = true;
+        run(writes, () -> current.deleteMessage(chat, key), response -> {
+            deleting = false;
+            if (view != viewGeneration || !active) return;
+            if ("denied".equals(response.optString("state"))) { denied.run(); return; }
+            if (!"deleted".equals(response.optString("state"))) {
+                setNotice("Не удалось удалить сообщение.");
+                return;
+            }
+            historyMutation++;
+            inlinePhotos.evictAll();
+            missingPhotos.clear();
+            long revision = response.optLong("historyRevision", historyRevision);
+            if (revision > historyRevision + 1 && historyRevision >= 0) {
+                history.clear();
+                moreHistory = false;
+            } else history.removeIf(row -> key.equals(row.optString("key")));
+            historyRevision = revision;
+            latestPage = "";
+            acknowledged.remove(key);
+            stopVoicePlayback();
+            adapter.notifyDataSetChanged();
+            schedule(0);
+        }, error -> {
+            deleting = false;
+            if (active && view == viewGeneration) setNotice("Не удалось удалить сообщение.");
+        });
+    }
+
+    private View bubble(ViewGroup parent, JSONObject row) {
+        boolean outgoing = row.optBoolean("outgoing");
+        var frame = new LinearLayout(activity);
+        frame.setGravity(outgoing ? Gravity.RIGHT : Gravity.LEFT);
+        frame.setPadding(dp(3), dp(3), dp(3), dp(3));
+        var card = activity.column();
+        card.setPadding(dp(10), dp(8), dp(10), dp(7));
+        card.setBackground(activity.shape(outgoing ? 0xFF25554F : 0xFF1B363E, 15, 0));
+        String author = row.optString("author");
+        if (!author.isEmpty()) card.addView(activity.label(author, 11, MainActivity.MINT, true));
+        JSONObject photo = row.optJSONObject("photo");
+        if (photo != null) bindAttachment(card, photo, outgoing, Kind.PHOTO);
+        JSONObject voice = row.optJSONObject("voice");
+        if (voice != null) bindAttachment(card, voice, outgoing, Kind.VOICE);
+        JSONObject audio = row.optJSONObject("audio");
+        if (audio != null) bindAttachment(card, audio, outgoing, Kind.AUDIO);
+        JSONObject file = row.optJSONObject("file");
+        if (file != null) bindAttachment(card, file, outgoing, Kind.FILE);
+        var content = activity.label(row.optString("text"), 15, MainActivity.PAPER, false);
+        int width = parent.getWidth() > 0 ? parent.getWidth() : activity.getResources().getDisplayMetrics().widthPixels;
+        content.setMaxWidth(Math.max(dp(130), (int)(width * .71)));
+        content.setTextIsSelectable(true);
+        if (canDelete()) content.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback() {
+            @Override public boolean onCreateActionMode(android.view.ActionMode mode, android.view.Menu menu) {
+                menu.add(0, 0x7f100501, 10, "Удалить у себя");
+                return true;
+            }
+            @Override public boolean onPrepareActionMode(android.view.ActionMode mode, android.view.Menu menu) { return false; }
+            @Override public boolean onActionItemClicked(android.view.ActionMode mode, android.view.MenuItem item) {
+                if (item.getItemId() != 0x7f100501) return false;
+                mode.finish();
+                confirmDelete(row);
+                return true;
+            }
+            @Override public void onDestroyActionMode(android.view.ActionMode mode) { }
+        });
+        if (!row.optString("text").isEmpty()) activity.add(card, content, author.isEmpty() ? 0 : 3);
+        String time = android.text.format.DateFormat.getTimeFormat(activity).format(new Date(row.optLong("time")));
+        String delivery = row.optString("delivery");
+        if ("queued".equals(delivery)) time += " · В очереди";
+        if ("delivered".equals(delivery)) time += " · Доставлено";
+        if ("partial".equals(delivery)) time += " · Доставлено не всем";
+        if ("cancelled".equals(delivery)) time += " · Отменено";
+        var stamp = activity.label(time, 10, MainActivity.MUTED, false);
+        stamp.setGravity(Gravity.RIGHT);
+        if (canDelete()) {
+            card.setOnLongClickListener(anchor -> messageOptions(anchor, row));
+            stamp.setOnLongClickListener(anchor -> messageOptions(anchor, row));
+        }
+        activity.add(card, stamp, 4);
+        frame.addView(card, new LinearLayout.LayoutParams(-2, -2));
+        return frame;
+    }
+}

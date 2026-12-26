@@ -23,7 +23,7 @@ sealed partial class OrbitSession
         if (minimizeHook != 0) return;
         minimizeCallback = (_, _, window, objectId, childId, _, _) =>
         {
-            if (window == 0 || objectId != 0 || childId != 0 || exiting || fullscreen || !settings.DockEffects ||
+            if (window == 0 || objectId != 0 || childId != 0 || exiting || DesktopWorkPaused || !settings.DockEffects ||
                 settings.MinimizeEffect == DockMinimizeEffect.Off || !SystemParameters.ClientAreaAnimation) return;
             app.Dispatcher.BeginInvoke(DispatcherPriority.Background, () => AnimateMinimize(window));
         };
@@ -39,7 +39,7 @@ sealed partial class OrbitSession
 
     void AnimateMinimize(nint window)
     {
-        if (exiting || !dock.IsVisible || fullscreen || settings.MinimizeEffect == DockMinimizeEffect.Off ||
+        if (exiting || !dock.IsVisible || DesktopWorkPaused || settings.MinimizeEffect == DockMinimizeEffect.Off ||
             !settings.DockEffects || !SystemParameters.ClientAreaAnimation) return;
         var now = Environment.TickCount64;
         if (window == lastMinimized && now - lastMinimizedAt < 400) return;

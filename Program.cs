@@ -28,30 +28,48 @@ static class Program
 #else
         bool networkPreview = args is ["--network-preview"];
 #endif
-        if (!networkPreview && args is ["--watch-taskbar", var owner] && int.TryParse(owner, out int pid))
+#if ORBIT_MOBILE_PREVIEW
+        bool mobilePreview = true;
+#else
+        bool mobilePreview = args is ["--mobile-preview"];
+#endif
+#if ORBIT_GAME_PREVIEW
+        bool gamePreview = true;
+#else
+        bool gamePreview = args is ["--game-preview"];
+#endif
+        if (args is ["--watch-taskbar", ..])
         {
-            Taskbar.Watch(pid);
+            if (!networkPreview && !mobilePreview && !gamePreview &&
+                args is [_, var owner, var token] && int.TryParse(owner, out int pid) && Guid.TryParseExact(token, "N", out var id))
+                TaskbarRecovery.Watch(pid, id);
             return;
         }
 
-        bool preview = !networkPreview && args.Length >= 2 && args[0] == "--preview";
-        string mutex = networkPreview ? @"Local\OrbitLauncher.NetworkPreview" : @"Local\OrbitLauncher";
+        bool preview = !networkPreview && !mobilePreview && !gamePreview && args.Length >= 2 && args[0] == "--preview";
+        string mutex = mobilePreview ? @"Local\OrbitLauncher.MobilePreview" :
+            gamePreview ? @"Local\OrbitLauncher.GamePreview" :
+            networkPreview ? @"Local\OrbitLauncher.NetworkPreview" : @"Local\OrbitLauncher";
         using var instance = new Mutex(true, mutex, out var first);
         if (!first && !preview) return;
         try
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             MenuTheme.Install(app);
-            if (networkPreview) Catalog.UseNetworkPreviewProfile();
+            if (mobilePreview) Catalog.UseMobilePreviewProfile();
+            else if (gamePreview) Catalog.UseGamePreviewProfile();
+            else if (networkPreview) Catalog.UseNetworkPreviewProfile();
             using var orbit = new OrbitSession(app, preview, networkPreview);
-            using var shutdown = preview || networkPreview ? null :
+            using var shutdown = preview || networkPreview || mobilePreview || gamePreview ? null :
                 new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OrbitLauncher.Shutdown");
             var wait = shutdown is null ? null : ThreadPool.RegisterWaitForSingleObject(shutdown,
                 (_, _) => app.Dispatcher.BeginInvoke(orbit.RequestExit), null, Timeout.Infinite, true);
             bool login = args is [LoginStartup.LoginArgument];
             app.Startup += (_, _) =>
             {
-                if (networkPreview) orbit.StartNetworkPreview();
+                if (mobilePreview) orbit.StartMobilePreview();
+                else if (gamePreview) orbit.StartGamePreview();
+                else if (networkPreview) orbit.StartNetworkPreview();
                 else orbit.Start(preview ? args[1] : null, preview && args.Length > 2 ? args[2] : null, login);
             };
             try { app.Run(); }
@@ -125,16 +143,18 @@ sealed partial class OrbitSession : IDisposable
     WindowsKey? windowsKey;
     bool exiting;
 
-    public OrbitSession(Application app, bool preview, bool networkPreview = false)
+    public OrbitSession(Application app, bool preview, bool networkPreview = false, bool desktopPreview = false)
     {
         this.app = app;
         this.preview = preview;
         this.networkPreview = networkPreview;
+        this.desktopPreview = desktopPreview;
         settings = preview ? new() : Catalog.Load();
+        if (desktopPreview) PrepareDesktopPreview();
         favorites = settings.Favorites ??= new List<Item>(settings.Pins);
         ApplyAccent();
         desktop = new DesktopWidgets(settings, Save, Launch,
-            entry => BuildWidget(new List<MenuWidget>(), entry.Widget, entry), desktopWidgetUpdates.Clear, Accent);
+            entry => BuildWidget(new List<MenuWidget>(), entry.Widget, entry), Accent);
         dock.ShowActivated = false;
         dock.Topmost = settings.DockTopmost;
         dock.SizeToContent = SizeToContent.WidthAndHeight;
@@ -146,6 +166,7 @@ sealed partial class OrbitSession : IDisposable
             {
                 ConfigureLauncherKey();
                 ConfigureChatHotkey();
+                BindGameShortcut();
             }
         };
         launcher.Topmost = true;
@@ -169,6 +190,7 @@ sealed partial class OrbitSession : IDisposable
         };
         launcher.Closing += (_, e) => { if (!exiting) { e.Cancel = true; HideLauncher(); } };
         monitor.Tick += (_, _) => MaintainWindows();
+        gameRunWatch.Tick += (_, _) => TickConsoleRun();
         proximity.Tick += (_, _) => UpdateProximity();
         widgetTimer.Tick += (_, _) => SampleWidgets();
         musicTimer.Tick += (_, _) => SampleMusic();
@@ -220,32 +242,35 @@ sealed partial class OrbitSession : IDisposable
             ApplyAccent();
         }
         BuildDock();
+        desktopReady = !preview;
         if (!preview)
         {
-            dockWanted = !settings.AutoHideDock && !Native.IsFullscreenWindow(Native.GetForegroundWindow());
+            dockWanted = !otherDock && !settings.AutoHideDock && !Native.IsFullscreenWindow(Native.GetForegroundWindow());
             dock.Opacity = dockWanted ? 1 : 0;
             dockSlide.Y = dockWanted ? 0 : dockHeight;
             _ = new WindowInteropHelper(dock).EnsureHandle();
             if (dockWanted) dock.Show();
-            StartMinimizeEffects();
+            if (!otherDock) StartMinimizeEffects();
             StartForegroundMonitor();
             MenuTheme.MenuClosed += OnContextMenuClosed;
             SetupTray();
             ResumeLocalChat();
+            RestoreMobileNetwork();
             monitor.Start();
-            widgetTimer.Start();
-            updateTimer.Start();
+            ScheduleWidgetTimer(paused: false);
+            if (!desktopPreview) updateTimer.Start();
             steamTimer.Start();
             MaintainWindows();
-            if (fullscreen) desktop.SetSuspended(true);
+            if (DesktopWorkPaused) desktop.SetSuspended(true);
             desktop.Refresh();
             _ = app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
             {
-                if (!exiting && !fullscreen && builtPage is null) BuildLauncher();
+                if (!exiting && !DesktopWorkPaused && builtPage is null) BuildLauncher();
             });
             if (windowsKey?.Active != true && !hotkeyRegistered && notice.Length == 0)
                 notice = "Сочетание занято. Выберите другое в настройках Orbit.";
-            if (login && settings.OpenLauncherAtLogin) Open();
+            if (desktopPreview && settings.PreviewStartInGames) OpenGameConsole();
+            else if (desktopPreview || login && settings.OpenLauncherAtLogin) Open();
         }
         if (login) await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if (!docs) await LoadApps();
@@ -290,6 +315,7 @@ sealed partial class OrbitSession : IDisposable
                 page = SectionPage(sampleSection);
                 if (previewMode == "monitoring")
                 {
+                    settings.ContinuousMonitoring = true;
                     sampleSection.Widgets = new()
                     {
                         new() { Kind = MenuWidgetKind.System, Metric = WidgetMetric.Cpu, View = WidgetView.Chart, IntervalSeconds = 1 },
@@ -366,7 +392,7 @@ sealed partial class OrbitSession : IDisposable
     async Task LoadSteam()
     {
         if (steamLoading) return;
-        if (fullscreen && !preview) { pendingSteam = true; return; }
+        if (DesktopWorkPaused && !preview) { pendingSteam = true; return; }
         pendingSteam = false;
         if (!settings.Steam) { games = Array.Empty<Item>(); RefreshSteamWidgets(); CatalogResultsChanged(steam: true); return; }
         steamLoading = true;
@@ -376,27 +402,29 @@ sealed partial class OrbitSession : IDisposable
             if (settings.Steam) games = found;
         }
         catch (Exception ex) { Report("Ошибка чтения Steam. " + ex.Message); }
-        finally { steamLoading = false; if (!fullscreen) RefreshSteamWidgets(); CatalogResultsChanged(steam: true); }
+        finally { steamLoading = false; if (!DesktopWorkPaused) RefreshSteamWidgets(); CatalogResultsChanged(steam: true); }
     }
 
     void CatalogResultsChanged(bool steam = false)
     {
+        if (!steam && !consoleReading && gameConsole is not null) FillConsoleLibrary();
         if (exiting || query.Length == 0 && (!steam || page != "Steam")) return;
-        if (preview || launcher.IsVisible && !fullscreen) RenderResults();
+        if (preview || launcher.IsVisible && !DesktopWorkPaused) RenderResults();
         else catalogDirty = true;
     }
 
     void SetupTray()
     {
         tray.Icon = System.Drawing.SystemIcons.Application;
-        tray.Text = "Orbit";
+        tray.Text = desktopPreview ? "Orbit 3.0 · " + HotkeyLabel() : "Orbit";
         var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("Открыть Orbit", null, (_, _) => Open());
+        menu.Items.Add(desktopPreview ? "Открыть Orbit 3.0" : "Открыть Orbit", null, (_, _) => Open());
         menu.Items.Add("Настройки Orbit", null, (_, _) => Open("Настройки"));
+        menu.Items.Add("Игровой режим · Бета" + (desktopGameShortcut is null ? "" : "    " + desktopGameShortcut), null, (_, _) => OpenGameConsole());
         var islandItem = menu.Items.Add("Показать остров", null, (_, _) => ToggleIsland());
         menu.Opening += (_, _) => islandItem.Text = $"{(settings.IslandEnabled ? "Скрыть" : "Показать")} «{IslandName}»";
         menu.Items.Add("Добавить виджет на рабочий стол", null, (_, _) => OpenWidgetLibrary(null));
-        menu.Items.Add("Выйти", null, (_, _) => Exit());
+        menu.Items.Add(desktopPreview ? "Завершить Orbit 3.0" : "Выйти", null, (_, _) => Exit());
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => Toggle();
         tray.Visible = true;
@@ -406,6 +434,11 @@ sealed partial class OrbitSession : IDisposable
     {
         if (message == 0x312 && wParam == 1) { Toggle(); handled = true; }
         else if (message == 0x312 && wParam == ChatHotkeyRegistration) { ChatHotkeyPressed(); handled = true; }
+        else if (message == 0x312 && wParam == DesktopGames && desktopGameShortcut is not null)
+        {
+            handled = true;
+            app.Dispatcher.BeginInvoke(SwitchGameMode, DispatcherPriority.Input);
+        }
         return 0;
     }
 
@@ -416,7 +449,7 @@ sealed partial class OrbitSession : IDisposable
         windowsKey = null;
         if (hotkeyRegistered) Native.UnregisterHotKey(dockSource.Handle, 1);
         hotkeyRegistered = false;
-        if (settings.UseWindowsKey)
+        if (!desktopPreview && settings.UseWindowsKey)
         {
             var dispatcher = launcher.Dispatcher;
             windowsKey = new WindowsKey(() =>
@@ -447,7 +480,7 @@ sealed partial class OrbitSession : IDisposable
         Native.RegisterHotKey(dockSource.Handle, id, modifiers | 0x4000, (uint)KeyInterop.VirtualKeyFromKey(value));
 
     string HotkeyLabel() => windowsKey?.Active == true || preview && settings.UseWindowsKey
-        ? "Win" : ShortcutLabel(settings.Modifiers, settings.Hotkey);
+        ? "Win" : desktopPreview && !hotkeyRegistered ? "Через трей" : ShortcutLabel(settings.Modifiers, settings.Hotkey);
 
     static string ShortcutLabel(uint modifiers, string key) => string.Join(" + ", new[]
     {
@@ -496,9 +529,9 @@ sealed partial class OrbitSession : IDisposable
 
     void LayoutWindows()
     {
-        if (!fullscreen)
+        if (!DesktopWorkPaused)
         {
-            if (settings.CompactTaskbar) compact = taskbar.TryCompact(settings.AutoHideTray ? trayReveal : 1);
+            if (!desktopPreview && settings.CompactTaskbar) compact = taskbar.TryCompact(settings.AutoHideTray ? trayReveal : 1);
             else { taskbar.Disable(); compact = false; }
         }
 
@@ -518,7 +551,7 @@ sealed partial class OrbitSession : IDisposable
         if (!surface.IsMeasureValid) surface.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = surface.DesiredSize.Width;
         dockHeight = surface.DesiredSize.Height;
-        bool compactDesktop = compact && !fullscreen;
+        bool compactDesktop = compact && !DesktopWorkPaused;
         double bottom = compactDesktop ? SystemParameters.PrimaryScreenHeight : area.Bottom;
         dock.Left = Math.Round((area.Left + (area.Width - width) / 2) * dpi.DpiScaleX) / dpi.DpiScaleX;
         dock.Top = bottom - dockHeight - (compactDesktop ? 3 : 8);
@@ -529,8 +562,8 @@ sealed partial class OrbitSession : IDisposable
 
     void UpdateProximity()
     {
-        if (dock.Content is not FrameworkElement surface) return;
-        if (fullscreen) { SetDockVisible(fullscreenPeek, immediate: true); return; }
+        if (otherDock || dock.Content is not FrameworkElement surface) return;
+        if (DesktopWorkPaused) { SetDockVisible(fullscreenPeek, immediate: true); return; }
         bool autoTray = compact && settings.AutoHideTray;
         if (!settings.AutoHideDock && !autoTray) { SetDockVisible(true); return; }
 
@@ -546,7 +579,7 @@ sealed partial class OrbitSession : IDisposable
         long now = Environment.TickCount64;
         if (dockNear || (surface.IsMouseOver && dockWanted)) dockHoldUntil = now + 190;
         SetDockVisible(!settings.AutoHideDock || launcher.IsVisible || dockNear || now < dockHoldUntil ||
-            DockPointerHeld || MenuTheme.IsMenuOpen);
+            DockPointerHeld || MenuTheme.IsMenuOpen || dockPicker != null);
 
         if (!autoTray) return;
         bool trayNear = taskbar.IsNear(cursor, trayReveal > 0);
@@ -562,6 +595,8 @@ sealed partial class OrbitSession : IDisposable
 
     void SetDockVisible(bool show, bool immediate = false)
     {
+        if (otherDock) { show = false; immediate = true; }
+        if (!show) CloseDockPicker();
         if (dock.Content is UIElement surface) surface.IsHitTestVisible = show;
         if (immediate)
         {
@@ -599,6 +634,7 @@ sealed partial class OrbitSession : IDisposable
 
     void BuildDock()
     {
+        CloseDockPicker();
         SetButtonTheme(settings.ThemeButtons, settings.ButtonOpacity);
         var row = new Grid();
         var motion = new DockMotion(() => UseMotion);
@@ -641,6 +677,7 @@ sealed partial class OrbitSession : IDisposable
                 VerticalOffset = -5, IsHitTestVisible = false };
             ToolTipService.SetInitialShowDelay(button, 600);
             button.ContextMenu = DockContextMenu(entry, art);
+            if (settings.DockWindowPreviews) AttachDockPicker(button, entry);
             (i % 2 == 0 ? left : right).Children.Add(button);
         }
         UpdateDockIndicators();
@@ -679,17 +716,9 @@ sealed partial class OrbitSession : IDisposable
         };
         handle.PreviewMouseLeftButtonUp += (_, _) => { start = null; pull.Y = 0; };
         handle.LostMouseCapture += (_, _) => { start = null; pull.Y = 0; };
-        var dockCenter = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        dockCenter.Children.Add(handle);
-        var chatButton = Button(null, ChatOrCallFromDock,
-            Chrome(ThemeTone.Control, "#303953"), new Thickness(8));
-        chatButton.Width = 38;
-        chatButton.Height = 36;
-        chatButton.Margin = new Thickness(0, 0, 4, 0);
-        ConfigureChatDock(chatButton);
-        dockCenter.Children.Add(chatButton);
-        Grid.SetColumn(dockCenter, 1);
-        row.Children.Add(dockCenter);
+        handle.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(handle, 1);
+        row.Children.Add(handle);
 
         var surface = Panel(Brushes.Transparent, 19);
         surface.IsHitTestVisible = preview || dockWanted;
@@ -722,15 +751,16 @@ sealed partial class OrbitSession : IDisposable
 
     void Open(string tab = FavoritesPage, double pullDistance = 0)
     {
+        CloseDockPicker();
         RefreshFullscreen();
         bool needsBuild = builtPage != tab || query.Length != 0;
         page = tab;
         query = "";
         PlaceWindows();
         if (needsBuild) BuildLauncher();
-        else if (!fullscreen && (catalogDirty || refreshAfterMenu)) RenderResults();
+        else if (!DesktopWorkPaused && (catalogDirty || refreshAfterMenu)) RenderResults();
 
-        if (fullscreen)
+        if (DesktopWorkPaused)
         {
             fullscreenPeek = true;
             dock.Topmost = true;
@@ -742,7 +772,7 @@ sealed partial class OrbitSession : IDisposable
             Reveal(pullDistance);
         }
         if (dismissing) Reveal(pullDistance);
-        if (!fullscreen) UpdateProximity();
+        if (!DesktopWorkPaused) UpdateProximity();
         launcher.Activate();
         if (!preview) foregroundWatch.Start();
         search?.Focus();
@@ -891,7 +921,7 @@ sealed partial class OrbitSession : IDisposable
     void ApplyLauncherMaterial()
     {
         if (backdrop is null || launcherSheen is null) return;
-        if (fullscreen) backdrop.Background = Chrome(ThemeTone.Window, "#182137");
+        if (DesktopWorkPaused) backdrop.Background = Chrome(ThemeTone.Window, "#182137");
         else
         {
             var key = (settings.MenuBackground, settings.BackgroundPath, settings.ThemeBackground, OrbitPalette.FollowsWindows);
@@ -902,8 +932,8 @@ sealed partial class OrbitSession : IDisposable
             }
             backdrop.Background = launcherMaterial;
         }
-        backdrop.Opacity = fullscreen ? 1 : settings.Opacity;
-        launcherSheen.Visibility = fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        backdrop.Opacity = DesktopWorkPaused ? 1 : settings.Opacity;
+        launcherSheen.Visibility = DesktopWorkPaused ? Visibility.Collapsed : Visibility.Visible;
     }
 
     void BuildLauncher()
@@ -915,7 +945,6 @@ sealed partial class OrbitSession : IDisposable
         SetButtonTheme(settings.ThemeButtons, settings.ButtonOpacity);
         search = null;
         results = null;
-        widgetUpdates.Clear();
         firstResult = null;
         shell = Panel(Brushes.Transparent, 29);
         chrome.Children.Clear();
@@ -951,12 +980,15 @@ sealed partial class OrbitSession : IDisposable
         var footerStatus = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
         footer.Children.Add(footerStatus);
         footer.Children.Add(SystemActionsBar());
-        var hotkey = Label(Ui("Esc  Закрыть   ·   ", "Esc  Close   ·   ") + HotkeyLabel(), 11.5, Muted);
+        var hotkey = Label((desktopPreview ? "Orbit 3.0   ·   " : "") + Ui("Esc  Закрыть   ·   ", "Esc  Close   ·   ") + HotkeyLabel(), 11.5, Muted);
         DockPanel.SetDock(hotkey, Dock.Right);
         footerStatus.Children.Add(hotkey);
         feedback = Label(notice.Length > 0 ? notice : Ui("Правый клик — действия", "Right-click for actions"), 11, Muted);
         feedback.TextTrimming = TextTrimming.CharacterEllipsis;
-        footerStatus.Children.Add(feedback);
+        var messages = new StackPanel();
+        messages.Children.Add(feedback);
+        AddDesktopResume(messages);
+        footerStatus.Children.Add(messages);
 
         if (inSettings || inHidden)
         {
@@ -1096,7 +1128,6 @@ sealed partial class OrbitSession : IDisposable
         if (results is not { } target) return;
         CancelSearch();
         int generation = ++resultGeneration;
-        widgetUpdates.Clear();
         firstResult = null;
         displayedSearch = null;
         string term = query.Trim();
@@ -1286,7 +1317,7 @@ sealed partial class OrbitSession : IDisposable
 
         Panel SettingsGroupPage()
     {
-        if (settingsGroup == SettingsGroup.Updates) return UpdatePage();
+        if (settingsGroup == SettingsGroup.Updates) return desktopPreview ? DesktopPreviewInfo() : UpdatePage();
         var panel = new StackPanel();
         void Section(string title, string detail, FrameworkElement control)
         {
@@ -1370,20 +1401,26 @@ sealed partial class OrbitSession : IDisposable
                     hotkeyRegistered = true;
                     settings.Modifiers = flags;
                     settings.Hotkey = candidate.ToString();
+                    if (desktopPreview) tray.Text = "Orbit 3.0 · " + HotkeyLabel();
                     Report("Горячая клавиша сохранена.");
                     Save();
                     BuildDock();
                     BuildLauncher();
                 };
-                Section("Открывать по Win", "Одиночное нажатие открывает Orbit. Сочетания Windows сохраняются.",
+                if (!desktopPreview) Section("Открывать по Win", "Одиночное нажатие открывает Orbit. Сочетания Windows сохраняются.",
                     Switch(settings.UseWindowsKey, () => { settings.UseWindowsKey = !settings.UseWindowsKey; ConfigureLauncherKey(); BuildDock(); }));
                 if (!settings.UseWindowsKey || windowsKey?.Active != true && !preview)
                     Section("Горячая клавиша", "Выберите сочетание для вызова Orbit.", key);
+                if (desktopPreview)
+                    Section("Начинать с игр", "При открытии Orbit 3.0 сразу показывать игровую библиотеку. Выход из неё возвращает на рабочий стол.",
+                        Switch(settings.PreviewStartInGames, () => settings.PreviewStartInGames = !settings.PreviewStartInGames));
                 break;
             }
             case SettingsGroup.Dock:
             {
-                Section("Компактная панель Windows", "Экспериментально. Для основной панели внизу экрана; системный трей остаётся на месте.",
+                if (desktopPreview && otherDock)
+                    Section("Док Orbit 3.0", "Сейчас работает док установленной версии. После её закрытия док 3.0 появится автоматически.", Label("Ожидание", 12, Muted));
+                if (!desktopPreview) Section("Компактная панель Windows", "Экспериментально. Для основной панели внизу экрана; системный трей остаётся на месте.",
                     Switch(settings.CompactTaskbar, () =>
                     {
                         settings.CompactTaskbar = !settings.CompactTaskbar;
@@ -1425,6 +1462,8 @@ sealed partial class OrbitSession : IDisposable
                 Section("Размер дока", "Масштаб панели и значков.", dockSizes);
                 Section("Запущенные приложения", "Показывать открытые окна, включая незакреплённые приложения.",
                     Switch(settings.ShowRunningApps, () => { settings.ShowRunningApps = !settings.ShowRunningApps; BuildDock(); }));
+                Section("Миниатюры окон", "При наведении на значок можно выбрать или закрыть конкретное окно.",
+                    Switch(settings.DockWindowPreviews, () => { settings.DockWindowPreviews = !settings.DockWindowPreviews; BuildDock(); }));
                 Section("Эффекты дока", "Иконки приподнимаются рядом с курсором.",
                     Switch(settings.DockEffects, () => { settings.DockEffects = !settings.DockEffects; BuildDock(); }));
                 Section("Сворачивание в док", "Переход окна к иконке приложения при сворачивании.", DockMinimizeOptions());
@@ -1508,10 +1547,17 @@ sealed partial class OrbitSession : IDisposable
                     Button(Label("Добавить", 12), () => PickTarget(AddDesktop), Chrome(ThemeTone.Control, "#393F5D")));
                 break;
             }
+            case SettingsGroup.Mobile:
+            {
+                panel.Children.Add(MobileOptions());
+                break;
+            }
             case SettingsGroup.System:
             {
-                Section("Запуск вместе с Windows", "Orbit открывается при входе в вашу учётную запись.",
+                if (!desktopPreview) Section("Запуск вместе с Windows", "Orbit открывается при входе в вашу учётную запись.",
                         StartupControl());
+                Section("Постоянный мониторинг", "Собирать историю графиков при скрытом меню, в том числе в играх. В выключенном режиме доступны числа и шкалы.",
+                    Switch(settings.ContinuousMonitoring, ChangeMonitoringMode));
                 Section("Горячая клавиша чатов", "Нажмите кнопку и введите сочетание. Delete отключает, Esc отменяет.",
                     ChatHotkeyEditor());
                 Section("Входящие звонки", "Показывать сообщение с кнопками ответа при закрытом меню.",
@@ -1527,6 +1573,11 @@ sealed partial class OrbitSession : IDisposable
                         RefreshIncomingCallNotice();
                     }));
 
+                if (desktopPreview)
+                {
+                    Section("Orbit 3.0", "Закрыть только эту тестовую версию и отключить её пульт.", Button(Label("Завершить", 12), Exit, Chrome(ThemeTone.Control, "#393F5D")));
+                    break;
+                }
                 var remover = Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe");
                 var uninstall = Button(Label("Удалить", 12, Chrome(ThemeTone.Danger, "#FFC1C7"), true), () =>
                 {
@@ -1870,6 +1921,7 @@ sealed partial class OrbitSession : IDisposable
     {
         notice = message;
         if (feedback is not null) feedback.Text = message;
+        PaintDesktopResume();
     }
 
     void Exit() => RequestExit();
@@ -1884,6 +1936,9 @@ sealed partial class OrbitSession : IDisposable
     public void Dispose()
     {
         exiting = true;
+        CloseDockPicker();
+        gameConsole?.Close();
+        gameRunWatch.Stop();
         monitor.Stop();
         proximity.Stop();
         updateTimer.Stop();
@@ -1893,8 +1948,16 @@ sealed partial class OrbitSession : IDisposable
         MenuTheme.MenuClosed -= OnContextMenuClosed;
         CloseDockFlights();
         updateLifetime.Cancel();
-        if (chatHotkey && dockSource is { } source) Native.UnregisterHotKey(source.Handle, ChatHotkeyRegistration);
+        if (dockSource is { IsDisposed: false } source)
+        {
+            if (chatHotkey) Native.UnregisterHotKey(source.Handle, ChatHotkeyRegistration);
+            if (hotkeyRegistered) Native.UnregisterHotKey(source.Handle, 1);
+            if (desktopGameShortcut is not null) Native.UnregisterHotKey(source.Handle, DesktopGames);
+        }
         StopChatPresence();
+        WatchMobileNetwork(false);
+        mobileHost?.Dispose();
+        mobileHost = null;
         localCall?.Shutdown();
         if (localChat is { } chat)
         {

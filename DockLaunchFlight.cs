@@ -91,7 +91,7 @@ sealed partial class OrbitSession
             if (drawnFrame == frame) return;
             drawnFrame = frame;
             double t = Math.Clamp(clock.Elapsed.TotalMilliseconds / duration, 0, 1);
-            if (t >= 1 || exiting || fullscreen) { motion.Close(); return; }
+            if (t >= 1 || exiting || DesktopWorkPaused) { motion.Close(); return; }
             double travel = t * t * (3 - 2 * t);
             double bend = Math.Min(shrinking ? 62 : 82, (end - start).Length * .14) * Math.Sin(Math.PI * travel);
             var position = new Point(start.X + (end.X - start.X) * travel,

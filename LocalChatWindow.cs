@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -9,6 +10,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using static Orbit.Visuals;
@@ -32,7 +34,8 @@ sealed partial class OrbitSession
         if (localChat is { } ready) return ready;
         try
         {
-            var service = await (chatLoading ??= Task.Run(() => LocalMessenger.Open(LocalChatFolder)));
+            int port = mobilePreviewActive || gamePreviewActive || desktopPreview ? 0 : LocalMessenger.Port;
+            var service = await (chatLoading ??= Task.Run(() => LocalMessenger.Open(LocalChatFolder, port)));
             if (exiting)
             {
                 service.Dispose();
@@ -101,7 +104,8 @@ sealed partial class OrbitSession
             var workArea = SystemParameters.WorkArea;
             var window = new Window
             {
-                Title = networkPreview ? "Чаты Orbit · тест 2.1" : "Чаты Orbit",
+                Title = desktopPreview ? "Чаты Orbit 3.0" : mobilePreviewActive ? "Чаты Orbit · профиль Mobile" :
+                    networkPreview ? "Чаты Orbit · тест 2.1" : "Чаты Orbit",
                 Width = Math.Clamp(settings.ChatWindowWidth, 380, Math.Max(380, workArea.Width)),
                 Height = Math.Clamp(settings.ChatWindowHeight, 390, Math.Max(390, workArea.Height)),
                 MinWidth = 380, MinHeight = 390,
@@ -137,6 +141,12 @@ sealed partial class OrbitSession
                     MessageBox.Show(message, "Чаты Orbit · тест 2.1", MessageBoxButton.OK, MessageBoxImage.Error);
                     RequestExit();
                 }
+                else if (mobilePreviewActive)
+                {
+                    mobileStatus = message;
+                    MobileOptionsChanged?.Invoke();
+                }
+                else if (gamePreviewActive) gameConsole?.ShowFailure(message);
                 else
                 {
                     Open();
@@ -199,7 +209,18 @@ sealed partial class OrbitSession
         string? active = initialPeer ?? service.Profile.Messages.LastOrDefault(message => message.Unread)?.Conversation
             ?? service.Profile.Contacts.FirstOrDefault()?.Id
             ?? service.Profile.Groups.FirstOrDefault(group => group.State != ChatGroupState.Left)?.Conversation;
-        bool sending = false, changingNetwork = false;
+        var lastContacts = service.Profile.Contacts;
+        bool changingNetwork = false;
+        string? composerConversation = null, preparingFor = null;
+        var textDrafts = new Dictionary<string, string>(StringComparer.Ordinal);
+        var fileDrafts = new Dictionary<string, ChatAttachmentDraft>(StringComparer.Ordinal);
+        var sendingDrafts = new HashSet<string>(StringComparer.Ordinal);
+        var playback = new ChatVoicePlayback();
+        var recordingClock = new Stopwatch();
+        var recordingTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
+        VoiceRecorder? recorder = null;
+        string? recordingFor = null;
+        bool recordingBusy = false;
         int refreshQueued = 0, progressQueued = 0;
         var grid = new Grid { Margin = new Thickness(14) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(202) });
@@ -349,6 +370,37 @@ sealed partial class OrbitSession
         var blockedNotice = Label("Контакт заблокирован", 12, Muted);
         blockedNotice.Margin = new Thickness(2, 0, 0, 6);
         footer.Children.Add(blockedNotice);
+        var draftCard = Panel(Chrome(ThemeTone.Inset, "#7D1B2740"), 10,
+            new Thickness(8, 5, 6, 5), Chrome(ThemeTone.Edge, "#334F6483"));
+        draftCard.Visibility = Visibility.Collapsed;
+        footer.Children.Add(draftCard);
+        var draftRow = new DockPanel();
+        draftCard.Child = draftRow;
+        var draftRemove = Button(Glyph("\uE711", 12, Muted), null, Chrome(ThemeTone.Control, "#50476285"));
+        draftRemove.VerticalAlignment = VerticalAlignment.Center;
+        draftRemove.ToolTip = "Убрать вложение";
+        System.Windows.Automation.AutomationProperties.SetName(draftRemove, "Убрать вложение");
+        DockPanel.SetDock(draftRemove, Dock.Right);
+        draftRow.Children.Add(draftRemove);
+        var draftImage = new Image { Width = 48, Height = 38, Stretch = Stretch.Uniform,
+            Margin = new Thickness(0, 0, 8, 0) };
+        DockPanel.SetDock(draftImage, Dock.Left);
+        draftRow.Children.Add(draftImage);
+        var draftPlayIcon = Glyph("\uE768", 14, Accent);
+        var draftPlay = Button(draftPlayIcon, null, Chrome(ThemeTone.Control, "#50476285"));
+        draftPlay.Width = draftPlay.Height = 36;
+        draftPlay.Margin = new Thickness(0, 0, 6, 0);
+        draftPlay.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(draftPlay, Dock.Left);
+        draftRow.Children.Add(draftPlay);
+        var draftInfo = new StackPanel { Margin = new Thickness(3, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center };
+        var draftName = Label("", 12, Text, true);
+        draftName.TextTrimming = TextTrimming.CharacterEllipsis;
+        var draftSize = Label("", 11, Muted);
+        draftInfo.Children.Add(draftName);
+        draftInfo.Children.Add(draftSize);
+        draftRow.Children.Add(draftInfo);
         var composer = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
         footer.Children.Add(composer);
         var send = Button(Glyph("\uE724", 15, Dark), null, Accent, new Thickness(11, 7, 11, 7));
@@ -363,17 +415,22 @@ sealed partial class OrbitSession
         attach.Margin = new Thickness(7, 0, 0, 0);
         DockPanel.SetDock(attach, Dock.Right);
         composer.Children.Add(attach);
+        var microphone = Glyph("\uE720", 15, Accent);
+        var record = Button(microphone, null, Chrome(ThemeTone.Control, "#50476285"));
+        record.Margin = new Thickness(7, 0, 0, 0);
+        DockPanel.SetDock(record, Dock.Right);
+        composer.Children.Add(record);
         var inputSurface = Input(out var input, "Сообщение", Accent, "");
         input.MaxLength = LocalMessenger.MessageLimit;
         composer.Children.Add(inputSurface);
 
         var messages = new StackPanel { Margin = new Thickness(0, 3, 8, 8) };
         var transcript = ChatScroll(messages);
+        var photoPreviews = new ChatPhotoPreviews(transcript, token);
         body.Children.Add(transcript);
         ChatMessage[]? drawn = null;
         ChatAttachment[] drawnFiles = Array.Empty<ChatAttachment>();
         var transferMeters = new System.Collections.Generic.Dictionary<Guid, (ChatAttachment File, ProgressBar Bar, TextBlock Caption)>();
-        bool attaching = false;
         ChatMessage[] drawnUnread = Array.Empty<ChatMessage>();
         bool readQueued = false, markingRead = false;
         string? drawnPeer = null;
@@ -399,6 +456,8 @@ sealed partial class OrbitSession
 
         void ShowChats()
         {
+            playback.Stop();
+            _ = FinishRecording(keep: true);
             showConversation = false;
             LayoutChat();
             var landing = contactRows.Children.OfType<Button>().FirstOrDefault() ?? newChat;
@@ -429,60 +488,300 @@ sealed partial class OrbitSession
             ShowChats();
         };
 
-        ChatGroup? SelectedGroup() => service.Profile.Groups.FirstOrDefault(group => group.Conversation == active);
-        bool CanCompose() => active is not null && (SelectedGroup() is { State: ChatGroupState.Joined } ||
-            !service.IsBlocked(active) && service.Profile.Contacts.Any(contact => contact.Id == active));
+        bool CanCompose(string? id) => id is not null && (service.Profile.Groups.Any(group =>
+            group.Conversation == id && group.State == ChatGroupState.Joined) ||
+            !service.IsBlocked(id) && service.Profile.Contacts.Any(contact => contact.Id == id));
 
-        bool CanAttach() => !attaching && CanCompose();
+        bool CanAttach(string? id) => id is not null && preparingFor is null && recordingFor != id &&
+            !sendingDrafts.Contains(id) && !fileDrafts.ContainsKey(id) && CanCompose(id);
 
-        async Task AttachFile(string path)
+        void RefreshComposer()
         {
-            if (active is not { } conversationId || !CanAttach()) return;
-            attaching = true;
-            attach.IsEnabled = false;
-            status.Text = "Готовим файл…";
+            if (composerConversation != active)
+            {
+                composerConversation = active;
+                playback.Stop();
+                input.Text = active is { } id ? textDrafts.GetValueOrDefault(id, "") : "";
+            }
+
+            var draft = active is { } conversationId ? fileDrafts.GetValueOrDefault(conversationId) : null;
+            bool recording = active is not null && recordingFor == active;
+            draftCard.Visibility = draft is not null || recording ? Visibility.Visible : Visibility.Collapsed;
+            draftImage.Source = draft?.Preview;
+            draftImage.Visibility = draft?.Preview is null ? Visibility.Collapsed : Visibility.Visible;
+            draftPlay.Visibility = draft?.Voice is null ? Visibility.Collapsed : Visibility.Visible;
+            UpdateDraftPlayback();
+            draftName.Text = recording ? "Голосовое сообщение" : draft?.Name ?? "";
+            draftName.ToolTip = draftName.Text;
+            draftSize.Text = recording ? RecordingStatus() : draft?.Voice is { } voice
+                ? VoiceClip.Duration(voice.Wav.Length) + " · Черновик"
+                : draft is null ? "" : FileSize(draft.Length) + " · Вложение";
+            draftRemove.IsEnabled = active is { } selected && !sendingDrafts.Contains(selected);
+            Describe(draftRemove, recording ? "Отменить запись" : "Убрать вложение");
+            input.IsEnabled = CanCompose(active);
+            attach.IsEnabled = CanAttach(active);
+            record.IsEnabled = !recordingBusy && (recording ? recorder is not null : CanAttach(active) && recordingFor is null);
+            microphone.Text = recording ? "\uE71A" : "\uE720";
+            microphone.Foreground = recording ? Chrome(ThemeTone.Danger, "#FFC1C7") : Accent;
+            Describe(record, recording ? "Остановить запись" : "Записать голосовое сообщение");
+            send.ToolTip = draft is null ? "Отправить" : "Отправить вложение";
+            UpdateSend();
+        }
+
+        string RecordingStatus() => recorder is null
+            ? recordingClock.IsRunning ? "Сохраняем запись…" : "Подключаем микрофон…"
+            : "Запись · " + recordingClock.Elapsed.ToString(@"m\:ss") + " / 1:00";
+
+        async Task BeginRecording()
+        {
+            if (active is not { } id || recordingBusy || recordingFor is not null || !CanAttach(id)) return;
+            if (fileDrafts.Values.Count(draft => draft.Voice is not null) >= 8)
+            {
+                status.Text = "Отправьте или удалите одну из восьми голосовых записей в черновиках.";
+                return;
+            }
+            playback.Stop();
+            recordingFor = id;
+            recordingBusy = true;
+            status.Text = "";
+            RefreshComposer();
             try
             {
-                await service.OfferFile(conversationId, path, token);
-                if (!token.IsCancellationRequested) status.Text = service.Listening
-                    ? "Предложение готово. Ждём согласия."
-                    : "Предложение отправится, когда будет связь.";
+                var opened = await Task.Run(VoiceRecorder.Start, token);
+                if (token.IsCancellationRequested || recordingFor != id || active != id || !CanCompose(id))
+                {
+                    await Task.Run(opened.Dispose);
+                    return;
+                }
+                recorder = opened;
+                recordingClock.Restart();
+                recordingTimer.Start();
             }
-            catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
+            catch (Exception ex) when (ChatError(ex))
+            {
+                if (active == id && !token.IsCancellationRequested) status.Text = ex.Message;
+            }
             finally
             {
-                attaching = false;
-                if (!token.IsCancellationRequested) attach.IsEnabled = CanAttach();
+                if (recorder is null) recordingFor = null;
+                recordingBusy = false;
+                if (!token.IsCancellationRequested) RefreshComposer();
             }
         }
 
+        async Task FinishRecording(bool keep)
+        {
+            if (recordingFor is not { } id) return;
+            if (recorder is not { } current)
+            {
+                if (!keep || !recordingClock.IsRunning) recordingFor = null;
+                return;
+            }
+            recorder = null;
+            recordingBusy = true;
+            recordingTimer.Stop();
+            if (!token.IsCancellationRequested) RefreshComposer();
+            try
+            {
+                var voice = await Task.Run(() =>
+                {
+                    using (current) return keep ? current.Finish() : null;
+                });
+                if (!keep || recordingFor != id || voice is null || token.IsCancellationRequested || !CanCompose(id))
+                {
+                    if (keep && voice is null && active == id && !token.IsCancellationRequested)
+                        status.Text = "Запись слишком короткая.";
+                    return;
+                }
+                fileDrafts.TryAdd(id, ChatAttachmentDraft.FromVoice(voice));
+            }
+            catch (Exception ex) when (ChatError(ex))
+            {
+                if (active == id && !token.IsCancellationRequested) status.Text = ex.Message;
+            }
+            finally
+            {
+                recordingClock.Reset();
+                recordingFor = null;
+                recordingBusy = false;
+                if (!token.IsCancellationRequested) RefreshComposer();
+            }
+        }
+
+        void UpdateDraftPlayback()
+        {
+            var voice = active is { } id ? fileDrafts.GetValueOrDefault(id)?.Voice : null;
+            bool playing = playback.Selected(voice);
+            draftPlayIcon.Text = playing ? "\uE71A" : "\uE768";
+            Describe(draftPlay, playing ? "Остановить прослушивание" : "Прослушать черновик");
+        }
+
+        async Task ToggleVoice(object key, Func<VoiceClip> load)
+        {
+            string? id = active;
+            if (recordingFor is not null) return;
+            try { await playback.Toggle(key, load, token); }
+            catch (Exception ex) when (ChatError(ex) || ex is TimeoutException)
+            {
+                if (active == id && !token.IsCancellationRequested) status.Text = ex.Message;
+            }
+        }
+
+        FrameworkElement AttachmentPlayButton(ChatAttachment file)
+        {
+            var glyph = Glyph("\uE768", 12, Accent);
+            var label = Label("", 11, Accent, true);
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            glyph.Margin = new Thickness(0, 0, 6, 0);
+            content.Children.Add(glyph);
+            content.Children.Add(label);
+            object key = (object?)file.BatchId ?? file.Id;
+            var button = Button(content, async () =>
+            {
+                if (recordingFor is not null) return;
+                if (file.Voice) await ToggleVoice(key, () => VoiceClip.ReadFile(file.Path!));
+                else playback.ToggleAudio(key, file.Path!, () => status.Text = "Не удалось воспроизвести аудиофайл.");
+            },
+                Chrome(ThemeTone.Control, "#50476285"), new Thickness(8, 5, 8, 5));
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            button.Margin = new Thickness(0, 5, 0, 2);
+            void Update()
+            {
+                bool playing = playback.Selected(key);
+                glyph.Text = playing ? "\uE71A" : "\uE768";
+                label.Text = playing ? "Остановить" : "Прослушать";
+                Describe(button, label.Text + (file.Voice ? " голосовое сообщение" : " аудиофайл"));
+            }
+            button.Loaded += (_, _) => { playback.Changed += Update; Update(); };
+            button.Unloaded += (_, _) => playback.Changed -= Update;
+            Update();
+            return button;
+        }
+
+        async Task PrepareAttachment(string id, Func<ChatAttachmentDraft> prepare)
+        {
+            if (!CanAttach(id)) return;
+            preparingFor = id;
+            status.Text = "Готовим вложение…";
+            RefreshComposer();
+            try
+            {
+                var draft = await Task.Run(prepare, token);
+                if (token.IsCancellationRequested || !CanCompose(id)) return;
+                if (draft.Png is { } png && fileDrafts.Values.Sum(item => (long)(item.Png?.Length ?? 0)) +
+                    png.Length > 24 * 1024 * 1024)
+                    throw new InvalidDataException("Слишком много изображений в черновиках. Отправьте или уберите одно из них.");
+                fileDrafts.Add(id, draft);
+                if (active == id)
+                {
+                    status.Text = "";
+                    RefreshComposer();
+                    input.Focus();
+                }
+            }
+            catch (Exception ex) when (ChatError(ex) || ex is NotSupportedException)
+            {
+                if (!token.IsCancellationRequested && active == id) status.Text = ex.Message;
+            }
+            finally
+            {
+                preparingFor = null;
+                if (!token.IsCancellationRequested) RefreshComposer();
+            }
+        }
+
+        recordingTimer.Tick += async (_, _) =>
+        {
+            if (recordingClock.Elapsed.TotalSeconds >= VoiceClip.MaxSeconds)
+                await FinishRecording(keep: true);
+            else if (recordingFor == active) draftSize.Text = RecordingStatus();
+        };
+        record.Click += async (_, _) =>
+        {
+            if (recorder is not null) await FinishRecording(keep: true);
+            else await BeginRecording();
+        };
+        playback.Changed += UpdateDraftPlayback;
+        draftPlay.Click += async (_, _) =>
+        {
+            if (active is { } id && fileDrafts.GetValueOrDefault(id)?.Voice is { } voice)
+                await ToggleVoice(voice, () => voice);
+        };
+
+        draftRemove.Click += async (_, _) =>
+        {
+            if (active is not { } id || sendingDrafts.Contains(id)) return;
+            if (recordingFor == id)
+            {
+                await FinishRecording(keep: false);
+                if (!token.IsCancellationRequested) RefreshComposer();
+                return;
+            }
+            if (fileDrafts.GetValueOrDefault(id)?.Voice is { } voice && playback.Selected(voice)) playback.Stop();
+            fileDrafts.Remove(id);
+            RefreshComposer();
+            input.Focus();
+        };
         attach.Click += async (_, _) =>
         {
-            if (!CanAttach()) return;
+            if (active is not { } id || !CanAttach(id)) return;
             var picker = new OpenFileDialog { Title = "Прикрепить файл", CheckFileExists = true };
-            if (picker.ShowDialog(window) == true) await AttachFile(picker.FileName);
+            if (picker.ShowDialog(window) == true)
+                await PrepareAttachment(id, () => ChatAttachmentDraft.FromFile(picker.FileName));
         };
 
         grid.AllowDrop = true;
         grid.PreviewDragOver += (_, e) =>
         {
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-            e.Effects = CanAttach() && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 }
+            e.Effects = CanAttach(active) && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 }
                 ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
         };
         DataObject.AddPastingHandler(input, async (_, e) =>
         {
-            if (!CanAttach() || e.DataObject.GetData(DataFormats.FileDrop) is not string[] { Length: 1 } files) return;
-            e.CancelCommand();
-            await AttachFile(files[0]);
+            if (active is not { } id || !CanCompose(id)) return;
+            try
+            {
+                if (e.DataObject.GetDataPresent(DataFormats.FileDrop))
+                {
+                    e.CancelCommand();
+                    if (e.DataObject.GetData(DataFormats.FileDrop) is string[] { Length: 1 } files && CanAttach(id))
+                        await PrepareAttachment(id, () => ChatAttachmentDraft.FromFile(files[0]));
+                    else status.Text = "К сообщению можно прикрепить один файл.";
+                }
+                else if (e.DataObject.GetDataPresent(DataFormats.Bitmap) &&
+                    e.DataObject.GetData(DataFormats.Bitmap) is BitmapSource image)
+                {
+                    e.CancelCommand();
+                    if (!CanAttach(id))
+                    {
+                        status.Text = "К сообщению можно прикрепить одно изображение.";
+                        return;
+                    }
+                    if (image.PixelWidth > 8192 || image.PixelHeight > 8192 ||
+                        (long)image.PixelWidth * image.PixelHeight > 32_000_000)
+                    {
+                        status.Text = "Изображение слишком большое. Уменьшите его и вставьте снова.";
+                        return;
+                    }
+                    var source = image.IsFrozen ? image : image.CloneCurrentValue();
+                    if (!source.IsFrozen) source.Freeze();
+                    await PrepareAttachment(id, () => ChatAttachmentDraft.FromBitmap(source));
+                }
+            }
+            catch (Exception ex) when (ChatError(ex) || ex is System.Runtime.InteropServices.ExternalException)
+            {
+                e.CancelCommand();
+                if (active == id && !token.IsCancellationRequested) status.Text = ex.Message;
+            }
         });
         grid.PreviewDrop += async (_, e) =>
         {
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
             e.Handled = true;
-            if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } files && CanAttach())
-                await AttachFile(files[0]);
+            if (active is { } id && CanAttach(id) && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } files)
+                await PrepareAttachment(id, () => ChatAttachmentDraft.FromFile(files[0]));
         };
 
         static string FileSize(long size) => size switch
@@ -491,6 +790,20 @@ sealed partial class OrbitSession
             >= 1024 => (size / 1024d).ToString("0.#") + " КБ",
             _ => size + " Б"
         };
+
+        MenuItem DeleteHistoryItem(Action remove, bool pending)
+        {
+            var item = new MenuItem { Header = "Удалить у себя…" };
+            item.Click += async (_, _) =>
+            {
+                string prompt = pending ? "Удалить из истории и отменить дальнейшую отправку?" : "Удалить из своей истории?";
+                if (MessageBox.Show(window, prompt, "Удалить у себя", MessageBoxButton.YesNo,
+                    MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                try { await Task.Run(remove, token); }
+                catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
+            };
+            return item;
+        }
 
         FrameworkElement FileCard(ChatAttachment[] transfers)
         {
@@ -504,7 +817,8 @@ sealed partial class OrbitSession
             var contents = new StackPanel();
             var summary = new DockPanel();
             var emblem = Panel(Chrome(ThemeTone.Control, "#50476285"), 9, new Thickness(7));
-            emblem.Child = Glyph("\uE8A5", 15, Accent);
+            bool audio = first.IsAudio;
+            emblem.Child = Glyph(first.Photo ? "\uEB9F" : first.Voice || audio ? "\uE720" : "\uE8A5", 15, Accent);
             emblem.Margin = new Thickness(0, 0, 9, 0);
             emblem.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(emblem, Dock.Left);
@@ -512,14 +826,56 @@ sealed partial class OrbitSession
             var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             summary.Children.Add(details);
             contents.Children.Add(summary);
-            var name = Label(first.Name, 13, Text, true);
+            var name = Label(first.Photo ? "Фото" : first.Voice ? VoiceClip.Title : first.Name, 13, Text, true);
             name.TextTrimming = TextTrimming.CharacterEllipsis;
-            name.ToolTip = first.Name;
+            name.ToolTip = name.Text;
             details.Children.Add(name);
+            if ((first.Voice || audio) && first.Path is not null && (first.Outgoing || first.State == ChatFileState.Complete))
+                details.Children.Add(AttachmentPlayButton(first));
+            if (first.Photo && MobileChats.CanView(first))
+            {
+                var preview = photoPreviews.Add(first);
+                var reveal = Button(preview, async () =>
+                {
+                    try
+                    {
+                        var bitmap = await Task.Run(() => ChatPhoto.Load(first.Path!), token);
+                        if (token.IsCancellationRequested) return;
+                        var (dialog, pane) = CreateEditor("Фото", Math.Min(650, SystemParameters.WorkArea.Width - 36));
+                        pane.Children.Add(new Image { Source = bitmap, Stretch = Stretch.Uniform,
+                            MaxHeight = SystemParameters.WorkArea.Height * .65 });
+                        var close = Button(Label("Закрыть", 12), () => dialog.DialogResult = false);
+                        close.IsCancel = true;
+                        close.HorizontalAlignment = HorizontalAlignment.Right;
+                        pane.Children.Add(close);
+                        ShowEditor(dialog, close);
+                    }
+                    catch (Exception ex) when (ChatError(ex) || ex is NotSupportedException or ArgumentException or
+                        System.Runtime.InteropServices.ExternalException)
+                    {
+                        if (!token.IsCancellationRequested) status.Text = "Не удалось открыть фото.";
+                    }
+                }, Chrome(ThemeTone.Control, "#50476285"), new Thickness(0));
+                Describe(reveal, "Открыть фото");
+                reveal.HorizontalAlignment = HorizontalAlignment.Left;
+                reveal.Margin = new Thickness(0, 4, 0, 2);
+                details.Children.Add(reveal);
+            }
+            if (first.Caption is { Length: > 0 } fileCaption)
+            {
+                var note = Label(fileCaption, 12, Text);
+                note.TextWrapping = TextWrapping.Wrap;
+                note.Margin = new Thickness(0, 3, 0, 3);
+                details.Children.Add(note);
+            }
             if (first.GroupId.HasValue)
                 foreach (var transfer in transfers) AddTransferStatus(contents, transfer);
             else AddTransferStatus(details, first);
             card.Child = contents;
+            var actions = new ContextMenu();
+            actions.Items.Add(DeleteHistoryItem(() => service.DeleteAttachment(first),
+                first.Outgoing && transfers.Any(file => file.Pending)));
+            card.ContextMenu = actions;
             return card;
         }
 
@@ -527,7 +883,7 @@ sealed partial class OrbitSession
         {
             if (file.GroupId.HasValue)
             {
-                string peer = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == file.Peer)?.Name
+                string peer = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == file.Peer)?.DisplayName
                     ?? file.Peer[..Math.Min(8, file.Peer.Length)];
                 var person = Label((file.Outgoing ? "Кому · " : "От · ") + peer, 11, Accent, true);
                 person.Margin = new Thickness(0, 7, 0, 0);
@@ -536,9 +892,9 @@ sealed partial class OrbitSession
             }
             var caption = Label("", 11, Muted);
             caption.TextWrapping = TextWrapping.Wrap;
-            caption.Text = FileSize(file.Length) + " · " + (file.State switch
+            caption.Text = (file.Voice ? VoiceClip.Duration(file.Length) : FileSize(file.Length)) + " · " + (file.State switch
             {
-                ChatFileState.Offered => file.Outgoing ? "Ждём согласия" : "Хочет отправить файл",
+                ChatFileState.Offered => file.Outgoing ? "Ждём согласия" : file.CachedMedia ? "Готово к загрузке" : "Хочет отправить файл",
                 ChatFileState.Accepted => "Передача",
                 ChatFileState.Complete => file.Outgoing ? "Передан" : "Сохранён",
                 ChatFileState.Declined => "Получатель отказался",
@@ -558,10 +914,19 @@ sealed partial class OrbitSession
                 var controls = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
                 if (!file.Outgoing && file.State == ChatFileState.Offered)
                 {
-                    controls.Children.Add(Button(Label("Принять…", 11, Dark, true), async () =>
+                    controls.Children.Add(Button(Label(file.CachedMedia ? "Загрузить" : "Принять…", 11, Dark, true), async () =>
                     {
                         try
                         {
+                            if (file.CachedMedia)
+                            {
+                                await Task.Run(() =>
+                                {
+                                    if (file.Voice) service.AcceptVoiceClip(file.Id);
+                                    else service.AcceptChatPhoto(file.Id);
+                                }, token);
+                                return;
+                            }
                             var picker = new SaveFileDialog { Title = "Куда сохранить файл", FileName = file.Name,
                                 AddExtension = false, OverwritePrompt = false };
                             if (picker.ShowDialog(window) == true) await Task.Run(() => service.AcceptFile(file.Id, picker.FileName), token);
@@ -577,7 +942,19 @@ sealed partial class OrbitSession
                 }));
                 contents.Children.Add(controls);
             }
-            else if (!file.Outgoing && file.State == ChatFileState.Complete && file.Path is { } savedPath)
+            else if (file.InlineFile && file.Path is { } cached && MobileChats.CanView(file))
+            {
+                contents.Children.Add(Button(Label("Сохранить…", 11, Text), async () =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    var picker = new SaveFileDialog { Title = "Куда сохранить файл", FileName = file.Name,
+                        AddExtension = false, OverwritePrompt = false };
+                    if (picker.ShowDialog(window) != true) return;
+                    try { await Task.Run(() => File.Copy(cached, picker.FileName, overwrite: false), token); }
+                    catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
+                }));
+            }
+            else if (!file.CachedMedia && !file.Outgoing && file.State == ChatFileState.Complete && file.Path is { } savedPath)
             {
                 var saved = Label(savedPath, 10.5, Muted);
                 saved.ToolTip = savedPath;
@@ -586,32 +963,58 @@ sealed partial class OrbitSession
             }
         }
 
-        void UpdateSend() => send.IsEnabled = CanCompose() &&
-            !sending && !string.IsNullOrWhiteSpace(input.Text);
+        void UpdateSend() => send.IsEnabled = active is { } id && CanCompose(id) &&
+            !sendingDrafts.Contains(id) && preparingFor != id && recordingFor != id &&
+            (!string.IsNullOrWhiteSpace(input.Text) || fileDrafts.ContainsKey(id));
 
         async Task Deliver(Guid? retry = null)
         {
-            if (active is not { } id || sending || !CanCompose()) return;
+            if (active is not { } id || !CanCompose(id) || sendingDrafts.Contains(id)) return;
+            var file = fileDrafts.GetValueOrDefault(id);
             string draft = input.Text;
-            if (retry is null && string.IsNullOrWhiteSpace(draft)) return;
-            sending = true;
-            UpdateSend();
+            if (retry is null && (preparingFor == id || recordingFor == id ||
+                file is null && string.IsNullOrWhiteSpace(draft))) return;
+            if (file?.Voice is { } draftVoice && playback.Selected(draftVoice)) playback.Stop();
+            sendingDrafts.Add(id);
+            RefreshComposer();
             try
             {
                 if (retry is Guid prior)
                 {
-                    bool delivered = await Task.Run(() => service.Retry(prior, token));
-                    status.Text = delivered ? "" : "Доставка обновится автоматически, когда будет связь.";
+                    bool delivered = await Task.Run(() => service.Retry(prior, token), token);
+                    if (active == id && !token.IsCancellationRequested)
+                        status.Text = delivered ? "" : "Доставка обновится автоматически, когда будет связь.";
+                    return;
                 }
+
+                if (file?.Voice is { } voice)
+                    await Task.Run(() => service.OfferVoiceClip(id, voice, token, caption: draft), token);
+                else if (file?.Png is { } png)
+                    await Task.Run(() => service.OfferClipboardImage(id, png, token, caption: draft), token);
+                else if (file?.Path is { } path)
+                    await Task.Run(() => service.OfferFile(id, path, token, caption: draft), token);
                 else
+                    await Task.Run(() => service.QueueMessage(id, draft), token);
+                if (token.IsCancellationRequested) return;
+
+                if (file is not null) fileDrafts.Remove(id);
+                if (textDrafts.GetValueOrDefault(id, "") == draft)
                 {
-                    await Task.Run(() => service.QueueMessage(id, draft));
-                    if (active == id && input.Text == draft) input.Clear();
-                    status.Text = service.Listening ? "" : "Сообщение сохранено. Отправим, когда включится сеть.";
+                    textDrafts.Remove(id);
+                    if (active == id) input.Clear();
                 }
+                if (active == id)
+                    status.Text = service.Listening ? "" : "Отправим, когда включится сеть.";
             }
-            catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
-            finally { sending = false; UpdateSend(); }
+            catch (Exception ex) when (ChatError(ex))
+            {
+                if (active == id && !token.IsCancellationRequested) status.Text = ex.Message;
+            }
+            finally
+            {
+                sendingDrafts.Remove(id);
+                if (!token.IsCancellationRequested) RefreshComposer();
+            }
         }
 
         bool AtLatest() => transcript.ScrollableHeight - transcript.VerticalOffset <= 2;
@@ -668,13 +1071,31 @@ sealed partial class OrbitSession
             catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
         }
 
+        async Task ChangeAlias(string peer, string alias)
+        {
+            try { await Task.Run(() => service.SetContactAlias(peer, alias), token); }
+            catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
+        }
+
         void Render()
         {
             var profile = service.Profile;
+            if (!ReferenceEquals(profile.Contacts, lastContacts))
+            {
+                var oldNames = lastContacts.ToDictionary(item => item.Id, item => item.Name, StringComparer.Ordinal);
+                var renamed = profile.Contacts.Where(item => oldNames.TryGetValue(item.Id, out string? previous) &&
+                    previous != item.Name).ToArray();
+                if (renamed.Length == 1)
+                    status.Text = $"Новое имя профиля · {oldNames[renamed[0].Id]} → {renamed[0].Name}";
+                else if (renamed.Length > 1)
+                    status.Text = "Обновлены имена профилей · " + renamed.Length;
+                lastContacts = profile.Contacts;
+            }
             var counts = profile.UnreadCounts;
             var contact = profile.Contacts.FirstOrDefault(item => item.Id == active);
             var group = profile.Groups.FirstOrDefault(item => item.Conversation == active && item.State != ChatGroupState.Left);
             active = contact?.Id ?? group?.Conversation;
+            if (recordingFor is { } recording && !CanCompose(recording)) _ = FinishRecording(keep: false);
             string networkStatus = service.Listening ? "LAN / VPN" : profile.Enabled ? "ожидаем LAN / VPN" : "сеть выключена";
             station.Text = $"{profile.Name} · {networkStatus}";
             toggle.Content = Label(profile.Enabled ? "Отключить сеть" : "Включить сеть", 12, Accent, true);
@@ -690,7 +1111,7 @@ sealed partial class OrbitSession
             string callLabel = group is null ? "Начать голосовой звонок" : "Начать групповой звонок или присоединиться";
             call.ToolTip = callLabel;
             System.Windows.Automation.AutomationProperties.SetName(call, callLabel);
-            title.Text = contact?.Name ?? group?.Name ?? "Локальная переписка";
+            title.Text = contact?.DisplayName ?? group?.Name ?? "Локальная переписка";
             groupOptions.Visibility = group is { State: ChatGroupState.Joined } ? Visibility.Visible : Visibility.Collapsed;
             groupActions.Items.Clear();
             invitation.Children.Clear();
@@ -707,7 +1128,7 @@ sealed partial class OrbitSession
                 invitation.Children.Add(Button(Label("Отклонить", 12, Muted), () => Decide(group, false)));
             }
             contactRows.Children.Clear();
-            foreach (var friend in profile.Contacts.OrderBy(friend => friend.Name))
+            foreach (var friend in profile.Contacts.OrderBy(friend => friend.DisplayName))
             {
                 var line = new DockPanel();
                 var online = Panel(service.Online(friend.Id) ? Accent : Muted, 3);
@@ -716,7 +1137,7 @@ sealed partial class OrbitSession
                 line.Children.Add(online);
                 counts.TryGetValue(friend.Id, out int unread);
                 ReadBadge(line, unread);
-                var caption = Label(friend.Name, 12, Text, friend.Id == active || unread > 0);
+                var caption = Label(friend.DisplayName, 12, Text, friend.Id == active || unread > 0);
                 caption.TextTrimming = TextTrimming.CharacterEllipsis;
                 line.Children.Add(caption);
                 var contactButton = Button(line, () => Select(friend.Id),
@@ -725,13 +1146,31 @@ sealed partial class OrbitSession
                 contactButton.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 bool friendBlocked = service.IsBlocked(friend.Id);
                 string presence = friendBlocked ? "Заблокирован" : service.Online(friend.Id) ? "На связи" : "Связь не подтверждена";
-                contactButton.ToolTip = presence;
+                contactButton.ToolTip = friend.Alias is null ? presence : $"{presence}\nИмя в профиле · {friend.Name}";
                 System.Windows.Automation.AutomationProperties.SetName(contactButton,
-                    friendBlocked ? friend.Name + " · заблокирован" :
-                        unread == 0 ? friend.Name : friend.Name + " · непрочитанных: " + unread);
+                    friendBlocked ? friend.DisplayName + " · заблокирован" :
+                        unread == 0 ? friend.DisplayName : friend.DisplayName + " · непрочитанных: " + unread);
                 var options = new ContextMenu();
+                AddMenu(options, "Имя у меня…", async () =>
+                {
+                    if (EditText("Имя контакта у меня", "Локальный псевдоним", friend.DisplayName, 48) is { } alias)
+                        await ChangeAlias(friend.Id, alias);
+                });
+                if (friend.Alias is not null)
+                    AddMenu(options, "Вернуть имя из профиля", async () => await ChangeAlias(friend.Id, ""));
+                if (!friendBlocked && service.Listening)
+                    AddMenu(options, "Проверить имя из профиля", async () =>
+                    {
+                        bool reachable = await service.Ping(friend.Id, token);
+                        if (!token.IsCancellationRequested)
+                        {
+                            var latest = service.Profile.Contacts.FirstOrDefault(item => item.Id == friend.Id);
+                            status.Text = reachable && latest is not null
+                                ? "Имя в профиле · " + latest.Name : "Контакт сейчас недоступен.";
+                        }
+                    });
                 AddMenu(options, friendBlocked ? "Разблокировать контакт" : "Заблокировать контакт",
-                    async () => await ChangeBlock(friend.Id, friend.Name, !friendBlocked));
+                    async () => await ChangeBlock(friend.Id, friend.DisplayName, !friendBlocked));
                 AddMenu(options, "Убрать контакт", async () =>
                 {
                     try { await Task.Run(() => service.RemoveContact(friend.Id)); }
@@ -774,6 +1213,9 @@ sealed partial class OrbitSession
             var files = profile.Attachments.Where(file => file.Conversation == active).ToArray();
             var earlier = drawn;
             bool fileChanged = !files.SequenceEqual(drawnFiles);
+            if (fileChanged && drawnFiles.Any(file => playback.Selected(file.BatchId ?? file.Id) &&
+                !files.Any(row => (row.BatchId ?? row.Id) == (file.BatchId ?? file.Id))))
+                playback.Stop();
             bool newOutgoingFile = files.LastOrDefault() is { Outgoing: true } lastFile &&
                 drawnFiles.All(file => file.Id != lastFile.Id);
             drawnFiles = files;
@@ -788,6 +1230,8 @@ sealed partial class OrbitSession
                     earlier?.LastOrDefault()?.Id != conversationRows.LastOrDefault()?.Id;
                 bool followLatest = peerChanged || earlier is null || AtLatest() || newOutgoing || newOutgoingFile;
                 double offset = transcript.VerticalOffset;
+                photoPreviews.Reset();
+                photoPreviews.Retain(files);
                 messages.Children.Clear();
                 transferMeters.Clear();
                 var fileCards = files.GroupBy(file => file.BatchId ?? file.Id).Select(batch => batch.ToArray()).ToArray();
@@ -811,7 +1255,7 @@ sealed partial class OrbitSession
                     bubble.Margin = new Thickness(0, 0, 0, 5);
                     var lines = new StackPanel();
                     if (message.GroupId.HasValue && !message.Outgoing)
-                        lines.Children.Add(Label(profile.Contacts.FirstOrDefault(peer => peer.Id == message.Peer)?.Name
+                        lines.Children.Add(Label(profile.Contacts.FirstOrDefault(peer => peer.Id == message.Peer)?.DisplayName
                             ?? message.Peer[..Math.Min(8, message.Peer.Length)], 10.5, Accent, true));
                     var paragraph = Label(message.Text, 13, Text);
                     paragraph.TextWrapping = TextWrapping.Wrap;
@@ -819,6 +1263,7 @@ sealed partial class OrbitSession
                     var time = Label(message.Stamp.ToLocalTime().ToString("HH:mm"), 10, Muted);
                     time.HorizontalAlignment = HorizontalAlignment.Right;
                     lines.Children.Add(time);
+                    var actions = new ContextMenu();
                     if (message.Outgoing)
                     {
                         string delivery = message switch
@@ -834,7 +1279,6 @@ sealed partial class OrbitSession
                         lines.Children.Add(state);
                         if (message.Waiting)
                         {
-                            var actions = new ContextMenu();
                             var retryItem = new MenuItem { Header = "Повторить отправку", IsEnabled = service.Listening };
                             actions.Opened += (_, _) => retryItem.IsEnabled = service.Listening;
                             retryItem.Click += async (_, _) => await Deliver(message.Id);
@@ -846,9 +1290,11 @@ sealed partial class OrbitSession
                             };
                             actions.Items.Add(retryItem);
                             actions.Items.Add(cancelItem);
-                            bubble.ContextMenu = actions;
                         }
                     }
+                    if (actions.Items.Count != 0) actions.Items.Add(new Separator());
+                    actions.Items.Add(DeleteHistoryItem(() => service.DeleteMessage(message), message.Waiting));
+                    bubble.ContextMenu = actions;
                     bubble.Child = lines;
                     messages.Children.Add(bubble);
                 }
@@ -858,9 +1304,7 @@ sealed partial class OrbitSession
             }
             UpdateTransfers();
             LayoutChat();
-            input.IsEnabled = CanCompose();
-            attach.IsEnabled = CanAttach();
-            UpdateSend();
+            RefreshComposer();
         }
 
         void UpdateTransfers()
@@ -898,6 +1342,11 @@ sealed partial class OrbitSession
         void Select(string? id)
         {
             if (id is null) return;
+            if (id != active)
+            {
+                _ = FinishRecording(keep: true);
+                status.Text = preparingFor == id ? "Готовим вложение…" : "";
+            }
             active = id;
             showConversation = true;
             Render();
@@ -929,19 +1378,31 @@ sealed partial class OrbitSession
         var presence = new ChatPresenceView(current => ChatPresenceTargets(current, active), Event);
         void WatchPresence() => WatchChatPresence(presence, window.IsVisible && window.WindowState != WindowState.Minimized);
         window.Activated += (_, _) => QueueMarkRead();
-        transcript.ScrollChanged += (_, _) => QueueMarkRead();
+        transcript.ScrollChanged += (_, _) =>
+        {
+            QueueMarkRead();
+            photoPreviews.Refresh();
+        };
         window.IsVisibleChanged += (_, _) => WatchPresence();
         window.StateChanged += (_, _) =>
         {
+            if (window.WindowState == WindowState.Minimized)
+            {
+                playback.Stop();
+                _ = FinishRecording(keep: true);
+            }
             WatchPresence();
             QueueMarkRead();
         };
         window.Closed += (_, _) =>
         {
+            lifetime.Cancel();
+            recordingTimer.Stop();
+            _ = FinishRecording(keep: false);
+            playback.Dispose();
             WatchChatPresence(presence, false);
             service.Changed -= Event;
             service.TransferProgressChanged -= Progress;
-            lifetime.Cancel();
             lifetime.Dispose();
         };
 
@@ -983,7 +1444,15 @@ sealed partial class OrbitSession
             catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
         };
         send.Click += async (_, _) => await Deliver();
-        input.TextChanged += (_, _) => UpdateSend();
+        input.TextChanged += (_, _) =>
+        {
+            if (composerConversation is { } id)
+            {
+                if (input.Text.Length == 0) textDrafts.Remove(id);
+                else textDrafts[id] = input.Text;
+            }
+            UpdateSend();
+        };
         input.PreviewKeyDown += async (_, e) =>
         {
             if (e.Key != Key.Enter) return;
@@ -1006,6 +1475,7 @@ sealed partial class OrbitSession
         return scroll;
     }
 
-    static bool ChatError(Exception ex) => ex is IOException or InvalidOperationException or CryptographicException or
-        FormatException or UnauthorizedAccessException or OperationCanceledException or System.Text.Json.JsonException;
+    internal static bool ChatError(Exception ex) => ex is IOException or InvalidDataException or InvalidOperationException or
+        CryptographicException or FormatException or UnauthorizedAccessException or OperationCanceledException or
+        System.Text.Json.JsonException;
 }

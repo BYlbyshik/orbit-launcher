@@ -29,11 +29,12 @@ sealed partial class OrbitSession
         DockPanel.SetDock(actions, Dock.Right);
         row.Children.Add(actions);
         var captions = new List<TextBlock>();
-        void AddAction(string symbol, string caption, string title, Action run, bool danger = false)
+        (Button Button, TextBlock Icon, TextBlock Caption) AddAction(string symbol, string caption, string title, Action run, bool danger = false)
         {
             var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var ink = danger ? Chrome(ThemeTone.Danger, "#FFC1C7") : Text;
-            content.Children.Add(Glyph(symbol, 14, ink));
+            var icon = Glyph(symbol, 14, ink);
+            content.Children.Add(icon);
             var label = Label(caption, 11.5, ink, true);
             label.Margin = new Thickness(7, 0, 0, 0);
             label.Visibility = Visibility.Collapsed;
@@ -47,8 +48,15 @@ sealed partial class OrbitSession
             button.ToolTip = title;
             System.Windows.Automation.AutomationProperties.SetName(button, title);
             actions.Children.Add(button);
+            return (button, icon, label);
         }
 
+        var chat = AddAction("\uE8BD", Ui("Чаты", "Chats"), Ui("Открыть чаты", "Open chats"), OpenChatsOrCall);
+        ConfigureChatEntry(chat.Button, chat.Icon, chat.Caption);
+        var phone = AddAction("\uE8EA", Ui("Телефон", "Phone"), Ui("Подключение телефона", "Phone connection"), OpenPhoneSettings);
+        ConfigurePhoneEntry(phone.Button, phone.Icon, phone.Caption);
+        AddAction("\uE7FC", Ui("Игры", "Games"), Ui("Игровой режим · Бета", "Game mode · Beta") +
+            (desktopGameShortcut is null ? "" : " · " + desktopGameShortcut), OpenGameConsole);
         AddAction("\uE713", "Windows", Ui("Открыть настройки Windows", "Open Windows Settings"),
             () => OpenWindowsSettings("Настройки Windows", "ms-settings:"));
         AddAction("\uE708", Ui("Сон", "Sleep"), Ui("Перевести компьютер в спящий режим", "Put the computer to sleep"),
@@ -77,7 +85,7 @@ sealed partial class OrbitSession
         surface.SizeChanged += (_, e) =>
         {
             foreach (var caption in captions)
-                caption.Visibility = e.NewSize.Width >= 420 ? Visibility.Visible : Visibility.Collapsed;
+                caption.Visibility = e.NewSize.Width >= 585 ? Visibility.Visible : Visibility.Collapsed;
         };
         return surface;
     }

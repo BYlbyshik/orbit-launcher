@@ -17,7 +17,7 @@ using static Orbit.Visuals;
 
 namespace Orbit;
 
-sealed record CallPeerStatus(string Id, bool Muted, bool Speaking);
+sealed record CallPeerStatus(string Id, bool Muted, bool Speaking, bool Camera = false, bool Screen = false);
 sealed record CallOverlayRow(string Name, bool Muted, bool Speaking);
 
 sealed record CallBrowserEvent(string Type, string? Peer, string? Sdp, bool Show, bool LocalSpeaking,
@@ -39,6 +39,8 @@ sealed class LocalCallBrowser : IDisposable
         [Page] = ("index.html", "text/html"),
         [Origin + "/call.css"] = ("call.css", "text/css"),
         [Origin + "/call.js"] = ("call.js", "text/javascript"),
+        [Origin + "/call-phone-voice.js"] = ("call-phone-voice.js", "text/javascript"),
+        [Origin + "/voice-ice.js"] = ("voice-ice.js", "text/javascript"),
         [Origin + "/call-quality.js"] = ("call-quality.js", "text/javascript"),
         [Origin + "/call-screen.js"] = ("call-screen.js", "text/javascript"),
         [Origin + "/call-actions.js"] = ("call-actions.js", "text/javascript"),
@@ -69,6 +71,7 @@ sealed class LocalCallBrowser : IDisposable
 
     internal WebView2CompositionControl View { get; } = new() { DefaultBackgroundColor = System.Drawing.Color.Transparent };
     internal event Action? Ready;
+    internal bool IsReady => ready && !disposed;
 
     internal LocalCallBrowser(string localName, string remoteName, Action<CallBrowserEvent> receive,
         Action<string> fail, bool settingsOnly = false)
@@ -114,6 +117,8 @@ sealed class LocalCallBrowser : IDisposable
                 {
                     CoreWebView2PermissionKind.Microphone => !settingsOnly || ConsumeMicrophoneTestPermission(),
                     CoreWebView2PermissionKind.Camera => !settingsOnly,
+                    // Answering from the console, island or remote does not click inside WebView2.
+                    CoreWebView2PermissionKind.Autoplay => !settingsOnly,
                     _ => false
                 });
                 args.State = allowed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
@@ -147,6 +152,22 @@ sealed class LocalCallBrowser : IDisposable
                     : browserEnvironment.CreateWebResourceResponse(stream, 200, "OK",
                         "Content-Type: " + item.Type + "; charset=utf-8\r\nContent-Security-Policy: " + Policy);
             };
+            if (!settingsOnly)
+            {
+                // A native answer does not activate the embedded page. Scope playback to the
+                // bundled call origin in Orbit's private CallRuntime profile. No input permissions.
+                try
+                {
+                    await browser.Profile.SetPermissionStateAsync(CoreWebView2PermissionKind.Autoplay,
+                        Origin, CoreWebView2PermissionState.Allow);
+                }
+                catch (Exception ex) when (ex is NotImplementedException or NotSupportedException or COMException
+                    or ArgumentException or InvalidOperationException)
+                {
+                    // Older runtimes can still offer the explicit audio button inside the call.
+                }
+                if (disposed) return;
+            }
             browser.Navigate(Page);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
@@ -238,15 +259,25 @@ sealed class LocalCallBrowser : IDisposable
             }
             else if (ready && type == "settings")
             {
-                if (data.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Object &&
-                    value.GetRawText() is { Length: <= 4096 } serialized)
+                if (data.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Object)
                 {
-                    settingsSnapshot = value.Clone();
-                    settingsSave = settingsSave.ContinueWith(_ => SaveSettings(serialized), TaskScheduler.Default);
+                    if (settingsOnly && (settingsSnapshot ?? LoadSettings()) is { ValueKind: JsonValueKind.Object } prior &&
+                        prior.TryGetProperty("voiceVolumes", out var volumes))
+                    {
+                        var merged = value.EnumerateObject().ToDictionary(item => item.Name, item => item.Value);
+                        merged["voiceVolumes"] = volumes;
+                        value = JsonSerializer.SerializeToElement(merged);
+                    }
+                    if (value.GetRawText() is { Length: <= 4096 } serialized)
+                    {
+                        settingsSnapshot = value.Clone();
+                        settingsSave = settingsSave.ContinueWith(_ => SaveSettings(serialized), TaskScheduler.Default);
+                    }
                 }
             }
             else if (ready && type is "offer" or "answer" or "repair-offer" or "repair-answer" or "connected" or "disconnected" or
-                "failed" or "end" or "overlay" or "mute-state" or "screen-fullscreen")
+                "failed" or "end" or "overlay" or "mute-state" or "audio-paused" or "screen-view" or
+                "voice-bridge-answer" or "voice-bridge-connected" or "voice-bridge-closed" or "voice-bridge-camera-off" or "voice-bridge-screen-off" or "voice-bridge-sources")
             {
                 string? sdp = data.TryGetProperty("sdp", out var field) && field.ValueKind == JsonValueKind.String
                     ? field.GetString() : null;
@@ -307,7 +338,7 @@ sealed class LocalCallBrowser : IDisposable
         var status = new List<CallPeerStatus>();
         foreach (var item in peers.EnumerateArray())
             if (item.ValueKind == JsonValueKind.Object && StringField(item, "id") is { Length: 64 } id)
-                status.Add(new CallPeerStatus(id, Flag(item, "muted"), Flag(item, "speaking")));
+                status.Add(new CallPeerStatus(id, Flag(item, "muted"), Flag(item, "speaking"), Flag(item, "camera"), Flag(item, "screen")));
         return status;
     }
 

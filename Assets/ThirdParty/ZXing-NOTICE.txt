@@ -1,0 +1,22 @@
+Barcode libraries included with Orbit:
+- Android: ZXing Core 3.5.4, ZXing authors (https://github.com/zxing/zxing).
+- Windows: ZXing.Net 0.16.11, Michael Jahn and contributors (https://github.com/micjahn/ZXing.Net).
+Both are licensed under the Apache License, Version 2.0. The upstream ZXing notices follow.
+
+--------------------------------------------------------------------------------
+NOTICES FOR BARCODE4J
+--------------------------------------------------------------------------------
+
+Barcode4J
+Copyright 2002-2010 Jeremias Märki
+Copyright 2005-2006 Dietmar Bürkle
+
+Portions of this software were contributed under section 5 of the
+Apache License. Contributors are listed under:
+http://barcode4j.sourceforge.net/contributors.html
+
+--------------------------------------------------------------------------------
+NOTICES FOR JCOMMANDER
+--------------------------------------------------------------------------------
+
+Copyright 2010 Cedric Beust cedric@beust.com

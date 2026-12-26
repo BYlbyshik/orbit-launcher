@@ -3,3 +3,12 @@ obj/
 dist/
 artifacts/
 *.user
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.lineage
+*.apk
+*.aab
+*.idsig
+local.properties

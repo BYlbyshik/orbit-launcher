@@ -1,0 +1,239 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+
+namespace Orbit;
+
+sealed partial class OrbitSession
+{
+    // Both actions share a visible name, and join and host share a server ID.
+    // Never use the real ImLauncher catalog or executable during a launch test.
+    static ImLauncherCatalog PhoneTestCatalog()
+    {
+        var fixture = Path.Combine(AppContext.BaseDirectory, "ImLauncher.Test.exe");
+        File.Copy(Environment.ProcessPath!, fixture, true);
+        Guid pack = Guid.NewGuid(), server = Guid.NewGuid();
+        return new ImLauncherCatalog(1, fixture, new[] { new ImLauncherPack(pack, "Плато", "1.21") },
+            new[] { new ImLauncherServer(server, "Плато", pack, true) });
+    }
+
+    static void WritePhoneTestCatalog(ImLauncherCatalog catalog)
+    {
+        string folder = Directory.CreateDirectory("mobile-test-launcher").FullName;
+        Environment.SetEnvironmentVariable("IMLAUNCHER_DATA_DIR", folder);
+        File.WriteAllText(Path.Combine(folder, "orbit-catalog-v1.json"), JsonSerializer.Serialize(catalog));
+    }
+
+    // Use real TLS, the same dispatch path as Android, and a synthetic library target.
+    // The test listener binds only to loopback. Nothing is announced on the user's LAN.
+    internal async Task CheckPhoneLaunch()
+    {
+        static void Check(bool ok, string step)
+        {
+            if (!ok) throw new InvalidOperationException("Phone link: " + step);
+        }
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var token = limit.Token;
+        int launched = 0, resumed = 0;
+        var oldCatalog = Environment.GetEnvironmentVariable("IMLAUNCHER_DATA_DIR");
+        var catalog = PhoneTestCatalog();
+        WritePhoneTestCatalog(catalog);
+        var actions = ImLauncherIntegration.Targets(catalog).ToArray();
+        var requests = new System.Collections.Generic.List<ImLauncherTarget>();
+        var item = new Item("Launch fixture", Path.GetFullPath("test-program.exe"));
+        var entry = new GameConsoleEntry(item.Target, item.Name, "Local", GameConsoleKind.Apps, item);
+        var console = gameConsole = new GameConsoleWindow(0, settings, selected =>
+        {
+            if (selected.Target is { } target) { requests.Add(target); return Task.CompletedTask; }
+            Check(selected == entry, "wrong target");
+            launched++;
+            return Task.CompletedTask;
+        }, _ => { }, () => { }, () => { });
+        console.ResumeGameRequested += () => { resumed++; return Task.CompletedTask; };
+        console.SetEntries(new[] { entry });
+        string folder = Directory.CreateDirectory("mobile-loopback").FullName;
+        using var host = mobileHost = new MobileHost(folder, IPAddress.Loopback, DispatchMobileLaunch, port: 0);
+        string code = host.NewInvitation();
+        using var invitation = JsonDocument.Parse(Convert.FromBase64String(code[(code.IndexOf(':') + 1)..]));
+        string pin = invitation.RootElement.GetProperty("pin").GetString()!;
+        string invite = invitation.RootElement.GetProperty("invite").GetString()!;
+        var device = Guid.NewGuid();
+        var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        Guid shortcut = Guid.Empty;
+
+        async Task<JsonElement> Request(string kind, Guid requestId = default, Guid panelRevision = default, Guid? gameRevision = null)
+        {
+            using var socket = new TcpClient();
+            await socket.ConnectAsync(host.Address.Address, host.Address.Port, token);
+            using var tls = new SslStream(socket.GetStream(), false, (_, cert, _, _) =>
+                cert is not null && ChatIdentity.Fingerprint(cert) == pin);
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "localhost" }, token);
+            var request = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                version = 1, kind, device, key, invite, name = "Test handset", shortcut, requestId, panelRevision, gameRevision
+            });
+            var header = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(header, request.Length);
+            await tls.WriteAsync(header, token);
+            await tls.WriteAsync(request, token);
+            await tls.ReadExactlyAsync(header, token);
+            int size = BinaryPrimitives.ReadInt32BigEndian(header);
+            Check(size is > 0 and <= 1048576, "invalid response size");
+            var buffer = new byte[size];
+            await tls.ReadExactlyAsync(buffer, token);
+            using var reply = JsonDocument.Parse(buffer);
+            return reply.RootElement.Clone();
+        }
+
+        static string? State(JsonElement reply) => reply.GetProperty("state").GetString();
+        try
+        {
+            var start = await Request("begin");
+            Check(State(start) == "pending" && host.Pending is { } pending &&
+                start.GetProperty("comparison").GetString() == pending.Comparison, "comparison");
+            Check(State(await Request("launch", Guid.NewGuid())) == "denied" && launched == 0, "pre-approval launch");
+            Check(host.Approve(device, allowLaunch: false), "approval");
+            var paired = await Request("pair");
+            Check(State(paired) == "paired" && !paired.GetProperty("canLaunch").GetBoolean() &&
+                host.PhoneOnline(device), "online state or permissions");
+            Check(PinToPhone(item), "pin");
+            shortcut = ShortcutFor(item)!.Id;
+            var panel = await Request("panel");
+            foreach (string layout in new[] { "portrait", "landscape" })
+                Check(panel.GetProperty(layout).EnumerateArray().Count(cell => cell.GetProperty("id").GetGuid() == shortcut) == 1, layout);
+            Check(State(await Request("launch", Guid.NewGuid())) == "forbidden" && launched == 0, "disabled permission");
+            Check(!panel.TryGetProperty("game", out _), "game exposed without launch permission");
+            host.SetLaunchPermission(device, true);
+            panel = await Request("panel");
+            static Guid Revision(JsonElement response) => response.GetProperty("game").GetProperty("revision").GetGuid();
+            var board = panel.GetProperty("panelRevision").GetGuid();
+            var known = Revision(panel);
+            host.UpdateGameActivity("private-game.exe", true);
+            Check(Revision(await Request("panel")) == known, "unpublished game changed visible activity");
+            var next = Request("panel-watch", panelRevision: board, gameRevision: known);
+            var id = Guid.NewGuid();
+            Check(State(await Request("launch", id)) == "accepted" && launched == 1 &&
+                console.WindowState == WindowState.Minimized, "approved launch");
+            Check(State(await Request("launch", id)) == "duplicate" && launched == 1, "duplicate launch");
+            host.UpdateGameActivity(item.Target, true);
+            var activity = await next.WaitAsync(TimeSpan.FromSeconds(3), token);
+            Check(State(activity) == "activity" && activity.GetProperty("game").GetProperty("starting").GetBoolean() &&
+                activity.GetProperty("game").GetProperty("shortcut").GetGuid() == shortcut &&
+                !activity.TryGetProperty("tiles", out _) && !activity.GetRawText().Contains("test-program.exe"),
+                "launch state or payload");
+            host.UpdateGameActivity(item.Target, false);
+            var live = await Request("panel-watch", panelRevision: board, gameRevision: Revision(activity));
+            Check(State(live) == "activity" && !live.GetProperty("game").GetProperty("starting").GetBoolean() &&
+                live.GetProperty("game").GetProperty("shortcut").GetGuid() == shortcut, "running state");
+            console.SetGameRun(entry, false, false);
+            await Task.Delay(720, token);
+            Check(State(await Request("launch", Guid.NewGuid(), gameRevision: Revision(activity))) == "changed" &&
+                launched == 1 && resumed == 0, "delayed resume");
+            Check(State(await Request("launch", Guid.NewGuid(), gameRevision: Revision(live))) == "accepted" && launched == 1 && resumed == 1,
+                "resume instead of relaunch");
+            var watch = Request("panel-watch", panelRevision: board, gameRevision: Revision(live));
+            host.SetLaunchPermission(device, false);
+            var restricted = await watch.WaitAsync(TimeSpan.FromSeconds(3), token);
+            Check(State(restricted) == "panel" && !restricted.TryGetProperty("game", out _), "permission change during watch");
+            host.SetLaunchPermission(device, true);
+            host.UpdateGameActivity(null, false);
+            console.SetGameRun(null, false, false);
+            Check(State(await Request("launch", Guid.NewGuid(), gameRevision: Revision(live))) == "changed" &&
+                launched == 1 && resumed == 1 && console.TryPhoneLaunch(item, resumeOnly: true) == false && launched == 1,
+                "stale resume became a cold launch");
+            var stopped = await Request("panel");
+            Check(!stopped.GetProperty("game").TryGetProperty("shortcut", out _), "game exit");
+            Check(actions.Length == 3, "ImLauncher fixture");
+            console.SetEntries(actions.Select(MobileImLauncher.Entry).Append(entry).ToArray());
+            foreach (var target in actions)
+                Check(PinToPhone(MobileImLauncher.Tile(target)) && PinToPhone(MobileImLauncher.Tile(target)), "pin ImLauncher");
+            Guid TileId(ImLauncherTarget t) => ShortcutFor(MobileImLauncher.Tile(t))!.Id;
+            var pins = actions.Select(TileId).ToArray();
+            Check(pins.Distinct().Count() == 3, "join and host conflated");
+            await Task.Delay(150, token);
+            var withPacks = await Request("panel");
+            foreach (var row in actions)
+            {
+                var tile = withPacks.GetProperty("tiles").EnumerateArray().Single(t => t.GetProperty("id").GetGuid() == TileId(row));
+                Check(tile.GetProperty("imAction").GetString() == row.Action && tile.GetProperty("icon").GetString()?.Length > 50,
+                    "action and icon");
+                foreach (string layout in new[] { "portrait", "landscape" })
+                    Check(withPacks.GetProperty(layout).EnumerateArray().Count(t => t.GetProperty("id").GetGuid() == TileId(row)) == 1, "unique placement");
+                Check(!withPacks.GetRawText().Contains(row.Id.ToString()) && !withPacks.GetRawText().Contains("ImLauncher.Test.exe"),
+                    "private launcher data leaked");
+            }
+            var saved = Catalog.Load();
+            Check(pins.All(id => saved.MobileShortcuts.Count(t => t.Id == id && MobileImLauncher.Reserved(t.App)) == 1),
+                "ImLauncher pin persistence");
+            shortcut = pins[1];
+            host.SetLaunchPermission(device, false);
+            Check(State(await Request("launch", Guid.NewGuid())) == "forbidden" && requests.Count == 0, "unauthorized join");
+            host.SetLaunchPermission(device, true);
+            foreach (var target in actions)
+            {
+                shortcut = TileId(target);
+                await Task.Delay(710, token);
+                var attempt = Guid.NewGuid();
+                Check(State(await Request("launch", attempt)) == "accepted" && requests.Last() == target, "exact ImLauncher action");
+                Check(State(await Request("launch", attempt)) == "duplicate", "ImLauncher retry");
+            }
+            Check(requests.SequenceEqual(actions), "unexpected extra ImLauncher action");
+            var active = MobileImLauncher.Entry(actions[1]);
+            shortcut = pins[1];
+            gameRun = new GameConsoleRun(active, new(true, false, false), Environment.TickCount64);
+            PublishMobileGame();
+            var starting = (await Request("panel")).GetProperty("game");
+            Check(starting.GetProperty("starting").GetBoolean() && starting.GetProperty("shortcut").GetGuid() == shortcut,
+                "join must not light up host");
+            gameRun.InHandoff = false;
+            gameRun.Window = new RunningWindow(0, "fixture");
+            UpdateConsoleRun();
+            var liveJoin = Revision(await Request("panel"));
+            await Task.Delay(710, token);
+            Check(State(await Request("launch", Guid.NewGuid(), gameRevision: liveJoin)) == "accepted" &&
+                resumed == 2 && requests.Count == 3, "resume joined game");
+            // Keep the published action stable at the console -> desktop boundary. Simulate the
+            // window disappearing between the last heartbeat and the handset tapping Resume.
+            gameConsole = null;
+            desktopGame = new DesktopGame(active, gameRun.Window!);
+            EndConsoleRun();
+            Check(Revision(await Request("panel")) == liveJoin, "exiting the console flickered phone state");
+            await Task.Delay(710, token);
+            Check(State(await Request("launch", Guid.NewGuid(), gameRevision: liveJoin)) == "unavailable" &&
+                desktopGame == null && !File.Exists("im-join.txt") && requests.Count == 3, "missing window became relaunch");
+            Check(State(await Request("launch", Guid.NewGuid(), gameRevision: liveJoin)) == "changed", "stale join");
+            gameConsole = console;
+            WritePhoneTestCatalog(catalog with { Servers = new[] { catalog.Servers[0] with { Pack = null } } });
+            await Task.Delay(710, token);
+            Check(State(await Request("launch", Guid.NewGuid())) == "unavailable" && requests.Count == 3, "unlinked server");
+            gameConsole = null;
+            shortcut = pins[2];
+            await Task.Delay(710, token);
+            Check(State(await Request("launch", Guid.NewGuid())) == "accepted", "local server outside console");
+            await GameConsoleChecks.Until(() => File.Exists("im-host.txt"));
+            Check(File.ReadAllText("im-host.txt").Trim() == catalog.Servers[0].Id.ToString("D"), "local server command");
+            Console.WriteLine("ImLauncher: independent pack/join/host tiles, published icons, privacy, resume, stale target and desktop command passed.");
+            host.Revoke(device);
+            Check(State(await Request("launch", Guid.NewGuid())) == "denied" && launched == 1 && resumed == 2,
+                "revocation");
+            Console.WriteLine("Mobile TLS loopback: both boards, permissions, launch, compact updates, privacy, resume, exit and revocation passed.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("IMLAUNCHER_DATA_DIR", oldCatalog);
+            gameRun = null;
+            mobileHost = null;
+            gameConsole = null;
+            console.Close();
+        }
+    }
+}

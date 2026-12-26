@@ -1,0 +1,119 @@
+param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
+    [switch]$QuickScreens, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming, [switch]$PhoneViewer)
+$ErrorActionPreference = 'Stop'
+if ($PhoneViewer) { $GameChat = $true }
+$root = Split-Path -Parent $PSScriptRoot
+$work = Join-Path ([IO.Path]::GetTempPath()) ('orbit-console-' + [guid]::NewGuid().ToString('N'))
+$code = Join-Path $work 'code'
+New-Item -Path $code,(Join-Path $code 'Installer') -ItemType Directory -Force | Out-Null
+Get-ChildItem -LiteralPath $root -File -Filter '*.cs' | Copy-Item -Destination $code
+foreach ($file in 'Orbit.csproj','Orbit.manifest','GameConsoleWindow.xaml','GameIsland.xaml','Assets') {
+    Copy-Item -LiteralPath (Join-Path $root $file) -Destination $code -Recurse
+}
+Copy-Item -LiteralPath (Join-Path $root 'Installer/LoginStartup.cs') -Destination (Join-Path $code 'Installer')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameConsoleChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopSessionChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TaskbarRecoveryChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneLaunchChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameMobileChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'QuickLaunchChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopWindowChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameChatChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneViewerChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameIslandChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FrameTimingChecks.cs') -Destination $code
+if ($FrameTiming) {
+    if ($GameChat -or $MobileEmulator -or $DesktopCycle) { throw 'Use one integration scenario at a time.' }
+    & (Join-Path $PSScriptRoot 'Build-FrameScene.ps1') -Work $work
+    Write-Output "Frame timing folder: $work"
+}
+if ($GameChat -or $FrameTiming) {
+    if ($DesktopCycle) { throw 'Use one integration scenario at a time.' }
+    # The fixture runs in its own project and profile. No device recording or speaker output.
+    function Set-FixtureSource([string]$file, [string]$old, [string]$new) {
+        $path = Join-Path $code $file
+        $text = [IO.File]::ReadAllText($path)
+        if (!$text.Contains($old)) { throw "Update media isolation for $file before testing." }
+        [IO.File]::WriteAllText($path, $text.Replace($old, $new))
+    }
+    Set-FixtureSource 'LocalCall.cs' 'ShowActivated = !incoming' 'ShowActivated = false, ShowInTaskbar = false, Opacity = 0'
+    Set-FixtureSource 'LocalCall.cs' 'window.SourceInitialized +=' 'window.SourceInitialized += (_, _) => Native.MakeOverlayClickThrough(new WindowInteropHelper(window).Handle); window.SourceInitialized +='
+    Set-FixtureSource 'LocalCallBrowser.cs' 'var browser = View.CoreWebView2;' 'var browser = View.CoreWebView2; browser.IsMuted = true;'
+    Set-FixtureSource 'LocalCallBrowser.cs' 'args.State = allowed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;' 'args.State = args.PermissionKind == CoreWebView2PermissionKind.Autoplay && allowed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;'
+    Set-FixtureSource 'LocalCallBrowser.cs' 'window.Opacity = options.Opacity / 100d;' 'window.Opacity = 0;'
+    Set-FixtureSource 'GameConsole.cs' 'LaunchConsoleEntry, OpenLocalChat, RefreshConsoleLibrary, Save)' 'LaunchConsoleEntry, OpenLocalChat, RefreshConsoleLibrary, Save, new AuraMusicBridge(Directory.CreateDirectory("fixture-player").FullName), new AppAudioSession(() => null))'
+    Set-FixtureSource 'GameConsoleIsland.cs' 'var foreground = Native.GetForegroundWindow();' 'var foreground = FixtureForeground ?? Native.GetForegroundWindow();'
+    Set-FixtureSource 'GameIsland.cs' 'this.host = host;' 'Opacity = 0; IsHitTestVisible = false; this.host = host;'
+    $script = Join-Path $code 'Assets/LocalCall/call.js'
+    $media = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'GameChatMedia.js') -Raw
+    [IO.File]::WriteAllText($script, $media + [Environment]::NewLine + [IO.File]::ReadAllText($script))
+    if ($PhoneViewer) { Set-FixtureSource 'MobileHost.cs' 'Name: Environment.MachineName' 'Name: "Полюс"' }
+    if ($FrameTiming) {
+        # The probe never becomes foreground and doesn't need system-wide shortcuts.
+        Set-FixtureSource 'FullscreenMode.cs' 'ApplyForegroundWindow(Native.GetForegroundWindow())' 'ApplyForegroundWindow(gameConsole?.FixtureForeground ?? 0)'
+        Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint handle, int id, uint mods, uint key);' 'internal static bool RegisterHotKey(nint handle, int id, uint mods, uint key) => true;'
+        Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint handle, int id);' 'internal static bool UnregisterHotKey(nint handle, int id) => true;'
+        Set-FixtureSource 'GameConsoleQuick.cs' 'QuickGrid.Children.Clear();' 'PageRedrawsForTest++; QuickGrid.Children.Clear();'
+        Set-FixtureSource 'GameConsoleWindow.xaml.cs' 'loading = false;' 'CatalogUpdatesForTest++; loading = false;'
+    } else { Write-Output "Game chat checks: $work" }
+}
+if ($DesktopCycle -or $GameChat -or $FrameTiming) {
+    if ($MobileEmulator) { throw 'Use one integration scenario at a time.' }
+    # Keep the test surfaces off the user's screen. Modify only the sources in the temporary directory.
+    if ($DesktopCycle) {
+        # The hidden launcher cannot become foreground. Feed its HWND to the same desktop focus logic.
+        # The separate desktop-session test covers both the host's real foreground and a windowed child.
+        $focus = Join-Path $code 'FullscreenMode.cs'
+        $screen = [IO.File]::ReadAllText($focus)
+        $probe = 'ApplyForegroundWindow(Native.GetForegroundWindow())'
+        if (!$screen.Contains($probe)) { throw 'Update the hidden desktop foreground fixture first.' }
+        [IO.File]::WriteAllText($focus, $screen.Replace($probe,
+            'ApplyForegroundWindow(new System.Windows.Interop.WindowInteropHelper(launcher).Handle)'))
+    }
+    $shell = Join-Path $code 'Program.cs'
+    $game = Join-Path $code 'GameConsoleWindow.xaml.cs'
+    $shellSource = [IO.File]::ReadAllText($shell)
+    $gameSource = [IO.File]::ReadAllText($game)
+    if (!$shellSource.Contains('launcher.Activate();') -or !$gameSource.Contains('if (!IsVisible) Show();') -or
+        !$gameSource.Contains('        Activate();')) { throw 'Update the hidden-window test first.' }
+    [IO.File]::WriteAllText($shell, $shellSource.Replace('launcher.Activate();', 'launcher.UpdateLayout();'))
+    $gameSource = $gameSource.Replace('if (!IsVisible) Show();',
+        'if (!IsVisible) { ShowActivated = false; ShowInTaskbar = false; Opacity = 0; Native.MakeOverlayClickThrough(new WindowInteropHelper(this).EnsureHandle()); Show(); }')
+    [IO.File]::WriteAllText($game, $gameSource.Replace('        Activate();', '        UpdateLayout();'))
+}
+$project = Join-Path $code 'Orbit.csproj'
+$settings = @('-r','win-x64',"-p:OrbitRuntimeVersion=$RuntimeVersion",'-p:TargetLatestRuntimePatch=true',
+    '-p:SelfContained=true','-p:Configuration=Release','-p:StartupObject=Orbit.GameConsoleChecks')
+$packages = Join-Path $root 'artifacts/packages'
+dotnet restore $project @settings --packages $packages --source $packages
+if ($LASTEXITCODE) { throw 'Build a game preview to cache its runtime and packages first.' }
+dotnet build $project @settings --no-restore
+if ($LASTEXITCODE) { throw 'Failed to build game console checks.' }
+$exe = Join-Path $code 'bin/Release/net8.0-windows10.0.19041.0/win-x64/Orbit.exe'
+$out = Join-Path $work 'output.txt'
+$errors = Join-Path $work 'errors.txt'
+$mode = @('--check-window')
+if ($QuickScreens) {
+    $mode += '--quick-screens'
+    if ($FixtureCover) { Copy-Item -LiteralPath $FixtureCover -Destination (Join-Path $work 'fixture-cover.png') }
+    Write-Output "Quick launch screenshots: $work"
+}
+if ($Audio) { $mode += '--check-audio' }
+if ($InspectAura) { $mode += '--inspect-aura' }
+if ($MobileEmulator) { $mode = @('--mobile-emulator') }
+if ($DesktopCycle) { $mode = @('--desktop-windows') }
+if ($GameChat) {
+    $mode = @('--game-chat')
+    if ($FixtureCover) { Copy-Item -LiteralPath $FixtureCover -Destination (Join-Path $work 'fixture-cover.png') }
+}
+if ($FrameTiming) { $mode = @('--frame-timing') }
+if ($PhoneViewer) { $mode = @('--phone-viewer') }
+$test = Start-Process -FilePath $exe -ArgumentList $mode -WorkingDirectory $work -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $errors
+if ($MobileEmulator -or $PhoneViewer) {
+    Write-Output "Android emulator fixture directory: $work"
+    return
+}
+$timeout = if ($FrameTiming) { 130000 } elseif ($GameChat) { 115000 } else { 60000 }
+if (!$test.WaitForExit($timeout)) { throw "Game console checks timed out in $work" }
+Get-Content -LiteralPath $out,$errors
+if ($test.ExitCode) { throw "Game console checks failed in $work" }

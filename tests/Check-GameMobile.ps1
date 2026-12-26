@@ -1,0 +1,227 @@
+# Requires a disposable Android emulator at the Orbit pairing screen, portrait
+# orientation with auto-rotate off. Does not install, reset, or unpair devices.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Serial,
+    [string]$Adb = 'adb',
+    [int]$AdbPort = 5037,
+    [switch]$ImLauncher,
+    [switch]$PhoneViewer,
+    [switch]$Screenshots
+)
+$ErrorActionPreference = 'Stop'
+$package = 'dev.orbit.launcher.mobile'
+$remote = '/sdcard/orbit-emulator-' + [guid]::NewGuid().ToString('N') + '.xml'
+function Invoke-OrbitEmulator {
+    & $Adb -P $AdbPort -s $Serial @args
+    if ($LASTEXITCODE) { throw 'Android emulator command failed.' }
+}
+if ($Serial -notmatch '^(emulator-|127\.0\.0\.1:)\d+$' -or
+    (Invoke-OrbitEmulator shell getprop ro.kernel.qemu) -ne '1') { throw 'Specify a disposable local emulator.' }
+if ((Invoke-OrbitEmulator shell settings get system user_rotation) -ne '0' -or
+    (Invoke-OrbitEmulator shell settings get system accelerometer_rotation) -ne '0') {
+    throw 'Set portrait orientation and disable auto-rotate in the test emulator.'
+}
+
+function Read-OrbitScreen {
+    Invoke-OrbitEmulator shell uiautomator dump $remote | Out-Null
+    [xml]$tree = Invoke-OrbitEmulator shell cat $remote
+    $tree.SelectNodes('//node') | Where-Object { $_.package -eq $package }
+}
+function Find-OrbitControl([string]$Label, [string]$Enabled = 'true') {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $node = Read-OrbitScreen | Where-Object {
+            ($_.text -eq $Label -or $_.'content-desc' -eq $Label) -and $_.enabled -eq $Enabled
+        } | Select-Object -First 1
+        if ($node) { return $node }
+        Start-Sleep -Milliseconds 250
+    } while ($clock.Elapsed.TotalSeconds -lt 24)
+    throw "Android control missing: $Label ($Enabled)"
+}
+function Tap-OrbitControl($Node) {
+    if ($Node.package -ne $package -or $Node.bounds -notmatch '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
+        throw 'Unexpected Android screen.'
+    }
+    $x = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+    $y = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
+    Invoke-OrbitEmulator shell input tap $x $y
+}
+function Save-OrbitRemote([string]$Name) {
+    if (!$Screenshots) { return }
+    $null = Find-OrbitControl 'Войти на сервер Плато'
+    $image = "/sdcard/$Name.png"
+    Invoke-OrbitEmulator shell screencap -p $image
+    Invoke-OrbitEmulator pull $image (Join-Path $work "$Name.png") | Out-Null
+}
+function Save-OrbitViewer([string]$Name) {
+    if (!$Screenshots) { return }
+    $image = "/sdcard/viewer-$Name.png"
+    $local = Join-Path $work "viewer-$Name.png"
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Invoke-OrbitEmulator shell screencap -p $image
+        Invoke-OrbitEmulator pull $image $local | Out-Null
+        if ((Get-Item -LiteralPath $local).Length -lt 9000) { throw 'Enable rendering in the disposable emulator before taking screenshots.' }
+        if ($Name -notin 'expanded','camera') { return }
+        # The synthetic feeds are teal and pink. Check pixels arriving on Android,
+        # since a successful sender-side track replacement does not prove delivery.
+        Add-Type -AssemblyName System.Drawing
+        $frame = [System.Drawing.Bitmap]::new($local)
+        try {
+            $matchesFeed = 0
+            foreach ($x in 40,45,50,55,60) {
+                $c = $frame.GetPixel([int]($frame.Width * $x / 100), [int]($frame.Height * .56))
+                if (($Name -eq 'camera' -and $c.R -gt $c.G + 40) -or
+                    ($Name -eq 'expanded' -and $c.G -gt $c.R + 40)) { $matchesFeed++ }
+            }
+            if ($matchesFeed -ge 3) { return }
+        } finally { $frame.Dispose() }
+        Start-Sleep -Milliseconds 250
+    } while ($clock.Elapsed.TotalSeconds -lt 10)
+    throw "Android did not render the selected feed ($Name)"
+}
+function Wait-OrbitMarker([string]$Name) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $path = Join-Path $work $Name
+    while (!(Test-Path -LiteralPath $path) -or !(Get-Item -LiteralPath $path).Length) {
+        if ($clock.Elapsed.TotalSeconds -gt 24) {
+            Get-Content -LiteralPath (Join-Path $work 'errors.txt')
+            throw "Timed out waiting for $Name"
+        }
+        Start-Sleep -Milliseconds 150
+    }
+}
+function Set-OrbitMarker([string]$Name) {
+    Set-Content -LiteralPath (Join-Path $work $Name) -Value 'ok'
+}
+try {
+    $null = Find-OrbitControl 'Код Orbit'
+    if ($PhoneViewer -and $ImLauncher) { throw 'Use one scenario at a time.' }
+    $result = & (Join-Path $PSScriptRoot 'Check-GameConsole.ps1') -MobileEmulator:(!$PhoneViewer) -PhoneViewer:$PhoneViewer
+    if ($result[-1] -notmatch '^Android emulator fixture directory: (.+)$') { throw 'No emulator host.' }
+    $work = $Matches[1]
+    if ($PhoneViewer) { Write-Output "Android viewer: $work" }
+    Wait-OrbitMarker 'invite-code'
+    $code = Get-Content -LiteralPath (Join-Path $work 'invite-code') -Raw
+    if ($code -notmatch '^orbit-mobile1:[A-Za-z0-9+/]+=*$') { throw 'Unexpected invitation format.' }
+    Tap-OrbitControl (Find-OrbitControl 'Код Orbit')
+    Start-Sleep -Milliseconds 450
+    Invoke-OrbitEmulator shell input text $code
+    if (Invoke-OrbitEmulator shell dumpsys input_method | Select-String 'mInputShown=true') {
+        Invoke-OrbitEmulator shell input keyevent 4
+    }
+    Tap-OrbitControl (Find-OrbitControl 'Подключиться')
+    Wait-OrbitMarker 'comparison'
+    $digits = (Get-Content -LiteralPath (Join-Path $work 'comparison') -Raw) -replace '\D',''
+    if ($digits.Length -ne 6 -or !(Read-OrbitScreen | Where-Object { ($_.text -replace '\D','') -eq $digits })) {
+        throw 'Comparison failed. No device approved.'
+    }
+    Set-OrbitMarker 'approve'
+    Wait-OrbitMarker 'paired'
+    if ($PhoneViewer) {
+        try {
+            Tap-OrbitControl (Find-OrbitControl 'В разговоре · Полярная станция')
+            Tap-OrbitControl (Find-OrbitControl 'Звук на телефоне')
+            Wait-OrbitMarker 'sources'
+            Tap-OrbitControl (Find-OrbitControl 'Видео участников · 2')
+            $share = Find-OrbitControl 'Экран · Мира'
+            Save-OrbitViewer 'sources'
+            Tap-OrbitControl $share
+            Wait-OrbitMarker 'screen'
+            Tap-OrbitControl (Find-OrbitControl 'Развернуть')
+            Invoke-OrbitEmulator shell settings put system user_rotation 1
+            Start-Sleep -Seconds 2
+            $null = Find-OrbitControl 'Свернуть'
+            Save-OrbitViewer 'expanded'
+            Tap-OrbitControl (Find-OrbitControl 'Сменить источник видео')
+            Tap-OrbitControl (Find-OrbitControl 'Камера · Никита')
+            Wait-OrbitMarker 'camera'
+            Start-Sleep -Seconds 1
+            Save-OrbitViewer 'camera'
+            Set-OrbitMarker 'stop-camera'
+            Wait-OrbitMarker 'stopped'
+            Invoke-OrbitEmulator shell settings put system user_rotation 0
+            Tap-OrbitControl (Find-OrbitControl 'Видео участников · 2')
+            Tap-OrbitControl (Find-OrbitControl 'Экран · Мира')
+            Wait-OrbitMarker 'resumed'
+            $hide = Find-OrbitControl 'Скрыть видео'
+            Save-OrbitViewer 'screen'
+            Tap-OrbitControl $hide
+            Wait-OrbitMarker 'hidden'
+            Tap-OrbitControl (Find-OrbitControl 'Видео участников · 2')
+            Tap-OrbitControl (Find-OrbitControl 'Экран · Мира')
+            Wait-OrbitMarker 'revoked'
+            $null = Find-OrbitControl 'Вернуть звук на ПК'
+            Start-Sleep -Seconds 3
+            if (Read-OrbitScreen | Where-Object { $_.text -match 'Скрыть видео|Видео участников|Развернуть|камеру телефона' }) {
+                throw 'Viewer controls survived revocation'
+            }
+            Set-OrbitMarker 'finish'
+            Wait-OrbitMarker 'passed'
+            Get-Content -LiteralPath (Join-Path $work 'output.txt') |Select-Object -Last 2
+        }
+        finally { if (!(Test-Path -LiteralPath (Join-Path $work 'passed'))) { Set-OrbitMarker 'cancel' } }
+        return
+    }
+    Tap-OrbitControl (Find-OrbitControl 'Запустить Перигей')
+    Wait-OrbitMarker 'handle.txt'
+    $null = Find-OrbitControl 'Запускается Перигей' 'false'
+    Set-OrbitMarker 'ready'
+    Wait-OrbitMarker 'minimized'
+    $null = Find-OrbitControl 'Продолжить Перигей'
+    Invoke-OrbitEmulator shell settings put system user_rotation 1
+    Start-Sleep -Seconds 1
+    $wide = Find-OrbitControl 'Продолжить Перигей'
+    if ($wide.bounds -notmatch '^\[(\d+),\d+\]\[(\d+),\d+\]$' -or
+        ([int]$Matches[2] - [int]$Matches[1]) -lt 250) { throw 'Expected the wide test layout.' }
+    Tap-OrbitControl $wide
+    Wait-OrbitMarker 'restored'
+    Write-Output 'Pairing, launch, rotation and restore of the same test window passed.'
+    Set-OrbitMarker 'disconnect'
+    Wait-OrbitMarker 'offline'
+    $null = Find-OrbitControl 'Перигей · нет связи с ПК' 'false'
+    Set-OrbitMarker 'restart'
+    Wait-OrbitMarker 'recovered'
+    $null = Find-OrbitControl 'Продолжить Перигей'
+    Set-OrbitMarker 'restrict'
+    $null = Find-OrbitControl 'Перигей · запуск отключён на ПК' 'false'
+    Set-OrbitMarker 'allow'
+    $null = Find-OrbitControl 'Продолжить Перигей'
+    Set-OrbitMarker 'exit-game'
+    Wait-OrbitMarker 'ended'
+    $null = Find-OrbitControl 'Запустить Перигей'
+    if ($ImLauncher) {
+        Invoke-OrbitEmulator shell settings put system user_rotation 0
+        Start-Sleep -Seconds 1
+        Set-OrbitMarker 'im-test'
+        Wait-OrbitMarker 'im-published'
+        $null = Find-OrbitControl 'Войти на сервер Плато'
+        $null = Find-OrbitControl 'Запустить сервер Плато'
+        Save-OrbitRemote 'im-phone'
+        Tap-OrbitControl (Find-OrbitControl 'Запустить сборку Плато')
+        Wait-OrbitMarker 'launch-checked'
+        Invoke-OrbitEmulator shell settings put system user_rotation 1
+        Start-Sleep -Seconds 1
+        Save-OrbitRemote 'im-pad'
+        Tap-OrbitControl (Find-OrbitControl 'Войти на сервер Плато')
+        Wait-OrbitMarker 'join-checked'
+        Tap-OrbitControl (Find-OrbitControl 'Запустить сервер Плато')
+        Wait-OrbitMarker 'host-checked'
+        Wait-OrbitMarker 'im-removed'
+        Invoke-OrbitEmulator shell settings put system user_rotation 0
+        Start-Sleep -Seconds 1
+        Tap-OrbitControl (Find-OrbitControl 'Войти на сервер Плато')
+        $null = Find-OrbitControl 'Действие недоступно. Проверьте сборку или сервер в ImLauncher на ПК.'
+        Write-Output 'ImLauncher pack, join, host, rotation and removed target passed.'
+        if ($Screenshots) { Write-Output "Orbit panel screenshots: $work" }
+    }
+    Set-OrbitMarker 'revoke'
+    Wait-OrbitMarker 'passed'
+    $null = Find-OrbitControl 'Забыть этот ПК'
+    Write-Output 'Offline state, automatic reconnect, permissions, exit and revocation passed.'
+}
+finally {
+    Invoke-OrbitEmulator shell settings put system user_rotation 0
+    Invoke-OrbitEmulator shell rm -f $remote
+}

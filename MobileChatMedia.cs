@@ -1,0 +1,295 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Orbit;
+
+sealed partial class MobileHost
+{
+    readonly SemaphoreSlim mediaTransfers = new(2, 2);
+
+    async Task HandleChatMedia(Command command, Stream connection, CancellationTokenSource budget)
+    {
+        if (command.Device == Guid.Empty || !ValidSecret(command.Key))
+        {
+            await ReplyWith("denied").ConfigureAwait(false);
+            return;
+        }
+
+        string secretHash = Convert.ToHexString(SHA256.HashData(Convert.FromHexString(command.Key!)));
+        bool Permitted() => !closed && devices.Any(entry => entry.Device.Id == command.Device &&
+            entry.Device.CanUseChats && MatchesSecret(entry.KeyHash, secretHash));
+        bool granted;
+        lock (gate) granted = Permitted();
+        if (!granted)
+        {
+            await ReplyWith("denied").ConfigureAwait(false);
+            return;
+        }
+        bool photo = command.Kind is "chat-photo" or "chat-photo-view" or "chat-photo-accept" or "chat-photo-decline";
+        bool file = command.Kind is "chat-file" or "chat-file-view" or "chat-file-accept" or "chat-file-decline";
+        ChatCacheKind? requestedKind = photo ? ChatCacheKind.Photo : file ? ChatCacheKind.File : command.Media switch
+        {
+            "voice" => ChatCacheKind.Voice,
+            "audio" => ChatCacheKind.Audio,
+            _ => null
+        };
+        if (command.Conversation is not { Length: > 0 and <= 72 } conversation || requestedKind is not ChatCacheKind kind)
+        {
+            await ReplyWith("invalid").ConfigureAwait(false);
+            return;
+        }
+
+        if (!mediaTransfers.Wait(0))
+        {
+            await ReplyWith("busy").ConfigureAwait(false);
+            return;
+        }
+        string? staged = null;
+        LocalMessenger? service = null;
+        bool sendingBody = false;
+        try
+        {
+            service = openChat is null ? null : await openChat(this, budget.Token).ConfigureAwait(false);
+            if (service is null)
+            {
+                await ReplyWith("unavailable").ConfigureAwait(false);
+                return;
+            }
+
+            budget.CancelAfter(TimeSpan.FromSeconds(20));
+            if (command.Kind is "chat-photo" or "chat-sound" or "chat-file")
+            {
+                string? name = kind switch
+                {
+                    ChatCacheKind.Photo => ChatPhoto.Name,
+                    ChatCacheKind.Voice => VoiceClip.FileName,
+                    _ => command.FileName
+                };
+                if (command.RequestId == Guid.Empty || !LocalMessenger.ValidFileName(name) ||
+                    !ValidSize(kind, command.Length) ||
+                    kind == ChatCacheKind.Audio && ChatAudio.Extension(name!) is null ||
+                    command.Text is { Length: > LocalMessenger.MessageLimit })
+                {
+                    await ReplyWith("invalid").ConfigureAwait(false);
+                    return;
+                }
+                string readiness;
+                lock (gate)
+                    readiness = !Permitted() ? "denied" : !MobileChats.CanSendMedia(service, conversation) ? "unavailable" :
+                        TakeChatBudget(command.Device) ? "upload" : "busy";
+                long length = command.Length;
+                string? path = readiness == "upload" && file ? service.NewMobileFilePath() : null;
+                if (path is not null && !LocalMessenger.HasDiskSpace(service.Profile, path, length)) readiness = "no-space";
+                await ReplyWith(readiness).ConfigureAwait(false);
+                if (readiness != "upload") return;
+                string digest;
+                if (path is not null)
+                {
+                    using var target = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+                    staged = path;
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    await CopyChatFile(connection, target, length, budget, StillPermitted, hash).ConfigureAwait(false);
+                    digest = Convert.ToHexString(hash.GetHashAndReset());
+                }
+                else
+                {
+                    var incoming = new byte[checked((int)length)];
+                    await connection.ReadExactlyAsync(incoming, budget.Token).ConfigureAwait(false);
+                    if (!StillPermitted())
+                    {
+                        await ReplyWith("denied").ConfigureAwait(false);
+                        return;
+                    }
+                    if (!ValidContent(kind, name!, incoming))
+                    {
+                        await ReplyWith("invalid").ConfigureAwait(false);
+                        return;
+                    }
+                    var bytes = photo ? ChatPhoto.Normalize(incoming) : incoming;
+                    length = bytes.Length;
+                    digest = Convert.ToHexString(SHA256.HashData(bytes));
+                    staged = await service.StageChatMedia(bytes, name!, kind, budget.Token).ConfigureAwait(false);
+                }
+
+                string result;
+                lock (gate)
+                {
+                    budget.Token.ThrowIfCancellationRequested();
+                    result = Permitted() ? "queued" : "denied";
+                    if (result == "queued")
+                        service.QueueChatMedia(conversation, staged, name!, length, digest, command.Text, kind,
+                            MobileChats.MessageId(command.Device, command.RequestId));
+                }
+                await ReplyWith(result).ConfigureAwait(false);
+                return;
+            }
+
+            ChatAttachment? item = null;
+            Guid attachmentId = photo ? command.PhotoId : command.MediaId;
+            string state;
+            lock (gate)
+            {
+                budget.Token.ThrowIfCancellationRequested();
+                if (!Permitted()) state = "denied";
+                else if (attachmentId == Guid.Empty ||
+                    MobileChats.Attachment(service, conversation, attachmentId, kind) is not { } target) state = "unavailable";
+                else if (command.Kind is "chat-photo-view" or "chat-sound-view" or "chat-file-view")
+                {
+                    if (MobileChats.CanView(target)) item = target;
+                    state = item is null ? "unavailable" : photo ? "photo" : file ? "file" : "sound";
+                }
+                else if (target.Outgoing || target.State != ChatFileState.Offered) state = "unavailable";
+                else if (command.Kind is "chat-photo-accept" or "chat-sound-accept" or "chat-file-accept")
+                {
+                    switch (kind)
+                    {
+                        case ChatCacheKind.Photo: service.AcceptChatPhoto(target.Id); break;
+                        case ChatCacheKind.Voice: service.AcceptVoiceClip(target.Id); break;
+                        case ChatCacheKind.Audio: service.AcceptChatAudio(target); break;
+                        case ChatCacheKind.File: service.AcceptMobileFile(target); break;
+                    }
+                    state = "updated";
+                }
+                else state = service.DeclineFile(target.Id) ? "updated" : "unavailable";
+            }
+            if (item is null)
+            {
+                await ReplyWith(state).ConfigureAwait(false);
+                return;
+            }
+
+            using var source = new FileStream(item.Path!, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+            if (!ValidSize(kind, source.Length) || source.Length != item.Length) throw new InvalidDataException();
+            if (file)
+            {
+                if (command.FileOffset < 0 || command.FileOffset > source.Length)
+                {
+                    await ReplyWith("invalid").ConfigureAwait(false);
+                    return;
+                }
+                if (FileAccessError() is { } failure)
+                {
+                    await ReplyWith(failure).ConfigureAwait(false);
+                    return;
+                }
+
+                source.Position = command.FileOffset;
+                if (command.StreamFile)
+                {
+                    sendingBody = true;
+                    await WriteReply(connection, new Reply("file-stream", FileLength: item.Length,
+                        FileDigest: item.Digest), budget.Token).ConfigureAwait(false);
+                    await CopyChatFile(source, connection, source.Length - source.Position, budget,
+                        () => FileAccessError() is null, null).ConfigureAwait(false);
+                    return;
+                }
+
+                const int chunkSize = 64 * 1024;
+                int count = (int)Math.Min(chunkSize, source.Length - source.Position);
+                var part = new byte[count];
+                await source.ReadExactlyAsync(part, budget.Token).ConfigureAwait(false);
+                if (FileAccessError() is { } changed)
+                {
+                    await ReplyWith(changed).ConfigureAwait(false);
+                    return;
+                }
+                sendingBody = true;
+                await WriteReply(connection, new Reply("file", Length: count, FileLength: item.Length,
+                    FileDigest: item.Digest, FileData: part), budget.Token).ConfigureAwait(false);
+                return;
+            }
+
+            var content = new byte[(int)source.Length];
+            await source.ReadExactlyAsync(content, budget.Token).ConfigureAwait(false);
+            if (!ValidContent(kind, item.Name, content) ||
+                !Convert.ToHexString(SHA256.HashData(content)).Equals(item.Digest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException();
+
+            if (FileAccessError() is { } mediaFailure)
+            {
+                await ReplyWith(mediaFailure).ConfigureAwait(false);
+                return;
+            }
+
+            sendingBody = true;
+            await ReplyWith(state, content.Length).ConfigureAwait(false);
+            for (int offset = 0; offset < content.Length;)
+            {
+                if (FileAccessError() is not null) return;
+                int count = Math.Min(65536, content.Length - offset);
+                await connection.WriteAsync(content.AsMemory(offset, count), budget.Token).ConfigureAwait(false);
+                offset += count;
+            }
+
+            string? FileAccessError()
+            {
+                lock (gate)
+                {
+                    if (!Permitted()) return "denied";
+                    return MobileChats.Attachment(service, conversation, item.Id, kind) == item ? null : "unavailable";
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or
+            InvalidDataException or FormatException or NotSupportedException or ArgumentException or
+            System.Runtime.InteropServices.ExternalException)
+        {
+            if (!sendingBody) await ReplyWith(StillPermitted() ? "unavailable" : "denied").ConfigureAwait(false);
+        }
+        finally
+        {
+            if (staged is not null) service!.DiscardStagedMedia(staged, kind);
+            mediaTransfers.Release();
+        }
+
+        bool StillPermitted()
+        {
+            lock (gate) return Permitted();
+        }
+
+        Task ReplyWith(string state, int length = 0) => WriteReply(connection, new Reply(state, Length: length), budget.Token);
+    }
+
+    static async Task CopyChatFile(Stream source, Stream destination, long remaining, CancellationTokenSource budget,
+        Func<bool> permitted, IncrementalHash? hash)
+    {
+        var buffer = new byte[65536];
+        while (remaining > 0)
+        {
+            if (!permitted()) throw new UnauthorizedAccessException();
+            budget.CancelAfter(TimeSpan.FromSeconds(20));
+            int bytes = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)), budget.Token)
+                .ConfigureAwait(false);
+            if (bytes == 0) throw new EndOfStreamException();
+            hash?.AppendData(buffer, 0, bytes);
+            await destination.WriteAsync(buffer.AsMemory(0, bytes), budget.Token).ConfigureAwait(false);
+            remaining -= bytes;
+        }
+    }
+
+    static bool ValidSize(ChatCacheKind kind, long length) => kind switch
+    {
+        ChatCacheKind.Photo => ChatPhoto.ValidSize(length),
+        ChatCacheKind.Voice => VoiceClip.ValidSize(length),
+        ChatCacheKind.Audio => ChatAudio.ValidSize(length),
+        _ => length >= 0
+    };
+
+    static bool ValidContent(ChatCacheKind kind, string name, byte[] bytes) => kind switch
+    {
+        ChatCacheKind.Photo => true,
+        ChatCacheKind.Voice => VoiceClip.ValidHeader(bytes, bytes.Length),
+        _ => ChatAudio.ValidHeader(name, bytes, bytes.Length)
+    };
+
+    bool TakeChatBudget(Guid device)
+    {
+        if (!chatBudgets.TryGetValue(device, out var budget))
+            chatBudgets.Add(device, budget = new ChatRequestBudget(12, 10000));
+        return budget.TryTake();
+    }
+}

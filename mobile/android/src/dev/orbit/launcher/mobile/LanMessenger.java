@@ -1,0 +1,1250 @@
+package dev.orbit.launcher.mobile;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.SystemClock;
+
+import org.json.JSONObject;
+
+import dev.orbit.launcher.mobile.LanAttachment.Kind;
+import org.json.JSONArray;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.EOFException;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.nio.charset.StandardCharsets;
+import java.security.cert.Certificate;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+
+final class LanMessenger implements ChatBackend, AutoCloseable {
+    private static final int PORT = 32718, FRAME_LIMIT = 65536, MESSAGE_LIMIT = 2000;
+    private static final long DELIVERY_RETRY = 13000, NAME_RETRY = 60000;
+    private final LanChatStore store;
+    private final LanIdentity identity;
+    private final SharedPreferences preferences;
+    private final Map<String, LanContact> contacts = new ConcurrentHashMap<>();
+    private final Map<String, SSLServerSocket> listeners = new ConcurrentHashMap<>();
+    private final Map<String, Long> nameDue = new ConcurrentHashMap<>();
+    private final Map<String, Long> retryDue = new ConcurrentHashMap<>();
+    private final Map<String, ArrayDeque<Long>> incoming = new HashMap<>();
+    private final Map<String, ArrayDeque<Long>> groupOffers = new HashMap<>();
+    private final Map<String, ArrayDeque<Long>> callOffers = new HashMap<>();
+    private final Map<String, ArrayDeque<Long>> callRejoins = new HashMap<>();
+    private final Map<String, ArrayDeque<Long>> callSignals = new HashMap<>();
+    private final Map<String, java.util.LinkedHashMap<String, Long>> confirmedCallRoutes = new HashMap<>();
+    private final LinkedHashSet<String> receivedCalls = new LinkedHashSet<>();
+    private volatile java.util.function.Consumer<LanCallSignal> callReceiver;
+    private GroupCallPresence groupCall;
+    private String directPeer, directSession;
+    private GroupCallProposal groupProposal;
+    private final File documents;
+    private final Map<String, ArrayDeque<Long>> attachmentOffers = new HashMap<>();
+    private final Set<Long> receivingAttachments = ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.Semaphore attachmentSlots = new java.util.concurrent.Semaphore(2);
+    private final Set<SSLSocket> sockets = ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.ExecutorService acceptors = Executors.newCachedThreadPool();
+    private final ThreadPoolExecutor clients = new ThreadPoolExecutor(0, 4, 20, TimeUnit.SECONDS, new SynchronousQueue<>());
+    private final ScheduledThreadPoolExecutor routeWorker = new ScheduledThreadPoolExecutor(1);
+    private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1);
+    private final ScheduledThreadPoolExecutor attachmentWorker = new ScheduledThreadPoolExecutor(1);
+    private ScheduledFuture<?> work, attachmentWork;
+    private volatile boolean active, enabled, closed;
+    private boolean backgroundWork;
+    private volatile String title;
+    private volatile long revision;
+    private volatile List<LanContact.Route> routes = Collections.emptyList();
+
+    LanMessenger(Context context) throws Exception {
+        store = new LanChatStore(context);
+        documents = new File(context.getFilesDir(), "local-chat-files");
+        try {
+            for (var contact : store.contacts()) contacts.put(contact.id, contact);
+            title = store.title();
+            revision = store.revision();
+            identity = LanIdentity.open(peer -> permitted(peer) != null);
+            purgeDocuments();
+        } catch (Exception error) {
+            store.close();
+            throw error;
+        }
+        preferences = context.getSharedPreferences("standalone-chat", Context.MODE_PRIVATE);
+        enabled = preferences.getBoolean("network", false);
+        routeWorker.setRemoveOnCancelPolicy(true);
+        attachmentWorker.setRemoveOnCancelPolicy(true);
+        deadlines.setRemoveOnCancelPolicy(true);
+    }
+
+    boolean enabled() { return enabled; }
+    boolean listening() { return !routes.isEmpty() && active && enabled; }
+    String title() { return title; }
+    String id() { return identity.id; }
+
+    LanContact callContact(String peer) { return permitted(peer); }
+
+    private synchronized List<String> callAddresses(String peer, String source) {
+        var addresses = new LinkedHashSet<String>();
+        if (LanContact.privateAddress(source)) addresses.add(source);
+        var verified = confirmedCallRoutes.get(peer);
+        if (verified != null) {
+            long since = SystemClock.elapsedRealtime() - 30000;
+            for (var entry : verified.entrySet()) {
+                if (addresses.size() >= 4) break;
+                if (entry.getValue() >= since) addresses.add(entry.getKey());
+            }
+        }
+        return new ArrayList<>(addresses);
+    }
+
+    List<String> verifyCallAddresses(String peer, String source) {
+        var contact = permitted(peer);
+        if (contact == null) return Collections.emptyList();
+        var addresses = callAddresses(peer, source);
+        long until = SystemClock.elapsedRealtime() + 1200;
+        var tried = new LinkedHashSet<>(addresses);
+        for (var route : contact.routes) {
+            if (addresses.size() >= 4 || SystemClock.elapsedRealtime() >= until) break;
+            if (!tried.add(route.address)) continue;
+            try {
+                var request = frame("ping", UUID.randomUUID().toString(), null);
+                exchangeFrame(contact, request, null, until, Collections.singletonList(route));
+                addresses = callAddresses(peer, source);
+            } catch (Exception ignored) { }
+        }
+        return addresses;
+    }
+
+    void receiveCalls(java.util.function.Consumer<LanCallSignal> receiver) { callReceiver = receiver; }
+
+    synchronized void advertiseDirectCall(String peer, String session) {
+        directPeer = peer;
+        directSession = session;
+    }
+
+    synchronized void clearDirectCall(String session) {
+        if (session.equals(directSession)) {
+            directPeer = null;
+            directSession = null;
+        }
+    }
+
+    boolean sendCall(String peer, String session, int action, String sdp, int revision,
+                     String group, String member, String target) throws Exception {
+        var contact = permitted(peer);
+        if (contact == null || uuid(session) == null || !LanCallSignal.valid(action, sdp, revision, group) ||
+                !LanCallSignal.validMembers(action, session, group, member, target) ||
+                (group != null && !canCall(peer, group, action == LanCallSignal.END))) return false;
+        var request = frame("call-v2", UUID.randomUUID().toString(), sdp)
+                .put("CallId", session).put("CallAction", action).put("CallRevision", revision).put("CallScreenAudio", true)
+                .put("GroupId", group).put("CallMember", member).put("CallTarget", target);
+        return "ack".equals(exchange(contact, request));
+    }
+
+    private static final class GroupCallPresence {
+        final String group, session;
+
+        GroupCallPresence(String group, String session) {
+            this.group = group;
+            this.session = session;
+        }
+    }
+
+    private static final class GroupCallProposal {
+        final String group, own;
+        String preferred;
+        boolean reserved, decided;
+
+        GroupCallProposal(String group, String own) {
+            this.group = group;
+            this.own = own;
+            preferred = own;
+        }
+
+        void consider(String candidate, boolean claimsReservation) {
+            if (!decided && candidate != null && (!reserved || claimsReservation) &&
+                    (claimsReservation != reserved || candidate.compareTo(preferred) < 0)) {
+                preferred = candidate;
+                reserved = claimsReservation;
+            }
+        }
+    }
+
+    synchronized void proposeGroupCall(String group, String session) {
+        groupProposal = new GroupCallProposal(group, session);
+    }
+
+    synchronized void advertiseGroupCall(String group, String session) {
+        groupCall = new GroupCallPresence(group, session);
+    }
+
+    synchronized void clearGroupCall(String group, String session) {
+        if (groupCall != null && groupCall.group.equals(group) && groupCall.session.equals(session)) groupCall = null;
+        if (groupProposal != null && groupProposal.group.equals(group) && groupProposal.own.equals(session)) groupProposal = null;
+    }
+
+    String probeGroupCall(String peer, String group, String proposal) throws Exception {
+        var contact = permitted(peer);
+        if (contact == null || !canCall(peer, group, false)) return null;
+        var request = frame("group-call-state", UUID.randomUUID().toString(), null)
+                .put("GroupId", group).put("CallProposal", proposal);
+        long until = SystemClock.elapsedRealtime() + 2200;
+        var known = callAddresses(peer, null);
+        var candidates = new ArrayList<>(contact.routes);
+        candidates.sort(Comparator.comparingInt(route -> known.contains(route.address) ? 0 : 1));
+        JSONObject reply = null;
+        for (var route : candidates) {
+            long time = SystemClock.elapsedRealtime();
+            if (time >= until) break;
+            long deadline = candidates.size() == 1 ? until : Math.min(until, time + 900);
+            reply = exchangeFrame(contact, request, null, deadline, Collections.singletonList(route));
+            if (reply != null) break;
+        }
+        if (reply == null) return null;
+        if (proposal != null) {
+            synchronized (this) {
+                if (groupProposal != null && groupProposal.own.equals(proposal))
+                    groupProposal.consider(uuid(reply.optString("CallProposal")), reply.optBoolean("CallReserved"));
+            }
+        }
+        return uuid(reply.optString("CallId"));
+    }
+
+    synchronized boolean reserveGroupCall(String session) {
+        if (groupProposal == null || !groupProposal.own.equals(session)) return false;
+        groupProposal.decided = true;
+        groupProposal.reserved = groupProposal.preferred.equals(session);
+        return groupProposal.reserved;
+    }
+
+    private synchronized boolean canCall(String peer, String group, boolean allowLeft) throws Exception {
+        var room = store.group(group, false);
+        return room != null && room.members.contains(peer) && room.members.contains(id()) &&
+                (room.state == LanGroup.JOINED || (allowLeft && room.state == LanGroup.LEFT));
+    }
+
+    private JSONObject groupCallReply(String peer, JSONObject request, String id) throws Exception {
+        String group = uuid(request.optString("GroupId"));
+        if (group == null || !canCall(peer, group, false)) return null;
+        var reply = frame("group-call-state", id, null).put("GroupId", group);
+        if (groupCall != null && groupCall.group.equals(group)) return reply.put("CallId", groupCall.session);
+        String remote = uuid(request.optString("CallProposal"));
+        if (remote != null && groupProposal != null && groupProposal.group.equals(group)) {
+            groupProposal.consider(remote, false);
+            return reply.put("CallProposal", groupProposal.own).put("CallReserved", groupProposal.decided && groupProposal.reserved);
+        }
+        return reply;
+    }
+
+    List<LanContact> contacts() {
+        var list = new ArrayList<>(contacts.values());
+        list.sort(Comparator.comparing(LanContact::displayName, String.CASE_INSENSITIVE_ORDER));
+        return list;
+    }
+
+    synchronized void setActive(boolean value, boolean background) {
+        boolean reduced = value && background;
+        if (closed || active == value && backgroundWork == reduced) return;
+        boolean opening = value && !active;
+        active = value;
+        backgroundWork = reduced;
+        reschedule(opening);
+    }
+
+    synchronized void setEnabled(boolean value) {
+        if (closed || enabled == value) return;
+        enabled = value;
+        preferences.edit().putBoolean("network", value).apply();
+        reschedule(value);
+    }
+
+    private void reschedule(boolean opening) {
+        if (work != null) { work.cancel(false); work = null; }
+        if (attachmentWork != null) { attachmentWork.cancel(false); attachmentWork = null; }
+        if (enabled && active) {
+            if (opening) {
+                retryDue.clear();
+                announceAll();
+            }
+            long delay = backgroundWork ? 8000 : 2400;
+            work = routeWorker.scheduleWithFixedDelay(this::tick, 0, delay, TimeUnit.MILLISECONDS);
+            attachmentWork = attachmentWorker.scheduleWithFixedDelay(this::tickAttachments, 0, delay, TimeUnit.MILLISECONDS);
+        } else stopNetwork();
+    }
+
+    synchronized void rename(String name) {
+        store.rename(name);
+        title = store.title();
+        revision = store.revision();
+        announceAll();
+    }
+
+    private void announceAll() {
+        for (var contact : contacts.values()) if (!contact.blocked) nameDue.put(contact.id, 0L);
+    }
+
+    String contactCode() throws Exception {
+        var local = routes;
+        if (local.isEmpty() || !listening()) throw new IOException("Сначала включи сеть и подключись к Wi-Fi или VPN.");
+        return new LanContact(id(), title, local, null, revision, false).code();
+    }
+
+    synchronized void addContact(String code) throws Exception {
+        var imported = LanContact.fromCode(code);
+        if (id().equals(imported.id)) throw new IllegalArgumentException("Это твой собственный код.");
+        var known = contacts.get(imported.id);
+        if (known != null) {
+            imported = new LanContact(imported.id, known.revision > 0 ? known.name : imported.name, imported.routes,
+                    known.alias, known.revision, known.blocked);
+        }
+        store.save(imported, known == null);
+        contacts.put(imported.id, imported);
+        forgotRetries(imported.id);
+        if (!imported.blocked) nameDue.put(imported.id, 0L);
+    }
+
+    synchronized void alias(String id, String alias) throws Exception {
+        var peer = contacts.get(id);
+        if (peer == null) return;
+        String cleaned = alias.trim();
+        if (!cleaned.isEmpty() && !LanContact.validName(cleaned))
+            throw new IllegalArgumentException("Псевдоним может содержать до 48 знаков.");
+        update(new LanContact(id, peer.name, peer.routes, cleaned.isEmpty() ? null : cleaned, peer.revision, peer.blocked));
+    }
+
+    synchronized void block(String id, boolean blocked) throws Exception {
+        var peer = contacts.get(id);
+        if (peer == null || peer.blocked == blocked) return;
+        update(new LanContact(id, peer.name, peer.routes, peer.alias, peer.revision, blocked));
+        if (blocked) {
+            forgotRetries(id);
+            nameDue.remove(id);
+            store.blockPending(id);
+        } else nameDue.put(id, 0L);
+    }
+
+    synchronized void remove(String id) {
+        store.remove(id);
+        contacts.remove(id);
+        forgotRetries(id);
+        nameDue.remove(id);
+        incoming.remove(id);
+        groupOffers.remove(id);
+        callOffers.remove(id);
+        callRejoins.remove(id);
+        callSignals.remove(id);
+        confirmedCallRoutes.remove(id);
+        attachmentOffers.remove(id);
+    }
+
+    private void forgotRetries(String id) { retryDue.keySet().removeIf(key -> key.startsWith(id + "/")); }
+
+    synchronized LanGroup group(String chat) throws Exception {
+        return chat.startsWith(LanGroup.PREFIX) ? store.group(chat, true) : null;
+    }
+
+    boolean canWrite(LanGroup room) {
+        return room.state == LanGroup.JOINED && room.members.stream().anyMatch(peer -> permitted(peer) != null);
+    }
+
+    synchronized void createGroup(String title, List<String> peers) throws Exception {
+        if (!LanContact.validName(title)) throw new IllegalArgumentException("Назови группу. Максимум 48 знаков.");
+        var members = new LinkedHashSet<String>();
+        members.add(id());
+        for (String peer : peers) {
+            if (permitted(peer) == null) throw new IllegalArgumentException("Выбери доступные контакты.");
+            members.add(peer);
+        }
+        if (members.size() < 3 || members.size() > LanGroup.CAPACITY)
+            throw new IllegalArgumentException("Выбери от 2 до 7 контактов.");
+        var room = new LanGroup(UUID.randomUUID().toString(), title.trim(), id(), new ArrayList<>(members), LanGroup.JOINED);
+        if (!store.saveGroup(room, true)) throw new IllegalStateException("Достигнут лимит групп.");
+    }
+
+    synchronized void decideGroup(String chat, boolean join) throws Exception {
+        var room = group(chat);
+        if (room == null || room.state == LanGroup.LEFT || join && room.state != LanGroup.INVITED) return;
+        if (join && permitted(room.owner) == null)
+            throw new IllegalStateException("Организатор должен быть в списке доступных контактов.");
+        store.decide(room, join);
+    }
+
+    private boolean readable(String chat) throws Exception {
+        if (contacts.containsKey(chat)) return true;
+        var room = group(chat);
+        return room != null && room.state != LanGroup.LEFT;
+    }
+
+    private void update(LanContact contact) throws Exception {
+        store.save(contact, false);
+        contacts.put(contact.id, contact);
+    }
+
+    private LanContact permitted(String id) {
+        var contact = contacts.get(id);
+        return contact == null || contact.blocked ? null : contact;
+    }
+
+    @Override public JSONObject chats(int start) throws Exception { return store.conversations(start); }
+
+    @Override public JSONObject messages(String chat, String before) throws Exception {
+        return readable(chat) ? store.history(chat, before) : state("unavailable");
+    }
+
+    @Override public synchronized JSONObject sendText(String chat, String text, String requestId) throws Exception {
+        text = text.trim();
+        if (text.isEmpty() || text.length() > MESSAGE_LIMIT) return state("invalid");
+        String id = uuid(requestId);
+        if (id == null) return state("invalid");
+        var room = group(chat);
+        if (room == null) {
+            if (permitted(chat) == null) return state("unavailable");
+            store.enqueue(chat, id(), id, text, Collections.singletonList(chat), Collections.emptyList());
+        } else {
+            if (!canWrite(room)) return state("unavailable");
+            var peers = new ArrayList<String>();
+            var skipped = new ArrayList<String>();
+            for (String peer : room.members) {
+                if (peer.equals(id())) continue;
+                (permitted(peer) != null ? peers : skipped).add(peer);
+            }
+            store.enqueue(chat, id(), id, text, peers, skipped);
+        }
+        return state("queued");
+    }
+
+    @Override public JSONObject sendPhoto(String chat, String text, String requestId, byte[] image) throws Exception {
+        return queueAttachment(chat, text, requestId, image, Kind.PHOTO, null);
+    }
+
+    @Override public JSONObject sendSound(String chat, String text, String requestId, byte[] bytes, String name) throws Exception {
+        if (name == null)
+            return ChatVoiceClip.valid(bytes) ? queueAttachment(chat, text, requestId, bytes, Kind.VOICE, null) : state("invalid");
+        return ChatAudioDraft.valid(name, bytes) ? queueAttachment(chat, text, requestId, bytes, Kind.AUDIO, name) : state("invalid");
+    }
+
+    private JSONObject queueAttachment(String chat, String text, String requestId, byte[] data,
+                                       Kind kind, String name) throws Exception {
+        return queueAttachment(chat, text, requestId, data, data.length, LanAttachment.digest(data), kind, name, null);
+    }
+
+    @Override public JSONObject sendFile(String chat, String text, String requestId, ChatFileDraft file) throws Exception {
+        return queueAttachment(chat, text, requestId, null, file.length, file.digest, Kind.FILE, file.name, file.source);
+    }
+
+    private synchronized JSONObject queueAttachment(String chat, String text, String requestId, byte[] data,
+                                                    long length, String digest, Kind kind, String name, File draft) throws Exception {
+        String caption = text.trim();
+        String request = uuid(requestId);
+        if (request == null || caption.length() > MESSAGE_LIMIT || !LanAttachment.validSize(length, kind) ||
+                kind == Kind.FILE && !ChatFileDraft.validName(name)) return state("invalid");
+        var room = group(chat);
+        var peers = new ArrayList<String>();
+        if (room == null) {
+            if (permitted(chat) != null) peers.add(chat);
+        } else if (canWrite(room)) {
+            for (String peer : room.members) if (!peer.equals(id()) && permitted(peer) != null) peers.add(peer);
+        }
+        if (peers.isEmpty()) return state("unavailable");
+        File staged = draft == null ? null : document(LanChatStore.documentKey(0, request), false);
+        boolean moved = false, queued = false;
+        try {
+            if (staged != null && !staged.isFile()) {
+                Files.move(draft.toPath(), staged.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                moved = true;
+            }
+            queued = store.queueAttachment(chat, id(), request, caption, digest, data, length, peers, kind, name);
+            return state(queued ? "queued" : "busy");
+        } finally {
+            if (moved && !queued) Files.move(staged.toPath(), draft.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            purgeDocuments();
+        }
+    }
+
+    @Override public JSONObject decidePhoto(String chat, String photo, boolean accept) throws Exception {
+        return decideAttachment(chat, photo, accept, Kind.PHOTO);
+    }
+
+    @Override public JSONObject decideSound(String chat, String id, boolean accept, boolean audio) throws Exception {
+        return decideAttachment(chat, id, accept, audio ? Kind.AUDIO : Kind.VOICE);
+    }
+
+    @Override public JSONObject decideFile(String chat, String id, boolean accept) throws Exception {
+        return decideAttachment(chat, id, accept, Kind.FILE);
+    }
+
+    private synchronized JSONObject decideAttachment(String chat, String attachment, boolean accept, Kind kind) throws Exception {
+        var offer = store.incomingAttachment(chat, attachmentSequence(attachment));
+        if (offer == null || offer.kind != kind || offer.state != LanAttachment.OFFERED || !canTransfer(offer)) return state("unavailable");
+        if (accept && kind == Kind.FILE) return state(store.acceptDocument(offer, documents) ? "updated" : "busy");
+        return state(store.updateAttachment(offer, accept ? LanAttachment.ACCEPTED : LanAttachment.DECLINED, null) ? "updated" : "unavailable");
+    }
+
+    @Override public MediaReply viewPhoto(String chat, String photo) throws Exception {
+        byte[] image = readAttachment(chat, photo, Kind.PHOTO);
+        return new MediaReply(state(image == null ? "unavailable" : "photo"), image);
+    }
+
+    @Override public MediaReply viewSound(String chat, String id, boolean audio) throws Exception {
+        byte[] bytes = readAttachment(chat, id, audio ? Kind.AUDIO : Kind.VOICE);
+        return new MediaReply(state(bytes == null ? "unavailable" : "sound"), bytes);
+    }
+
+    @Override public JSONObject downloadFile(String chat, String id, long expectedLength, OutputStream destination) throws Exception {
+        File source;
+        long length;
+        synchronized (this) {
+            if (!readable(chat)) return state("unavailable");
+            long sequence = attachmentSequence(id);
+            String key = store.documentKey(chat, sequence);
+            length = store.documentLength(chat, sequence);
+            if (key == null || !ChatFileDraft.validSize(length) || length != expectedLength) return state("unavailable");
+            source = document(key, false);
+        }
+        try (var input = new FileInputStream(source)) {
+            if (source.length() != length || ChatFileDraft.copy(input, destination, length, null) != length)
+                throw new IOException("Сохранённый файл недоступен.");
+        }
+        return state("file");
+    }
+
+    private File document(String key, boolean partial) throws IOException {
+        if (key == null || !key.matches("(in-[1-9][0-9]*|out-[a-f0-9-]{36})"))
+            throw new IOException("Файл недоступен.");
+        if (!documents.isDirectory() && !documents.mkdirs() && !documents.isDirectory())
+            throw new IOException("Хранилище вложений недоступно.");
+        return new File(documents, key + (partial ? ".part" : ".blob"));
+    }
+
+    private void purgeDocuments() {
+        var list = documents.listFiles();
+        if (list == null || list.length == 0) return;
+        var keep = store.documentKeys();
+        for (File file : list) {
+            String name = file.getName();
+            if ((name.endsWith(".part") || name.endsWith(".blob")) && !keep.contains(name.substring(0, name.length() - 5)))
+                file.delete();
+        }
+    }
+
+    private synchronized byte[] readAttachment(String chat, String attachment, Kind kind) throws Exception {
+        return readable(chat) ? store.attachmentBytes(chat, attachmentSequence(attachment), kind) : null;
+    }
+
+    private static long attachmentSequence(String attachment) {
+        try { return Long.parseLong(attachment); }
+        catch (NumberFormatException ignored) { return 0; }
+    }
+
+    private boolean canTransfer(LanAttachment attachment) throws Exception {
+        if (permitted(attachment.peer) == null) return false;
+        if (attachment.group == null) return true;
+        var room = group(attachment.chat);
+        return room != null && room.state == LanGroup.JOINED && room.members.contains(attachment.peer);
+    }
+
+    @Override public synchronized JSONObject deleteMessage(String chat, String key) throws Exception {
+        boolean deleted = readable(chat) && store.deleteMessage(chat, key);
+        if (deleted) purgeDocuments();
+        return state(deleted ? "deleted" : "unavailable");
+    }
+
+    @Override public JSONObject markRead(String chat, List<String> seen) throws Exception {
+        if (!readable(chat)) return state("unavailable");
+        store.read(chat, seen);
+        return state("read");
+    }
+
+    private void tick() {
+        if (!networkOn()) return;
+        try {
+            refreshListeners();
+            if (!listening()) return;
+            long now = SystemClock.elapsedRealtime();
+            int attempts = deliverInvitation(now);
+            for (var pending : store.pending()) {
+                if (!networkOn() || attempts == 3) break;
+                String key = pending.peer + "/" + pending.conversation;
+                if (retryDue.getOrDefault(key, 0L) > now) continue;
+                var peer = permitted(pending.peer);
+                if (peer == null || !store.stillPending(pending)) continue;
+                attempts++;
+                var request = frame(pending.group == null ? "text" : "group-text", pending.id, pending.text);
+                if (pending.group != null) request.put("GroupId", pending.group);
+                String receipt = exchange(peer, request);
+                if ("ack".equals(receipt) || pending.group != null && "group-declined".equals(receipt)) {
+                    store.delivered(pending, "group-declined".equals(receipt));
+                    retryDue.remove(key);
+                } else retryDue.put(key, SystemClock.elapsedRealtime() + DELIVERY_RETRY);
+            }
+            if (attempts == 3) return;
+            for (var entry : nameDue.entrySet()) {
+                if (!networkOn() || entry.getValue() > now) continue;
+                var peer = permitted(entry.getKey());
+                if (peer != null && !"ack".equals(exchange(peer, frame("ping", UUID.randomUUID().toString(), null))))
+                    nameDue.replace(peer.id, entry.getValue(), now + NAME_RETRY);
+                break;
+            }
+        } catch (Exception ignored) {
+            // A transient socket or storage error leaves queued messages available for the next pass.
+        }
+    }
+
+    private int deliverInvitation(long now) throws Exception {
+        for (var invitation : store.invitations()) {
+            var peer = permitted(invitation.peer);
+            String key = invitation.peer + "/invite/" + invitation.group.id;
+            if (peer == null || retryDue.getOrDefault(key, 0L) > now) continue;
+            var request = frame("group-invite", UUID.randomUUID().toString(), invitation.group.name)
+                    .put("GroupId", invitation.group.id).put("Members", new JSONArray(invitation.group.members));
+            if ("ack".equals(exchange(peer, request))) {
+                store.invited(invitation);
+                retryDue.remove(key);
+            } else retryDue.put(key, SystemClock.elapsedRealtime() + DELIVERY_RETRY);
+            return 1;
+        }
+        return 0;
+    }
+
+    private boolean networkOn() { return active && enabled && !closed; }
+
+    private void refreshListeners() throws IOException {
+        var available = new LinkedHashSet<String>();
+        var adapters = NetworkInterface.getNetworkInterfaces();
+        if (adapters == null) { stopNetwork(); return; }
+        for (var adapter : Collections.list(adapters)) {
+            if (!adapter.isUp() || adapter.isLoopback()) continue;
+            for (var address : Collections.list(adapter.getInetAddresses()))
+                if (LanContact.privateAddress(address)) available.add(address.getHostAddress());
+        }
+        synchronized (this) {
+            if (!networkOn()) return;
+            for (var entry : listeners.entrySet()) {
+                if (!available.contains(entry.getKey()) && listeners.remove(entry.getKey(), entry.getValue()))
+                    closeSocket(entry.getValue());
+            }
+            for (String address : available) {
+                if (listeners.size() >= LanContact.ROUTE_LIMIT) break;
+                if (listeners.containsKey(address)) continue;
+                SSLServerSocket server = (SSLServerSocket) identity.tls.getServerSocketFactory().createServerSocket();
+                try {
+                    server.setReuseAddress(true);
+                    server.setNeedClientAuth(true);
+                    server.setEnabledProtocols(protocols(server.getSupportedProtocols()));
+                    server.bind(new InetSocketAddress(address, PORT), 8);
+                    listeners.put(address, server);
+                    acceptors.execute(() -> accept(address, server));
+                } catch (IOException | RuntimeException error) { closeSocket(server); }
+            }
+            var bound = new ArrayList<LanContact.Route>();
+            for (String address : listeners.keySet()) bound.add(new LanContact.Route(address, PORT));
+            routes = bound;
+        }
+    }
+
+    private void stopNetwork() {
+        routes = Collections.emptyList();
+        for (var server : listeners.values()) closeSocket(server);
+        listeners.clear();
+        for (var socket : sockets) closeSocket(socket);
+        sockets.clear();
+    }
+
+    private void accept(String address, SSLServerSocket server) {
+        try {
+            while (networkOn() && !server.isClosed()) {
+                var socket = (SSLSocket) server.accept();
+                if (!LanContact.privateAddress(socket.getInetAddress()) || !networkOn()) { closeSocket(socket); continue; }
+                try { clients.execute(() -> receive(socket)); }
+                catch (RejectedExecutionException error) { closeSocket(socket); }
+            }
+        } catch (IOException ignored) {
+            // Closing the listener also interrupts accept.
+        } finally {
+            listeners.remove(address, server);
+            closeSocket(server);
+        }
+    }
+
+    private void receive(SSLSocket socket) {
+        sockets.add(socket);
+        ScheduledFuture<?> deadline = null;
+        try (SSLSocket connection = socket) {
+            if (!networkOn()) return;
+            deadline = deadlines.schedule(() -> closeSocket(socket), 5, TimeUnit.SECONDS);
+            connection.setSoTimeout(2500);
+            connection.startHandshake();
+            String peer = fingerprint(connection);
+            if (permitted(peer) == null) return;
+            var frame = read(connection);
+            if ("file-upload".equals(frame.optString("Kind"))) {
+                deadline.cancel(false);
+                deadline = null;
+                connection.setSoTimeout(15000);
+                receiveAttachmentBytes(peer, frame, connection);
+                return;
+            }
+            JSONObject reply = receive(peer, connection.getInetAddress().getHostAddress(), frame);
+            if (reply != null) write(connection, reply);
+        } catch (Exception ignored) {
+            // Bad frames, expired connections, and unknown contacts do not get a reply.
+        } finally {
+            if (deadline != null) deadline.cancel(false);
+            sockets.remove(socket);
+        }
+    }
+
+    private synchronized JSONObject receive(String peer, String source, JSONObject frame) throws Exception {
+        if (!networkOn() || permitted(peer) == null || frame.optInt("Version") != 1) return null;
+        String id = uuid(frame.optString("Id"));
+        if (id == null) return null;
+        String kind = frame.optString("Kind");
+        if ("file-offer".equals(kind) || "file-cancel".equals(kind)) {
+            var reply = receiveAttachmentControl(peer, frame, "file-cancel".equals(kind));
+            if (reply != null) remember(peer, source, frame);
+            return reply;
+        }
+        if ("group-call-state".equals(kind)) return groupCallReply(peer, frame, id);
+        if ("direct-call-state".equals(kind))
+            return frame(kind, id, null).put("CallId", peer.equals(directPeer) ? directSession : null);
+        if ("call-v2".equals(kind) || "call".equals(kind)) {
+            var receiver = callReceiver;
+            var signal = LanCallSignal.receive(peer, source, frame);
+            if (receiver == null || signal == null ||
+                    (signal.group != null && !canCall(peer, signal.group, false))) return null;
+            String key = peer + "/" + id;
+            if (receivedCalls.contains(key)) return frame("ack", id, null);
+            if ((signal.action == LanCallSignal.INVITE && !admit(callOffers, peer, 3, 30000)) ||
+                    (signal.action == LanCallSignal.DIRECT_REJOIN && !admit(callRejoins, peer, 5, 30000)) ||
+                    !admit(callSignals, peer, 34, 10000)) return frame("rate-limited", id, null);
+            receivedCalls.add(key);
+            if (receivedCalls.size() > 1024) receivedCalls.remove(receivedCalls.iterator().next());
+            remember(peer, source, frame);
+            receiver.accept(signal);
+            return frame("ack", id, null);
+        }
+        if ("group-invite".equals(kind)) {
+            if (!receiveInvite(peer, frame)) return null;
+        } else if ("text".equals(kind) && frame.isNull("GroupId") || "group-text".equals(kind)) {
+            String text = frame.optString("Text", "");
+            if (text.trim().isEmpty() || text.length() > MESSAGE_LIMIT) return null;
+            LanGroup room = null;
+            if ("group-text".equals(kind)) {
+                String groupId = uuid(frame.optString("GroupId"));
+                if (groupId == null) return null;
+                room = store.group(groupId, false);
+                if (room == null || !room.members.contains(peer)) return null;
+            }
+            String conversation = room == null ? peer : room.conversation();
+            if (!store.received(conversation, peer, id)) {
+                if (room != null && room.state != LanGroup.JOINED)
+                    return room.state == LanGroup.LEFT ? frame("group-declined", id, null) : null;
+                if (!admit(incoming, peer, 12, 10000)) return frame("rate-limited", id, null);
+                store.receive(conversation, peer, id, text);
+            }
+        } else if (!"ping".equals(kind)) return null;
+        remember(peer, source, frame);
+        return frame("ack", id, null);
+    }
+
+    private String attachmentChat(String peer, JSONObject request) throws Exception {
+        if (request.isNull("GroupId")) return peer;
+        String group = uuid(request.optString("GroupId"));
+        if (group == null) return null;
+        var room = store.group(group, false);
+        return room != null && room.members.contains(peer) ? room.conversation() : null;
+    }
+
+    private JSONObject receiveAttachmentControl(String peer, JSONObject request, boolean cancel) throws Exception {
+        var packet = request.optJSONObject("File");
+        String wire = packet == null ? null : uuid(packet.optString("Id"));
+        String chat = attachmentChat(peer, request);
+        if (wire == null || chat == null) return null;
+        var offer = store.incomingAttachment(chat, peer, wire);
+        if (cancel) {
+            if (offer != null && offer.state >= LanAttachment.COMPLETE) return attachmentResult(request, wire, offer.state);
+            if (offer != null) {
+                store.updateAttachment(offer, LanAttachment.CANCELLED, null);
+                if (offer.kind == Kind.FILE) purgeDocuments();
+            }
+            else if (!store.received(chat, peer, wire)) {
+                if (!admit(attachmentOffers, peer, 6, 60000)) return null;
+                store.cancelAttachmentOffer(chat, peer, wire);
+            }
+            return attachmentResult(request, wire, LanAttachment.CANCELLED);
+        }
+        boolean voice = packet.optBoolean("Voice"), photo = packet.optBoolean("Photo");
+        String name = packet.optString("Name");
+        long length = packet.optLong("Length", -1);
+        boolean document = packet.optBoolean("Document");
+        if (voice && photo || document && (photo || voice))
+            return attachmentResult(request, wire, LanAttachment.DECLINED);
+        Kind kind = voice ? Kind.VOICE : photo ? Kind.PHOTO :
+                !document && ChatAudioDraft.supportedName(name) && LanAttachment.validSize(length, Kind.AUDIO) ? Kind.AUDIO : Kind.FILE;
+        if ((kind == Kind.FILE || kind == Kind.AUDIO) && (!ChatFileDraft.validName(name) || !LanAttachment.validSize(length, kind)))
+            return attachmentResult(request, wire, LanAttachment.DECLINED);
+        String digest = LanAttachment.offeredDigest(packet);
+        String caption = LanAttachment.caption(request);
+        if (kind == Kind.VOICE && !ChatVoiceClip.NAME.equals(name) || kind == Kind.PHOTO && !LanAttachment.PHOTO_NAME.equals(name) ||
+                !LanAttachment.validSize(length, kind) ||
+                digest == null || request.optString("Text", "").length() > MESSAGE_LIMIT) return null;
+        if (offer != null) return attachmentResult(request, wire, offer.kind == kind && offer.length == length &&
+                offer.name.equals(name) &&
+                offer.digest.equals(digest) && offer.caption.equals(caption) ? offer.state : LanAttachment.DECLINED);
+        var room = group(chat);
+        if (room != null && room.state != LanGroup.JOINED)
+            return room.state == LanGroup.INVITED ? null : attachmentResult(request, wire, LanAttachment.DECLINED);
+        if (store.received(chat, peer, wire)) return attachmentResult(request, wire, LanAttachment.DECLINED);
+        if (!admit(attachmentOffers, peer, 6, 60000)) return null;
+        boolean added = store.receiveAttachment(chat, peer, wire, caption, digest, length, kind, kind == Kind.FILE || kind == Kind.AUDIO ? name : null);
+        if (added) purgeDocuments();
+        return attachmentResult(request, wire, added ? LanAttachment.OFFERED : LanAttachment.DECLINED);
+    }
+
+    private JSONObject attachmentResult(JSONObject request, String wire, int state) throws Exception {
+        return attachmentResult(request, wire, state, 0);
+    }
+
+    private JSONObject attachmentResult(JSONObject request, String wire, int state, long offset) throws Exception {
+        var result = frame("file-result", request.getString("Id"), null).put("File", LanAttachment.packet(wire, state, offset));
+        if (!request.isNull("GroupId")) result.put("GroupId", request.getString("GroupId"));
+        return result;
+    }
+
+    private void receiveAttachmentBytes(String peer, JSONObject request, SSLSocket socket) throws Exception {
+        var packet = request.optJSONObject("File");
+        String wire = packet == null ? null : uuid(packet.optString("Id"));
+        if (request.optInt("Version") != 1 || uuid(request.optString("Id")) == null || wire == null) return;
+        LanAttachment offer;
+        int initial;
+        synchronized (this) {
+            if (!networkOn() || permitted(peer) == null) return;
+            String chat = attachmentChat(peer, request);
+            if (chat == null) return;
+            offer = store.incomingAttachment(chat, peer, wire);
+            initial = offer != null && canTransfer(offer) ? offer.state : LanAttachment.DECLINED;
+        }
+        if (initial != LanAttachment.ACCEPTED) {
+            write(socket, attachmentResult(request, wire, initial));
+            return;
+        }
+        if (!attachmentSlots.tryAcquire()) return;
+        boolean receiving = receivingAttachments.add(offer.message);
+        var transferDeadline = deadlines.schedule(() -> closeSocket(socket), offer.kind == Kind.FILE ? 120 : 18, TimeUnit.SECONDS);
+        try {
+            if (!receiving) return;
+            if (offer.kind == Kind.FILE) {
+                receiveDocument(offer, request, socket);
+                return;
+            }
+            write(socket, attachmentResult(request, wire, LanAttachment.ACCEPTED));
+            byte[] data = new byte[Math.toIntExact(offer.length)];
+            var input = new DataInputStream(socket.getInputStream());
+            for (int offset = 0; offset < data.length;) {
+                if (!networkOn() || permitted(peer) == null) return;
+                int count = Math.min(65536, data.length - offset);
+                input.readFully(data, offset, count);
+                offset += count;
+            }
+            boolean valid = offer.digest.equals(LanAttachment.digest(data)) && validAttachment(offer, data);
+            int result = valid ? LanAttachment.COMPLETE : LanAttachment.FAILED;
+            synchronized (this) {
+                if (!networkOn() || !canTransfer(offer) || !store.updateAttachment(offer, result, valid ? data : null)) return;
+            }
+            write(socket, attachmentResult(request, wire, result));
+        } finally {
+            transferDeadline.cancel(false);
+            if (receiving) receivingAttachments.remove(offer.message);
+            attachmentSlots.release();
+        }
+    }
+
+    private void receiveDocument(LanAttachment offer, JSONObject request, SSLSocket socket) throws Exception {
+        File complete = document(offer.documentKey, false);
+        File partial = document(offer.documentKey, true);
+        File source = complete.isFile() ? complete : partial;
+        if (source == partial) {
+            try (var target = new RandomAccessFile(partial, "rw")) {
+                long offset = target.length();
+                if (offset > offer.length) {
+                    target.setLength(0);
+                    offset = 0;
+                }
+                target.seek(offset);
+                write(socket, attachmentResult(request, offer.id, LanAttachment.ACCEPTED, offset));
+                var buffer = new byte[65536];
+                var input = socket.getInputStream();
+                long nextCheck = offset;
+                while (offset < offer.length) {
+                    if (!networkOn() || permitted(offer.peer) == null) return;
+                    if (offset >= nextCheck) {
+                        synchronized (this) { if (!stillAccepting(offer)) return; }
+                        nextCheck = offset + Math.min(offer.length - offset, 1024 * 1024);
+                    }
+                    int count = input.read(buffer, 0, (int)Math.min(buffer.length, offer.length - offset));
+                    if (count < 0) throw new EOFException();
+                    target.write(buffer, 0, count);
+                    offset += count;
+                }
+            }
+        }
+
+        boolean valid = source.length() == offer.length && offer.digest.equals(fileDigest(source));
+        int result = valid ? LanAttachment.COMPLETE : LanAttachment.FAILED;
+        synchronized (this) {
+            if (!stillAccepting(offer)) return;
+            if (valid && source == partial) Files.move(partial.toPath(), complete.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            if (!store.updateAttachment(offer, result, null)) return;
+            if (!valid) purgeDocuments();
+        }
+        write(socket, attachmentResult(request, offer.id, result));
+    }
+
+    private boolean stillAccepting(LanAttachment offer) throws Exception {
+        if (!networkOn() || !canTransfer(offer)) return false;
+        var current = store.incomingAttachment(offer.chat, offer.peer, offer.id);
+        return current != null && current.message == offer.message && current.state == LanAttachment.ACCEPTED;
+    }
+
+    private static String fileDigest(File source) throws Exception {
+        var hash = MessageDigest.getInstance("SHA-256");
+        var buffer = new byte[65536];
+        try (var input = new FileInputStream(source)) {
+            int read;
+            while ((read = input.read(buffer)) != -1) hash.update(buffer, 0, read);
+        }
+        return LanAttachment.hexDigest(hash.digest());
+    }
+
+    private void sendDocument(String peer, File source, long offset, long length, OutputStream output) throws IOException {
+        var buffer = new byte[65536];
+        try (var input = new RandomAccessFile(source, "r")) {
+            input.seek(offset);
+            while (offset < length) {
+                if (!networkOn() || permitted(peer) == null || !source.isFile()) throw new IOException("Передача остановлена.");
+                int count = input.read(buffer, 0, (int)Math.min(buffer.length, length - offset));
+                if (count < 0) throw new EOFException();
+                output.write(buffer, 0, count);
+                offset += count;
+            }
+        }
+    }
+
+    private boolean validAttachment(LanAttachment attachment, byte[] data) {
+        if (attachment.kind == Kind.VOICE) return ChatVoiceClip.valid(data);
+        if (attachment.kind == Kind.AUDIO) return ChatAudioDraft.valid(attachment.name, data);
+        try {
+            ChatPhotoDraft.view(data).recycle();
+            return true;
+        } catch (IOException error) { return false; }
+    }
+
+    private void tickAttachments() {
+        try {
+            LanAttachment attachment;
+            synchronized (this) {
+                if (!listening()) return;
+                attachment = store.nextAttachment();
+            }
+            if (attachment == null) return;
+            var peer = permitted(attachment.peer);
+            if (attachment.state == LanAttachment.CANCELLED) {
+                cancelRemoteAttachment(attachment, peer);
+                return;
+            }
+            if (peer == null || !canTransfer(attachment)) {
+                synchronized (this) {
+                    if (networkOn()) store.updateTarget(attachment, LanAttachment.CANCELLED);
+                }
+                return;
+            }
+            var packet = LanAttachment.packet(attachment.id, LanAttachment.OFFERED, 0)
+                    .put("Name", attachment.name).put("Length", attachment.length)
+                    .put("Digest", attachment.digest);
+            if (attachment.kind == Kind.VOICE) packet.put("Voice", true);
+            if (attachment.kind == Kind.PHOTO) packet.put("Photo", true);
+            if (attachment.kind == Kind.FILE) packet.put("Document", true);
+            var offer = frame("file-offer", UUID.randomUUID().toString(), attachment.caption).put("File", packet);
+            if (attachment.group != null) offer.put("GroupId", attachment.group);
+            JSONObject reply = exchangeFrame(peer, offer, null);
+            int state = attachmentState(offer, reply, attachment.state);
+            if (state == LanAttachment.ACCEPTED && networkOn() && canTransfer(attachment)) {
+                var upload = frame("file-upload", UUID.randomUUID().toString(), null)
+                        .put("File", LanAttachment.packet(attachment.id, LanAttachment.OFFERED, 0));
+                if (attachment.group != null) upload.put("GroupId", attachment.group);
+                if (attachment.kind == Kind.FILE) {
+                    var source = document(attachment.documentKey, false);
+                    state = !source.isFile() || source.length() != attachment.length ? LanAttachment.FAILED :
+                            attachmentState(upload, exchangeFrame(peer, upload, null, Long.MAX_VALUE, peer.routes, source), state);
+                } else {
+                    byte[] data = readAttachment(attachment.chat, Long.toString(attachment.message), attachment.kind);
+                    state = data == null ? LanAttachment.FAILED : attachmentState(upload, exchangeFrame(peer, upload, data), state);
+                }
+            }
+            synchronized (this) {
+                if (networkOn()) store.updateTarget(attachment, state);
+            }
+        } catch (Exception ignored) {
+            // The durable queue retries when a route or storage becomes available again.
+        }
+    }
+
+    private void cancelRemoteAttachment(LanAttachment attachment, LanContact peer) throws Exception {
+        boolean done = peer == null;
+        if (peer != null) {
+            var request = frame("file-cancel", UUID.randomUUID().toString(), null)
+                    .put("File", LanAttachment.packet(attachment.id, LanAttachment.OFFERED, 0));
+            if (attachment.group != null) request.put("GroupId", attachment.group);
+            done = exchangeFrame(peer, request, null) != null;
+        }
+        synchronized (this) {
+            if (networkOn()) store.settleCancellation(attachment.id, done);
+        }
+    }
+
+    private int attachmentState(JSONObject request, JSONObject reply, int fallback) {
+        if (reply == null || !"file-result".equals(reply.optString("Kind")) ||
+                !java.util.Objects.equals(groupId(request), groupId(reply))) return fallback;
+        var packet = reply.optJSONObject("File");
+        var requested = request.optJSONObject("File");
+        if (packet == null || requested == null || !requested.optString("Id").equals(uuid(packet.optString("Id")))) return fallback;
+        int state = packet.optInt("State", -1);
+        return state >= LanAttachment.OFFERED && state <= LanAttachment.FAILED ? state : fallback;
+    }
+
+    private static String groupId(JSONObject frame) {
+        return frame.isNull("GroupId") ? null : frame.optString("GroupId");
+    }
+
+    private boolean receiveInvite(String peer, JSONObject frame) throws Exception {
+        String groupId = uuid(frame.optString("GroupId"));
+        String title = frame.optString("Text");
+        var listed = frame.optJSONArray("Members");
+        if (groupId == null || !LanContact.validName(title) || listed == null ||
+                listed.length() < 3 || listed.length() > LanGroup.CAPACITY) return false;
+        var members = new LinkedHashSet<String>();
+        for (int i = 0; i < listed.length(); i++) {
+            String member = listed.optString(i);
+            if (!LanContact.validId(member) || !members.add(member.toUpperCase(Locale.ROOT))) return false;
+        }
+        if (!members.contains(id()) || !members.contains(peer)) return false;
+        var list = new ArrayList<>(members);
+        var existing = store.group(groupId, false);
+        if (existing != null)
+            return existing.owner.equals(peer) && existing.name.equals(title) && existing.members.equals(list);
+        return admit(groupOffers, peer, 3, 60000) &&
+                store.saveGroup(new LanGroup(groupId, title, peer, list, LanGroup.INVITED), false);
+    }
+
+    private boolean admit(Map<String, ArrayDeque<Long>> budgets, String peer, int limit, long period) {
+        long now = SystemClock.elapsedRealtime();
+        var times = budgets.computeIfAbsent(peer, ignored -> new ArrayDeque<>());
+        while (!times.isEmpty() && now - times.peekFirst() >= period) times.removeFirst();
+        if (times.size() >= limit) return false;
+        times.addLast(now);
+        return true;
+    }
+
+    private String exchange(LanContact peer, JSONObject request) throws Exception {
+        long sentRevision = revision;
+        JSONObject reply = exchangeFrame(peer, request, null);
+        if (reply == null) return null;
+        String kind = reply.optString("Kind");
+        if ("ack".equals(kind)) {
+            if (sentRevision == revision) nameDue.remove(peer.id);
+            return kind;
+        }
+        return "group-declined".equals(kind) ? kind : null;
+    }
+
+    private JSONObject exchangeFrame(LanContact peer, JSONObject request, byte[] payload) throws Exception {
+        return exchangeFrame(peer, request, payload, Long.MAX_VALUE);
+    }
+
+    private JSONObject exchangeFrame(LanContact peer, JSONObject request, byte[] payload, long until) throws Exception {
+        return exchangeFrame(peer, request, payload, until, peer.routes);
+    }
+
+    private JSONObject exchangeFrame(LanContact peer, JSONObject request, byte[] payload, long until,
+                                     List<LanContact.Route> candidates) throws Exception {
+        return exchangeFrame(peer, request, payload, until, candidates, null);
+    }
+
+    private JSONObject exchangeFrame(LanContact peer, JSONObject request, byte[] payload, long until,
+                                     List<LanContact.Route> candidates, File file) throws Exception {
+        String kind = request.optString("Kind");
+        // Mutually authenticated call exchanges must retain the local certificate across connection attempts.
+        boolean freshHandshake = payload != null || file != null || "call-v2".equals(kind) || "group-call-state".equals(kind);
+        for (var route : candidates) {
+            long remaining = until - SystemClock.elapsedRealtime();
+            if (remaining <= 0 || !networkOn() || permitted(peer.id) == null) return null;
+            ScheduledFuture<?> deadline = null;
+            SSLSocket socket = null;
+            try {
+                var tls = freshHandshake ? identity.freshContext() : identity.tls;
+                socket = (SSLSocket) tls.getSocketFactory().createSocket();
+                sockets.add(socket);
+                SSLSocket connection = socket;
+                deadline = deadlines.schedule(() -> closeSocket(connection), Math.min(4200, remaining), TimeUnit.MILLISECONDS);
+                socket.setEnabledProtocols(protocols(socket.getSupportedProtocols()));
+                socket.setSoTimeout(2100);
+                socket.connect(new InetSocketAddress(route.address, route.port), (int)Math.min(1300, remaining));
+                socket.startHandshake();
+                if (!peer.id.equals(fingerprint(socket)) || socket.getSession().getLocalCertificates() == null ||
+                        !networkOn() || permitted(peer.id) == null) continue;
+                write(socket, request);
+                var reply = read(socket);
+                if (!matches(request, reply) || !expectedReply(request, reply)) continue;
+                if ((payload != null || file != null) && attachmentState(request, reply, -1) == LanAttachment.ACCEPTED) {
+                    long length = file == null ? payload.length : file.length();
+                    long offset = reply.getJSONObject("File").optLong("Offset", -1);
+                    if (offset < 0 || offset > length) continue;
+                    deadline.cancel(false);
+                    deadline = deadlines.schedule(() -> closeSocket(connection), file == null ? 18 : 120, TimeUnit.SECONDS);
+                    socket.setSoTimeout(15000);
+                    var output = socket.getOutputStream();
+                    if (file != null) sendDocument(peer.id, file, offset, length, output);
+                    else for (int position = (int)offset; position < payload.length;) {
+                        if (!networkOn() || permitted(peer.id) == null) return null;
+                        int count = Math.min(65536, payload.length - position);
+                        output.write(payload, position, count);
+                        position += count;
+                    }
+                    output.flush();
+                    reply = read(socket);
+                    if (!matches(request, reply) || !expectedReply(request, reply)) continue;
+                }
+                synchronized (this) {
+                    if (permitted(peer.id) == null || !networkOn()) return null;
+                    remember(peer.id, route.address, reply);
+                }
+                return reply;
+            } catch (Exception ignored) {
+                // Try another advertised address for the same pinned identity.
+            } finally {
+                if (deadline != null) deadline.cancel(false);
+                if (socket != null) { sockets.remove(socket); closeSocket(socket); }
+            }
+        }
+        return null;
+    }
+
+    private boolean matches(JSONObject request, JSONObject reply) {
+        return reply.optInt("Version") == 1 && request.optString("Id").equals(uuid(reply.optString("Id")));
+    }
+
+    private boolean expectedReply(JSONObject request, JSONObject reply) {
+        if (request.optString("Kind").startsWith("file-")) return attachmentState(request, reply, -1) >= 0;
+        String kind = reply.optString("Kind");
+        if ("group-call-state".equals(request.optString("Kind")))
+            return "group-call-state".equals(kind) && request.optString("GroupId").equals(uuid(reply.optString("GroupId")));
+        return "ack".equals(kind) || "group-declined".equals(kind) || "rate-limited".equals(kind);
+    }
+
+    private void remember(String peer, String source, JSONObject frame) throws Exception {
+        var known = permitted(peer);
+        if (known == null) return;
+        if (LanContact.privateAddress(source)) {
+            var routes = confirmedCallRoutes.computeIfAbsent(peer, ignored -> new java.util.LinkedHashMap<>());
+            routes.remove(source);
+            routes.put(source, SystemClock.elapsedRealtime());
+            if (routes.size() > 4) routes.remove(routes.keySet().iterator().next());
+        }
+        int port = frame.optInt("ListenPort");
+        LanContact.Route learned = LanContact.privateAddress(source) && port >= 1024 && port <= 65535
+                ? new LanContact.Route(source, port) : null;
+        var current = known.refreshed(frame.optString("AdvertisedName", ""), frame.optLong("NameRevision"), learned);
+        if (current != known) update(current);
+    }
+
+    private JSONObject frame(String kind, String id, String text) throws Exception {
+        var packet = new JSONObject().put("Version", 1).put("Kind", kind).put("Id", id)
+                .put("AdvertisedName", title).put("NameRevision", revision).put("ListenPort", routes.isEmpty() ? 0 : PORT);
+        if (text != null) packet.put("Text", text);
+        return packet;
+    }
+
+    private static JSONObject state(String value) throws Exception { return new JSONObject().put("state", value); }
+
+    static String uuid(String value) {
+        try {
+            var id = UUID.fromString(value);
+            String output = id.toString();
+            return !output.equalsIgnoreCase(value) || id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0 ? null : output;
+        } catch (IllegalArgumentException error) { return null; }
+    }
+
+    private static String[] protocols(String[] supported) {
+        return java.util.Arrays.stream(supported).filter(value -> value.equals("TLSv1.2") || value.equals("TLSv1.3")).toArray(String[]::new);
+    }
+
+    private static String fingerprint(SSLSocket socket) throws Exception {
+        Certificate[] chain = socket.getSession().getPeerCertificates();
+        return LanIdentity.fingerprint(chain[0]);
+    }
+
+    private static JSONObject read(SSLSocket socket) throws Exception {
+        var input = new DataInputStream(socket.getInputStream());
+        int count = input.readInt();
+        if (count < 1 || count > FRAME_LIMIT) throw new IOException("Неверный размер сообщения.");
+        byte[] bytes = new byte[count];
+        input.readFully(bytes);
+        return new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+    }
+
+    private static void write(SSLSocket socket, JSONObject value) throws Exception {
+        byte[] bytes = value.toString().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > FRAME_LIMIT) throw new IOException("Сообщение слишком большое.");
+        var output = new DataOutputStream(socket.getOutputStream());
+        output.writeInt(bytes.length);
+        output.write(bytes);
+        output.flush();
+    }
+
+    private static void closeSocket(java.io.Closeable socket) {
+        try { socket.close(); } catch (IOException ignored) { }
+    }
+
+    @Override public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        if (work != null) work.cancel(true);
+        if (attachmentWork != null) attachmentWork.cancel(true);
+        stopNetwork();
+        routeWorker.shutdownNow();
+        attachmentWorker.shutdownNow();
+        acceptors.shutdownNow();
+        clients.shutdownNow();
+        deadlines.shutdownNow();
+        store.close();
+    }
+}

@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,7 +13,7 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    enum SettingsGroup { Window, Dock, Island, Appearance, Apps, Desktop, Updates, System }
+    enum SettingsGroup { Window, Dock, Island, Appearance, Apps, Desktop, Updates, System, Mobile }
     SettingsGroup settingsGroup;
 
     FrameworkElement SettingsPage()
@@ -23,6 +26,7 @@ sealed partial class OrbitSession
             (SettingsGroup.Appearance, "Оформление", "\uE771", "Тема Windows, палитра и фон"),
             (SettingsGroup.Apps, "Приложения", "\uE71D", "Каталог приложений и игровые библиотеки"),
             (SettingsGroup.Desktop, "Рабочий стол", "\uE7F4", "Часы, обои и закреплённые виджеты"),
+            (SettingsGroup.Mobile, "Телефон", "\uE8EA", "Ассистент, устройства и разрешения"),
             (SettingsGroup.Updates, "Обновления", "\uE895", "Версия Orbit и проверка релизов"),
             (SettingsGroup.System, "Система", "\uE713", "Автозапуск и удаление Orbit")
         };
@@ -103,8 +107,16 @@ sealed partial class OrbitSession
         }
         layout.SizeChanged += (_, e) =>
         {
-            double width = e.NewSize.Width < 680 ? 119 : 155;
-            if (navigation.Width != width) navigation.Width = width;
+            bool compact = e.NewSize.Width < 540;
+            double width = compact ? 54 : 155;
+            if (navigation.Width == width) return;
+            navigation.Width = width;
+            foreach (var item in items.Values)
+            {
+                item.Title.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+                item.Icon.Margin = new Thickness(0, 0, compact ? 0 : 8, 0);
+                item.Button.HorizontalContentAlignment = compact ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+            }
         };
         Select(settingsGroup);
         return layout;
@@ -130,6 +142,62 @@ sealed partial class OrbitSession
         return row;
     }
 
+    sealed record DesktopPalette(string Name, string Background, string Buttons, string Accent,
+        GameConsoleTheme? Shared = null);
+
+    static readonly DesktopPalette[] desktopPalettes =
+    {
+        new("Стандарт", "", "", "#B8F4D6"),
+        new("Графит", "#262936", "#39445C", "#ADD5FF"),
+        new("Сирень", "#382955", "#514071", "#E0C1FF"),
+        new("Мята", "#1C3B3B", "#28585B", "#BAF4D3"),
+        new("Рубин", "#090508", "#2B1319", "#FF6475", GameConsoleTheme.Crimson),
+        new("Аметист", "#09060E", "#251835", "#BC8AFF", GameConsoleTheme.Violet),
+        new("Обсидиан", "#050506", "#202126", "#E7E8EE", GameConsoleTheme.Obsidian)
+    };
+
+    // Apply once. Subsequent edits in any one editor stay local to that surface.
+    bool ShareDesktopPalette(GameConsoleTheme next)
+    {
+        if (gameConsole is { EditingAppearance: true })
+        {
+            Report("Сначала сохрани или отмени изменения в редакторе игровой темы.");
+            return false;
+        }
+        var previousTheme = settings.GameConsoleTheme;
+        var previousStyle = settings.GameConsoleAppearance;
+        var previousPaints = settings.GameConsolePaints;
+        var previousLook = settings.MobileLook;
+        var style = (previousStyle ?? new(Backdrop: GameConsoleBackdrop.Silk)).Normalize();
+        if (previousTheme != next)
+        {
+            // Preserve a legacy per-game-mode accent even if this profile predates per-theme paints.
+            var paints = previousPaints is null ? new Dictionary<string, GameConsolePaint>() : new(previousPaints);
+            var prior = paints.GetValueOrDefault(previousTheme.ToString()) ?? new();
+            if (Enum.IsDefined(previousTheme) && (prior.Source != style.AccentSource || prior.Accent != style.CustomAccent))
+                paints[previousTheme.ToString()] = prior with { Source = style.AccentSource, Accent = style.CustomAccent };
+            var target = paints.GetValueOrDefault(next.ToString())?.Normalize() ?? new();
+            settings.GameConsolePaints = paints.Count == 0 ? null : paints;
+            settings.GameConsoleAppearance = style with { AccentSource = target.Source, CustomAccent = target.Accent };
+            settings.GameConsoleTheme = next;
+        }
+        var look = MobileAppearance.Normalize(previousLook).WithTheme(next);
+        settings.MobileLook = look;
+        try { if (!preview) Catalog.Save(settings); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            settings.GameConsoleTheme = previousTheme;
+            settings.GameConsoleAppearance = previousStyle;
+            settings.GameConsolePaints = previousPaints;
+            settings.MobileLook = previousLook;
+            Report("Не удалось сохранить общую тему. " + ex.Message);
+            return false;
+        }
+        if (previousTheme != next) gameConsole?.ReloadSavedAppearance();
+        mobileHost?.UpdateAppearance(look, MobileWallpaperFor(look), settings.MobileUiScale);
+        return true;
+    }
+
     void AddThemeSettings(Action<string, string, FrameworkElement> add)
     {
         void ApplyTheme()
@@ -148,16 +216,17 @@ sealed partial class OrbitSession
         };
         add("Источник оформления", "Тема Windows задаёт светлый или тёмный режим, фон, карточки и акцент.", source.Control);
 
-        var presets = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var (title, background, buttons, accent) in new[]
+        var presets = new WrapPanel { MaxWidth = 316, HorizontalAlignment = HorizontalAlignment.Right };
+        var selected = settings.UseWindowsAccent ? null : desktopPalettes.FirstOrDefault(p =>
+            p.Background == settings.ThemeBackground && p.Buttons == settings.ThemeButtons && p.Accent == settings.Accent);
+        foreach (var palette in desktopPalettes)
         {
-            ("Стандарт", "", "", "#B8F4D6"),
-            ("Графит", "#262936", "#39445C", "#ADD5FF"),
-            ("Сирень", "#382955", "#514071", "#E0C1FF"),
-            ("Мята", "#1C3B3B", "#28585B", "#BAF4D3")
-        })
-        {
-            var choice = Button(Label(title, 12, Text, true), () =>
+            var (title, background, buttons, accent, _) = palette;
+            var sample = new StackPanel { Orientation = Orientation.Horizontal };
+            sample.Children.Add(new Border { Background = Brush(accent), CornerRadius = new(5), Width = 9, Height = 9,
+                Margin = new(0,0,5,0) });
+            sample.Children.Add(Label(title, 12, Brushes.White, true));
+            var choice = Button(sample, () =>
             {
                 settings.ThemeBackground = background;
                 settings.ThemeButtons = buttons;
@@ -165,10 +234,32 @@ sealed partial class OrbitSession
                 settings.UseWindowsAccent = false;
                 ApplyTheme();
             }, Chrome(ThemeTone.Control, "#4C43577C"), new Thickness(7, 5, 7, 5));
-            choice.Margin = new Thickness(3, 0, 0, 0);
+            choice.Background = new LinearGradientBrush(Brush(buttons.Length == 0 ? "#35425A" : buttons).Color,
+                Brush(background.Length == 0 ? "#171E30" : background).Color, 35);
+            choice.Margin = new Thickness(3, 2, 0, 2);
+            if (selected == palette)
+            {
+                choice.BorderBrush = Brush(accent);
+                choice.BorderThickness = new Thickness(1.5);
+            }
+            System.Windows.Automation.AutomationProperties.SetName(choice, title);
+            if (palette.Shared.HasValue) choice.ToolTip = "Эту тему можно применить также в играх и на телефоне";
             presets.Children.Add(choice);
         }
-        add("Готовые темы", "Применяют цвета фона, кнопок и акцента.", presets);
+        add("Готовые темы", "Меняют фон, кнопки и акцент. Тёмные темы можно перенести в игры и на телефон.", presets);
+        if (selected?.Shared is { } shared)
+        {
+            var look = MobileAppearance.Normalize(settings.MobileLook);
+            bool already = settings.GameConsoleTheme == shared && look == look.WithTheme(shared);
+            var use = Button(Label(already ? "Применено" : "Применить", 12, already ? Muted : Dark, true), () =>
+            {
+                if (ShareDesktopPalette(shared)) BuildLauncher();
+            }, already ? Chrome(ThemeTone.Control, "#394B70") : Accent);
+            use.IsEnabled = !already;
+            System.Windows.Automation.AutomationProperties.SetName(use, "Общая тема · " + selected.Name);
+            add("«" + selected.Name + "» в играх и на телефоне",
+                "На телефоне выбери «С компьютера». Обои, прозрачность и правки игровой палитры сохранятся.", use);
+        }
 
         Button ColorChoice(string title, string existing, string fallback, Action<string> change)
         {

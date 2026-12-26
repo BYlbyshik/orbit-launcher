@@ -15,6 +15,30 @@ sealed partial class OrbitSession
 {
     readonly Dictionary<MenuWidget, WidgetMonitor> monitors = new();
     readonly Dictionary<FrameworkElement, MenuWidget> monitorViews = new();
+    readonly Dictionary<FrameworkElement, Action> visibleWidgetUpdates = new();
+    bool widgetSchedulePending;
+
+    void WatchWidgetActivity(FrameworkElement card, Action refresh)
+    {
+        void Update(bool shown)
+        {
+            bool changed = shown && !exiting
+                ? visibleWidgetUpdates.TryAdd(card, refresh)
+                : visibleWidgetUpdates.Remove(card);
+            if (!changed || exiting || !desktopReady || widgetSchedulePending) return;
+
+            // Rebuilding a page may detach and attach a whole shelf in one layout pass.
+            widgetSchedulePending = true;
+            app.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                widgetSchedulePending = false;
+                if (!exiting && desktopReady) ScheduleWidgetTimer(DesktopWorkPaused);
+            });
+        }
+        card.Loaded += (_, _) => Update(card.IsVisible);
+        card.IsVisibleChanged += (_, _) => Update(card.IsLoaded && card.IsVisible);
+        card.Unloaded += (_, _) => Update(false);
+    }
 
     WidgetMonitor MonitorFor(MenuWidget widget)
     {
@@ -23,33 +47,75 @@ sealed partial class OrbitSession
     }
 
     bool samplingWidgets;
+    bool WidgetChartsEnabled => settings.ContinuousMonitoring || documentationPreview;
+
+    IEnumerable<MenuWidget> ConfiguredMonitors() =>
+        settings.FavoriteWidgets.Concat(settings.Sections.SelectMany(section => section.Widgets))
+            .Concat(settings.DesktopMenuWidgets.Select(entry => entry.Widget)).Concat(settings.IslandWidgets)
+            .Where(WidgetMetrics.IsMonitor);
+
+    void ScheduleWidgetTimer(bool paused)
+    {
+        widgetTimer.Stop();
+        if (exiting) return;
+        long delay = 1000;
+        if (paused || visibleWidgetUpdates.Count == 0)
+        {
+            if (!WidgetChartsEnabled || GamePausesCharts || samplingWidgets) return;
+            // Hidden surfaces wake only for the next requested continuous chart.
+            long due = long.MaxValue;
+            foreach (var widget in ConfiguredMonitors())
+            {
+                if (widget.View != WidgetView.Chart) continue;
+                due = Math.Min(due, MonitorFor(widget).NextSampleTime);
+            }
+            if (due == long.MaxValue) return;
+            delay = Math.Max(1, due - Environment.TickCount64);
+        }
+        widgetTimer.Interval = TimeSpan.FromMilliseconds(delay);
+        widgetTimer.Start();
+    }
+
+    WidgetView VisibleMonitorView(WidgetView view) =>
+        view == WidgetView.Chart && !WidgetChartsEnabled ? WidgetView.Bar : view;
+
+    void ChangeMonitoringMode()
+    {
+        settings.ContinuousMonitoring = !settings.ContinuousMonitoring;
+        ScheduleWidgetTimer(DesktopWorkPaused);
+        if (!preview) desktop.Refresh();
+        island?.RebuildTabs();
+        SampleWidgets();
+    }
 
     async void SampleWidgets()
     {
-        if (samplingWidgets || exiting || fullscreen) return;
+        if (DesktopWorkPaused || visibleWidgetUpdates.Count == 0) widgetTimer.Stop();
+        if (samplingWidgets || exiting || DesktopWorkPaused && (GamePausesCharts || !WidgetChartsEnabled)) return;
         samplingWidgets = true;
         try
         {
-            if (monitors.Count == 0)
+            if (monitors.Count == 0 && !WidgetChartsEnabled)
             {
                 RefreshWidgetViews();
                 return;
             }
 
-            var configured = settings.FavoriteWidgets.Concat(settings.Sections.SelectMany(section => section.Widgets))
-                .Concat(settings.DesktopMenuWidgets.Select(entry => entry.Widget)).Concat(settings.IslandWidgets)
-                .Where(WidgetMetrics.IsMonitor).ToHashSet();
+            var configured = ConfiguredMonitors().ToHashSet();
             var removed = monitors.Keys.Where(widget => !configured.Contains(widget)).ToArray();
             var retired = removed.Select(widget => monitors[widget]).ToArray();
             foreach (var widget in removed) monitors.Remove(widget);
 
             long now = Environment.TickCount64;
-            var active = monitorViews.Where(view => view.Key.IsVisible).Select(view => view.Value).Distinct()
-                .Select(widget => monitors.GetValueOrDefault(widget)).OfType<WidgetMonitor>()
-                .Where(state => state.IsDue(now)).ToArray();
+            var visible = DesktopWorkPaused ? Enumerable.Empty<MenuWidget>() :
+                monitorViews.Where(view => view.Key.IsVisible).Select(view => view.Value).Where(configured.Contains);
+            if (GamePausesCharts && WidgetChartsEnabled) visible = visible.Where(widget => widget.View != WidgetView.Chart);
+            var background = WidgetChartsEnabled && !GamePausesCharts ? configured.Where(widget => widget.View == WidgetView.Chart) :
+                Enumerable.Empty<MenuWidget>();
+            var active = visible.Union(background).Select(MonitorFor).Where(state => state.IsDue(now)).ToArray();
             if (active.Length == 0 && retired.Length == 0)
             {
-                RefreshWidgetViews();
+                if (!DesktopWorkPaused) RefreshWidgetViews();
                 return;
             }
             await System.Threading.Tasks.Task.Run(() =>
@@ -61,20 +127,22 @@ sealed partial class OrbitSession
             if (launcher.Dispatcher.HasShutdownStarted) return;
             await launcher.Dispatcher.InvokeAsync(() =>
             {
-                if (exiting || fullscreen) return;
+                if (exiting || DesktopWorkPaused) return;
                 RefreshWidgetViews();
             }, DispatcherPriority.Background);
         }
         catch (OperationCanceledException) when (exiting || launcher.Dispatcher.HasShutdownStarted) { }
-        finally { samplingWidgets = false; }
+        finally
+        {
+            samplingWidgets = false;
+            if (desktopReady && (DesktopWorkPaused || visibleWidgetUpdates.Count == 0))
+                ScheduleWidgetTimer(DesktopWorkPaused);
+        }
     }
 
     void RefreshWidgetViews()
     {
-        if (launcher.IsVisible) foreach (var refresh in widgetUpdates) refresh();
-        foreach (var refresh in desktopWidgetUpdates) refresh();
-        foreach (var (card, refresh) in islandWidgetUpdates)
-            if (card.IsVisible) refresh();
+        foreach (var refresh in visibleWidgetUpdates.Values.ToArray()) refresh();
     }
 
     string DisplayWidgetTitle(MenuWidget widget) => !string.IsNullOrWhiteSpace(widget.Title) &&
@@ -104,13 +172,14 @@ sealed partial class OrbitSession
         axis.TextTrimming = TextTrimming.CharacterEllipsis;
         WidgetChart? chart = null;
         Grid? scaleBar = null;
-        if (widget.View == WidgetView.Chart)
+        var mode = VisibleMonitorView(widget.View);
+        if (mode == WidgetView.Chart)
         {
             chart = new WidgetChart(state, ink) { Height = chartHeight ?? 50 };
             values.Children.Add(chart);
             values.Children.Add(axis);
         }
-        else if (widget.View == WidgetView.Bar)
+        else if (mode == WidgetView.Bar)
         {
             var meter = Panel(Chrome(ThemeTone.Inset, "#427687A7"), 4);
             meter.Height = 6;
@@ -170,10 +239,9 @@ sealed partial class OrbitSession
             .Select(metric => (metric, WidgetMetrics.Label(metric))).ToArray();
         var kind = new MonitorPicker<WidgetMetric>(metrics, WidgetMetrics.Resolve(source));
         var origin = new MonitorPicker<string>(WidgetMetrics.Sources(kind.Value), source.Source, retainMissing: true);
-        var view = new MonitorPicker<WidgetView>(new[]
-        {
-            (WidgetView.Number, "Число"), (WidgetView.Bar, "Шкала"), (WidgetView.Chart, "График")
-        }, source.View);
+        var formats = new List<(WidgetView, string)> { (WidgetView.Number, "Число"), (WidgetView.Bar, "Шкала") };
+        if (WidgetChartsEnabled) formats.Add((WidgetView.Chart, "График"));
+        var view = new MonitorPicker<WidgetView>(formats, VisibleMonitorView(source.View));
         var interval = new MonitorPicker<int>(new[] { 1, 2, 5, 10, 30 }.Select(seconds => (seconds, $"{seconds} с")),
             Math.Clamp(source.IntervalSeconds, 1, 30));
         var history = new MonitorPicker<int>(new[] { 1, 2, 5, 10 }.Select(minutes => (minutes, $"{minutes} мин")),
@@ -197,7 +265,7 @@ sealed partial class OrbitSession
         Field("Источник", origin.Control);
         Field("Вид", view.Control);
         Field("Обновление", interval.Control);
-        Field("История графика", history.Control);
+        if (WidgetChartsEnabled) Field("История графика", history.Control);
         Field("Цвет", color.Control);
         var limitInput = Input(out var limitField, "Пусто — автоматически", Accent, source.ScaleMaximum?.ToString(CultureInfo.CurrentCulture) ?? "");
         limitInput.Height = 40;
@@ -207,6 +275,13 @@ sealed partial class OrbitSession
         range.TextWrapping = TextWrapping.Wrap;
         range.Margin = new Thickness(0, 2, 0, 9);
         body.Children.Add(range);
+        if (!WidgetChartsEnabled)
+        {
+            var tip = Label("График доступен при постоянном мониторинге в настройках системы.", 11.5, Muted);
+            tip.TextWrapping = TextWrapping.Wrap;
+            tip.Margin = new Thickness(0, 0, 0, 9);
+            body.Children.Add(tip);
+        }
 
         var previewCard = Panel(Chrome(ThemeTone.Surface, "#B42A3958"), 15, new Thickness(13), Chrome(ThemeTone.Edge, "#7088AB"));
         var previewStack = new StackPanel();

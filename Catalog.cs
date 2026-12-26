@@ -15,9 +15,12 @@ using Microsoft.Win32;
 
 namespace Orbit;
 
-record Item(string Name, string Target, string? IconPath = null, long LastPlayed = 0);
+record Item(string Name, string Target, string? IconPath = null, long LastPlayed = 0)
+{
+    internal string? SteamInstallDirectory { get; init; }
+}
 record DesktopPin(Item Item, double X, double Y);
-enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub, Html, ImLauncher, YandexMusic, AuraMusic, LocalChat }
+enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub, Html, ImLauncher, YandexMusic, AuraMusic, LocalChat, LocalCall }
 enum FavoriteGameStyle { Icon, Cover, FullCover }
 enum CardShape { Regular, Square, Wide }
 enum ClockPlacement { Free, TopLeft, TopRight, BottomLeft, BottomRight }
@@ -89,6 +92,16 @@ sealed class DesktopMenuWidget
 sealed class Preferences
 {
     public bool Steam { get; set; }
+    public GameConsoleTheme GameConsoleTheme { get; set; }
+    public bool PreviewStartInGames { get; set; }
+    public GameConsoleAppearance? GameConsoleAppearance { get; set; }
+    public Dictionary<string, GameConsolePaint>? GameConsolePaints { get; set; }
+    public List<string> GameQuickPins { get; set; } = new();
+    public bool GameQuickHome { get; set; }
+    public Dictionary<string, GameLaunchProfile> GameLaunchProfiles { get; set; } = new(StringComparer.Ordinal);
+    public GameConsolePreset GameConsolePreset { get; set; } = GameConsolePreset.Balanced;
+    public GameConsoleTelemetryOptions? GameConsoleTelemetry { get; set; }
+    public bool ContinuousMonitoring { get; set; }
     public bool Clock { get; set; }
     public ClockPlacement ClockPlacement { get; set; }
     public bool ClockShowSeconds { get; set; }
@@ -96,9 +109,19 @@ sealed class Preferences
     public DesktopClockFace ClockFace { get; set; }
     public int ClockSize { get; set; } = 100;
     public bool IslandEnabled { get; set; }
+    public bool MobileEnabled { get; set; }
+    public string MobileAddress { get; set; } = "";
+    public string MobileAdapter { get; set; } = "";
+    public List<MobileShortcut> MobileShortcuts { get; set; } = new();
+    public List<MobilePanelCell>? MobilePortrait { get; set; }
+    public List<MobilePanelCell>? MobileLandscape { get; set; }
+    public int MobileUiScale { get; set; } = 100;
+    public MobileAppearance MobileLook { get; set; } = new();
     public string IslandName { get; set; } = "";
     public bool IslandOnHover { get; set; } = true;
     public bool IslandKeepMedia { get; set; } = true;
+    public bool IslandPrioritizeCalls { get; set; } = true;
+    public List<string> IslandChatPins { get; set; } = new();
     public bool IslandHideFullscreen { get; set; } = true;
     public IslandAnchor IslandAnchor { get; set; }
     public IslandSize IslandSize { get; set; }
@@ -119,6 +142,7 @@ sealed class Preferences
     public bool DockEffects { get; set; }
     public DockMinimizeEffect MinimizeEffect { get; set; } = DockMinimizeEffect.Glide;
     public bool ShowRunningApps { get; set; } = true;
+    public bool DockWindowPreviews { get; set; } = true;
     public FavoriteGameStyle GameStyle { get; set; }
     public CardShape AppCardShape { get; set; }
     public CardShape GameCardShape { get; set; } = CardShape.Wide;
@@ -134,8 +158,8 @@ sealed class Preferences
     public uint Modifiers { get; set; } = 3;
     public string ChatHotkey { get; set; } = "M";
     public uint ChatHotkeyModifiers { get; set; } = 3;
-    public double ChatWindowWidth { get; set; } = 800;
-    public double ChatWindowHeight { get; set; } = 535;
+    public double ChatWindowWidth { get; set; } = 940;
+    public double ChatWindowHeight { get; set; } = 610;
     public bool ChatSinglePane { get; set; }
     public bool CallNotifications { get; set; } = true;
     public bool CallNotificationsInFullscreen { get; set; }
@@ -173,6 +197,12 @@ static class Catalog
 
     internal static void UseNetworkPreviewProfile() => Data = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitNetworkPreview");
+
+    internal static void UseMobilePreviewProfile() => Data = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitMobilePreview");
+
+    internal static void UseGamePreviewProfile() => Data = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitGamePreview");
 
     public static Preferences Load() => LoadFrom(Settings);
 
@@ -280,7 +310,12 @@ static class Catalog
                     string.IsNullOrWhiteSpace(name)) continue;
                 if (!int.TryParse(fields.GetValueOrDefault("StateFlags"), out int state) || (state & 4) == 0) continue;
                 long.TryParse(fields.GetValueOrDefault("LastPlayed"), NumberStyles.None, CultureInfo.InvariantCulture, out long played);
-                games.Add(new Item(name, "steam://rungameid/" + id, SteamCover(root, id), played));
+                string? directory = fields.GetValueOrDefault("installdir");
+                string? installed = directory is { Length: > 0 } && directory is not ("." or "..") &&
+                    directory.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+                    ? Path.Combine(manifests, "common", directory) : null;
+                games.Add(new Item(name, "steam://rungameid/" + id, SteamCover(root, id), played)
+                    { SteamInstallDirectory = installed });
             }
         }
 
@@ -315,7 +350,7 @@ static class Catalog
         return null;
     }
 
-    static readonly Dictionary<string, string> SteamIcons = new(StringComparer.OrdinalIgnoreCase);
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> SteamIcons = new(StringComparer.OrdinalIgnoreCase);
 
     public static string? SteamGameIcon(string target)
     {
@@ -390,12 +425,16 @@ static class Catalog
     public static void Launch(Item item) =>
         Process.Start(new ProcessStartInfo(item.Target) { UseShellExecute = true });
 
-    static readonly Dictionary<string, ImageSource?> Icons = new(StringComparer.OrdinalIgnoreCase);
+    internal static readonly IconMemoryCache Icons = new(32L * 1024 * 1024, 512);
 
-    public static ImageSource? Icon(Item item, int decodeWidth = 144)
+    internal static string IconKey(Item item, int width, bool square) =>
+        square ? $"square|{width}|{item.Target}" : item.IconPath is { } path ? $"art|{width}|{path}" : $"shell|{item.Target}";
+
+    public static ImageSource? Icon(Item item, int decodeWidth = 144, bool square = false)
     {
-        string key = item.IconPath is { } imageFile ? $"{imageFile}|{decodeWidth}" : item.Target;
-        if (Icons.TryGetValue(key, out var cached)) return cached;
+        string key = IconKey(item, decodeWidth, square);
+        if (Icons.TryGet(key, out var cached)) return cached;
+        if (square) item = item with { IconPath = SteamGameIcon(item.Target) };
         ImageSource? result = null;
         try
         {
@@ -427,8 +466,10 @@ static class Catalog
             }
             result?.Freeze();
         }
-        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or COMException) { }
-        return Icons[key] = result;
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or COMException
+            or UnauthorizedAccessException or InvalidOperationException or FormatException) { result = null; }
+        Icons.Remember(key, result);
+        return result;
     }
 
     static ImageSource? ShellIcon(string path)

@@ -1,22 +1,37 @@
 [CmdletBinding()]
 param(
     [string]$RuntimeVersion = '8.0.34',
-    [string]$OutputPath
+    [string]$OutputPath,
+    [switch]$Mobile,
+    [switch]$Game,
+    [switch]$Desktop
 )
 
 $ErrorActionPreference = 'Stop'
+if (($Mobile -and $Game) -or ($Desktop -and ($Mobile -or $Game))) { throw 'Выберите один режим тестовой сборки.' }
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    $payload = Join-Path $PSScriptRoot 'artifacts\network-preview-payload'
+    $payloadName = if ($Game) { 'game-preview-payload' } elseif ($Mobile) { 'mobile-preview-payload' } else { 'network-preview-payload' }
+    $payload = Join-Path (Join-Path $PSScriptRoot 'artifacts') $payloadName
+    $configuration = if ($Game) { 'GamePreview' } elseif ($Mobile) { 'MobilePreview' } else { 'NetworkPreview' }
+    $entryPoint = if ($Game) { 'ORBIT_GAME_PREVIEW' } elseif ($Mobile) { 'ORBIT_MOBILE_PREVIEW' } else { 'ORBIT_NETWORK_PREVIEW' }
+    $gamePreview = 18
+    $filename = if ($Game) { "Orbit-Game-Mode-Preview.$gamePreview-x64.exe" } elseif ($Mobile) { 'Orbit-Mobile-Assistant-Windows-x64.exe' } else { 'Orbit-2.1-Network-Test-x64.exe' }
+    if ($Desktop) {
+        $configuration = 'DesktopPreview'
+        $entryPoint = 'ORBIT_DESKTOP_PREVIEW'
+        $payload = Join-Path $PSScriptRoot 'artifacts\desktop-preview-payload'
+        $filename = "Orbit-3.0-Desktop-Preview.$gamePreview-x64.exe"
+    }
     $packages = Join-Path $PSScriptRoot 'artifacts\packages'
     $dist = Join-Path $PSScriptRoot 'dist'
     $properties = @(
         "-p:OrbitRuntimeVersion=$RuntimeVersion"
-        '-p:Configuration=NetworkPreview'
+        "-p:Configuration=$configuration"
         '-p:Optimize=true'
         '-p:TargetLatestRuntimePatch=true'
-        '-p:DefineConstants=ORBIT_NETWORK_PREVIEW'
+        "-p:DefineConstants=$entryPoint"
         '-p:PublishSingleFile=true'
         '-p:SelfContained=true'
         '-p:IncludeNativeLibrariesForSelfExtract=true'
@@ -24,13 +39,25 @@ try {
         '-p:DebugType=None'
     )
 
+    if ($Game -or $Desktop) {
+        if ($Desktop) {
+            $properties += '-p:StartupObject=Orbit.DesktopPreview'
+            $properties += "-p:Version=3.0.0-desktop-preview.$gamePreview"
+        } else {
+            $properties += "-p:Version=3.0.0-game-preview.$gamePreview"
+        }
+        $properties += "-p:FileVersion=3.0.0.$gamePreview"
+        $properties += "-p:AssemblyVersion=3.0.0.$gamePreview"
+        $properties += '-p:IncludeSourceRevisionInInformationalVersion=false'
+    }
+
     & dotnet restore Orbit.csproj -r win-x64 --packages $packages @properties
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось подготовить .NET Runtime для тестовой сборки.' }
     & dotnet publish Orbit.csproj -r win-x64 --no-restore -o $payload @properties
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать тестовую версию Orbit.' }
 
     $output = if ($OutputPath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) }
-        else { Join-Path $dist 'Orbit-2.1-Network-Test-x64.exe' }
+        else { Join-Path $dist $filename }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) | Out-Null
     Copy-Item -LiteralPath (Join-Path $payload 'Orbit.exe') -Destination $output
     Get-Item -LiteralPath $output

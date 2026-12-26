@@ -16,6 +16,44 @@ static class OrbitPalette
     static readonly Swatch AccentSwatch = new((Color)ColorConverter.ConvertFromString(Preferences.DefaultAccent));
     internal static SolidColorBrush Accent => AccentSwatch.Brush;
     static Color? windowsAccent;
+    static DarkPalette? manual;
+    internal static bool UsesDarkPalette => manual is not null;
+
+    // Preserve the opacity of each surface while deriving its shade from the user's colours.
+    sealed record DarkPalette(Color Back, Color Buttons, Color Accent)
+    {
+        static Color Mix(Color a, Color b, double weight)
+        {
+            byte Channel(byte x, byte y) => (byte)Math.Round(x + (y - x) * weight);
+            return Color.FromRgb(Channel(a.R, b.R), Channel(a.G, b.G), Channel(a.B, b.B));
+        }
+
+        internal Color Resolve(ThemeTone tone, Color legacy)
+        {
+            var control = Buttons;
+            if (Luminance(control) > .14) control = Mix(Back, control, .35);
+            var panel = Mix(Mix(Back, control, .43), Colors.White, .035);
+            var result = tone switch
+            {
+                ThemeTone.Window => Back,
+                ThemeTone.Surface => panel,
+                ThemeTone.Inset => Mix(Back, control, .26),
+                ThemeTone.Control => control,
+                ThemeTone.Selected => Mix(control, Accent, .28),
+                ThemeTone.Popup => Mix(panel, control, .22),
+                ThemeTone.Glow => Mix(Accent, Colors.White, .20),
+                ThemeTone.Edge => Mix(Accent, Colors.White, .34),
+                ThemeTone.Text => Mix(Colors.White, Accent, .055),
+                ThemeTone.Muted => Mix(Colors.White, control, .28),
+                ThemeTone.AccentInk => Contrast(Colors.White, Accent) > Contrast(Colors.Black, Accent)
+                    ? Colors.White : Colors.Black,
+                ThemeTone.Danger => Color.FromRgb(255, 171, 177),
+                ThemeTone.Data => ReadableDataColor(legacy, panel, false),
+                _ => legacy
+            };
+            return Color.FromArgb(legacy.A, result.R, result.G, result.B);
+        }
+    }
     static bool light;
 
     internal static bool FollowsWindows => windowsAccent.HasValue;
@@ -37,6 +75,7 @@ static class OrbitPalette
 
     static Color Resolve(ThemeTone tone, Color legacy)
     {
+        if (manual is not null) return manual.Resolve(tone, legacy);
         if (windowsAccent is not { } accent) return legacy;
         if (tone != ThemeTone.Data) return Tone(tone, legacy.A, accent, light);
         var surface = Tone(ThemeTone.Surface, 255, accent, light);
@@ -55,10 +94,13 @@ static class OrbitPalette
         return lightMode ? Colors.Black : Colors.White;
     }
 
-    internal static void Apply(Color? seed, bool lightMode, Color accent)
+    internal static void Apply(Color? seed, bool lightMode, Color accent, Color? back = null, Color? buttons = null)
     {
+        DarkPalette? next = seed is null && back is { } dark && Luminance(dark) < .075
+            ? new(dark, buttons ?? Tone(ThemeTone.Control, 255, accent, false), accent) : null;
         AccentSwatch.Color = accent;
-        if (windowsAccent == seed && light == lightMode) return;
+        if (windowsAccent == seed && light == lightMode && manual == next) return;
+        manual = next;
         windowsAccent = seed;
         light = lightMode;
 

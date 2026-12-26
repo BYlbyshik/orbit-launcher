@@ -5,8 +5,10 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
-    <Version>2.1.0</Version>
+    <Version>3.0.0</Version>
     <StartupObject>Orbit.Program</StartupObject>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <ApplicationManifest>Orbit.manifest</ApplicationManifest>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
@@ -17,9 +19,14 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4022.49" />
     <PackageReference Include="NuGet.Versioning" Version="6.14.0" />
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
+    <EmbeddedResource Include="Assets/ThirdParty/ZXing-LICENSE.txt" LogicalName="Orbit.ThirdParty.ZXing.License" />
+    <EmbeddedResource Include="Assets/ThirdParty/ZXing-NOTICE.txt" LogicalName="Orbit.ThirdParty.ZXing.Notice" />
     <EmbeddedResource Include="Assets\Satin.png" LogicalName="Orbit.Satin.png" />
+    <EmbeddedResource Include="Assets\Gateway.png" LogicalName="Orbit.Gateway.png" />
     <EmbeddedResource Include="Assets\LocalCall\*" LogicalName="Orbit.Call.%(Filename)%(Extension)" />
-    <Compile Remove="Installer\**\*.cs" />
-    <Compile Include="Installer\LoginStartup.cs" />
+    <Compile Include="*.cs;Installer\LoginStartup.cs" />
+    <Page Include="GameConsoleWindow.xaml" />
+    <Page Include="GameIsland.xaml" />
   </ItemGroup>
 </Project>

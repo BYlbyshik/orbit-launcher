@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a problem with Orbit on Windows or Android
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Russian are both welcome. This is a public issue.
+        Remove chat messages, contact codes, QR codes, addresses and personal details before posting.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Windows launcher and dock
+        - Installation and updates
+        - Chat, files and calls
+        - Orbit Mobile assistant
+        - Orbit Mobile standalone
+        - Game Mode (Beta)
+        - Widgets and integrations
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Orbit and OS versions
+      description: Include both devices for a connection issue.
+      placeholder: Orbit 3.0.0, Windows 11 and Android 14
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: What happened and how can we reproduce it?
+      description: Tell us what you expected and what you saw. For calls, mention Wi-Fi or VPN and the number of participants.
+      placeholder: |
+        1. Open…
+        2. Choose…
+        3. I expected…
+        4. Instead…
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Optional details
+      description: Add a redacted screenshot or the exact error text if available.

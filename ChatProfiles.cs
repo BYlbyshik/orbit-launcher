@@ -11,6 +11,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Orbit;
 
@@ -29,7 +30,18 @@ sealed record ChatContact(string Id, string Name, ChatRoute[] Routes)
     const string Prefix = "orbit-chat1:";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? TailnetName { get; init; }
-    internal string Code() => Prefix + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(this));
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Alias { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long NameRevision { get; init; }
+
+    internal string DisplayName => string.IsNullOrWhiteSpace(Alias) ? Name : Alias;
+
+    internal string Code()
+    {
+        var shared = new ChatContact(Id, Name, Routes) { TailnetName = TailnetName };
+        return Prefix + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(shared));
+    }
 
     internal static ChatContact FromCode(string value)
     {
@@ -46,7 +58,7 @@ sealed record ChatContact(string Id, string Name, ChatRoute[] Routes)
         return contact with
         {
             Id = contact.Id.ToUpperInvariant(), Routes = contact.Routes.Distinct().ToArray(),
-            TailnetName = ChatTailnet.Normalize(contact.TailnetName)
+            TailnetName = ChatTailnet.Normalize(contact.TailnetName), Alias = null, NameRevision = 0
         };
     }
 }
@@ -74,11 +86,17 @@ sealed record ChatReceipt(Guid Id, string Peer, Guid? GroupId);
 sealed record BlockedChatContact(string Id, string Name);
 sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, ChatMessage[] Messages)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long NameRevision { get; init; }
     public ChatGroup[] Groups { get; init; } = Array.Empty<ChatGroup>();
     public ChatReceipt[] Receipts { get; init; } = Array.Empty<ChatReceipt>();
     public BlockedChatContact[] BlockedContacts { get; init; } = Array.Empty<BlockedChatContact>();
     public ChatAttachment[] Attachments { get; init; } = Array.Empty<ChatAttachment>();
     public ChatReceipt[] FileCancellations { get; init; } = Array.Empty<ChatReceipt>();
+    public ChatReceipt[] RemovedFileCancellations { get; init; } = Array.Empty<ChatReceipt>();
+    public ChatReceipt[] RemovedFileReceipts { get; init; } = Array.Empty<ChatReceipt>();
+    public Guid[] DeletedSubmissions { get; init; } = Array.Empty<Guid>();
+    public long HistoryRevision { get; init; }
 
     static readonly ConditionalWeakTable<ChatProfile, Dictionary<string, int>> unreadCounts = new();
     internal IReadOnlyDictionary<string, int> UnreadCounts => unreadCounts.GetValue(this, static profile =>
@@ -117,7 +135,7 @@ sealed record ChatLanInterface(IPAddress Address, int PrefixLength)
 
 static class ChatIdentity
 {
-    internal static X509Certificate2 Open(string folder)
+    internal static X509Certificate2 Open(string folder, string subject = "CN=Orbit Local Chat")
     {
         Directory.CreateDirectory(folder);
         string identity = Path.Combine(folder, "identity.txt");
@@ -135,7 +153,7 @@ static class ChatIdentity
             return match ?? throw new InvalidOperationException("Сертификат этого ID не найден в профиле Windows.");
         }
 
-        using var generated = Create();
+        using var generated = Create(subject);
         byte[] pfx = generated.Export(X509ContentType.Pfx);
         try
         {
@@ -151,10 +169,10 @@ static class ChatIdentity
         finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 
-    internal static X509Certificate2 Create()
+    internal static X509Certificate2 Create(string subject = "CN=Orbit Local Chat")
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=Orbit Local Chat", key, HashAlgorithmName.SHA256);
+        var request = new CertificateRequest(subject, key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection
@@ -209,9 +227,11 @@ static class ChatIdentity
     [DllImport("iphlpapi.dll", ExactSpelling = true)]
     static extern uint GetBestInterfaceEx([In] byte[] destinationAddress, out int bestInterfaceIndex);
 
-    internal static IPAddress[] LocalAddresses()
+    internal static IPAddress[] LocalAddresses() => LocalInterfaceAddresses().Select(entry => entry.Address).Distinct().ToArray();
+
+    internal static (string Adapter, IPAddress Address)[] LocalInterfaceAddresses()
     {
-        var addresses = new List<IPAddress>();
+        var addresses = new List<(string Adapter, IPAddress Address)>();
         foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (adapter.OperationalStatus != OperationalStatus.Up || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
@@ -224,7 +244,7 @@ static class ChatIdentity
                 var b = ip.GetAddressBytes();
                 if (vpn || b[0] == 10 || b[0] == 172 && b[1] is >= 16 and <= 31 ||
                     b[0] == 192 && b[1] == 168 || b[0] == 100 && b[1] is >= 64 and <= 127 ||
-                    b[0] == 169 && b[1] == 254) addresses.Add(ip);
+                    b[0] == 169 && b[1] == 254) addresses.Add((adapter.Id, ip));
             }
         }
         return addresses.Distinct().ToArray();

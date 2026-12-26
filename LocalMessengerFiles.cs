@@ -11,19 +11,39 @@ using System.Threading.Tasks;
 namespace Orbit;
 
 enum ChatFileState { Offered, Accepted, Complete, Declined, Cancelled, Failed }
+enum ChatCacheKind { Photo, Voice, Audio, File }
 
 sealed record ChatAttachment(Guid Id, string Peer, string Name, long Length, string Digest, DateTimeOffset Stamp, bool Outgoing,
     ChatFileState State = ChatFileState.Offered, string? Path = null, long SourceWriteTime = 0, bool NotifyCancel = false)
 {
     public Guid? GroupId { get; init; }
     public Guid? BatchId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Caption { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Voice { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Photo { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool InlineAudio { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool InlineFile { get; init; }
+    internal ChatCacheKind? CacheKind => Voice ? ChatCacheKind.Voice : Photo ? ChatCacheKind.Photo :
+        InlineAudio ? ChatCacheKind.Audio : InlineFile ? ChatCacheKind.File : null;
+    internal bool CachedMedia => CacheKind.HasValue;
+    internal bool IsAudio => !Voice && !Photo && !InlineFile && ChatAudio.Extension(Name) is not null;
     internal string Conversation => GroupId is Guid group ? "group:" + group.ToString("N") : Peer;
     internal bool Pending => State is ChatFileState.Offered or ChatFileState.Accepted;
 }
 
 sealed partial class LocalMessenger
 {
-    internal const long MaxAttachmentSize = 1024L * 1024 * 1024;
+    internal const int MaxClipboardImageSize = 16 * 1024 * 1024;
+    string ClipboardAttachmentFolder => Path.Combine(Path.GetDirectoryName(profilePath)!, "clipboard-attachments");
+    string VoiceAttachmentFolder => Path.Combine(Path.GetDirectoryName(profilePath)!, "voice-attachments");
+    string PhotoAttachmentFolder => Path.Combine(Path.GetDirectoryName(profilePath)!, "photo-attachments");
+    string AudioAttachmentFolder => Path.Combine(Path.GetDirectoryName(profilePath)!, "audio-attachments");
+    string FileAttachmentFolder => Path.Combine(Path.GetDirectoryName(profilePath)!, "file-attachments");
     const int FileHistoryLimit = 96;
     const int PendingFileLimit = 12;
     const int TransferTimeout = 15000;
@@ -36,40 +56,256 @@ sealed partial class LocalMessenger
     readonly ConcurrentDictionary<Guid, long> fileProgress = new();
 
     sealed record FilePacket(Guid Id, string? Name = null, long Length = 0, string? Digest = null,
-        ChatFileState State = ChatFileState.Offered, long Offset = 0);
+        ChatFileState State = ChatFileState.Offered, long Offset = 0,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool Voice = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool Photo = false);
 
     internal event Action? TransferProgressChanged;
 
     internal long FileProgress(Guid id) => fileProgress.GetValueOrDefault(id);
 
-    internal async Task OfferFile(string conversation, string file, CancellationToken token)
+    internal async Task OfferFile(string conversation, string file, CancellationToken token, string? caption = null,
+        string? displayName = null, bool voice = false)
     {
         ResolveFileRecipients(Profile, conversation);
         var info = new FileInfo(file);
-        if (!ValidFileName(info.Name)) throw new InvalidDataException("Выберите файл с допустимым именем.");
+        string name = displayName ?? info.Name;
+        if (!ValidFileName(name)) throw new InvalidDataException("Выберите файл с допустимым именем.");
+        caption = caption?.Trim();
+        if (caption is { Length: > MessageLimit }) throw new InvalidDataException("Подпись слишком длинная.");
+        if (caption is "") caption = null;
         long length;
         string digest;
         long sourceWriteTime = info.LastWriteTimeUtc.Ticks;
         using (var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true))
         {
             length = stream.Length;
-            if (length > MaxAttachmentSize) throw new InvalidDataException("Можно отправить файл размером до 1 ГБ.");
             digest = Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false));
         }
         token.ThrowIfCancellationRequested();
+        QueueAttachment(conversation, info.FullName, name, length, digest, sourceWriteTime, caption,
+            voice ? ChatCacheKind.Voice : null);
+    }
+
+    bool QueueAttachment(string conversation, string path, string name, long length, string digest,
+        long sourceWriteTime, string? caption, ChatCacheKind? cache = null, Guid? submission = null)
+    {
+        bool queued = false;
         Change(profile =>
         {
+            if (submission is Guid request && profile.DeletedSubmissions.Contains(request))
+                throw new InvalidOperationException("Вложение уже удалено.");
+            if (submission.HasValue && profile.Attachments.FirstOrDefault(row => row.Outgoing &&
+                row.BatchId == submission) is { } known)
+            {
+                if (known.Conversation != conversation || known.Caption != caption || known.Digest != digest ||
+                    known.Name != name || known.CacheKind != cache)
+                    throw new InvalidOperationException("Этот запрос уже использован для другого вложения.");
+                return profile;
+            }
             var (group, recipients) = ResolveFileRecipients(profile, conversation);
             int pending = profile.Attachments.Count(row => row.Pending || row.NotifyCancel);
             if (pending + recipients.Length > PendingFileLimit || recipients.Any(peer => !HasFileSpace(profile, peer)))
                 throw new InvalidOperationException("Слишком много незавершённых передач.");
             var stamp = DateTimeOffset.UtcNow;
-            Guid? batch = group.HasValue ? Guid.NewGuid() : null;
-            var offers = recipients.Select(peer => new ChatAttachment(Guid.NewGuid(), peer, info.Name, length, digest,
-                stamp, true, Path: info.FullName, SourceWriteTime: sourceWriteTime) { GroupId = group, BatchId = batch });
+            Guid? batch = submission ?? (group.HasValue ? Guid.NewGuid() : null);
+            var offers = recipients.Select(peer => new ChatAttachment(Guid.NewGuid(), peer, name, length, digest,
+                stamp, true, Path: path, SourceWriteTime: sourceWriteTime)
+                {
+                    GroupId = group, BatchId = batch, Caption = caption,
+                    Voice = cache == ChatCacheKind.Voice, Photo = cache == ChatCacheKind.Photo,
+                    InlineAudio = cache == ChatCacheKind.Audio, InlineFile = cache == ChatCacheKind.File
+                });
+            queued = true;
             return AppendAttachments(profile, offers);
         });
         WakeFiles();
+        return queued;
+    }
+
+    internal async Task OfferClipboardImage(string conversation, byte[] png, CancellationToken token, string? caption)
+    {
+        if (png.Length is 0 or > MaxClipboardImageSize) throw new InvalidDataException("Изображение превышает 16 МБ.");
+        ResolveFileRecipients(Profile, conversation);
+        var directory = Directory.CreateDirectory(ClipboardAttachmentFolder);
+        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Папка вложений недоступна.");
+
+        string path = Path.Combine(directory.FullName, Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            await File.WriteAllBytesAsync(path, png, token).ConfigureAwait(false);
+            await OfferFile(conversation, path, token, caption, "Изображение.png").ConfigureAwait(false);
+        }
+        catch
+        {
+            ReleaseClipboardImage(path);
+            throw;
+        }
+    }
+
+    internal async Task OfferVoiceClip(string conversation, VoiceClip clip, CancellationToken token, string? caption)
+    {
+        if (!VoiceClip.ValidHeader(clip.Wav, clip.Wav.Length)) throw new InvalidDataException("Голосовая запись повреждена.");
+        ResolveFileRecipients(Profile, conversation);
+        string path = await StageChatMedia(clip.Wav, VoiceClip.FileName, ChatCacheKind.Voice, token).ConfigureAwait(false);
+        try { await OfferFile(conversation, path, token, caption, VoiceClip.FileName, voice: true).ConfigureAwait(false); }
+        finally { DiscardStagedMedia(path, ChatCacheKind.Voice); }
+    }
+
+    internal async Task<string> StageChatMedia(byte[] bytes, string name, ChatCacheKind kind, CancellationToken token)
+    {
+        string path = CachedMediaPath(Guid.NewGuid(), kind, name);
+        bool created = false;
+        try
+        {
+            using var source = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+            created = true;
+            await source.WriteAsync(bytes, token).ConfigureAwait(false);
+            return path;
+        }
+        catch
+        {
+            if (created) DiscardStagedMedia(path, kind);
+            throw;
+        }
+    }
+
+    internal static bool HasDiskSpace(ChatProfile profile, string path, long length)
+    {
+        string? root = Path.GetPathRoot(path);
+        if (root is null) return true;
+        long available;
+        try { available = new DriveInfo(root).AvailableFreeSpace; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Some network paths and removable volumes report capacity only when written to.
+            return true;
+        }
+
+        foreach (var row in profile.Attachments.Where(row => !row.Outgoing && row.State == ChatFileState.Accepted &&
+                     row.Path is not null && string.Equals(Path.GetPathRoot(row.Path), root, StringComparison.OrdinalIgnoreCase)))
+        {
+            long remaining;
+            try
+            {
+                var partial = new FileInfo(PartPath(row));
+                remaining = partial.Exists ? Math.Max(0, row.Length - partial.Length) :
+                    File.Exists(row.Path) ? 0 : row.Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { remaining = row.Length; }
+            if (remaining > available - length) return false;
+            available -= remaining;
+        }
+        return length <= available;
+    }
+
+    internal string NewMobileFilePath() => CachedMediaPath(Guid.NewGuid(), ChatCacheKind.File, "");
+
+    internal void QueueChatMedia(string conversation, string staged, string name, long length, string digest,
+        string? caption, ChatCacheKind kind, Guid submission)
+    {
+        caption = string.IsNullOrWhiteSpace(caption) ? null : caption.Trim();
+        if (caption is { Length: > MessageLimit }) throw new InvalidDataException("Подпись слишком длинная.");
+        QueueAttachment(conversation, staged, name, length, digest,
+            File.GetLastWriteTimeUtc(staged).Ticks, caption, kind, submission);
+    }
+
+    internal void DiscardStagedMedia(string path, ChatCacheKind kind)
+    {
+        if (!Profile.Attachments.Any(item => item.CacheKind == kind && item.Path == path)) DeleteCachedMediaFile(path, kind);
+    }
+
+    string MediaFolder(ChatCacheKind kind) => kind switch
+    {
+        ChatCacheKind.Voice => VoiceAttachmentFolder,
+        ChatCacheKind.Audio => AudioAttachmentFolder,
+        ChatCacheKind.File => FileAttachmentFolder,
+        _ => PhotoAttachmentFolder
+    };
+
+    static string? MediaExtension(ChatCacheKind kind, string name) => kind switch
+    {
+        ChatCacheKind.Voice => ".wav",
+        ChatCacheKind.Audio => ChatAudio.Extension(name),
+        ChatCacheKind.File => ".blob",
+        _ => ".jpg"
+    };
+
+    string CachedMediaPath(Guid id, ChatCacheKind kind, string name)
+    {
+        string extension = MediaExtension(kind, name) ?? throw new InvalidDataException("Формат файла недоступен.");
+        var directory = Directory.CreateDirectory(MediaFolder(kind));
+        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Папка вложений недоступна.");
+        return Path.Combine(directory.FullName, id.ToString("N") + extension);
+    }
+
+    void RemoveRetiredMediaFiles(ChatAttachment[] previous, ChatAttachment[] current)
+    {
+        var kept = current.Where(row => row.CachedMedia && row.Path is not null).Select(row => row.Path)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in previous.Where(row => row.CachedMedia && row.Path is not null).DistinctBy(row => row.Path))
+            if (!kept.Contains(item.Path)) DeleteCachedMediaFile(item.Path!, item.CacheKind!.Value);
+    }
+
+    void RemoveOrphanedMediaFiles(ChatCacheKind kind)
+    {
+        try
+        {
+            var directory = new DirectoryInfo(MediaFolder(kind));
+            if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            var kept = Profile.Attachments.Where(row => row.CacheKind == kind && row.Path is not null)
+                .SelectMany(row => row.Outgoing || row.State != ChatFileState.Accepted
+                    ? new[] { row.Path! } : new[] { row.Path!, PartPath(row) })
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in directory.EnumerateFiles())
+                if (!kept.Contains(file.FullName)) DeleteCachedMediaFile(file.FullName, kind);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    void DeleteCachedMediaFile(string path, ChatCacheKind kind)
+    {
+        string folder = MediaFolder(kind);
+        if (!string.Equals(Path.GetDirectoryName(path), folder, StringComparison.OrdinalIgnoreCase)) return;
+        var name = Path.GetFileName(path).Split('.');
+        if (name.Length < 2 || MediaExtension(kind, name[0] + "." + name[1]) != "." + name[1]) return;
+        bool clip = name.Length == 2;
+        bool partial = name.Length == 4 && name[3] == "orbit-part" && name[2] == name[0];
+        if ((!clip && !partial) || !Guid.TryParseExact(name[0], "N", out _)) return;
+        try
+        {
+            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0) DeletePart(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    void RemoveOrphanedClipboardImages()
+    {
+        try
+        {
+            var directory = new DirectoryInfo(ClipboardAttachmentFolder);
+            if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            foreach (var file in directory.EnumerateFiles("*.png").Take(128)) ReleaseClipboardImage(file.FullName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    void ReleaseClipboardImage(string? path)
+    {
+        if (path is null || !string.Equals(Path.GetDirectoryName(path), ClipboardAttachmentFolder, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase) ||
+            !Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out _) ||
+            Profile.Attachments.Any(row => row.Outgoing && row.Pending && string.Equals(row.Path, path, StringComparison.OrdinalIgnoreCase)))
+            return;
+        try
+        {
+            if ((File.GetAttributes(ClipboardAttachmentFolder) & FileAttributes.ReparsePoint) == 0) DeletePart(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     (Guid? Group, string[] Recipients) ResolveFileRecipients(ChatProfile profile, string conversation)
@@ -96,7 +332,21 @@ sealed partial class LocalMessenger
         FileContactAvailable(profile, file.Peer) &&
         (file.GroupId is not Guid group || FileGroup(profile, group, file.Peer)?.State == ChatGroupState.Joined);
 
-    internal void AcceptFile(Guid id, string destination)
+    internal void AcceptVoiceClip(Guid id) => AcceptFile(id, CachedMediaPath(id, ChatCacheKind.Voice, VoiceClip.FileName),
+        ChatCacheKind.Voice);
+
+    internal void AcceptChatPhoto(Guid id) => AcceptFile(id, CachedMediaPath(id, ChatCacheKind.Photo, ChatPhoto.Name),
+        ChatCacheKind.Photo);
+
+    internal void AcceptChatAudio(ChatAttachment item) => AcceptFile(item.Id,
+        CachedMediaPath(item.Id, ChatCacheKind.Audio, item.Name), ChatCacheKind.Audio);
+
+    internal void AcceptMobileFile(ChatAttachment item) => AcceptFile(item.Id,
+        CachedMediaPath(item.Id, ChatCacheKind.File, ""), ChatCacheKind.File);
+
+    internal void AcceptFile(Guid id, string destination) => AcceptFile(id, destination, null);
+
+    void AcceptFile(Guid id, string destination, ChatCacheKind? cache)
     {
         string path = Path.GetFullPath(destination);
         string? staged = null;
@@ -105,12 +355,20 @@ sealed partial class LocalMessenger
             Change(profile =>
             {
                 var item = profile.Attachments.FirstOrDefault(row => row.Id == id && !row.Outgoing && row.State == ChatFileState.Offered);
-                if (item is null || !CanTransferFile(profile, item)) throw new InvalidOperationException("Предложение уже недоступно.");
+                if (item is null || !CanTransferFile(profile, item) || !(cache switch
+                {
+                    ChatCacheKind.Audio => !item.CachedMedia && item.IsAudio && ChatAudio.ValidSize(item.Length),
+                    ChatCacheKind.File => !item.CachedMedia,
+                    _ => item.CacheKind == cache
+                }))
+                    throw new InvalidOperationException("Предложение уже недоступно.");
                 if (File.Exists(path) || profile.Attachments.Any(row => !row.Outgoing && row.Pending &&
                     string.Equals(row.Path, path, StringComparison.OrdinalIgnoreCase)))
                     throw new IOException("Этот файл уже существует. Выберите другое имя.");
 
-                var accepted = item with { Path = path, State = ChatFileState.Accepted };
+                if (!HasDiskSpace(profile, path, item.Length))
+                    throw new IOException("Недостаточно места для сохранения файла.");
+                var accepted = item with { Path = path, State = ChatFileState.Accepted, InlineAudio = cache == ChatCacheKind.Audio, InlineFile = cache == ChatCacheKind.File };
                 using (File.Open(PartPath(accepted), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
                 staged = PartPath(accepted);
                 return ReplaceAttachment(profile, accepted);
@@ -123,18 +381,24 @@ sealed partial class LocalMessenger
         }
     }
 
-    internal void CancelFile(Guid id)
+    internal void CancelFile(Guid id) => CancelFile(id, onlyOffered: false);
+
+    internal bool DeclineFile(Guid id) => CancelFile(id, onlyOffered: true);
+
+    bool CancelFile(Guid id, bool onlyOffered)
     {
         ChatAttachment? cancelled = null;
         Change(profile =>
         {
-            var item = profile.Attachments.FirstOrDefault(row => row.Id == id && row.Pending);
+            var item = profile.Attachments.FirstOrDefault(row => row.Id == id && row.Pending &&
+                (!onlyOffered || !row.Outgoing && row.State == ChatFileState.Offered));
             if (item is null) return profile;
             cancelled = item;
             return ReplaceAttachment(profile, CancelledAttachment(profile, item));
         });
         if (cancelled is not null) StopCancelledTransfer(cancelled);
         WakeFiles();
+        return cancelled is not null;
     }
 
     static ChatAttachment CancelledAttachment(ChatProfile profile, ChatAttachment item) => item with
@@ -152,7 +416,8 @@ sealed partial class LocalMessenger
             try { transfer.Cancel(); }
             catch (ObjectDisposedException) { }
         }
-        if (!item.Outgoing && item.Path is not null) DeletePart(PartPath(item));
+        if (item.Outgoing) ReleaseClipboardImage(item.Path);
+        else if (item.Path is not null) DeletePart(PartPath(item));
     }
 
     void CancelPeerFiles(string peer)
@@ -186,7 +451,7 @@ sealed partial class LocalMessenger
     ChatAttachment? FindAttachment(Guid id, string peer, bool outgoing) => Profile.Attachments.FirstOrDefault(row =>
         row.Id == id && row.Peer == peer && row.Outgoing == outgoing);
 
-    static bool ValidFileName(string? name) =>
+    internal static bool ValidFileName(string? name) =>
         name is { Length: > 0 and <= 180 } && name is not ("." or "..") &&
         !name.EndsWith(' ') && !name.EndsWith('.') && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
 
@@ -208,8 +473,12 @@ sealed partial class LocalMessenger
         var receipt = new ChatReceipt(id, peer, request.GroupId);
         if (request.Kind == "file-cancel")
             return ReceiveFileCancellation(peer, request, receipt);
-        if (!ValidFileName(packet.Name) || packet.Length is < 0 or > MaxAttachmentSize ||
+        if (!ValidFileName(packet.Name) || packet.Length < 0 ||
+            request.Text is { Length: > MessageLimit } ||
+            (packet.Voice && (packet.Photo || packet.Name != VoiceClip.FileName || !VoiceClip.ValidSize(packet.Length))) ||
+            (packet.Photo && (packet.Name != ChatPhoto.Name || !ChatPhoto.ValidSize(packet.Length))) ||
             packet.Digest is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit)) return null;
+        string? caption = string.IsNullOrWhiteSpace(request.Text) ? null : request.Text.Trim();
         ChatFileState? state = ChatFileState.Declined;
         Change(profile =>
         {
@@ -217,11 +486,13 @@ sealed partial class LocalMessenger
             if (profile.Attachments.FirstOrDefault(row => row.Id == id) is { } known)
             {
                 if (!known.Outgoing && known.Peer == peer && known.GroupId == request.GroupId &&
-                    known.Name == packet.Name && known.Length == packet.Length && known.Digest.Equals(digest, StringComparison.OrdinalIgnoreCase))
+                    known.Name == packet.Name && known.Length == packet.Length && known.Caption == caption &&
+                    known.Voice == packet.Voice && known.Photo == packet.Photo &&
+                    known.Digest.Equals(digest, StringComparison.OrdinalIgnoreCase))
                     state = known.State;
                 return profile;
             }
-            if (profile.FileCancellations.Contains(receipt))
+            if (profile.FileCancellations.Contains(receipt) || profile.RemovedFileReceipts.Contains(receipt))
             {
                 state = ChatFileState.Cancelled;
                 return profile;
@@ -238,7 +509,7 @@ sealed partial class LocalMessenger
             if (!HasFileSpace(profile, peer) || !LimitsFor(peer).FileOffers.TryTake()) return profile;
             state = ChatFileState.Offered;
             var offer = new ChatAttachment(id, peer, packet.Name!, packet.Length, digest.ToUpperInvariant(),
-                DateTimeOffset.UtcNow, false) { GroupId = request.GroupId };
+                DateTimeOffset.UtcNow, false) { GroupId = request.GroupId, Caption = caption, Voice = packet.Voice, Photo = packet.Photo };
             return AppendAttachments(profile, new[] { offer });
         });
         return state is ChatFileState result ? FileResult(request, result) : null;
@@ -256,7 +527,8 @@ sealed partial class LocalMessenger
             if (known is null)
             {
                 // A control retry can arrive before the first offer on a recovered route.
-                if (profile.FileCancellations.Contains(receipt) || !LimitsFor(peer).FileOffers.TryTake()) return profile;
+                if (profile.FileCancellations.Contains(receipt) || profile.RemovedFileReceipts.Contains(receipt) ||
+                    !LimitsFor(peer).FileOffers.TryTake()) return profile;
                 return profile with { FileCancellations = profile.FileCancellations.Append(receipt).TakeLast(256).ToArray() };
             }
             if (!known.Pending)
@@ -276,7 +548,8 @@ sealed partial class LocalMessenger
 
     void WakeFiles(int delay = 0)
     {
-        if (!Listening || !Profile.Attachments.Any(NeedsFileControl)) return;
+        var profile = Profile;
+        if (!Listening || profile.RemovedFileCancellations.Length == 0 && !profile.Attachments.Any(NeedsFileControl)) return;
         try { fileTimer.Change(delay, Timeout.Infinite); }
         catch (ObjectDisposedException) { }
     }
@@ -286,8 +559,10 @@ sealed partial class LocalMessenger
         if (!Listening || !filePump.Wait(0)) return;
         try
         {
-            var queued = Profile.Attachments.Where(NeedsFileControl).ToArray();
-            await Task.WhenAll(queued.Select(UpdateOfferedFile)).ConfigureAwait(false);
+            var profile = Profile;
+            var queued = profile.Attachments.Where(NeedsFileControl).ToArray();
+            await Task.WhenAll(queued.Select(UpdateOfferedFile).Concat(
+                SendRemovedFileCancellations(profile.RemovedFileCancellations))).ConfigureAwait(false);
         }
         catch (Exception ex) when (NetworkError(ex)) { }
         finally
@@ -299,11 +574,11 @@ sealed partial class LocalMessenger
 
     async Task UpdateOfferedFile(ChatAttachment item)
     {
-        if (Contact(item.Peer) is not { } contact) return;
+        if (FindAttachment(item.Id, item.Peer, true) != item || Contact(item.Peer) is not { } contact) return;
         var frame = item.NotifyCancel
             ? new Frame(1, "file-cancel", Guid.NewGuid(), GroupId: item.GroupId, File: new FilePacket(item.Id))
-            : new Frame(1, "file-offer", Guid.NewGuid(), GroupId: item.GroupId,
-                File: new FilePacket(item.Id, item.Name, item.Length, item.Digest));
+            : new Frame(1, "file-offer", Guid.NewGuid(), Text: item.Caption, GroupId: item.GroupId,
+                File: new FilePacket(item.Id, item.Name, item.Length, item.Digest, Voice: item.Voice, Photo: item.Photo));
         var reply = await ExchangeReply(contact, frame, CancellationToken.None).ConfigureAwait(false);
         if (reply?.File is not { } remote) return;
         if (item.NotifyCancel)
@@ -338,6 +613,7 @@ sealed partial class LocalMessenger
             if (FindAttachment(item.Id, peer.Id, true) is not { State: ChatFileState.Accepted })
                 fileProgress.TryRemove(item.Id, out _);
             sendingFiles.TryRemove(item.Id, out _);
+            ReleaseClipboardImage(item.Path);
             stop.Dispose();
             outboundFiles.Release();
             WakeFiles(3000);
@@ -355,7 +631,11 @@ sealed partial class LocalMessenger
             updated = true;
             return current.State == state ? profile : ReplaceAttachment(profile, current with { State = state, NotifyCancel = notifyCancel });
         });
-        if (updated && state is not (ChatFileState.Offered or ChatFileState.Accepted)) fileProgress.TryRemove(item.Id, out _);
+        if (updated && state is not (ChatFileState.Offered or ChatFileState.Accepted))
+        {
+            fileProgress.TryRemove(item.Id, out _);
+            if (item.Outgoing) ReleaseClipboardImage(item.Path);
+        }
         return updated;
     }
 
@@ -493,8 +773,30 @@ sealed partial class LocalMessenger
     static async Task<bool> MatchesDigest(string path, ChatAttachment item, CancellationToken token)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 131072, useAsync: true);
-        return stream.Length == item.Length &&
-            Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false)).Equals(item.Digest, StringComparison.OrdinalIgnoreCase);
+        if (stream.Length != item.Length) return false;
+        if (item.Voice)
+        {
+            if (!VoiceClip.ValidSize(item.Length)) return false;
+            var header = new byte[VoiceClip.HeaderSize];
+            await stream.ReadExactlyAsync(header, token).ConfigureAwait(false);
+            if (!VoiceClip.ValidHeader(header, item.Length)) return false;
+            stream.Position = 0;
+        }
+        if (item.Photo)
+        {
+            if (!ChatPhoto.Validate(stream)) return false;
+            stream.Position = 0;
+        }
+        if (item.InlineAudio)
+        {
+            if (!ChatAudio.ValidSize(item.Length)) return false;
+            var header = new byte[ChatAudio.HeaderSize];
+            await stream.ReadExactlyAsync(header, token).ConfigureAwait(false);
+            if (!ChatAudio.ValidHeader(item.Name, header, item.Length)) return false;
+            stream.Position = 0;
+        }
+        return Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false))
+            .Equals(item.Digest, StringComparison.OrdinalIgnoreCase);
     }
 
     static bool FileReplyMatches(Frame request, Frame reply) => reply.Version == 1 && reply.Kind == "file-result" &&

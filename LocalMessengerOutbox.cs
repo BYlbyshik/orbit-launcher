@@ -14,13 +14,22 @@ sealed partial class LocalMessenger
     readonly SemaphoreSlim outboxRun = new(1, 1);
     readonly ConcurrentDictionary<(string Peer, string Conversation), (long Due, int Delay)> deliveryDelays = new();
 
-    internal ChatMessage QueueMessage(string conversation, string text)
+    internal ChatMessage QueueMessage(string conversation, string text, Guid? retryId = null)
     {
         text = text.Trim();
         if (text.Length is < 1 or > MessageLimit) throw new FormatException("Введите сообщение до 2000 знаков.");
-        ChatMessage message = new(Guid.NewGuid(), conversation, text, DateTimeOffset.UtcNow, true, false);
+        ChatMessage message = new(retryId ?? Guid.NewGuid(), conversation, text, DateTimeOffset.UtcNow, true, false);
         Change(value =>
         {
+            if (retryId is Guid request && value.DeletedSubmissions.Contains(request))
+                throw new InvalidOperationException("Сообщение уже удалено.");
+            if (retryId.HasValue && value.Messages.FirstOrDefault(row => row.Outgoing && row.Id == retryId) is { } queued)
+            {
+                if (queued.Conversation != conversation || queued.Text != text)
+                    throw new InvalidOperationException("Этот запрос уже использован для другого сообщения.");
+                message = queued;
+                return value;
+            }
             if (value.Messages.Count(row => row.Waiting) >= OutboxLimit)
                 throw new InvalidOperationException("Очередь заполнена. Дождитесь доставки или отмените старые сообщения.");
 

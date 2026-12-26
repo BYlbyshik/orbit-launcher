@@ -20,7 +20,6 @@ sealed class DesktopWidgets : IDisposable
     readonly Action save;
     readonly Action<Item> launch;
     readonly Func<DesktopMenuWidget, FrameworkElement> buildWidget;
-    readonly Action clearWidgetUpdates;
     readonly Brush accent;
     readonly List<Window> windows = new();
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -30,13 +29,12 @@ sealed class DesktopWidgets : IDisposable
     DesktopClockDial? dial;
 
     public DesktopWidgets(Preferences settings, Action save, Action<Item> launch,
-        Func<DesktopMenuWidget, FrameworkElement> buildWidget, Action clearWidgetUpdates, Brush accent)
+        Func<DesktopMenuWidget, FrameworkElement> buildWidget, Brush accent)
     {
         this.settings = settings;
         this.save = save;
         this.launch = launch;
         this.buildWidget = buildWidget;
-        this.clearWidgetUpdates = clearWidgetUpdates;
         this.accent = accent;
         timer.Tick += (_, _) => Tick();
     }
@@ -444,7 +442,6 @@ sealed class DesktopWidgets : IDisposable
     public void Dispose()
     {
         timer.Stop();
-        clearWidgetUpdates();
         foreach (var window in windows) window.Close();
         windows.Clear();
         time = null;

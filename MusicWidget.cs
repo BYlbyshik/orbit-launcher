@@ -35,7 +35,7 @@ sealed partial class OrbitSession
 
     async void OpenAura(bool explicitRequest)
     {
-        if (preview || exiting || auraStarting || !explicitRequest && (fullscreen || auraAutoAttempted)) return;
+        if (preview || exiting || auraStarting || !explicitRequest && (DesktopWorkPaused || auraAutoAttempted)) return;
         auraAutoAttempted = true;
         auraStarting = true;
         UpdateMusicViews();
@@ -78,7 +78,7 @@ sealed partial class OrbitSession
 
     void RefreshMusicSampling()
     {
-        if (exiting || preview || fullscreen || musicViews.Count == 0) { musicTimer.Stop(); return; }
+        if (exiting || preview || DesktopWorkPaused || musicViews.Count == 0) { musicTimer.Stop(); return; }
         UpdateMusicInterval();
         if (musicTimer.IsEnabled) return;
         musicTimer.Start();
@@ -94,7 +94,7 @@ sealed partial class OrbitSession
 
     async void SampleMusic()
     {
-        if (exiting || fullscreen || samplingMusic || musicViews.Count == 0) return;
+        if (exiting || DesktopWorkPaused || samplingMusic || musicViews.Count == 0) return;
         samplingMusic = true;
         try
         {
@@ -103,7 +103,7 @@ sealed partial class OrbitSession
             bool queue = musicViews.Values.Any(view => view.Queue);
             var aura = await Task.Run(() => auraMusic.Read(visuals, queue));
             await Dispatcher.Yield(DispatcherPriority.Background);
-            if (exiting || fullscreen || musicViews.Count == 0) return;
+            if (exiting || DesktopWorkPaused || musicViews.Count == 0) return;
             if (!auraAutoAttempted && musicViews.Values.Any(view => view.WantsAura?.Invoke() == true))
             {
                 if (aura is null) OpenAura(explicitRequest: false);
@@ -135,11 +135,11 @@ sealed partial class OrbitSession
         {
             var tracks = await Task.Run(systemMusic.Read);
             await Dispatcher.Yield(DispatcherPriority.Background);
-            if (exiting || fullscreen) return;
+            if (exiting || DesktopWorkPaused) return;
             systemTracks = tracks;
             systemCurrent = systemMusic.CurrentId;
             RememberMusic(systemTracks);
-            if (!exiting && !fullscreen && !readingYandex && now >= nextYandexRead &&
+            if (!exiting && !DesktopWorkPaused && !readingYandex && now >= nextYandexRead &&
                 musicViews.Values.Any(view => view.Details))
             {
                 var yandex = systemTracks.FirstOrDefault(track => YandexMusicControls.IsSource(track.Id) && track.Playing)
@@ -168,7 +168,7 @@ sealed partial class OrbitSession
 
     void UpdateMusicViews()
     {
-        if (exiting || fullscreen) return;
+        if (exiting || DesktopWorkPaused) return;
         foreach (var view in musicViews.Values.ToArray()) view.Update();
     }
 
@@ -255,6 +255,14 @@ sealed partial class OrbitSession
             padding: new Thickness(5, 3, 5, 3));
         openAura.HorizontalAlignment = HorizontalAlignment.Left;
         openAura.Visibility = Visibility.Collapsed;
+        var revealAura = Button(Glyph("\uE8A7", 12, Accent), () => OpenAura(explicitRequest: true),
+            Chrome(ThemeTone.Control, "#50476285"), new Thickness(6, 4, 6, 4));
+        Describe(revealAura, "Открыть окно AURA");
+        revealAura.VerticalAlignment = VerticalAlignment.Center;
+        revealAura.Margin = new Thickness(6, 0, 0, 0);
+        revealAura.Visibility = Visibility.Collapsed;
+        DockPanel.SetDock(revealAura, Dock.Right);
+        trackRow.Children.Add(revealAura);
         var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         trackRow.Children.Add(lines);
         var title = Label("", artworkLayout ? 16 : 14, Text, true);
@@ -392,7 +400,10 @@ sealed partial class OrbitSession
             var identity = selected is { } current ? (current.Id, current.Title, current.Artist) : ("", "", widget.Source);
             bool wantsAura = WantsAura(widget);
             openAura.Visibility = wantsAura && selected is null ? Visibility.Visible : Visibility.Collapsed;
-            openAura.IsEnabled = !auraStarting;
+            openAura.IsEnabled = revealAura.IsEnabled = !auraStarting;
+            bool auraSelected = selected is not null && (wantsAura || selected.Id == AuraMusicBridge.SourceId ||
+                selected.Id.Contains("app.aura.music", StringComparison.OrdinalIgnoreCase));
+            revealAura.Visibility = auraSelected ? Visibility.Visible : Visibility.Collapsed;
             if (identity != shownTrack)
             {
                 shownTrack = identity;

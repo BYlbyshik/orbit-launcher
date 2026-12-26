@@ -30,9 +30,12 @@ sealed class SystemMusic
     Manager? manager;
     internal string? CurrentId { get; private set; }
 
-    internal async Task<MusicTrack[]> Read()
+    internal Task<MusicTrack[]> Read() => Read(includeArtwork: true);
+
+    internal async Task<MusicTrack[]> Read(bool includeArtwork, CancellationToken token = default)
     {
-        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(2));
         MusicTrack[] fresh = Array.Empty<MusicTrack>();
         try
         {
@@ -42,7 +45,7 @@ sealed class SystemMusic
                 .GroupBy(session => session.SourceAppUserModelId, StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.FirstOrDefault(session => session.GetPlaybackInfo()?.PlaybackStatus == Playback.Playing) ?? group.First())
                 .Take(16).ToArray();
-            var tracks = await Task.WhenAll(sessions.Select(session => ReadTrack(session, budget.Token)));
+            var tracks = await Task.WhenAll(sessions.Select(session => ReadTrack(session, includeArtwork, budget.Token)));
             fresh = tracks.OfType<MusicTrack>().ToArray();
             long now = Environment.TickCount64;
             foreach (var track in fresh) last[track.Id] = (track, now);
@@ -64,7 +67,7 @@ sealed class SystemMusic
         })).ToArray();
     }
 
-    async Task<MusicTrack?> ReadTrack(Session session, CancellationToken cancellation)
+    async Task<MusicTrack?> ReadTrack(Session session, bool includeArtwork, CancellationToken cancellation)
     {
         try
         {
@@ -84,16 +87,7 @@ sealed class SystemMusic
             BitmapSource? art = null;
             if (previous is not null && previous.Title == title && previous.Artist == artist && previous.Art is not null)
                 art = previous.Art;
-            else if (info?.Thumbnail is not null)
-            {
-                try
-                {
-                    using var reference = await info.Thumbnail.OpenReadAsync().AsTask(cancellation);
-                    using var stream = reference.AsStreamForRead();
-                    art = MusicArt.Decode(stream);
-                }
-                catch (Exception ex) when (Unavailable(ex)) { }
-            }
+            else if (includeArtwork && info is not null) art = await ReadArtwork(info, cancellation);
 
             var timeline = session.GetTimelineProperties();
             var controls = playback.Controls;
@@ -107,26 +101,58 @@ sealed class SystemMusic
         catch (Exception ex) when (Unavailable(ex)) { return null; }
     }
 
-    internal async Task<bool> Send(string id, MusicCommand command, double position)
+    static async Task<BitmapSource?> ReadArtwork(GlobalSystemMediaTransportControlsSessionMediaProperties info, CancellationToken token)
+    {
+        if (info.Thumbnail is not { } thumbnail) return null;
+        try
+        {
+            using var reference = await thumbnail.OpenReadAsync().AsTask(token);
+            using var stream = reference.AsStreamForRead();
+            return MusicArt.Decode(stream);
+        }
+        catch (Exception ex) when (Unavailable(ex)) { return null; }
+    }
+
+    internal async Task<BitmapSource?> Artwork(MusicTrack expected, CancellationToken token)
     {
         try
         {
-            var sessions = manager?.GetSessions().Where(candidate =>
-                candidate.SourceAppUserModelId.Equals(id, StringComparison.OrdinalIgnoreCase)).ToArray();
-            var session = sessions?.FirstOrDefault(candidate => candidate.GetPlaybackInfo()?.PlaybackStatus == Playback.Playing)
-                ?? sessions?.FirstOrDefault();
-            var controls = session?.GetPlaybackInfo()?.Controls;
-            if (session is null || controls is null) return false;
+            if (SessionFor(expected.Id) is not { } session) return null;
+            var info = await session.TryGetMediaPropertiesAsync().AsTask(token);
+            return info is not null && info.Title == expected.Title && info.Artist == expected.Artist
+                ? await ReadArtwork(info, token) : null;
+        }
+        catch (Exception ex) when (Unavailable(ex)) { return null; }
+    }
+
+    Session? SessionFor(string id)
+    {
+        var sessions = manager?.GetSessions().Where(candidate =>
+            candidate.SourceAppUserModelId.Equals(id, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return sessions?.FirstOrDefault(candidate => candidate.GetPlaybackInfo()?.PlaybackStatus == Playback.Playing)
+            ?? sessions?.FirstOrDefault();
+    }
+
+    internal async Task<bool> Send(string id, MusicCommand command, double position, CancellationToken token = default)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var session = SessionFor(id);
+            var playback = session?.GetPlaybackInfo();
+            if (session is null || playback?.Controls is not { } controls) return false;
+            if (command == MusicCommand.Play && playback.PlaybackStatus == Playback.Playing ||
+                command == MusicCommand.Pause && playback.PlaybackStatus is (Playback.Paused or Playback.Stopped)) return true;
             return command switch
             {
-                MusicCommand.Play => controls.IsPlayEnabled ? await session.TryPlayAsync() :
-                    controls.IsPlayPauseToggleEnabled && await session.TryTogglePlayPauseAsync(),
-                MusicCommand.Pause => controls.IsPauseEnabled ? await session.TryPauseAsync() :
-                    controls.IsPlayPauseToggleEnabled && await session.TryTogglePlayPauseAsync(),
-                MusicCommand.Previous => controls.IsPreviousEnabled && await session.TrySkipPreviousAsync(),
-                MusicCommand.Next => controls.IsNextEnabled && await session.TrySkipNextAsync(),
+                MusicCommand.Play => controls.IsPlayEnabled ? await session.TryPlayAsync().AsTask(token) :
+                    controls.IsPlayPauseToggleEnabled && await session.TryTogglePlayPauseAsync().AsTask(token),
+                MusicCommand.Pause => controls.IsPauseEnabled ? await session.TryPauseAsync().AsTask(token) :
+                    controls.IsPlayPauseToggleEnabled && await session.TryTogglePlayPauseAsync().AsTask(token),
+                MusicCommand.Previous => controls.IsPreviousEnabled && await session.TrySkipPreviousAsync().AsTask(token),
+                MusicCommand.Next => controls.IsNextEnabled && await session.TrySkipNextAsync().AsTask(token),
                 MusicCommand.Seek => controls.IsPlaybackPositionEnabled && await session.TryChangePlaybackPositionAsync(
-                    session.GetTimelineProperties().StartTime.Ticks + TimeSpan.FromSeconds(position).Ticks),
+                    session.GetTimelineProperties().StartTime.Ticks + TimeSpan.FromSeconds(position).Ticks).AsTask(token),
                 _ => false
             };
         }

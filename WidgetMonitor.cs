@@ -129,7 +129,8 @@ sealed class WidgetMonitor : IDisposable
         widget.ScaleMaximum is double limit && double.IsFinite(limit) && limit > 0 ? limit :
         Math.Max(1, history.Select(sample => sample.GetValueOrDefault()).DefaultIfEmpty().Max() * 1.15);
 
-    internal bool IsDue(long now) => now >= Volatile.Read(ref nextTime);
+    internal long NextSampleTime => Volatile.Read(ref nextTime);
+    internal bool IsDue(long now) => now >= NextSampleTime;
 
     internal void Sample(long now)
     {
@@ -348,14 +349,15 @@ sealed class WidgetChart : FrameworkElement
     static readonly Pen GridLine = new(OrbitPalette.Chrome(ThemeTone.Edge, Color.FromArgb(65, 159, 180, 214)), 1);
     static readonly Brush ProbeFill = Visuals.Chrome(ThemeTone.Popup, "#EC182034");
     readonly WidgetMonitor state;
-    readonly Brush ink;
+    internal static readonly DependencyProperty InkProperty = DependencyProperty.Register(
+        "Ink", typeof(Brush), typeof(WidgetChart), new FrameworkPropertyMetadata(Brushes.LightSteelBlue, FrameworkPropertyMetadataOptions.AffectsRender));
     double? marker;
     bool pinned;
 
     internal WidgetChart(WidgetMonitor state, Brush ink)
     {
         this.state = state;
-        this.ink = ink;
+        SetValue(InkProperty, ink);
         Height = 50;
         Margin = new Thickness(0, 5, 0, 4);
         Cursor = Cursors.Cross;
@@ -420,6 +422,7 @@ sealed class WidgetChart : FrameworkElement
         var samples = state.History;
         if (samples.Count == 0) return;
         double step = width / (state.Capacity - 1), max = state.Scale;
+        var ink = (Brush)GetValue(InkProperty);
         var stroke = new Pen(ink, 1.8);
         Point? previous = null;
         for (int index = 0; index < samples.Count; index++)

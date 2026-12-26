@@ -18,7 +18,7 @@ sealed partial class OrbitSession
         if (service is null || string.IsNullOrEmpty(id)) return null;
         var profile = service.Profile;
         if (profile.Contacts.FirstOrDefault(contact => contact.Id == id) is { } person)
-            return new ChatTarget(person.Name, new[] { person.Id }, false);
+            return new ChatTarget(person.DisplayName, new[] { person.Id }, false);
         if (profile.Groups.FirstOrDefault(group => group.Conversation == id && group.State == ChatGroupState.Joined) is { } room)
             return new ChatTarget(room.Name, room.Members.Where(peer => peer != service.Id).ToArray(), true);
         return null;
@@ -187,7 +187,7 @@ sealed partial class OrbitSession
         {
             var service = await GetLocalChat();
             var profile = service.Profile;
-            var conversations = profile.Contacts.Select(contact => (Id: contact.Id, Name: contact.Name))
+            var conversations = profile.Contacts.Select(contact => (Id: contact.Id, Name: contact.DisplayName))
                 .Concat(profile.Groups.Where(group => group.State == ChatGroupState.Joined)
                     .Select(group => (Id: group.Conversation, Name: "Группа · " + group.Name)))
                 .OrderBy(item => item.Name).ToArray();

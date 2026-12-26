@@ -1,0 +1,112 @@
+[CmdletBinding()]
+param(
+    [string] $Sdk = $env:ANDROID_SDK_ROOT,
+    [string] $Output = (Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-Assistant-Preview.apk'),
+    [string] $QrLibrary,
+    [switch] $Release,
+    [string] $SigningKey,
+    [string] $SigningAlias = 'orbit-mobile',
+    [string] $SigningLineage,
+    [string] $PreviousKey
+)
+
+$ErrorActionPreference = 'Stop'
+if (!$Sdk) { $Sdk = $env:ANDROID_HOME }
+if (!$Sdk -and $env:LOCALAPPDATA) { $Sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
+if (!$Sdk -or !(Test-Path -LiteralPath $Sdk -PathType Container)) { throw 'Set -Sdk to an Android SDK installation.' }
+
+$androidPlatform = Get-ChildItem -LiteralPath (Join-Path $Sdk 'platforms') -Directory |
+    Where-Object { $_.Name -match '^android-[0-9]+$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'android.jar')) } |
+    Sort-Object { [int] ($_.Name -replace '^android-', '') } -Descending | Select-Object -First 1
+$androidTools = Get-ChildItem -LiteralPath (Join-Path $Sdk 'build-tools') -Directory |
+    Where-Object { $_.Name -match '^[0-9]+\.[0-9]+\.[0-9]+$' } |
+    Sort-Object { [version] $_.Name } -Descending | Select-Object -First 1
+if (!$androidPlatform -or !$androidTools) { throw 'The Android SDK needs a platform and Build Tools.' }
+if ([int] ($androidPlatform.Name -replace '^android-', '') -lt 34) {
+    throw 'Install Android SDK Platform 34 or later to build the MediaProjection service.'
+}
+
+$apk = [IO.Path]::GetFullPath($Output)
+$buildPath = Join-Path ([IO.Path]::GetTempPath()) ('orbit-android-build-' + [Guid]::NewGuid().ToString('N'))
+$classes = Join-Path $buildPath 'classes'
+$dex = Join-Path $buildPath 'dex'
+$androidJar = Join-Path $androidPlatform.FullName 'android.jar'
+$jarFile = Join-Path $buildPath 'classes.jar'
+$resources = Join-Path $buildPath 'resources.zip'
+$voiceAssets = Join-Path $buildPath 'voice-assets'
+$resourceInput = Join-Path $buildPath 'res'
+$manifest = Join-Path $buildPath 'AndroidManifest.xml'
+$unsigned = Join-Path $buildPath 'unsigned.apk'
+$aligned = Join-Path $buildPath 'aligned.apk'
+$debugKey = Join-Path $HOME '.android\debug.keystore'
+
+function Invoke-BuildTool([string] $Program, [string[]] $ToolArgs) {
+    & $Program @ToolArgs
+    if ($LASTEXITCODE -ne 0) { throw "$Program exited with code $LASTEXITCODE." }
+}
+
+New-Item -ItemType Directory -Force -Path $classes, $dex, ([IO.Path]::GetDirectoryName($apk)) | Out-Null
+if ($Release) {
+    if (!$SigningKey -or !$env:ORBIT_APK_PASSWORD -or !(Test-Path -LiteralPath $SigningKey -PathType Leaf)) {
+        throw 'Release builds require -SigningKey and ORBIT_APK_PASSWORD.'
+    }
+    if ($SigningLineage -and (!$PreviousKey -or !(Test-Path -LiteralPath $PreviousKey -PathType Leaf) -or
+        !(Test-Path -LiteralPath $SigningLineage -PathType Leaf))) {
+        throw 'A signing lineage needs both the lineage file and the previous signing key.'
+    }
+} elseif (!(Test-Path -LiteralPath $debugKey)) {
+    New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($debugKey)) | Out-Null
+    Invoke-BuildTool 'keytool' @('-genkeypair', '-keystore', $debugKey, '-storepass', 'android',
+        '-alias', 'androiddebugkey', '-keypass', 'android', '-dname', 'CN=Android Debug,O=Android,C=US',
+        '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000')
+}
+
+$qrDigest = '71DE5D89341B5FCF5DD89DA7F44E84D825D0E084CDF3EC77C9ABE26B0F0CEB13'
+if (!$QrLibrary) {
+    $QrLibrary = Join-Path $buildPath 'zxing-core-3.5.4.jar'
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.4/core-3.5.4.jar' `
+        -OutFile $QrLibrary -TimeoutSec 30
+}
+if ((Get-FileHash -LiteralPath $QrLibrary -Algorithm SHA256).Hash -ne $qrDigest) {
+    throw 'ZXing Core 3.5.4 does not match the pinned build dependency.'
+}
+$QrLibrary = (Resolve-Path -LiteralPath $QrLibrary).Path
+$sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.java' -File -Recurse |
+    Select-Object -ExpandProperty FullName)
+Invoke-BuildTool 'javac' (@('--release', '11', '-encoding', 'UTF-8', '-classpath', ($androidJar + [IO.Path]::PathSeparator + $QrLibrary), '-d', $classes) + $sources)
+Invoke-BuildTool 'jar' @('cf', $jarFile, '-C', $classes, '.')
+Invoke-BuildTool (Join-Path $androidTools.FullName 'd8.bat') @('--min-api', '26', '--lib', $androidJar, '--output', $dex, $jarFile, $QrLibrary)
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'res') -Destination $resourceInput -Recurse
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml') -Destination $manifest
+New-Item -ItemType Directory -Path $voiceAssets -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join-Path $PSScriptRoot 'assets/orbit-voice.js'),
+    (Join-Path $PSScriptRoot 'assets/orbit-voice.css'),
+    (Join-Path $PSScriptRoot 'assets/lan-call.html'),(Join-Path $PSScriptRoot 'assets/lan-call.js'),
+    (Join-Path $PSScriptRoot 'assets/lan-call.css'),(Join-Path $PSScriptRoot 'assets/call-projection.js'),
+    (Join-Path $PSScriptRoot '../../Assets/LocalCall/call-output.js'),
+    (Join-Path $PSScriptRoot '../../Assets/LocalCall/voice-ice.js'),
+    (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
+    (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
+Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
+$versionCode = if ($Release) { '30038' } else { '30037' }
+$versionName = if ($Release) { '3.0.0' } else { '3.0-mobile-preview.37' }
+Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, '-R', $resources,
+    '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
+    '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)
+Invoke-BuildTool 'jar' @('uf', $unsigned, '-C', $dex, 'classes.dex')
+Invoke-BuildTool (Join-Path $androidTools.FullName 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
+$sign = @('sign')
+if ($Release) {
+    if ($SigningLineage) {
+        # Keep Android 8 and prior sideloaded installs on the original certificate.
+        $sign += @('--lineage', $SigningLineage, '--rotation-min-sdk-version', '28', '--ks', $PreviousKey,
+            '--ks-key-alias', 'androiddebugkey', '--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--next-signer')
+    }
+    $sign += @('--ks', $SigningKey, '--ks-key-alias', $SigningAlias,
+        '--ks-pass', 'env:ORBIT_APK_PASSWORD', '--key-pass', 'env:ORBIT_APK_PASSWORD')
+} else {
+    $sign += @('--ks', $debugKey, '--ks-key-alias', 'androiddebugkey', '--ks-pass', 'pass:android', '--key-pass', 'pass:android')
+}
+Invoke-BuildTool (Join-Path $androidTools.FullName 'apksigner.bat') ($sign + @('--v4-signing-enabled', 'false', '--out', $apk, $aligned))
+Invoke-BuildTool (Join-Path $androidTools.FullName 'apksigner.bat') @('verify', '--verbose', $apk)
+Write-Output $apk

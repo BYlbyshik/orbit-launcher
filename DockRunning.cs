@@ -47,7 +47,7 @@ sealed partial class OrbitSession
 
     async void RefreshRunningDock()
     {
-        if (scanningWindows || exiting || fullscreen) return;
+        if (!desktopReady || scanningWindows || exiting || DesktopWorkPaused) return;
         scanningWindows = true;
         try
         {
@@ -56,11 +56,12 @@ sealed partial class OrbitSession
             if (dock.Dispatcher.HasShutdownStarted) return;
             await dock.Dispatcher.InvokeAsync(() =>
             {
-                if (exiting || fullscreen) return;
+                if (exiting || DesktopWorkPaused) return;
                 runningApps = snapshot;
+                RefreshDockPicker();
                 var visible = VisibleDockEntries().Where(entry => entry.WindowGroup is not null)
                     .Select(entry => entry.WindowGroup!).ToArray();
-                if (!MenuTheme.IsMenuOpen && !dock.IsMouseOver && !DockPointerHeld &&
+                if (dockPicker == null && !MenuTheme.IsMenuOpen && !dock.IsMouseOver && !DockPointerHeld &&
                     !launcher.IsVisible && !shownRunningKeys.SequenceEqual(visible, StringComparer.OrdinalIgnoreCase))
                 {
                     BuildDock();
@@ -93,7 +94,8 @@ sealed partial class OrbitSession
         _ = ActivateApp(entry.Item, origin, group);
     }
 
-    async Task ActivateApp(Item item, FrameworkElement? origin = null, RunningApp? group = null, RunningWindow? selected = null)
+    async Task ActivateApp(Item item, FrameworkElement? origin = null, RunningApp? group = null, RunningWindow? selected = null,
+        Action<string>? launchError = null)
     {
         int request = Interlocked.Increment(ref appActivation);
         bool Current() => !Volatile.Read(ref exiting) && request == Volatile.Read(ref appActivation);
@@ -113,8 +115,10 @@ sealed partial class OrbitSession
                 var restored = await Task.Run(() => RunningApps.Restore(target, Current));
                 if (!Current()) return;
                 HideLauncherImmediately();
-                if (restored != WindowActivation.Foreground)
-                    ReportActivation(item, restored);
+                if (restored is WindowActivation.Background or WindowActivation.Unavailable &&
+                    await OpenBackgroundAura()) return;
+                if (Current() && restored != WindowActivation.Foreground)
+                    ReportActivation(item, restored, launchError);
                 RefreshRunningDock();
                 return;
             }
@@ -122,7 +126,7 @@ sealed partial class OrbitSession
             if (hasInstance)
             {
                 HideLauncherImmediately();
-                ReportActivation(item, WindowActivation.Background);
+                if (!await OpenBackgroundAura() && Current()) ReportActivation(item, WindowActivation.Background, launchError);
                 return;
             }
 
@@ -142,12 +146,36 @@ sealed partial class OrbitSession
         {
             if (starting) recentLaunches.Remove(item.Target);
             if (!Current()) return;
-            Open();
-            Report("Не удалось открыть «" + item.Name + "». " + ex.Message);
+            string message = "Не удалось открыть «" + item.Name + "». " + ex.Message;
+            if (launchError is not null) launchError(message);
+            else if (gamePreviewActive) gameConsole?.ShowFailure(message);
+            else if (mobilePreviewActive)
+            {
+                mobileStatus = message;
+                MobileOptionsChanged?.Invoke();
+            }
+            else
+            {
+                Open();
+                Report(message);
+            }
+        }
+
+        async Task<bool> OpenBackgroundAura()
+        {
+            var result = await Task.Run(() => AuraAppLauncher.OpenFromShortcut(item, Current));
+            if (!Current() || result is null) return false;
+            if (result == AuraLaunchResult.Failed)
+            {
+                if (launchError is not null) launchError("Не удалось открыть AURA.");
+                else Report("Не удалось открыть AURA.");
+            }
+            else RefreshRunningDock();
+            return true;
         }
     }
 
-    void ReportActivation(Item item, WindowActivation result)
+    void ReportActivation(Item item, WindowActivation result, Action<string>? launchError)
     {
         string message = result switch
         {
@@ -156,6 +184,7 @@ sealed partial class OrbitSession
             WindowActivation.Unavailable => $"Окно «{item.Name}» изменилось. Нажмите на значок ещё раз.",
             _ => $"Окно «{item.Name}» можно выбрать на панели задач."
         };
+        if (launchError is not null) { launchError(message); return; }
         Report(message);
         long now = Environment.TickCount64;
         if (result == WindowActivation.AttentionRequired || preview || !tray.Visible || now < nextActivationNotice) return;

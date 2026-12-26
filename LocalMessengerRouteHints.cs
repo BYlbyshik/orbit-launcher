@@ -38,7 +38,12 @@ sealed partial class LocalMessenger
         string[]? alternates = listenPort != 0 ? Volatile.Read(ref routes)
             .Where(route => route.Port == listenPort && route.Ip is { } address && !IPAddress.IsLoopback(address))
             .Select(route => route.Address).Take(RouteHintLimit).ToArray() : null;
-        return frame with { ListenPort = port, Addresses = alternates };
+        var current = Profile;
+        return frame with
+        {
+            ListenPort = port, Addresses = alternates,
+            AdvertisedName = current.Name, NameRevision = Math.Max(1, current.NameRevision)
+        };
     }
 
     void RememberRouteHints(string peer, Frame frame)

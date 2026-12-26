@@ -12,7 +12,6 @@ sealed partial class OrbitSession
 {
     MenuWidget? draggingWidget;
     List<MenuWidget>? widgetDragSource;
-    readonly List<Action> desktopWidgetUpdates = new();
 
     static string AppTile(Item item) => "app:" + item.Target;
     static string WidgetTile(MenuWidget widget) => "widget:" + widget.Id.ToString("N");

@@ -11,7 +11,7 @@ sealed partial class OrbitSession
     void ConfigureChatHotkey()
     {
         chatHotkey = Register(settings.ChatHotkeyModifiers, settings.ChatHotkey, ChatHotkeyRegistration);
-        RefreshChatDock();
+        RefreshChatEntry();
     }
 
     string ChatHotkeyLabel()
@@ -72,7 +72,7 @@ sealed partial class OrbitSession
         if (key.Length > 0 && !Register(modifiers, key, ChatHotkeyRegistration))
         {
             chatHotkey = Register(previousModifiers, previousKey, ChatHotkeyRegistration);
-            RefreshChatDock();
+            RefreshChatEntry();
             return false;
         }
 
@@ -80,7 +80,7 @@ sealed partial class OrbitSession
         settings.ChatHotkeyModifiers = modifiers;
         chatHotkey = key.Length > 0;
         Save();
-        RefreshChatDock();
+        RefreshChatEntry();
         return true;
     }
 }

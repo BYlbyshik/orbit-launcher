@@ -1,0 +1,1041 @@
+package dev.orbit.launcher.mobile;
+
+import android.Manifest;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.View;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+final class LanCalls implements AutoCloseable {
+    private enum State { DIALING, RINGING, ACTIVE }
+    private enum Phase { WAIT_OFFER, OFFERING, WAIT_ANSWER, ANSWERING, CONNECTING, CONNECTED, REPAIRING }
+    private static final long INITIAL_WAIT = 40000, REPAIR_WAIT = 48000, GROUP_CHECK_INTERVAL = 6500;
+    private static final int RECENT_LIMIT = 48;
+    private final MainActivity activity;
+    private final LanMessenger network;
+    private final CallParticipantVolumes levels;
+    private final ExecutorService signaling = Executors.newFixedThreadPool(LanGroup.CAPACITY);
+    private final ExecutorService coordinating = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final LinkedHashSet<String> ended = new LinkedHashSet<>();
+    private final Runnable tick = this::checkCall;
+    private boolean foreground, closed;
+    private long endingUntil;
+    private Session current;
+    private IncomingCallService.Lease availability;
+    private TextView chip, title, caption, status, primary, end, camera, watch, screen, volume, roster, minimize;
+    private MobileCallSheet sheet;
+    private VideoSourcePicker picker;
+    private TextView choose;
+    private String feedback = "";
+
+    private static final class Session {
+        final String caller, originalId;
+        final String ticket = UUID.randomUUID().toString();
+        final LanGroup room;
+        final String member;
+        final LinkedHashMap<String, Link> links = new LinkedHashMap<>();
+        final LinkedHashSet<String> retired = new LinkedHashSet<>(), declined = new LinkedHashSet<>();
+        Future<?> coordinating;
+        String id;
+        State state;
+        LanCallMedia media;
+        int nextLink;
+        boolean permissionPending, everConnected, muted, camera, cameraPending, screenPrompt;
+        String watching;
+        boolean videoHidden;
+        ScreenProjectionService.Share projection;
+        CallAudioService.Lease voiceService;
+        boolean triedVoiceService;
+        long deadline, nextGroupCheck, nextDirectRetry;
+        String resumingFrom;
+
+        Session(String caller, LanGroup room, String id, State state) {
+            this.caller = caller;
+            this.room = room;
+            member = room == null ? null : UUID.randomUUID().toString();
+            this.id = originalId = id;
+            this.state = state;
+            deadline = now() + INITIAL_WAIT;
+        }
+
+        String group() { return room == null ? null : room.id; }
+
+        List<String> peers(String self) {
+            if (room == null) return Collections.singletonList(caller);
+            var peers = new ArrayList<>(room.members);
+            peers.remove(self);
+            return peers;
+        }
+
+        boolean matches(LanCallSignal signal) {
+            return id.equals(signal.session) && Objects.equals(group(), signal.group) &&
+                    (room != null ? room.members.contains(signal.peer) : caller.equals(signal.peer));
+        }
+
+        Link addLink(String peer, String member, Phase phase) {
+            var link = new Link(peer, member, ++nextLink, phase);
+            links.put(peer, link);
+            return link;
+        }
+    }
+
+    private static final class Link {
+        final String peer, member;
+        final int id;
+        Phase phase;
+        int revision;
+        boolean established, waitingAnswer, remoteMuted, readyInFlight, screenAudio;
+        String cameraKey, screenKey;
+        long retryReadyAt;
+        long deadline = now() + INITIAL_WAIT, nextRepair, recoveryStarted;
+
+        Link(String peer, String member, int id, Phase phase) {
+            this.peer = peer;
+            this.member = member;
+            this.id = id;
+            this.phase = phase;
+        }
+    }
+
+
+    LanCalls(MainActivity activity, LanMessenger network) {
+        this.activity = activity;
+        this.network = network;
+        levels = new CallParticipantVolumes(activity, "direct-call-participant-volumes");
+        network.receiveCalls(signal -> ui.post(() -> receive(signal)));
+    }
+
+    void foreground(boolean visible) {
+        foreground = visible;
+        if (visible) {
+            if (availability != null) availability.clearRing();
+            if (current != null && current.state == State.RINGING) show();
+            return;
+        }
+        if (current == null || current.screenPrompt) return;
+        if (current.state == State.RINGING && availableInBackground()) updateIncomingNotice();
+        else if (!holdsNetwork()) finish("Звонок завершён.", true);
+        else if (current.camera) {
+            current.camera = false;
+            current.media.camera(false);
+        }
+        if (sheet != null) sheet.dismiss();
+    }
+
+    boolean availableInBackground() { return availability != null && availability.open(); }
+
+    boolean setAvailability(boolean enabled) {
+        if (enabled && !availableInBackground() && foreground) {
+            availability = IncomingCallService.start(activity, "Orbit · Локальные звонки", ticket -> {
+                if (matchesIncoming(ticket)) finish("Вызов отклонён.", true);
+            }, requested -> {
+                availability = null;
+                if (!foreground && current != null && current.state == State.RINGING) finish("Вызов завершён.", true);
+                activity.localAvailabilityStopped(requested);
+            });
+        } else if (!enabled && availability != null) {
+            availability.close();
+            availability = null;
+        }
+        updateIncomingNotice();
+        return availableInBackground();
+    }
+
+    private boolean matchesIncoming(String ticket) {
+        return current != null && current.state == State.RINGING && current.ticket.equals(ticket);
+    }
+
+    void openIncoming(String ticket, boolean answer) {
+        if (!foreground || !matchesIncoming(ticket)) return;
+        show();
+        if (answer) accept(current);
+    }
+
+    private void updateIncomingNotice() {
+        if (!availableInBackground()) return;
+        var call = current;
+        if (!foreground && call != null && call.state == State.RINGING && network.listening()) {
+            String label = call.room == null ? name(call.caller) : call.room.name + " · " + name(call.caller);
+            availability.ring(call.ticket, label, call.room != null, call.deadline - now());
+        } else availability.clearRing();
+    }
+
+    boolean holdsNetwork() {
+        return now() < endingUntil || current != null && (current.screenPrompt || current.projection != null && current.projection.open() ||
+                current.voiceService != null && current.voiceService.open());
+    }
+
+    void openActive() {
+        if (current != null) show();
+    }
+
+    void resize() {
+        if (sheet != null) sheet.resize();
+    }
+
+    private void startVoiceService(Session session) {
+        if (!foreground || session.triedVoiceService) return;
+        session.triedVoiceService = true;
+        String label = session.room == null ? name(session.caller) : session.room.name;
+        session.voiceService = CallAudioService.start(activity, CallAudioService.Mode.LOCAL, label, requested -> {
+            if (current != session) return;
+            session.voiceService = null;
+            if (requested || (!foreground && !holdsNetwork())) finish("Звонок завершён.", true);
+            else paint();
+        });
+    }
+
+    void leave() {
+        foreground = false;
+        setAvailability(false);
+        finish("Звонок завершён.", true);
+        if (sheet != null) sheet.dismiss();
+    }
+
+    TextView button(String peer, String name) {
+        var result = activity.button("", false, view -> {
+            if (current == null && peer != null) dial(peer);
+            else show();
+        });
+        chip = result;
+        result.setContentDescription(peer != null ? "Позвонить · " + name : "Локальные звонки");
+        paintChip();
+        return result;
+    }
+
+    private void dial(String conversation) {
+        if (closed || !foreground || current != null) return;
+        LanGroup room;
+        try { room = network.group(conversation); }
+        catch (Exception failure) { room = null; }
+        boolean canCall = room != null ? room.state == LanGroup.JOINED && network.canWrite(room) :
+                network.callContact(conversation) != null;
+        if (!network.listening() || !canCall) {
+            feedback = "Для звонка включите локальную сеть и проверьте участников.";
+            show();
+            return;
+        }
+        var session = new Session(room == null ? conversation : null, room, UUID.randomUUID().toString(), State.DIALING);
+        current = session;
+        feedback = "";
+        show();
+        schedule();
+        requestMic(session, () -> {
+            if (session.state == State.RINGING) acceptReady(session);
+            else if (session.room != null) coordinate(session);
+            else send(session, session.caller, null, LanCallSignal.INVITE, null, 0, true);
+        });
+    }
+
+    private void coordinate(Session session) {
+        network.proposeGroupCall(session.group(), session.id);
+        session.coordinating = coordinating.submit(() -> {
+            String live = null;
+            boolean reserved = false;
+            try {
+                live = probe(session, session.originalId);
+                if (live == null) {
+                    reserved = network.reserveGroupCall(session.originalId);
+                    if (!reserved) {
+                        Thread.sleep(250);
+                        live = probe(session, null);
+                    }
+                }
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            String selected = live;
+            boolean canInvite = reserved;
+            ui.post(() -> {
+                if (current != session || session.state != State.DIALING) return;
+                network.clearGroupCall(session.group(), session.originalId);
+                if (selected == null && !canInvite) {
+                    finish("Участник уже открывает звонок. Попробуйте войти снова.", false);
+                    return;
+                }
+                if (selected != null) session.id = selected;
+                joinGroup(session, selected == null);
+            });
+        });
+    }
+
+    private String probe(Session session, String proposal) throws InterruptedException {
+        var queue = new ExecutorCompletionService<String>(signaling);
+        var pending = new ArrayList<Future<String>>();
+        for (String peer : session.peers(network.id())) {
+            if (network.callContact(peer) != null)
+                pending.add(queue.submit(() -> network.probeGroupCall(peer, session.group(), proposal)));
+        }
+        long until = now() + 2350;
+        try {
+            for (int i = 0; i < pending.size(); i++) {
+                long time = until - now();
+                if (time <= 0) break;
+                var ready = queue.poll(time, TimeUnit.MILLISECONDS);
+                if (ready == null) break;
+                try {
+                    String live = ready.get();
+                    if (live != null) return live;
+                } catch (java.util.concurrent.ExecutionException ignored) { }
+            }
+            return null;
+        } finally {
+            for (var task : pending) if (!task.isDone()) task.cancel(true);
+        }
+    }
+
+    private void joinGroup(Session session, boolean invite) {
+        session.state = State.ACTIVE;
+        session.deadline = now() + INITIAL_WAIT;
+        session.nextGroupCheck = now() + GROUP_CHECK_INTERVAL;
+        network.advertiseGroupCall(session.group(), session.id);
+        int action = invite ? LanCallSignal.INVITE : LanCallSignal.JOIN;
+        for (String peer : session.peers(network.id())) send(session, peer, null, action, null, 0, false);
+        paint();
+    }
+
+    private void accept(Session session) {
+        if (!foreground || session != current || session.state != State.RINGING || session.permissionPending) return;
+        requestMic(session, () -> acceptReady(session));
+    }
+
+    private void acceptReady(Session session) {
+        if (session.room != null) {
+            joinGroup(session, false);
+            return;
+        }
+        session.state = State.ACTIVE;
+        var link = session.addLink(session.caller, null, Phase.WAIT_OFFER);
+        send(session, session.caller, link, LanCallSignal.ACCEPT, null, 0, true);
+        paint();
+    }
+
+
+    private void requestMic(Session session, Runnable granted) {
+        session.permissionPending = true;
+        paint();
+        activity.requestCallMedia(Manifest.permission.RECORD_AUDIO, allowed -> {
+            if (current != session || closed || !foreground) return;
+            session.permissionPending = false;
+            if (allowed) granted.run();
+            else finish("Разрешите доступ к микрофону для звонка.", true);
+            paint();
+        });
+    }
+
+    private void receive(LanCallSignal signal) {
+        if (closed || (!foreground && !holdsNetwork() && !availableInBackground()) || network.callContact(signal.peer) == null) return;
+        var session = current;
+        if (signal.action == LanCallSignal.INVITE) {
+            invite(session, signal);
+            return;
+        }
+        if (signal.action == LanCallSignal.DIRECT_REJOIN) {
+            receiveDirectRejoin(session, signal);
+            return;
+        }
+        if (session == null || !session.matches(signal) ||
+                (signal.target != null && !signal.target.equals(session.member))) return;
+        var link = session.links.get(signal.peer);
+        if (signal.action == LanCallSignal.END) {
+            if (session.room == null || session.state == State.RINGING && signal.peer.equals(session.caller))
+                finish(session.everConnected ? "Звонок завершён." : "Собеседник завершил вызов.", false);
+            else if (session.state == State.ACTIVE) {
+                if (signal.member != null) remember(session.retired, signal.peer + "/" + signal.member);
+                if (link != null && !Objects.equals(link.member, signal.member)) return;
+                session.declined.add(signal.peer);
+                if (link != null) drop(session, link);
+                if (session.links.isEmpty() && session.peers(network.id()).stream()
+                        .noneMatch(peer -> !session.declined.contains(peer) && network.callContact(peer) != null))
+                    finish("Звонок завершён.", false);
+            }
+            paint();
+            return;
+        }
+        if (session.state == State.RINGING) return;
+        switch (signal.action) {
+            case LanCallSignal.ACCEPT:
+                if (session.room == null && session.state == State.DIALING) {
+                    session.state = State.ACTIVE;
+                    link = session.addLink(signal.peer, null, Phase.OFFERING);
+                    offer(session, link, signal.screenAudio);
+                }
+                break;
+            case LanCallSignal.JOIN:
+            case LanCallSignal.READY:
+                if (session.room != null && session.state == State.ACTIVE) register(session, signal, link);
+                break;
+            default:
+                if (link != null && Objects.equals(link.member, signal.member)) describe(session, signal, link);
+                break;
+        }
+        paint();
+    }
+
+    private void invite(Session session, LanCallSignal signal) {
+        if ((!foreground && session == null && !availableInBackground()) || ended.contains(inviteKey(signal.peer, signal.group, signal.session))) return;
+        if (session == null) {
+            LanGroup room;
+            try { room = signal.group == null ? null : network.group(LanGroup.PREFIX + signal.group.replace("-", "")); }
+            catch (Exception error) { return; }
+            if (signal.group != null && (room == null || room.state != LanGroup.JOINED)) return;
+            current = new Session(signal.peer, room, signal.session, State.RINGING);
+            feedback = "";
+            if (foreground) show();
+            else paint();
+            schedule();
+        } else if (session.matches(signal)) {
+            return;
+        } else if (session.state == State.DIALING && session.resumingFrom == null && session.room == null && signal.group == null &&
+                signal.peer.equals(session.caller)) {
+            if (signal.session.compareTo(session.id) < 0) {
+                remember(ended, inviteKey(session.caller, null, session.id));
+                session.id = signal.session;
+                session.state = State.RINGING;
+                if (!session.permissionPending) accept(session);
+            }
+        } else if (!Objects.equals(session.group(), signal.group) || session.room == null) {
+            transmit(signal.peer, signal.session, signal.group, signal.group == null ? null : UUID.randomUUID().toString(),
+                    signal.member, LanCallSignal.END, null, 0, null);
+        }
+    }
+
+    private void register(Session session, LanCallSignal signal, Link link) {
+        if (signal.member != null && session.retired.contains(signal.peer + "/" + signal.member)) return;
+        if (link != null && !Objects.equals(link.member, signal.member)) {
+            if (signal.action != LanCallSignal.JOIN || signal.member == null) return;
+            if (link.member != null) remember(session.retired, link.peer + "/" + link.member);
+            drop(session, link);
+            link = null;
+        }
+        session.declined.remove(signal.peer);
+        if (link == null) link = session.addLink(signal.peer, signal.member,
+                offersRepair(signal.peer) ? Phase.OFFERING : Phase.WAIT_OFFER);
+        link.screenAudio = signal.screenAudio;
+        if (signal.action == LanCallSignal.JOIN) ready(session, link);
+        else if (link.phase == Phase.OFFERING) offer(session, link, link.screenAudio);
+    }
+
+    private void ready(Session session, Link link) {
+        if (link.readyInFlight) return;
+        link.readyInFlight = true;
+        link.retryReadyAt = 0;
+        transmit(link.peer, session.id, session.group(), session.member, link.member,
+                LanCallSignal.READY, null, 0, accepted -> {
+                    if (current != session || session.links.get(link.peer) != link) return;
+                    link.readyInFlight = false;
+                    if (accepted && link.phase == Phase.OFFERING) offer(session, link, link.screenAudio);
+                    else if (!accepted && (link.phase == Phase.OFFERING || link.phase == Phase.WAIT_OFFER))
+                        link.retryReadyAt = now() + 1800;
+                    paint();
+                });
+    }
+
+    private void describe(Session session, LanCallSignal signal, Link link) {
+        if (signal.action == LanCallSignal.OFFER && link.phase == Phase.WAIT_OFFER) {
+            link.screenAudio = signal.screenAudio;
+            link.phase = Phase.ANSWERING;
+            negotiate(session, link, "answer", signal, 0, signal.screenAudio);
+        } else if (signal.action == LanCallSignal.ANSWER && link.phase == Phase.WAIT_ANSWER) {
+            link.phase = Phase.CONNECTING;
+            negotiate(session, link, "connect", signal, 0, signal.screenAudio);
+        } else if (signal.action >= LanCallSignal.REPAIR_REQUEST) repair(session, link, signal);
+    }
+
+    private void offer(Session session, Link link, boolean screenAudio) {
+        link.screenAudio = screenAudio;
+        link.phase = Phase.WAIT_ANSWER;
+        negotiate(session, link, "offer", null, 0, screenAudio);
+    }
+
+    private void negotiate(Session session, Link link, String kind, LanCallSignal signal, int revision, boolean screenAudio) {
+        try {
+            if (session.media == null)
+                session.media = new LanCallMedia(activity, (type, data) -> mediaEvent(session, type, data));
+            if (signal == null) {
+                session.media.negotiate(link.id, kind, null, Collections.emptyList(), revision, screenAudio, levels.levelFor(link.peer));
+                return;
+            }
+            signaling.execute(() -> {
+                var addresses = network.verifyCallAddresses(link.peer, signal.address);
+                ui.post(() -> {
+                    if (current == session && session.links.get(link.peer) == link && link.revision == revision)
+                        session.media.negotiate(link.id, kind, signal.description, addresses, revision, screenAudio,
+                                levels.levelFor(link.peer));
+                });
+            });
+        } catch (Exception failure) {
+            finish("Не удалось открыть модуль звонка Android.", true);
+        }
+    }
+
+    private void mediaEvent(Session session, String kind, JSONObject data) {
+        if (session != current) return;
+        switch (kind) {
+            case "camera-error":
+                session.camera = false;
+                session.media.camera(false);
+                feedback = "Камера недоступна.";
+                break;
+            case "screen-error":
+                stopScreen(session);
+                feedback = "Не удалось передать экран.";
+                break;
+            case "capture-error":
+            case "setup-error":
+                finish("Не удалось подключить звук звонка.", true);
+                return;
+            default:
+                int id = data.optInt("link", -1);
+                for (var link : session.links.values()) {
+                    if (link.id == id) { linkEvent(session, link, kind, data); break; }
+                }
+                break;
+        }
+        paint();
+    }
+
+    private void linkEvent(Session session, Link link, String kind, JSONObject data) {
+        int reported = data.optInt("revision");
+        switch (kind) {
+            case "offer":
+                if (link.phase == Phase.WAIT_ANSWER)
+                    send(session, link.peer, link, LanCallSignal.OFFER, data.optString("sdp"), 0, true);
+                break;
+            case "answer":
+                if (link.phase != Phase.ANSWERING) return;
+                link.phase = Phase.CONNECTING;
+                send(session, link.peer, link, LanCallSignal.ANSWER, data.optString("sdp"), 0, true);
+                break;
+            case "connected":
+                if (reported != link.revision || link.phase == Phase.REPAIRING && link.waitingAnswer) return;
+                link.established = session.everConnected = true;
+                link.waitingAnswer = false;
+                link.phase = Phase.CONNECTED;
+                session.resumingFrom = null;
+                if (session.room == null) network.advertiseDirectCall(link.peer, session.id);
+                startVoiceService(session);
+                feedback = "";
+                break;
+            case "lost":
+                if (link.established && reported == link.revision) beginRepair(link);
+                break;
+            case "repair-offer":
+            case "repair-answer":
+                if (reported == link.revision)
+                    send(session, link.peer, link, "repair-offer".equals(kind) ? LanCallSignal.REPAIR_OFFER :
+                            LanCallSignal.REPAIR_ANSWER, data.optString("sdp"), reported, false);
+                break;
+            case "remote":
+                // A restarted share is a new choice, even on the same connection.
+                link.cameraKey = feedKey(link.cameraKey, data.optBoolean("camera"));
+                link.screenKey = feedKey(link.screenKey, data.optBoolean("screen"));
+                link.remoteMuted = data.optBoolean("muted");
+                break;
+            case "playback-error":
+                feedback = "Не удалось воспроизвести звук собеседника.";
+                break;
+            case "link-error":
+                failed(session, link);
+                break;
+            default: break;
+        }
+    }
+
+
+    private void send(Session session, String peer, Link link, int action, String sdp, int revision, boolean required) {
+        String id = session.id;
+        String target = link == null ? null : link.member;
+        transmit(peer, id, session.group(), session.member, target, action, sdp, revision, accepted -> {
+            if (accepted || !required || current != session || !session.id.equals(id)) return;
+            if (link == null) {
+                if (session.state != State.ACTIVE) finish("Не удалось связаться с собеседником.", true);
+            } else if (session.links.get(peer) == link && link.phase != Phase.CONNECTED && link.phase != Phase.REPAIRING)
+                failed(session, link);
+            paint();
+        });
+    }
+
+    private void transmit(String peer, String id, String group, String member, String target,
+                          int action, String sdp, int revision, Consumer<Boolean> complete) {
+        if (closed) return;
+        signaling.execute(() -> {
+            boolean sent;
+            try { sent = network.sendCall(peer, id, action, sdp, revision, group, member, target); }
+            catch (Exception failure) { sent = false; }
+            boolean result = sent;
+            if (complete != null) ui.post(() -> { if (!closed) complete.accept(result); });
+        });
+    }
+
+    private boolean offersRepair(String peer) { return network.id().compareTo(peer) < 0; }
+
+    private void beginRepair(Link link) {
+        if (link.phase == Phase.REPAIRING) return;
+        link.phase = Phase.REPAIRING;
+        link.recoveryStarted = now();
+        link.deadline = link.recoveryStarted + REPAIR_WAIT;
+        link.nextRepair = link.recoveryStarted + 1800;
+    }
+
+    private void repair(Session session, Link link, LanCallSignal signal) {
+        if (!link.established) return;
+        boolean offerer = offersRepair(link.peer);
+        if (signal.action == LanCallSignal.REPAIR_REQUEST && offerer && signal.revision <= link.revision) {
+            beginRepair(link);
+        } else if (signal.action == LanCallSignal.REPAIR_OFFER && !offerer && signal.revision > link.revision) {
+            beginRepair(link);
+            link.revision = signal.revision;
+            link.nextRepair = now() + 13000;
+            negotiate(session, link, "repair-answer", signal, link.revision, signal.screenAudio);
+        } else if (signal.action == LanCallSignal.REPAIR_ANSWER && offerer && link.phase == Phase.REPAIRING &&
+                link.waitingAnswer && signal.revision == link.revision) {
+            link.waitingAnswer = false;
+            negotiate(session, link, "repair-connect", signal, link.revision, signal.screenAudio);
+        }
+    }
+
+    private void restartDirect(Session session, Link link) {
+        network.clearDirectCall(session.id);
+        session.resumingFrom = session.id;
+        session.id = UUID.randomUUID().toString();
+        session.state = State.DIALING;
+        drop(session, link);
+        session.deadline = now() + 24000;
+        session.nextDirectRetry = now();
+    }
+
+    private void receiveDirectRejoin(Session session, LanCallSignal signal) {
+        if (session == null || session.room != null || !session.everConnected || !session.caller.equals(signal.peer)) return;
+        var link = session.links.get(signal.peer);
+        if (signal.session.equals(session.resumingFrom) && signal.member.equals(session.id)) {
+            if (link != null && link.phase == Phase.WAIT_OFFER)
+                send(session, signal.peer, link, LanCallSignal.ACCEPT, null, 0, true);
+            return;
+        }
+        boolean replacingConnected = signal.session.equals(session.id) && link != null && link.established;
+        boolean crossed = session.state == State.DIALING && signal.session.equals(session.resumingFrom) &&
+                signal.member.compareTo(session.id) < 0;
+        if (!replacingConnected && !crossed) return;
+        network.clearDirectCall(session.id);
+        session.resumingFrom = signal.session;
+        session.id = signal.member;
+        session.state = State.ACTIVE;
+        if (link != null) drop(session, link);
+        var replacement = session.addLink(signal.peer, null, Phase.WAIT_OFFER);
+        send(session, signal.peer, replacement, LanCallSignal.ACCEPT, null, 0, true);
+        paint();
+    }
+
+    private void schedule() {
+        ui.removeCallbacks(tick);
+        if (current != null) ui.postDelayed(tick, 1000);
+    }
+
+    private void checkCall() {
+        var session = current;
+        if (session == null) return;
+        boolean valid = network.enabled();
+        try {
+            if (valid && session.room != null) {
+                var room = network.group(session.room.conversation());
+                valid = room != null && room.state == LanGroup.JOINED && network.canWrite(room);
+            }
+        } catch (Exception failure) { valid = false; }
+        if (!valid || session.room == null && network.callContact(session.caller) == null) {
+            finish("Локальная сеть или участники недоступны.", true);
+            return;
+        }
+        long time = now();
+        if (session.links.isEmpty() && time >= session.deadline) {
+            finish("Время ожидания звонка истекло.", true);
+            return;
+        }
+        if (session.room == null && session.state == State.DIALING && session.resumingFrom != null &&
+                time >= session.nextDirectRetry && network.listening()) {
+            session.nextDirectRetry = time + 4500;
+            transmit(session.caller, session.resumingFrom, null, session.id, null,
+                    LanCallSignal.DIRECT_REJOIN, null, 0, null);
+        }
+        for (var link : new ArrayList<>(session.links.values())) {
+            if (session != current) return;
+            if (network.callContact(link.peer) == null || (link.phase != Phase.CONNECTED && time >= link.deadline)) {
+                failed(session, link);
+                continue;
+            }
+            if (link.retryReadyAt > 0 && link.retryReadyAt <= time && network.listening()) {
+                link.retryReadyAt = 0;
+                if (link.phase == Phase.OFFERING || link.phase == Phase.WAIT_OFFER) ready(session, link);
+            }
+            if (link.phase == Phase.CONNECTED && !network.listening()) beginRepair(link);
+            if (link.phase == Phase.REPAIRING && network.listening() && session.room == null &&
+                    session.resumingFrom == null && time - link.recoveryStarted >= (offersRepair(link.peer) ? 14000 : 22000)) {
+                restartDirect(session, link);
+                break;
+            }
+            if (link.phase == Phase.REPAIRING && time >= link.nextRepair && network.listening()) {
+                link.nextRepair = time + 13000;
+                if (offersRepair(link.peer)) {
+                    link.waitingAnswer = true;
+                    negotiate(session, link, "repair-offer", null, ++link.revision, true);
+                } else send(session, link.peer, link, LanCallSignal.REPAIR_REQUEST, null, link.revision, false);
+            }
+        }
+        if (session == current && session.room != null && session.everConnected &&
+                network.listening() && time >= session.nextGroupCheck) {
+            session.nextGroupCheck = time + GROUP_CHECK_INTERVAL;
+            for (String peer : session.peers(network.id())) {
+                if (!session.links.containsKey(peer) && network.callContact(peer) != null)
+                    send(session, peer, null, LanCallSignal.JOIN, null, 0, false);
+            }
+        }
+        paint();
+        schedule();
+    }
+
+    private void failed(Session session, Link link) {
+        if (session.room == null)
+            finish(link.established ? "Не удалось восстановить звонок." : "Не удалось связаться с собеседником.", true);
+        else drop(session, link);
+    }
+
+    private void drop(Session session, Link link) {
+        session.links.remove(link.peer);
+        if (session.media != null) session.media.drop(link.id);
+        if (session.links.isEmpty()) session.deadline = now() + INITIAL_WAIT;
+    }
+
+
+    private void toggleCamera(Session session) {
+        if (session.camera) {
+            session.camera = false;
+            session.media.camera(false);
+            paint();
+            return;
+        }
+        if (session.cameraPending) return;
+        session.cameraPending = true;
+        paint();
+        activity.requestCallMedia(Manifest.permission.CAMERA, allowed -> {
+            if (session != current || !foreground) return;
+            session.cameraPending = false;
+            session.camera = allowed;
+            session.media.camera(allowed);
+            if (!allowed) feedback = "Разрешите доступ к камере в настройках Android.";
+            paint();
+        });
+    }
+
+    private void toggleScreen(Session session) {
+        if (session.projection != null) { stopScreen(session); return; }
+        if (session.screenPrompt || !foreground || session.links.values().stream().noneMatch(link -> link.phase == Phase.CONNECTED)) return;
+        session.screenPrompt = true;
+        paint();
+        boolean soundAvailable = session.links.values().stream().anyMatch(link -> link.phase == Phase.CONNECTED && link.screenAudio);
+        activity.requestCallScreen(soundAvailable, (consent, withAudio) -> {
+            if (session != current || !session.screenPrompt) return;
+            session.screenPrompt = false;
+            if (consent != null) {
+                session.projection = ScreenProjectionService.start(activity, android.app.Activity.RESULT_OK, consent, withAudio,
+                        () -> { if (session == current && session.projection != null && !session.projection.open()) stopScreen(session); });
+                if (session.projection == null) feedback = "Захват экрана недоступен.";
+                else session.media.share(session.projection);
+            }
+            if (!foreground && !holdsNetwork()) finish("Звонок завершён.", true);
+            paint();
+            activity.refreshLocalNetwork();
+        });
+    }
+
+    private void stopScreen(Session session) {
+        var projection = session.projection;
+        session.projection = null;
+        if (session.media != null) session.media.share(null);
+        if (projection != null) projection.stop();
+        if (!foreground && !holdsNetwork()) finish("Звонок завершён.", true);
+        paint();
+        activity.refreshLocalNetwork();
+    }
+
+    private static String feedKey(String key, boolean live) {
+        return !live ? null : key != null ? key : UUID.randomUUID().toString();
+    }
+
+    private LinkedHashMap<String, VideoSourcePicker.Feed> feeds(Session session) {
+        var result = new LinkedHashMap<String, VideoSourcePicker.Feed>();
+        if (session != null) for (var link : session.links.values()) {
+            if (link.phase != Phase.CONNECTED || link.screenKey == null && link.cameraKey == null) continue;
+            String name = name(link.peer);
+            if (link.screenKey != null) result.put(link.screenKey, new VideoSourcePicker.Feed(link.id, true, name));
+            if (link.cameraKey != null) result.put(link.cameraKey, new VideoSourcePicker.Feed(link.id, false, name));
+        }
+        return result;
+    }
+
+    private void closePicker() {
+        if (picker != null) picker.dismiss();
+        picker = null;
+    }
+
+    private void select(Session session, String key) {
+        if (current != session || !foreground || sheet == null) return;
+        var available = feeds(session);
+        if (key == null ? available.values().stream().noneMatch(feed -> !feed.screen) : !available.containsKey(key)) return;
+        session.watching = key;
+        session.videoHidden = false;
+        paint();
+    }
+
+    private void chooseSource() {
+        var session = current;
+        if (session == null || !foreground || picker != null || sheet == null) return;
+        var available = feeds(session);
+        if (available.isEmpty()) return;
+        if (available.size() == 1) {
+            select(session, available.keySet().iterator().next());
+            return;
+        }
+        var dialog = new VideoSourcePicker(activity, key -> select(session, key), () -> select(session, null));
+        picker = dialog;
+        dialog.setOnDismissListener(ignored -> { if (picker == dialog) picker = null; });
+        dialog.update(available);
+        dialog.show();
+    }
+
+    private void watch(Session session) {
+        if (session.watching != null || !session.videoHidden && feeds(session).values().stream().anyMatch(feed -> !feed.screen)) {
+            session.videoHidden = true;
+            session.watching = null;
+            paint();
+        } else chooseSource();
+    }
+
+    private void updateLevels(Session session) {
+        var participants = new JSONArray();
+        try {
+            if (session != null) for (var link : session.links.values()) {
+                if (link.established) participants.put(new JSONObject().put("id", link.peer).put("name", name(link.peer)));
+            }
+        } catch (org.json.JSONException ignored) { }
+        levels.setParticipants(participants);
+    }
+
+    private String name(String peer) {
+        var contact = network.callContact(peer);
+        return contact == null ? "Собеседник" : contact.displayName();
+    }
+
+    private void show() {
+        if (sheet != null) { paint(); return; }
+        var dialog = new MobileCallSheet(activity, () -> {
+            levels.dismiss();
+            closePicker();
+            if (current != null && current.media != null) {
+                current.watching = null;
+                current.media.bind(null, null, null, false);
+            }
+            sheet = null;
+        });
+        title = dialog.title;
+        caption = dialog.caption;
+        status = dialog.status;
+        roster = activity.label("", 13, MainActivity.PAPER, false);
+        dialog.addDetail(roster);
+        primary = activity.button("", true, view -> {
+            var call = current;
+            if (call == null) return;
+            if (call.state == State.RINGING) accept(call);
+            else if (call.media != null) {
+                call.muted = !call.muted;
+                call.media.mute(call.muted);
+                paint();
+            }
+        });
+        camera = activity.button("", false, view -> { if (current != null) toggleCamera(current); });
+        watch = activity.button("", false, view -> { if (current != null) watch(current); });
+        screen = activity.button("", false, view -> { if (current != null) toggleScreen(current); });
+        volume = activity.button("Громкость участников", false, view -> levels.show(() -> {
+            if (current != null && current.media != null)
+                for (var link : current.links.values()) current.media.level(link.id, levels.levelFor(link.peer));
+        }));
+        end = activity.button("", false, view -> finish("Звонок завершён.", true));
+        minimize = activity.button("Свернуть Orbit", false, view -> {
+            var call = current;
+            if (call != null && call.voiceService != null && call.voiceService.open())
+                activity.moveCallToBackground(() -> current == call && holdsNetwork());
+        });
+        MobileCallSheet.decorate(activity, camera, "camera");
+        MobileCallSheet.decorate(activity, watch, "watch");
+        MobileCallSheet.decorate(activity, screen, "screen");
+        MobileCallSheet.decorate(activity, volume, "levels");
+        MobileCallSheet.decorate(activity, minimize, "minimize");
+        choose = activity.button("", false, view -> chooseSource());
+        MobileCallSheet.decorate(activity, choose, "watch");
+        dialog.addControls(camera, watch, screen, volume, choose, minimize);
+        dialog.actions(primary, end);
+        sheet = dialog;
+        paint();
+        dialog.show();
+    }
+
+    private void paintChip() {
+        if (chip != null) {
+            MobileCallSheet.chip(activity, chip, current != null);
+        }
+    }
+
+    private void paint() {
+        updateIncomingNotice();
+        paintChip();
+        if (sheet == null) return;
+        var call = current;
+        State state = call == null ? null : call.state;
+        boolean ringing = state == State.RINGING;
+        int online = 0;
+        boolean recovering = false, remoteMuted = false;
+        var users = new ArrayList<String>();
+        if (call != null) for (var link : call.links.values()) {
+            if (link.phase == Phase.CONNECTED) {
+                online++;
+                remoteMuted |= link.remoteMuted;
+            }
+            recovering |= link.phase == Phase.REPAIRING;
+            users.add(name(link.peer) + (link.phase == Phase.REPAIRING ? " · переподключение" :
+                    link.phase != Phase.CONNECTED ? " · подключение" : link.remoteMuted ? " · без микрофона" : ""));
+        }
+        boolean group = call != null && call.room != null;
+        boolean media = call != null && call.everConnected;
+        var sources = feeds(call);
+        if (!foreground || !media) closePicker();
+        if (picker != null) picker.update(sources);
+        var selected = call == null ? null : sources.get(call.watching);
+        if (call != null && call.watching != null && selected == null) {
+            // Lost the selected stream. Do not silently open another camera.
+            call.watching = null;
+            call.videoHidden = true;
+        }
+        var cameras = new ArrayList<VideoSourcePicker.Feed>();
+        for (var source : sources.values()) if (!source.screen) cameras.add(source);
+        boolean grid = media && !call.videoHidden && selected == null && !cameras.isEmpty();
+        boolean viewing = selected != null || grid;
+        boolean preview = media && (call.camera || viewing);
+        String label = selected != null ? selected.label : !grid ? null : cameras.size() == 1
+                ? cameras.get(0).label : "Сетка камер · " + cameras.size();
+        title.setText(call == null ? "Локальные звонки" : group ? call.room.name : name(call.caller));
+        String text = state == null ? "Откройте чат, чтобы позвонить." : ringing ? group ? "Приглашает " + name(call.caller) : "Входящий звонок" :
+                online > 0 ? group ? "На связи · " + (online + 1) : remoteMuted ? "На связи · микрофон собеседника выключен" : "На связи" :
+                recovering || call.resumingFrom != null ? "Восстанавливаем соединение…" :
+                        state == State.DIALING || call.links.isEmpty() ?
+                        "Ожидаем ответа…" : "Подключаем звонок…";
+        caption.setText(text);
+        roster.setVisibility(group && !users.isEmpty() ? View.VISIBLE : View.GONE);
+        roster.setText(String.join("\n", users));
+        status.setText(feedback);
+        status.setVisibility(feedback.isEmpty() ? View.GONE : View.VISIBLE);
+        primary.setVisibility(ringing || media ? View.VISIBLE : View.GONE);
+        primary.setEnabled(call != null && !call.permissionPending);
+        primary.setText(ringing ? group ? "Присоединиться" : "Ответить" :
+                media && call.muted ? "Включить микрофон" : "Выключить микрофон");
+        camera.setVisibility(media ? View.VISIBLE : View.GONE);
+        camera.setEnabled(media && !call.cameraPending);
+        camera.setText(media && call.camera ? "Выключить камеру" : "Включить камеру");
+        watch.setVisibility(media && !sources.isEmpty() ? View.VISIBLE : View.GONE);
+        boolean singleScreen = sources.size() == 1 && cameras.isEmpty();
+        watch.setText(viewing ? selected != null && selected.screen ? "Скрыть показ" : "Скрыть видео"
+                : singleScreen ? "Смотреть показ" : sources.size() == 1 ? "Смотреть камеру" : "Видео · " + sources.size());
+        choose.setVisibility(viewing && sources.size() > 1 ? View.VISIBLE : View.GONE);
+        choose.setText("Видео · " + sources.size());
+        choose.setContentDescription("Видео участников · " + sources.size());
+        screen.setVisibility(media ? View.VISIBLE : View.GONE);
+        screen.setEnabled(media && !call.screenPrompt && (online > 0 || call.projection != null));
+        screen.setText(media && call.projection != null ? "Остановить показ" : "Показать экран");
+        screen.setContentDescription(media && call.projection != null ? "Остановить показ экрана" : "Показать экран");
+        updateLevels(call);
+        volume.setVisibility(levels.hasParticipants() ? View.VISIBLE : View.GONE);
+        volume.setText("Громкость");
+        volume.setContentDescription(group ? "Громкость участников" : "Громкость собеседника");
+        end.setVisibility(call != null ? View.VISIBLE : View.GONE);
+        end.setText(ringing ? "Отклонить" : state == State.DIALING ? "Отменить вызов" : group ? "Выйти" : "Завершить");
+        end.setContentDescription(ringing ? "Отклонить" : state == State.DIALING ? "Отменить вызов" : group ? "Выйти из звонка" : "Завершить звонок");
+        minimize.setVisibility(media && call.voiceService != null && call.voiceService.open() ? View.VISIBLE : View.GONE);
+        sheet.source(label, sources.size() > 1 ? this::chooseSource : null);
+        sheet.showVideo(preview);
+        if (call != null && call.media != null) call.media.bind(preview ? sheet.video : null,
+                selected != null && selected.screen ? selected.link : null,
+                selected != null && !selected.screen ? selected.link : null, grid);
+    }
+
+    private void finish(String message, boolean notify) {
+        var session = current;
+        if (session == null) return;
+        current = null;
+        remember(ended, inviteKey(session.caller, session.group(), session.id));
+        ui.removeCallbacks(tick);
+        levels.dismiss();
+        levels.setParticipants(null);
+        if (session.coordinating != null) session.coordinating.cancel(true);
+        if (session.room != null) {
+            network.clearGroupCall(session.group(), session.id);
+            network.clearGroupCall(session.group(), session.originalId);
+        } else network.clearDirectCall(session.id);
+        if (session.media != null) session.media.close();
+        if (session.projection != null) session.projection.stop();
+        if (session.voiceService != null) session.voiceService.close();
+        if (notify) {
+            if (!foreground && network.listening()) {
+                endingUntil = now() + 2300;
+                ui.postDelayed(activity::refreshLocalNetwork, 2300);
+            }
+            List<String> peers = session.state == State.RINGING
+                    ? Collections.singletonList(session.caller) : session.peers(network.id());
+            for (String peer : peers) {
+                var link = session.links.get(peer);
+                transmit(peer, session.id, session.group(), session.member, link == null ? null : link.member,
+                        LanCallSignal.END, null, 0, null);
+            }
+        }
+        feedback = message;
+        paint();
+        activity.refreshLocalNetwork();
+    }
+
+    private static String inviteKey(String peer, String group, String session) {
+        return (group == null ? peer : group) + "/" + session;
+    }
+
+    private static void remember(LinkedHashSet<String> order, String key) {
+        order.add(key);
+        if (order.size() > RECENT_LIMIT) order.remove(order.iterator().next());
+    }
+
+    private static long now() { return SystemClock.elapsedRealtime(); }
+
+    @Override public void close() {
+        leave();
+        closed = true;
+        network.receiveCalls(null);
+        ui.removeCallbacksAndMessages(null);
+        coordinating.shutdownNow();
+        signaling.shutdownNow();
+    }
+}

@@ -124,7 +124,8 @@ sealed partial class OrbitSession
                 DockPanel.SetDock(add, Dock.Right);
                 line.Children.Add(add);
                 var who = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                var name = Label(contact.Name, 13, Text, true);
+                var saved = service.Profile.Contacts.FirstOrDefault(item => item.Id == contact.ExistingContactId);
+                var name = Label(saved?.DisplayName ?? contact.Name, 13, Text, true);
                 name.TextTrimming = TextTrimming.CharacterEllipsis;
                 who.Children.Add(name);
                 who.Children.Add(Label(contact.Code, 11, Muted));
@@ -144,7 +145,7 @@ sealed partial class OrbitSession
             {
                 var added = await service.PairNearby(contact.Id, token);
                 if (closed || !service.Discovering) return;
-                if (added is not null) notice.Text = added.Name + " добавлен в контакты.";
+                if (added is not null) notice.Text = added.DisplayName + " добавлен в контакты.";
                 else if (active.All(approval => !approval.Incoming))
                     notice.Text = "Исходящий запрос завершён. Если контакт не появился, попробуйте ещё раз.";
             }
@@ -156,7 +157,7 @@ sealed partial class OrbitSession
             if (window.Dispatcher.HasShutdownStarted) return;
             _ = window.Dispatcher.InvokeAsync(() =>
             {
-                if (!closed) notice.Text = contact.Name + " добавлен в контакты.";
+                if (!closed) notice.Text = contact.DisplayName + " добавлен в контакты.";
             }, DispatcherPriority.Background);
         }
 

@@ -11,15 +11,24 @@
   <script defer src="/voice-test.js"></script>
   <script defer src="/voice-transmission.js"></script>
   <script defer src="/call-output.js"></script>
+  <script defer src="/voice-ice.js"></script>
+  <script defer src="/call-phone-voice.js"></script>
   <script defer src="/call.js"></script>
 </head>
 <body>
   <main>
+    <div id="participantVolume" class="participant-volume" popover="auto">
+      <strong id="participantVolumeName"></strong>
+      <label for="participantVolumeLevel">Громкость только у вас <output id="participantVolumeValue">100%</output></label>
+      <input id="participantVolumeLevel" type="range" min="0" max="200" step="5" value="100">
+      <button id="resetParticipantVolume" type="button" class="quiet">Сбросить до 100%</button>
+    </div>
     <header class="call-header">
       <span class="avatar" id="avatar" aria-hidden="true">●</span>
       <div class="identity">
         <h1 id="peer">Голосовой звонок</h1>
         <p id="status" role="status">Подключаем звонок…</p>
+        <button id="returnPhoneAudio" class="quiet" type="button" hidden>Вернуть звук на ПК</button>
       </div>
       <div id="callHeaderActions" class="header-actions">
         <div id="callPinnedActions" class="header-actions"></div>
@@ -59,7 +68,8 @@
     </header>
 
     <div class="call-content">
-      <section class="stage" aria-label="Видео">
+      <section id="callStage" class="stage" data-layout="voice" aria-label="Участники и видео">
+        <div id="sharedScreens" class="share-picker" role="group" aria-label="Выбрать демонстрацию" hidden></div>
         <div id="remoteVideos" class="remote-videos" hidden></div>
         <div id="localPreviews" class="local-previews" hidden>
           <figure id="localScreenTile" class="local-preview" hidden>
@@ -75,13 +85,20 @@
         </div>
         <div id="voiceOnly" class="voice">
           <div class="orb" aria-hidden="true">
-            <div class="orb-core"><span class="icon">&#xE720;</span></div>
+            <div class="orb-core"><span class="icon">&#xE717;</span></div>
           </div>
-          <meter id="voiceMeter" min="0" max="1" value="0" aria-label="Уровень микрофона"></meter>
+        </div>
+        <div id="participants" class="participants" aria-label="Участники звонка" hidden>
+          <div id="localParticipant" class="participant">
+            <span id="localParticipantAvatar" class="participant-avatar" aria-hidden="true">●</span>
+            <div class="participant-details">
+              <strong id="localParticipantName">Вы</strong>
+              <span id="localParticipantState" class="participant-state">Микрофон выкл.</span>
+              <meter id="voiceMeter" min="0" max="1" value="0" aria-label="Уровень микрофона"></meter>
+            </div>
+          </div>
         </div>
       </section>
-
-      <div id="participants" class="participants" aria-label="Участники звонка" hidden></div>
       <ul id="problem" aria-label="Состояние устройств" aria-live="polite" hidden></ul>
 
       <section id="callQuality" class="details-panel" aria-labelledby="qualityTitle" hidden>

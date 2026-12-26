@@ -27,7 +27,8 @@ sealed partial class OrbitSession
         var call = localCall;
         if (call?.Ringing != true) dismissedNoticeFor = null;
         if (call?.Ringing != true || exiting || preview || ReferenceEquals(dismissedNoticeFor, call) ||
-            !settings.CallNotifications || fullscreen && !settings.CallNotificationsInFullscreen)
+            gameConsole?.IsConsoleForeground == true || !settings.CallNotifications ||
+            fullscreen && !settings.CallNotificationsInFullscreen)
         {
             var notice = incomingCallNotice;
             incomingCallNotice = null;

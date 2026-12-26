@@ -43,11 +43,11 @@ sealed partial class OrbitSession
             StringComparison.OrdinalIgnoreCase) &&
         File.Exists(Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe"));
 
-    bool BusyWithMenu => fullscreen || launcher.IsVisible || modal || dragging is not null || draggingWidget is not null || MenuTheme.IsMenuOpen;
+    bool BusyWithMenu => DesktopWorkPaused || launcher.IsVisible || modal || dragging is not null || draggingWidget is not null || MenuTheme.IsMenuOpen;
 
     async void UpdateTick()
     {
-        if (exiting || fullscreen || updating || installerStarted) return;
+        if (exiting || DesktopWorkPaused || updating || installerStarted) return;
         var now = DateTime.UtcNow;
         if (availableUpdate is not null && settings.AutoInstallUpdates && InstalledBySetup &&
             now >= nextAutomaticInstall && !BusyWithMenu)
@@ -186,6 +186,8 @@ sealed partial class OrbitSession
         actions.Children.Add(installUpdateButton);
         actions.Children.Add(Button(Label("Релизы на GitHub", 13, Muted),
             () => Launch(new Item("GitHub Releases", GitHubUpdates.Repository + "/releases"))));
+        actions.Children.Add(Button(Label("Сообщить об ошибке", 13, Muted),
+            () => Launch(new Item("Orbit · GitHub Issues", GitHubUpdates.Repository + "/issues/new?template=bug.yml"))));
         body.Children.Add(actions);
         summary.Child = body;
         summary.Margin = new Thickness(0, 0, 0, 10);

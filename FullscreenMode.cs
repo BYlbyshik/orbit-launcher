@@ -14,7 +14,11 @@ sealed partial class OrbitSession
     Rect lastWorkArea;
     readonly DispatcherTimer foregroundWatch = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(125) };
 
-    bool UseMotion => !fullscreen && SystemParameters.ClientAreaAnimation;
+    bool desktopReady, desktopPaused, previousChartsPaused, previousConsoleQuiet, previousFullscreen;
+    nint fullscreenWindow;
+    bool ConsoleQuiet => GameRequiresQuiet || gameConsole?.IsConsoleForeground == true;
+    bool DesktopWorkPaused => fullscreen || ConsoleQuiet;
+    bool UseMotion => !DesktopWorkPaused && SystemParameters.ClientAreaAnimation;
 
     void StartForegroundMonitor()
     {
@@ -42,56 +46,67 @@ sealed partial class OrbitSession
         foregroundCallback = null;
     }
 
-    bool RefreshFullscreen()
+    bool RefreshFullscreen() => ApplyForegroundWindow(Native.GetForegroundWindow());
+
+    bool ApplyForegroundWindow(nint active)
     {
         if (preview || networkPreview || exiting) return false;
-        nint active = Native.GetForegroundWindow();
-        if (active == 0 || Native.IsOwnWindow(active)) return false;
-        return HandleExternalForeground(Native.IsFullscreenWindow(active));
+        ObserveConsoleGame(active);
+        if (desktopReady)
+        {
+            if (active != 0 && !Native.IsOwnWindow(active))
+            {
+                if (fullscreenPeek) HideLauncherImmediately();
+                fullscreenWindow = Native.IsFullscreenWindow(active) ? active : 0;
+            }
+            else if (fullscreenWindow != 0 && !Native.IsFullscreenWindow(fullscreenWindow))
+                fullscreenWindow = 0;
+            fullscreen = fullscreenWindow != 0;
+        }
+        return ApplyDesktopFocus();
     }
 
-    bool HandleExternalForeground(bool activeFullscreen)
+    bool ApplyDesktopFocus()
     {
-        // Returning to the same game is a focus change even if the mode stays fullscreen.
-        if (fullscreenPeek) HideLauncherImmediately();
-        if (activeFullscreen == fullscreen) return false;
-        ApplyFullscreen(activeFullscreen);
-        return true;
-    }
-
-    void ApplyFullscreen(bool active)
-    {
-        fullscreen = active;
+        if (exiting) return false;
+        UpdateConsoleRun();
+        bool active = DesktopWorkPaused;
+        bool changed = active != desktopPaused;
+        if (!changed && previousChartsPaused == GamePausesCharts &&
+            previousConsoleQuiet == ConsoleQuiet && previousFullscreen == fullscreen) return false;
+        desktopPaused = active;
+        previousConsoleQuiet = ConsoleQuiet;
+        previousChartsPaused = GamePausesCharts;
+        previousFullscreen = fullscreen;
         UpdateChatPresencePolling();
         RefreshIncomingCallNotice();
-        if (active)
+        // A stand-alone console has no shell windows and must never touch the user's taskbar.
+        if (!desktopReady) return true;
+        SetDesktopTimers(active);
+        if (active && changed)
         {
             HideLauncherImmediately();
             SetDockVisible(false, immediate: true);
             proximity.Stop();
-            widgetTimer.Stop();
-            steamTimer.Stop();
         }
-        else
+        else if (changed)
         {
             // Recover the dock before restoring desktop widgets and checking the Windows taskbar.
             PlaceWindows();
             SetDockVisible(!settings.AutoHideDock, immediate: true);
-            widgetTimer.Start();
-            steamTimer.Start();
             UpdateProximityTimer();
         }
 
         RefreshMusicSampling();
         ApplyLauncherMaterial();
-        if (pendingFullscreenMaintenance) return;
+        if (pendingFullscreenMaintenance) return true;
         pendingFullscreenMaintenance = true;
         app.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
             pendingFullscreenMaintenance = false;
             if (exiting) return;
-            islandTimer.Interval = TimeSpan.FromMilliseconds(fullscreen ? 1000 : 250);
-            if (fullscreen)
+            islandTimer.Interval = TimeSpan.FromMilliseconds(DesktopWorkPaused ? 1000 : 250);
+            if (DesktopWorkPaused)
             {
                 CloseDockFlights();
                 taskbar.Disable();
@@ -109,13 +124,32 @@ sealed partial class OrbitSession
             }
             island?.RefreshCountdown();
         });
+        return true;
+    }
+
+    void SetDesktopTimers(bool paused)
+    {
+        ScheduleWidgetTimer(paused);
+        if (paused)
+        {
+            steamTimer.Stop();
+            updateTimer.Stop();
+        }
+        else
+        {
+            steamTimer.Start();
+            if (!desktopPreview) updateTimer.Start();
+        }
     }
 
     void MaintainWindows()
     {
-        if (RefreshFullscreen() || fullscreen) return;
+        bool changed = RefreshFullscreen();
+        CheckConsoleGameLifetime();
+        if (changed || DesktopWorkPaused) return;
         var area = SystemParameters.WorkArea;
         long now = Environment.TickCount64;
+        UpdateDockOwner(now);
         if (area != lastWorkArea || now >= nextShellLayout || dock.Content is FrameworkElement { IsMeasureValid: false })
             LayoutWindows();
         if (dock.IsVisible) RefreshRunningDock();
@@ -123,7 +157,7 @@ sealed partial class OrbitSession
 
     void UpdateProximityTimer()
     {
-        if (!preview && !fullscreen && (settings.AutoHideDock || compact && settings.AutoHideTray))
+        if (!preview && !otherDock && !DesktopWorkPaused && (settings.AutoHideDock || compact && settings.AutoHideTray))
             proximity.Start();
         else proximity.Stop();
     }
@@ -134,7 +168,7 @@ sealed partial class OrbitSession
         app.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
             if (exiting || MenuTheme.IsMenuOpen) return;
-            if (refreshAfterMenu && !fullscreen && launcher.IsVisible) RenderResults();
+            if (refreshAfterMenu && !DesktopWorkPaused && launcher.IsVisible) RenderResults();
             UpdateProximity();
         });
     }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,56 +12,100 @@ namespace Orbit;
 
 static class IconLoader
 {
-    static readonly BlockingCollection<Action> work = new();
-    static readonly ConcurrentDictionary<(string Key, int Size, bool Square), Lazy<Task<ImageSource?>>> requests = new();
+    sealed record Subscriber(Dispatcher Dispatcher, Action<ImageSource> Apply, CancellationToken Token);
+    sealed record Request(string Key, Item Item, int Size, bool Square)
+    {
+        internal readonly List<Subscriber> Views = new();
+        internal readonly TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal void Complete()
+        {
+            // The blocking enumerator holds its last request until another icon arrives.
+            // Queued dispatcher callbacks have already captured their individual subscriber.
+            Views.Clear();
+            Done.TrySetResult();
+        }
+    }
+
+    // Only keep requests for the duration of a read. Catalog owns all cached pixels.
+    static readonly BlockingCollection<Request> work = new();
+    static readonly Dictionary<string, Request> pending = new(StringComparer.OrdinalIgnoreCase);
 
     static IconLoader()
     {
         var thread = new Thread(() =>
         {
-            foreach (var action in work.GetConsumingEnumerable()) action();
+            foreach (var request in work.GetConsumingEnumerable()) Read(request);
         }) { IsBackground = true, Name = "Orbit icon loader" };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
     }
 
-    public static void Bind(FrameworkElement owner, Item item, Action<ImageSource> apply, int size = 144, bool square = false)
+    public static void Bind(FrameworkElement owner, Item item, Action<ImageSource> apply, int size = 144,
+        bool square = false, CancellationToken token = default)
     {
-        var task = requests.GetOrAdd((square ? item.Target : item.IconPath ?? item.Target, size, square),
-            _ => new Lazy<Task<ImageSource?>>(() =>
-            {
-                var ready = new TaskCompletionSource<ImageSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                work.Add(() =>
-                {
-                    try
-                    {
-                        var source = square ? item with { IconPath = Catalog.SteamGameIcon(item.Target) } : item;
-                        ready.SetResult(Catalog.Icon(source, size));
-                    }
-                    catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or
-                        ArgumentException or InvalidOperationException or NotSupportedException or System.Runtime.InteropServices.COMException)
-                    {
-                        ready.SetResult(null);
-                    }
-                });
-                return ready.Task;
-            })).Value;
-        if (task.IsCompletedSuccessfully)
+        if (token.IsCancellationRequested) return;
+        string key = Catalog.IconKey(item, size, square);
+        ImageSource? image;
+        lock (pending)
         {
-            if (task.Result is { } icon) apply(icon);
-            return;
+            if (!Catalog.Icons.TryGet(key, out image))
+            {
+                if (!pending.TryGetValue(key, out var request))
+                {
+                    request = new(key, item, size, square);
+                    pending.Add(key, request);
+                    work.Add(request);
+                }
+                request.Views.Add(new(owner.Dispatcher, apply, token));
+                return;
+            }
+        }
+        if (image is not null && !token.IsCancellationRequested) apply(image);
+    }
+
+    static void Read(Request request)
+    {
+        lock (pending)
+        {
+            if (request.Views.All(view => view.Token.IsCancellationRequested))
+            {
+                pending.Remove(request.Key);
+                request.Complete();
+                return;
+            }
         }
 
-        _ = task.ContinueWith(completed =>
+        ImageSource? image = null;
+        try
         {
-            if (completed.Result is not { } icon || owner.Dispatcher.HasShutdownStarted) return;
-            owner.Dispatcher.BeginInvoke(() => apply(icon), DispatcherPriority.Background);
-        }, TaskScheduler.Default);
+            image = Catalog.Icon(request.Item, request.Size, request.Square);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or
+            ArgumentException or InvalidOperationException or NotSupportedException or FormatException or
+            System.Runtime.InteropServices.COMException) { }
+        lock (pending)
+        {
+            pending.Remove(request.Key);
+            // Queue callbacks before marking the request complete for preview renders.
+            if (image is not null)
+                foreach (var view in request.Views)
+                {
+                    if (view.Token.IsCancellationRequested || view.Dispatcher.HasShutdownStarted) continue;
+                    view.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                    {
+                        if (!view.Token.IsCancellationRequested) view.Apply(image);
+                    });
+                }
+            request.Complete();
+        }
     }
 
     internal static async Task DrainPreview()
     {
-        await Task.WhenAll(requests.Values.Where(entry => entry.IsValueCreated).Select(entry => entry.Value));
+        Task[] running;
+        lock (pending) running = pending.Values.Select(entry => entry.Done.Task).ToArray();
+        await Task.WhenAll(running);
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
     }
 }

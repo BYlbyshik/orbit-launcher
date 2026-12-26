@@ -1,0 +1,554 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace Orbit;
+
+sealed record GameConsoleMeter(WidgetMetric Metric, WidgetView View = WidgetView.Number, string Source = "", bool Wide = false);
+sealed record GameConsoleMeterLayout(GameConsoleMeter[] Cards, int IntervalSeconds = 2, int HistoryMinutes = 2)
+{
+    internal static GameConsoleMeterLayout Defaults(GameConsolePreset preset) => new(preset switch
+    {
+        GameConsolePreset.Minimal => new[] { new GameConsoleMeter(WidgetMetric.Cpu), new(WidgetMetric.Memory) },
+        GameConsolePreset.Detailed => new[] { new GameConsoleMeter(WidgetMetric.Cpu, WidgetView.Bar), new(WidgetMetric.Gpu, WidgetView.Bar),
+            new(WidgetMetric.Memory), new(WidgetMetric.DiskActive), new(WidgetMetric.Download) },
+        _ => new[] { new GameConsoleMeter(WidgetMetric.Cpu), new(WidgetMetric.Gpu), new(WidgetMetric.Memory) }
+    });
+
+    internal GameConsoleMeterLayout Normalize()
+    {
+        var cards = (Cards ?? Array.Empty<GameConsoleMeter>()).Where(card =>
+                card is not null && card.Metric != WidgetMetric.Default && Enum.IsDefined(card.Metric))
+            .DistinctBy(card => card.Metric).Select(card => card with
+            {
+                View = Enum.IsDefined(card.View) ? card.View : WidgetView.Number,
+                Source = (WidgetMetrics.IsDisk(card.Metric) || WidgetMetrics.IsNetwork(card.Metric)) &&
+                    card.Source is { Length: <= 256 } source && !source.Any(char.IsControl) ? source : ""
+            }).ToArray();
+        return new(cards, Math.Clamp(IntervalSeconds, 1, 15), Math.Clamp(HistoryMinutes, 1, 10));
+    }
+}
+
+sealed class GameConsoleTelemetryOptions
+{
+    public bool BackgroundCharts { get; set; }
+    public Dictionary<GameConsolePreset, GameConsoleMeterLayout> Presets { get; set; } = new();
+    public Dictionary<string, GameConsolePreset> Games { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    internal GameConsoleMeterLayout Layout(GameConsolePreset preset) =>
+        (Presets?.GetValueOrDefault(preset) ?? GameConsoleMeterLayout.Defaults(preset)).Normalize();
+
+    internal bool TryGamePreset(string? key, out GameConsolePreset preset)
+    {
+        preset = default;
+        return key is not null && Games is not null && Games.TryGetValue(key, out preset) && Enum.IsDefined(preset);
+    }
+}
+
+sealed partial class GameConsoleWindow
+{
+    enum MeterPicker { Cards, Add, Source }
+    readonly GameConsoleTelemetryOptions telemetry;
+    readonly DispatcherTimer sampler = new(DispatcherPriority.Background);
+    GameConsoleMeterLayout? liveLayout;
+    long firstMeterDeadline;
+    bool liveBackground, sampling, meterEditorOpen, editingBackground, editingForGame;
+    string? editingGame;
+    GameConsolePreset editingPreset;
+    MeterPicker meterPicker;
+    Dictionary<GameConsolePreset, GameConsoleMeterLayout> drafts = new();
+    MeterReading[] readings = Array.Empty<MeterReading>();
+
+    sealed record MeterChoice(string Name, string Detail, WidgetMetric Metric = WidgetMetric.Default, string Source = "");
+    sealed class MeterReading(GameConsoleMeter card, WidgetView view, WidgetMonitor monitor)
+    {
+        internal readonly GameConsoleMeter Card = card;
+        internal readonly WidgetView View = view;
+        internal readonly WidgetMonitor Monitor = monitor;
+        internal TextBlock? Value;
+        internal ProgressBar? Bar;
+        internal WidgetChart? Chart;
+        internal int Revision = -1;
+    }
+
+    static string PresetName(GameConsolePreset preset) => preset switch
+    {
+        GameConsolePreset.Minimal => "Минимум", GameConsolePreset.Detailed => "Подробно", _ => "Баланс"
+    };
+
+    static string ViewName(WidgetView view) => view switch
+    {
+        WidgetView.Bar => "Шкала", WidgetView.Chart => "График", _ => "Число"
+    };
+
+    static string MeterName(WidgetMetric metric) => metric switch
+    {
+        WidgetMetric.Cpu => "CPU", WidgetMetric.Gpu => "GPU", WidgetMetric.Memory => "ОЗУ",
+        WidgetMetric.FreeMemory => "Свободная ОЗУ", WidgetMetric.DiskUsed => "Место на диске",
+        WidgetMetric.DiskActive => "Активность диска", WidgetMetric.DiskRead => "Чтение с диска",
+        WidgetMetric.DiskWrite => "Запись на диск", WidgetMetric.Download => "Сеть ↓", WidgetMetric.Upload => "Сеть ↑",
+        _ => WidgetMetrics.Label(metric)
+    };
+
+    string? SelectedProfileKey => Library.SelectedItem is GameConsoleEntry { Kind: GameConsoleKind.Steam or GameConsoleKind.Packs } game
+        ? game.Key : null;
+
+    void ApplyPreset()
+    {
+        var fallback = Enum.IsDefined(settings.GameConsolePreset) ? settings.GameConsolePreset : GameConsolePreset.Balanced;
+        bool assigned = telemetry.TryGamePreset(SelectedProfileKey, out var selected);
+        var preset = assigned ? selected : fallback;
+        var next = telemetry.Layout(preset);
+        selectedPresetName = PresetName(preset);
+        FitMeterStrip();
+        PresetButton.ToolTip = assigned ? "Показатели для выбранной игры" : "Настроить показатели";
+        AutomationProperties.SetName(PresetButton, $"Настроить показатели · {PresetName(preset)}");
+        if (liveLayout is { } current && liveBackground == telemetry.BackgroundCharts &&
+            current.IntervalSeconds == next.IntervalSeconds && current.HistoryMinutes == next.HistoryMinutes &&
+            current.Cards.SequenceEqual(next.Cards)) return;
+
+        var old = readings;
+        bool reuse = liveLayout is { } before && before.IntervalSeconds == next.IntervalSeconds && before.HistoryMinutes == next.HistoryMinutes;
+        liveLayout = next;
+        liveBackground = telemetry.BackgroundCharts;
+        readings = next.Cards.Select(card =>
+        {
+            var monitor = (reuse ? old.FirstOrDefault(row => row.Card.Metric == card.Metric && row.Card.Source == card.Source)?.Monitor : null)
+                ?? new WidgetMonitor(new MenuWidget
+                {
+                    Metric = card.Metric, Source = card.Source, IntervalSeconds = next.IntervalSeconds, HistoryMinutes = next.HistoryMinutes
+                });
+            return new MeterReading(card, VisibleView(card, liveBackground), monitor);
+        }).ToArray();
+        var retained = readings.Select(row => row.Monitor).ToHashSet();
+        DisposeReadings(old.Where(row => !retained.Contains(row.Monitor)).ToArray());
+        BuildMeterCards();
+        FitMeterStrip();
+        UpdateMeterActivity();
+    }
+
+    static WidgetView VisibleView(GameConsoleMeter card, bool background) =>
+        card.View == WidgetView.Chart && !background ? WidgetView.Bar : card.View;
+
+    // Opening the library briefly should not initialise Windows performance counters.
+    // Continuous charts keep their own deadlines even when the library is hidden.
+    long MeterDue(MeterReading row) => row.Monitor.NextSampleTime == 0 &&
+        !(liveBackground && row.View == WidgetView.Chart) ? firstMeterDeadline : row.Monitor.NextSampleTime;
+
+    void UpdateMeterActivity()
+    {
+        sampler.Stop();
+        if (closed || sampling) return;
+        long due = readings.Where(ShouldSample).Select(MeterDue).DefaultIfEmpty(long.MaxValue).Min();
+        if (due == long.MaxValue) return;
+        sampler.Interval = TimeSpan.FromMilliseconds(Math.Max(1, due - Environment.TickCount64));
+        sampler.Start();
+    }
+
+    bool ShouldSample(MeterReading row) => consoleActive && !metersHidden ||
+        !chartsPausedForRun && liveBackground && row.View == WidgetView.Chart;
+
+    async void Sample()
+    {
+        sampler.Stop();
+        if (sampling || closed) return;
+        var group = readings;
+        long tick = Environment.TickCount64;
+        var due = group.Where(row => ShouldSample(row) && MeterDue(row) <= tick).ToArray();
+        if (due.Length == 0) { UpdateMeterActivity(); return; }
+        sampling = true;
+        try
+        {
+            await Task.Run(() =>
+            {
+                long now = Environment.TickCount64;
+                foreach (var reader in due) reader.Monitor.Sample(now);
+            });
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException or System.IO.IOException) { }
+        finally
+        {
+            sampling = false;
+            UpdateMeterActivity();
+        }
+        if (!closed && consoleActive && !metersHidden && ReferenceEquals(readings, group)) RefreshMeters();
+    }
+
+    void ReleaseReadings()
+    {
+        var old = readings;
+        readings = Array.Empty<MeterReading>();
+        DisposeReadings(old);
+    }
+
+    static void DisposeReadings(MeterReading[] old)
+    {
+        if (old.Length == 0) return;
+        _ = Task.Run(() => { foreach (var row in old) row.Monitor.Dispose(); });
+    }
+
+    string selectedPresetName = "";
+
+    void FitMeterStrip()
+    {
+        if (consoleTextScale <= 0) return;
+        double width = ActualWidth > 0 ? ActualWidth : Width;
+        PresetButton.Content = width < 1100 ? "Показатели" : $"Показатели · {selectedPresetName}";
+        double room = MeterViewport.ActualWidth;
+        if (room <= 0 || readings.Length == 0) return;
+        int wide = readings.Count(row => row.Card.Wide);
+        double requested = (wide * 181 + (readings.Length - wide) * 112) * consoleTextScale;
+        // Account for an already visible scrollbar while the WPF wrap panel remeasures.
+        double fit = Math.Clamp((room - 16 - 7 * readings.Length) / requested, .73, 1);
+        Resources["ConsoleWideMeterWidth"] = Math.Floor(181 * consoleTextScale * fit);
+        Resources["ConsoleMeterWidth"] = Math.Floor(112 * consoleTextScale * fit);
+        Resources["ConsoleMeterViewportHeight"] = Math.Ceiling(79 * consoleTextScale) + 5;
+    }
+
+    void BuildMeterCards()
+    {
+        Metrics.Items.Clear();
+        foreach (var row in readings)
+        {
+            var content = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            string label = !row.Card.Wide ? row.Card.Metric switch
+            {
+                WidgetMetric.FreeMemory => "Свободно ОЗУ", WidgetMetric.DiskUsed => "Место",
+                WidgetMetric.DiskActive => "Диск", WidgetMetric.DiskRead => "Диск ↓",
+                WidgetMetric.DiskWrite => "Диск ↑", _ => MeterName(row.Card.Metric)
+            } : MeterName(row.Card.Metric);
+            var title = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis };
+            title.SetResourceReference(TextBlock.FontSizeProperty, "ConsoleMeterTitleSize");
+            title.SetResourceReference(TextBlock.ForegroundProperty, "ConsoleMuted");
+            content.Children.Add(title);
+            var value = new TextBlock { Text = "—", FontWeight = FontWeights.SemiBold };
+            value.SetResourceReference(TextBlock.FontSizeProperty, "ConsoleMeterValueSize");
+            value.SetResourceReference(TextBlock.ForegroundProperty, "ConsoleText");
+            content.Children.Add(new Viewbox
+            {
+                StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left,
+                Child = value
+            });
+            row.Value = value;
+            row.Bar = null;
+            row.Chart = null;
+            row.Revision = -1;
+            if (row.View == WidgetView.Bar)
+            {
+                var bar = new ProgressBar { Height = 4, Margin = new Thickness(0, 5, 0, 1), Maximum = 1,
+                    Focusable = false, IsHitTestVisible = false, BorderThickness = new Thickness(0) };
+                bar.SetResourceReference(Control.ForegroundProperty, "ConsoleAccent");
+                bar.SetResourceReference(Control.BackgroundProperty, "ConsoleControl");
+                content.Children.Add(bar);
+                row.Bar = bar;
+            }
+            else if (row.View == WidgetView.Chart)
+            {
+                var chart = new WidgetChart(row.Monitor, Brushes.LightSteelBlue)
+                {
+                    Margin = new Thickness(0, 3, 0, 1), Focusable = false, IsHitTestVisible = false
+                };
+                chart.SetResourceReference(WidgetChart.InkProperty, "ConsoleAccent");
+                chart.SetResourceReference(HeightProperty, "ConsoleChartHeight");
+                content.Children.Add(chart);
+                row.Chart = chart;
+            }
+
+            var border = new Border
+            {
+                Child = content, CornerRadius = new CornerRadius(13),
+                Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 6, 4), BorderThickness = new Thickness(1)
+            };
+            border.SetResourceReference(Border.BackgroundProperty, "ConsolePanel");
+            border.SetResourceReference(Border.BorderBrushProperty, "ConsoleEdge");
+            border.SetResourceReference(WidthProperty, row.Card.Wide ? "ConsoleWideMeterWidth" : "ConsoleMeterWidth");
+            border.SetResourceReference(HeightProperty, "ConsoleMeterHeight");
+            border.ToolTip = WidgetMetrics.Label(row.Card.Metric) + (row.Card.Source.Length == 0 ? "" : $" · {row.Card.Source}");
+            Metrics.Items.Add(border);
+        }
+        RefreshMeters();
+    }
+
+    void RefreshMeters()
+    {
+        foreach (var row in readings)
+        {
+            var monitor = row.Monitor;
+            if (row.Revision == monitor.Revision || row.Value is not { } value) continue;
+            row.Revision = monitor.Revision;
+            value.Text = monitor.Value is { } number
+                ? $"{number.ToString(WidgetMetrics.IsPercent(monitor.Metric) ? "0" : "0.##", CultureInfo.CurrentCulture)} {WidgetMetrics.Unit(monitor.Metric)}"
+                : "—";
+            if (row.Bar is { } bar) bar.Value = Math.Clamp(monitor.Value.GetValueOrDefault() / monitor.Scale, 0, 1);
+            row.Chart?.InvalidateVisual();
+        }
+    }
+
+    void OpenMeterEditor(object sender, RoutedEventArgs e)
+    {
+        if (appearanceOpen || runEditorOpen) return;
+        if (meterEditorOpen) { CloseMeterEditor(); return; }
+        CloseQueue(returnFocus: false);
+        CloseChatPanel(returnFocus: false);
+        drafts = Enum.GetValues<GameConsolePreset>().ToDictionary(preset => preset, telemetry.Layout);
+        editingGame = SelectedProfileKey;
+        editingForGame = telemetry.TryGamePreset(editingGame, out editingPreset);
+        if (!editingForGame)
+            editingPreset = Enum.IsDefined(settings.GameConsolePreset) ? settings.GameConsolePreset : GameConsolePreset.Balanced;
+        editingBackground = telemetry.BackgroundCharts;
+        meterPicker = MeterPicker.Cards;
+        meterEditorOpen = true;
+        RunProfileButton.IsEnabled = false;
+        LibraryCard.Visibility = Visibility.Collapsed;
+        MeterEditor.Visibility = Visibility.Visible;
+        QueueButton.IsEnabled = false;
+        ChatButton.IsEnabled = false;
+        ThemeButton.IsEnabled = false;
+        FitLayout();
+        PaintMeterEditor();
+        MeterDoneButton.Focus();
+    }
+
+    void CancelMeterEditor(object sender, RoutedEventArgs e) => CloseMeterEditor();
+
+    void CloseMeterEditor(bool focus = true)
+    {
+        if (!meterEditorOpen) return;
+        meterEditorOpen = false;
+        RunProfileButton.IsEnabled = true;
+        MeterEditor.Visibility = Visibility.Collapsed;
+        LibraryCard.Visibility = Visibility.Visible;
+        QueueButton.IsEnabled = true;
+        ChatButton.IsEnabled = true;
+        ThemeButton.IsEnabled = true;
+        FitLayout();
+        if (focus) PresetButton.Focus();
+    }
+
+    bool BackFromMeterEditor()
+    {
+        if (!meterEditorOpen) return false;
+        if (meterPicker == MeterPicker.Cards) CloseMeterEditor();
+        else SetMeterPicker(MeterPicker.Cards);
+        return true;
+    }
+
+    void PaintMeterEditor(int index = 0)
+    {
+        var layout = drafts[editingPreset];
+        var card = index >= 0 && index < layout.Cards.Length ? layout.Cards[index] : null;
+        PresetChoiceButton.Content = PresetName(editingPreset);
+        IntervalChoiceButton.Content = $"Опрос · {layout.IntervalSeconds} с";
+        HistoryToggleButton.Content = editingBackground ? "Графики в фоне · вкл." : "Графики в фоне · выкл.";
+        HistoryLengthButton.Content = $"История · {layout.HistoryMinutes} мин";
+        HistoryLengthButton.IsEnabled = editingBackground;
+        ScopeButton.IsEnabled = editingGame is not null;
+        ScopeButton.Content = editingForGame ? "Для игры" : "Общий набор";
+        UpdateMeterEditorActions(card is not null, index, layout.Cards.Length);
+
+        MeterEditorList.ItemsSource = meterPicker switch
+        {
+            MeterPicker.Add => Enum.GetValues<WidgetMetric>().Where(metric => metric != WidgetMetric.Default &&
+                !layout.Cards.Any(existing => existing.Metric == metric))
+                .Select(metric => new MeterChoice(WidgetMetrics.Label(metric), "", metric)).ToArray(),
+            MeterPicker.Source when card is not null => WidgetMetrics.Sources(card.Metric)
+                .Select(source => new MeterChoice(source.Title, "", card.Metric, source.Id)).ToArray(),
+            _ => layout.Cards.Select(item => new MeterChoice(MeterName(item.Metric),
+                ViewName(VisibleView(item, editingBackground)) + (item.Wide ? " · широкая" : "") +
+                (item.Source.Length == 0 ? "" : " · свой источник"), item.Metric)).ToArray()
+        };
+        MeterEditorList.SelectedIndex = MeterEditorList.Items.Count == 0 ? -1 :
+            meterPicker == MeterPicker.Cards ? Math.Clamp(index, 0, MeterEditorList.Items.Count - 1) : 0;
+        PaintMeterEditorSelection();
+    }
+
+    void UpdateMeterEditorActions(bool selected, int index, int count)
+    {
+        bool cards = meterPicker == MeterPicker.Cards;
+        MeterPresetOptions.Visibility = cards ? Visibility.Visible : Visibility.Collapsed;
+        MeterPickReturn.Visibility = cards ? Visibility.Collapsed : Visibility.Visible;
+        MeterArrangement.Visibility = cards ? Visibility.Visible : Visibility.Collapsed;
+        MeterStyleOptions.Visibility = cards ? Visibility.Visible : Visibility.Collapsed;
+        MeterListTitle.Text = meterPicker switch
+        {
+            MeterPicker.Add => "Добавить показатель", MeterPicker.Source => "Выбрать источник", _ => "Показатели в наборе"
+        };
+        MeterDoneButton.IsEnabled = cards;
+        MeterUpButton.IsEnabled = selected && index > 0;
+        MeterDownButton.IsEnabled = selected && index < count - 1;
+        MeterRemoveButton.IsEnabled = selected;
+        MeterAddButton.IsEnabled = count < Enum.GetValues<WidgetMetric>().Length - 1;
+    }
+
+    void PaintMeterEditorSelection()
+    {
+        if (!meterEditorOpen || meterPicker != MeterPicker.Cards) return;
+        var cards = drafts[editingPreset].Cards;
+        int index = MeterEditorList.SelectedIndex;
+        var card = index >= 0 && index < cards.Length ? cards[index] : null;
+        UpdateMeterEditorActions(card is not null, index, cards.Length);
+        MeterViewButton.Content = card is null ? "Вид" : $"Вид · {ViewName(VisibleView(card, editingBackground))}";
+        MeterViewButton.IsEnabled = card is not null;
+        MeterWidthButton.Content = card?.Wide == true ? "Широкая" : "Компактная";
+        MeterWidthButton.IsEnabled = card is not null;
+        MeterSourceButton.IsEnabled = card is not null && (WidgetMetrics.IsDisk(card.Metric) || WidgetMetrics.IsNetwork(card.Metric));
+    }
+
+    int sourceRow;
+
+    void SetMeterPicker(MeterPicker picker)
+    {
+        if (!meterEditorOpen) return;
+        if (meterPicker == MeterPicker.Cards) sourceRow = MeterEditorList.SelectedIndex;
+        meterPicker = picker;
+        PaintMeterEditor(picker is MeterPicker.Source or MeterPicker.Cards ? sourceRow : 0);
+        FocusMeterList();
+    }
+
+    void FocusMeterList()
+    {
+        if (MeterEditorList.SelectedItem is not { } item) return;
+        MeterEditorList.ScrollIntoView(item);
+        MeterEditorList.UpdateLayout();
+        if (MeterEditorList.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem row) row.Focus();
+    }
+
+    void ChooseMeter()
+    {
+        if (MeterEditorList.SelectedItem is not MeterChoice choice || meterPicker == MeterPicker.Cards) return;
+        var layout = drafts[editingPreset];
+        var cards = layout.Cards.ToList();
+        if (meterPicker == MeterPicker.Add)
+        {
+            if (cards.Any(card => card.Metric == choice.Metric)) return;
+            cards.Add(new GameConsoleMeter(choice.Metric));
+            sourceRow = cards.Count - 1;
+        }
+        else
+        {
+            if (sourceRow < 0 || sourceRow >= cards.Count) return;
+            cards[sourceRow] = cards[sourceRow] with { Source = choice.Source };
+        }
+        drafts[editingPreset] = layout with { Cards = cards.ToArray() };
+        SetMeterPicker(MeterPicker.Cards);
+    }
+
+    void MeterListSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintMeterEditorSelection();
+
+    void MeterListKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Space or Key.Enter) || meterPicker == MeterPicker.Cards) return;
+        e.Handled = true;
+        if (!e.IsRepeat) ChooseMeter();
+    }
+
+    void MeterListDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.Left && e.OriginalSource is DependencyObject origin &&
+            ItemsControl.ContainerFromElement(MeterEditorList, origin) is ListBoxItem) ChooseMeter();
+    }
+
+    void AddMeter(object sender, RoutedEventArgs e) => SetMeterPicker(MeterPicker.Add);
+    void PickMeterSource(object sender, RoutedEventArgs e) => SetMeterPicker(MeterPicker.Source);
+    void AcceptMeterPicker(object sender, RoutedEventArgs e) => ChooseMeter();
+    void BackMeterPicker(object sender, RoutedEventArgs e) => SetMeterPicker(MeterPicker.Cards);
+    void RemoveMeter(object sender, RoutedEventArgs e) => EditMeter(null);
+    void ChangeMeterWidth(object sender, RoutedEventArgs e) => EditMeter(card => card with { Wide = !card.Wide });
+    void ChangeMeterView(object sender, RoutedEventArgs e) => EditMeter(card => card with
+    {
+        View = (WidgetView)(((int)VisibleView(card, editingBackground) + 1) % (editingBackground ? 3 : 2))
+    });
+
+    void EditMeter(Func<GameConsoleMeter, GameConsoleMeter>? change)
+    {
+        var layout = drafts[editingPreset];
+        int index = MeterEditorList.SelectedIndex;
+        if (index < 0 || index >= layout.Cards.Length) return;
+        var cards = layout.Cards.ToList();
+        if (change is null) cards.RemoveAt(index); else cards[index] = change(cards[index]);
+        drafts[editingPreset] = layout with { Cards = cards.ToArray() };
+        PaintMeterEditor(index);
+    }
+
+    void MoveMeterUp(object sender, RoutedEventArgs e) => MoveMeter(-1);
+    void MoveMeterDown(object sender, RoutedEventArgs e) => MoveMeter(1);
+
+    void MoveMeter(int offset)
+    {
+        var layout = drafts[editingPreset];
+        int index = MeterEditorList.SelectedIndex;
+        int destination = index + offset;
+        if (index < 0 || index >= layout.Cards.Length || destination < 0 || destination >= layout.Cards.Length) return;
+        var cards = layout.Cards.ToArray();
+        (cards[index], cards[destination]) = (cards[destination], cards[index]);
+        drafts[editingPreset] = layout with { Cards = cards };
+        PaintMeterEditor(destination);
+    }
+
+    void CycleMeterPreset(object sender, RoutedEventArgs e)
+    {
+        editingPreset = (GameConsolePreset)(((int)editingPreset + 1) % 3);
+        meterPicker = MeterPicker.Cards;
+        PaintMeterEditor();
+    }
+
+    void CycleMeterInterval(object sender, RoutedEventArgs e)
+    {
+        var layout = drafts[editingPreset];
+        int interval = layout.IntervalSeconds switch { 1 => 2, 2 => 5, 5 => 10, _ => 1 };
+        drafts[editingPreset] = layout with { IntervalSeconds = interval };
+        PaintMeterEditor(MeterEditorList.SelectedIndex);
+    }
+
+    void CycleHistoryLength(object sender, RoutedEventArgs e)
+    {
+        var layout = drafts[editingPreset];
+        int minutes = layout.HistoryMinutes switch { 1 => 2, 2 => 5, 5 => 10, _ => 1 };
+        drafts[editingPreset] = layout with { HistoryMinutes = minutes };
+        PaintMeterEditor(MeterEditorList.SelectedIndex);
+    }
+
+    void ToggleBackgroundHistory(object sender, RoutedEventArgs e)
+    {
+        editingBackground = !editingBackground;
+        PaintMeterEditor(MeterEditorList.SelectedIndex);
+    }
+
+    void TogglePresetScope(object sender, RoutedEventArgs e)
+    {
+        if (editingGame is null) return;
+        editingForGame = !editingForGame;
+        PaintMeterEditor(MeterEditorList.SelectedIndex);
+    }
+
+    void ResetMeterPreset(object sender, RoutedEventArgs e)
+    {
+        drafts[editingPreset] = GameConsoleMeterLayout.Defaults(editingPreset);
+        PaintMeterEditor();
+    }
+
+    void CommitMeterPreset(object sender, RoutedEventArgs e)
+    {
+        if (!meterEditorOpen || meterPicker != MeterPicker.Cards) return;
+        telemetry.BackgroundCharts = editingBackground;
+        telemetry.Presets = drafts.ToDictionary(draft => draft.Key, draft => draft.Value.Normalize());
+        telemetry.Games ??= new(StringComparer.OrdinalIgnoreCase);
+        if (editingForGame && editingGame is { } key) telemetry.Games[key] = editingPreset;
+        else
+        {
+            settings.GameConsolePreset = editingPreset;
+            if (editingGame is not null) telemetry.Games.Remove(editingGame);
+        }
+        save();
+        ApplyPreset();
+        CloseMeterEditor();
+    }
+}

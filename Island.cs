@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Media;
 using System.Windows.Controls.Primitives;
 using System.Windows;
 using System.Windows.Controls;
@@ -59,7 +58,6 @@ sealed partial class OrbitSession
         if (exiting) return;
         if (islandCountdown.Tick() && !preview)
         {
-            SystemSounds.Asterisk.Play();
             tray.ShowBalloonTip(3500, IslandName, "Время вышло", System.Windows.Forms.ToolTipIcon.Info);
         }
         if (islandCountdown.State == CountdownState.Running && !preview) islandTimer.Start();
@@ -78,7 +76,7 @@ sealed partial class OrbitSession
         }
 
         island ??= new IslandSurface(this);
-        island.Layout(SystemParameters.WorkArea, !fullscreen || !settings.IslandHideFullscreen);
+        island.Layout(SystemParameters.WorkArea, !ConsoleQuiet && (!fullscreen || !settings.IslandHideFullscreen));
     }
 
     void ToggleIsland()
@@ -103,6 +101,7 @@ sealed partial class OrbitSession
         var hover = Option("Раскрывать при наведении", settings.IslandOnHover);
         var fullscreenOption = Option("Скрывать в полноэкранном режиме", settings.IslandHideFullscreen);
         var keepMedia = Option("Держать плеер в компактной плашке", settings.IslandKeepMedia);
+        var prioritizeCalls = Option("Показывать звонок вместо музыки", settings.IslandPrioritizeCalls);
         void Change()
         {
             settings.IslandAnchor = position.Value;
@@ -110,6 +109,7 @@ sealed partial class OrbitSession
             settings.IslandOnHover = hover.IsChecked == true;
             settings.IslandHideFullscreen = fullscreenOption.IsChecked == true;
             settings.IslandKeepMedia = keepMedia.IsChecked == true;
+            settings.IslandPrioritizeCalls = prioritizeCalls.IsChecked == true;
             Save();
             island?.RefreshCountdown();
             LayoutIsland();
@@ -122,6 +122,8 @@ sealed partial class OrbitSession
         fullscreenOption.Unchecked += (_, _) => Change();
         keepMedia.Checked += (_, _) => Change();
         keepMedia.Unchecked += (_, _) => Change();
+        prioritizeCalls.Checked += (_, _) => Change();
+        prioritizeCalls.Unchecked += (_, _) => Change();
         var nameActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
         var rename = Button(Label(IslandName, 12, Accent, true), () =>
         {
@@ -139,6 +141,7 @@ sealed partial class OrbitSession
         row.Children.Add(hover);
         row.Children.Add(fullscreenOption);
         row.Children.Add(keepMedia);
+        row.Children.Add(prioritizeCalls);
         row.Children.Add(Button(Label("Собрать облачко", 12, Accent, true), EditIslandLayout, Chrome(ThemeTone.Control, "#39495880")));
         row.Children.Add(Button(Label("Настроить плеер", 12), () =>
         {
@@ -202,6 +205,7 @@ sealed partial class OrbitSession
         Action? refreshCountdownControls;
         Action? refreshVisibleShortcuts;
         Action? showTimer, showNote, showHome;
+        Func<bool>? showChats;
         Func<int, bool>? cycleTab;
         int transition;
 
@@ -374,6 +378,11 @@ sealed partial class OrbitSession
             UpdateMusic();
         }
 
+        public void RefreshCall()
+        {
+            if (window.IsVisible) UpdateMusic();
+        }
+
         public void RebuildTabs(string? preferred = null)
         {
             FlushNote();
@@ -482,6 +491,11 @@ sealed partial class OrbitSession
                 "timer" => BuildCountdownControls(),
                 "launch" => shortcuts = new UniformGrid { Columns = 2, VerticalAlignment = VerticalAlignment.Top },
                 "note" => BuildNote(),
+                "chats" => owner.IslandChatPage(() =>
+                {
+                    pinned = false;
+                    Expand(false, animate: false);
+                }),
                 _ => new ScrollViewer
                 {
                     Content = owner.BuildWidget(owner.settings.IslandWidgets, tab.Widget!),
@@ -545,6 +559,12 @@ sealed partial class OrbitSession
             showTimer = () => Select("timer");
             showNote = () => Select("note");
             showHome = () => Select(owner.settings.IslandHomeTab);
+            showChats = () =>
+            {
+                if (!buttons.ContainsKey("chats")) return false;
+                Select("chats");
+                return true;
+            };
             cycleTab = delta =>
             {
                 if (pages.Count == 0) return false;
@@ -723,20 +743,29 @@ sealed partial class OrbitSession
             var track = owner.IslandTrack();
             var state = owner.islandCountdown.State;
             bool timerShown = state != CountdownState.Ready;
-            bool musicShown = !timerShown && track is not null && (track.Playing || owner.settings.IslandKeepMedia);
+            var call = !timerShown && owner.settings.IslandPrioritizeCalls ? owner.localCall : null;
+            bool musicShown = !timerShown && call is null && track is not null &&
+                (track.Playing || owner.settings.IslandKeepMedia);
             bool playingNow = musicShown && track?.Playing == true;
             activity.Text = state switch
             {
                 CountdownState.Finished => "Время вышло",
                 CountdownState.Paused => "Таймер на паузе",
                 CountdownState.Running => "Таймер",
-                _ => musicShown ? track!.Title : owner.IslandName
+                _ => call?.DockTitle ?? (musicShown ? track!.Title : owner.IslandName)
             };
-            status.Text = musicShown ? (string.IsNullOrWhiteSpace(track!.Artist) ? track.Source : track.Artist)
+            status.Text = call is not null ? call.DockStatus + (call.MicMuted ? " · микрофон выключен" : "") :
+                musicShown ? (string.IsNullOrWhiteSpace(track!.Artist) ? track.Source : track.Artist)
                 : timerShown ? owner.IslandName : dateSummary;
+            string description = call is null ? owner.IslandName : activity.Text + " · " + status.Text;
+            if (!Equals(pill.ToolTip, description))
+            {
+                pill.ToolTip = description;
+                System.Windows.Automation.AutomationProperties.SetName(pill, description);
+            }
             time.Text = timerShown ? IslandCountdown.FormatRemaining(owner.islandCountdown.Remaining) : largeTime.Text;
             var art = musicShown && owner.settings.IslandPlayer.MusicArtwork ? track?.Art : null;
-            string symbol = timerShown ? "\uE916" : musicShown ? "\uE8D6" : "\uE823";
+            string symbol = timerShown ? "\uE916" : call is not null ? "\uE717" : musicShown ? "\uE8D6" : "\uE823";
             if (art != artwork || symbol != compactSymbol)
             {
                 artwork = art;
@@ -769,7 +798,8 @@ sealed partial class OrbitSession
                 if (owner.islandCountdown.State != CountdownState.Ready) showTimer?.Invoke();
                 else
                 {
-                    showHome?.Invoke();
+                    if (!owner.settings.IslandPrioritizeCalls || owner.localCall is null || showChats?.Invoke() != true)
+                        showHome?.Invoke();
                     refreshVisibleShortcuts?.Invoke();
                 }
                 contour.Visibility = bridge.Visibility = flyout.Visibility = Visibility.Visible;

@@ -122,7 +122,18 @@ static class Visuals
                       <Thumb MinHeight="20">
                         <Thumb.Template>
                           <ControlTemplate TargetType="Thumb">
-                            <Border CornerRadius="3" Margin="1" Background="{DynamicResource OrbitScrollThumb}"/>
+                            <Grid Background="Transparent">
+                              <Border x:Name="Grip" Width="4" HorizontalAlignment="Center" CornerRadius="2" Margin="0,1"
+                                      Opacity="0.5" Background="{DynamicResource OrbitScrollThumb}"/>
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Grip" Property="Opacity" Value="0.9"/>
+                              </Trigger>
+                              <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="Grip" Property="Opacity" Value="1"/>
+                              </Trigger>
+                            </ControlTemplate.Triggers>
                           </ControlTemplate>
                         </Thumb.Template>
                       </Thumb>
@@ -193,16 +204,22 @@ static class Visuals
         box.LostKeyboardFocus += (_, _) => FocusColor(normalEdge.Color);
         void RefreshOutline() => FocusColor(box.IsKeyboardFocused ? focusEdge.Color : normalEdge.Color);
         EventHandler changed = (_, _) => RefreshOutline();
+        bool watchingOutline = false;
         box.Loaded += (_, _) =>
         {
-            normalEdge.Changed += changed;
-            focusEdge.Changed += changed;
+            if (watchingOutline) return;
+            watchingOutline = true;
+            if (!normalEdge.IsFrozen) normalEdge.Changed += changed;
+            if (!focusEdge.IsFrozen && !ReferenceEquals(normalEdge, focusEdge)) focusEdge.Changed += changed;
             RefreshOutline();
         };
         box.Unloaded += (_, _) =>
         {
-            normalEdge.Changed -= changed;
-            focusEdge.Changed -= changed;
+            // A transient panel can be removed before WPF delivers the pending Loaded event.
+            if (!watchingOutline) return;
+            watchingOutline = false;
+            if (!normalEdge.IsFrozen) normalEdge.Changed -= changed;
+            if (!focusEdge.IsFrozen && !ReferenceEquals(normalEdge, focusEdge)) focusEdge.Changed -= changed;
         };
         // The text box template is transparent, so the surrounding surface receives clicks in empty space.
         surface.MouseLeftButtonDown += (_, _) => box.Focus();

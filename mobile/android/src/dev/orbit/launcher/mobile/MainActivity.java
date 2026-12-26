@@ -1,0 +1,1589 @@
+package dev.orbit.launcher.mobile;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.content.Context;
+import android.content.res.Configuration;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.TextWatcher;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.GridLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import javax.net.ssl.SSLHandshakeException;
+
+public final class MainActivity extends Activity {
+    static final int PAPER = Color.rgb(229, 244, 244);
+    static final int MUTED = Color.rgb(150, 178, 185);
+    static final int MINT = Color.rgb(153, 235, 203);
+    private static final int INK = Color.rgb(15, 36, 36);
+    private static final int SURFACE = Color.rgb(23, 43, 52);
+    static final int STROKE = Color.rgb(47, 76, 80);
+    private static final int[] TILE_COLORS = { 0xFF285A56, 0xFF325971, 0xFF5C4E75, 0xFF765A43 };
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService telemetryIo = Executors.newSingleThreadExecutor();
+    private final ExecutorService presenceIo = Executors.newSingleThreadExecutor();
+    private Socket presenceSocket;
+    private final ExecutorService recoveryIo = Executors.newSingleThreadExecutor();
+    private MobilePcDiscovery recovery;
+    private LinkStore store;
+    private MobileMusicRemote musicRemote;
+    private OrbitLink link;
+    private OrbitLink pending;
+    private JSONObject panel;
+    private PhoneAppearance appearance;
+    private String device;
+    private String computer = "Компьютер";
+    private String comparison = "";
+    private String feedback = "";
+    private String nameDraft = "";
+    private String codeDraft = "";
+    private long waitUntil;
+    private volatile int generation;
+    private boolean busy;
+    private boolean foreground;
+    private boolean closing;
+    private TextView status, connectionStatus;
+    private Boolean pcOnline;
+    private final HashMap<String, ReadingView> readingViews = new HashMap<>();
+    private final HashMap<String, Runnable> gameTiles = new HashMap<>();
+    private boolean accessRevoked;
+    private String gameRevision, gameShortcut;
+    private boolean gameStarting;
+    private int panelDraw;
+    private String lastBoard = "";
+    private boolean readingMetrics;
+    private MobileChatScreen assistantChat, localChatScreen;
+    private LanMessenger localMessenger;
+    private LanCalls localCalls;
+    private boolean localVisible, localOpening;
+    private Intent incomingCallAction;
+    private static final String LOCAL_BACKGROUND_CALLS = "local-background-calls";
+    private AssistantCalls assistantCalls;
+    private AssistantIncoming assistantIncoming;
+    private static final String PC_BACKGROUND_CALLS = "pc-background-calls";
+    private boolean chatVisible;
+    private static final int PICK_CHAT_PHOTO = 7607;
+    private static final int CAPTURE_CHAT_PHOTO = 7608;
+    private static final int REQUEST_CALL_MEDIA = 7609;
+    private static final int REQUEST_CALL_SCREEN = 7610;
+    private static final int PICK_CHAT_AUDIO = 7611;
+    private static final int PICK_CHAT_FILE = 7612;
+    private static final int SAVE_CHAT_FILE = 7613;
+    private static final int SCAN_PAIR_CODE = 7614;
+    private java.util.function.Consumer<Intent> screenConsentResult;
+    private java.util.function.Consumer<Boolean> mediaPermissionResult;
+    private static final int CAPTURE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    private java.util.function.BiConsumer<Uri, Runnable> photoResult;
+    private Uri captureUri;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        appearance = new PhoneAppearance(this);
+        store = new LinkStore(this);
+        assistantCalls = new AssistantCalls(this);
+        assistantIncoming = new AssistantIncoming(this);
+        musicRemote = new MobileMusicRemote(this);
+        device = store.device();
+        nameDraft = Build.MODEL == null ? "Телефон" : Build.MODEL.substring(0, Math.min(48, Build.MODEL.length()));
+        busy = true;
+        draw();
+        run(store::load, restored -> {
+            link = restored;
+            busy = false;
+            draw();
+            if (getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
+            else if (link != null) refresh();
+        }, failure -> {
+            store.forget();
+            busy = false;
+            feedback = "Сохранённое подключение недоступно. Привяжите телефон заново.";
+            draw();
+            if (getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
+        });
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        foreground = true;
+        schedulePresence(3500);
+        syncCallControls();
+        if (localVisible && localChatScreen != null) {
+            localCalls.foreground(true);
+            syncLocalAvailability();
+            localChatScreen.active(true);
+        } else if (chatVisible && assistantChat != null) assistantChat.active(true);
+        else if (pending != null) schedulePairCheck(0);
+        else if (link != null && !busy) refresh();
+    }
+
+    @Override protected void onStop() {
+        foreground = false;
+        stopRecovery();
+        stopPresence();
+        musicRemote.dismiss();
+        syncCallControls();
+        ui.removeCallbacks(checkPair);
+        ui.removeCallbacks(checkMetrics);
+        if (assistantChat != null) assistantChat.active(false);
+        if (localChatScreen != null) localChatScreen.active(false);
+        if (localCalls != null) localCalls.foreground(false);
+        refreshLocalNetwork();
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        closing = true;
+        generation++;
+        ui.removeCallbacksAndMessages(null);
+        io.shutdownNow();
+        telemetryIo.shutdownNow();
+        stopPresence();
+        presenceIo.shutdownNow();
+        stopRecovery();
+        recoveryIo.shutdownNow();
+        if (assistantChat != null) assistantChat.close();
+        if (localChatScreen != null) localChatScreen.close();
+        if (localCalls != null) localCalls.close();
+        if (localMessenger != null) localMessenger.close();
+        assistantIncoming.close();
+        assistantCalls.close();
+        musicRemote.close();
+        appearance.close();
+        if (captureUri != null) releaseCapture(captureUri);
+        super.onDestroy();
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        draw();
+        musicRemote.resize();
+        assistantCalls.resize();
+        if (localCalls != null) localCalls.resize();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) syncBars();
+    }
+
+    private boolean landscape() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    private void syncBars() {
+        int flags = landscape() && !chatVisible && !localVisible ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE : 0;
+        var look = appearance.style();
+        if (look.headerText() != PAPER && flags == 0) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        getWindow().setStatusBarColor(look.background);
+        getWindow().setNavigationBarColor(look.background);
+        getWindow().getDecorView().setSystemUiVisibility(flags);
+    }
+
+    private void syncCallControls() {
+        assistantCalls.configure(!localVisible && panel != null && panel.optBoolean("canControlCalls") ? link : null, foreground,
+                panel != null && panel.optBoolean("canUseCallAudio"), panel != null && panel.optBoolean("canUseCallVideo"),
+                panel != null && panel.optBoolean("canShareCallScreen"), panel != null && panel.optBoolean("phoneScreenAudio"),
+                panel != null && panel.optBoolean("phoneScreenDemand"));
+        syncAssistantAvailability();
+    }
+
+    void addCallButton(LinearLayout header, String peer, String name) {
+        if (panel != null && panel.optBoolean("canControlCalls")) {
+            var bounds = new LinearLayout.LayoutParams(dp(47), dp(44));
+            bounds.setMarginEnd(dp(6));
+            header.addView(assistantCalls.button(peer, name), bounds);
+        }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String action = intent.getAction();
+        if (CallAudioService.Mode.LOCAL.openAction.equals(action) || CallAudioService.Mode.ASSISTANT.openAction.equals(action) ||
+                IncomingCallService.OPEN.equals(action) || IncomingCallService.ANSWER.equals(action))
+            incomingCallAction = intent;
+    }
+
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        var action = incomingCallAction;
+        incomingCallAction = null;
+        if (action == null) return;
+        if (CallAudioService.Mode.LOCAL.openAction.equals(action.getAction())) {
+            if (localVisible && localCalls != null) localCalls.openActive();
+            return;
+        }
+        if (CallAudioService.Mode.ASSISTANT.openAction.equals(action.getAction())) {
+            if (!localVisible) assistantCalls.openActive();
+            return;
+        }
+        String ticket = action.getStringExtra(IncomingCallService.TICKET);
+        boolean answer = IncomingCallService.ANSWER.equals(action.getAction());
+        if (localVisible && localCalls != null) localCalls.openIncoming(ticket, answer);
+        else assistantCalls.openIncoming(assistantIncoming.opened(ticket), answer);
+    }
+
+    void moveCallToBackground(java.util.function.BooleanSupplier stillActive) {
+        Runnable minimize = () -> { if (!closing && stillActive.getAsBoolean()) moveTaskToBack(true); };
+        var preferences = getPreferences(MODE_PRIVATE);
+        String permission = android.Manifest.permission.POST_NOTIFICATIONS;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                !preferences.getBoolean("asked-call-notifications", false)) {
+            preferences.edit().putBoolean("asked-call-notifications", true).apply();
+            requestCallMedia(permission, allowed -> minimize.run());
+        } else minimize.run();
+    }
+
+    void refreshLocalNetwork() {
+        if (closing || localMessenger == null || localCalls == null) return;
+        boolean inUse = localVisible && foreground;
+        boolean liveCall = localCalls.holdsNetwork();
+        boolean listeningInBackground = localVisible && localCalls.availableInBackground();
+        localMessenger.setActive(inUse || liveCall || listeningInBackground, !inUse && !liveCall);
+    }
+
+    boolean localBackgroundCallsEnabled() {
+        return getPreferences(MODE_PRIVATE).getBoolean(LOCAL_BACKGROUND_CALLS, false);
+    }
+
+    void setLocalBackgroundCalls(boolean requested, java.util.function.Consumer<Boolean> applied) {
+        if (!requested) {
+            saveLocalBackgroundCalls(false);
+            syncLocalAvailability();
+            applied.accept(false);
+            return;
+        }
+        java.util.function.Consumer<Boolean> permitted = granted -> {
+            if (!granted || !localVisible || !IncomingCallService.canNotify(this)) {
+                if (localVisible) localCallNotice("Разрешите входящие уведомления Orbit в настройках Android.");
+                applied.accept(false);
+                return;
+            }
+            saveLocalBackgroundCalls(true);
+            boolean running = syncLocalAvailability();
+            boolean enabled = running || !localMessenger.enabled();
+            if (!enabled) {
+                saveLocalBackgroundCalls(false);
+                localCallNotice("Не удалось включить локальные звонки в фоне.");
+            }
+            applied.accept(enabled);
+        };
+        requestIncomingNotifications(permitted);
+    }
+
+    private void requestIncomingNotifications(java.util.function.Consumer<Boolean> permitted) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            requestCallMedia(android.Manifest.permission.POST_NOTIFICATIONS, permitted);
+        else permitted.accept(true);
+    }
+
+    private boolean canReceivePcCalls() {
+        return !localVisible && link != null && panel != null && panel.optBoolean("canWatchCalls");
+    }
+
+    private boolean pcBackgroundCallsEnabled() {
+        return getPreferences(MODE_PRIVATE).getBoolean(PC_BACKGROUND_CALLS, false);
+    }
+
+    private boolean syncAssistantAvailability() {
+        boolean enabled = canReceivePcCalls() && pcBackgroundCallsEnabled() && IncomingCallService.canNotify(this);
+        return assistantIncoming.configure(enabled ? link : null, foreground);
+    }
+
+    private void setPcBackgroundCalls(boolean requested) {
+        if (!requested) {
+            savePcBackgroundCalls(false);
+            syncAssistantAvailability();
+            return;
+        }
+        requestIncomingNotifications(granted -> {
+            if (closing || !canReceivePcCalls()) return;
+            if (!granted || !IncomingCallService.canNotify(this)) {
+                localCallNotice("Разрешите входящие уведомления Orbit в настройках Android.");
+                return;
+            }
+            savePcBackgroundCalls(true);
+            if (!syncAssistantAvailability()) {
+                savePcBackgroundCalls(false);
+                localCallNotice("Не удалось включить звонки с ПК в фоне.");
+            }
+        });
+    }
+
+    private void savePcBackgroundCalls(boolean enabled) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PC_BACKGROUND_CALLS, enabled).apply();
+    }
+
+    void assistantAvailabilityStopped(boolean requested) {
+        if (requested) savePcBackgroundCalls(false);
+        else if (foreground && !localVisible) localCallNotice("Ожидание звонков с ПК в фоне остановлено.");
+    }
+
+    boolean syncLocalAvailability() {
+        if (localCalls == null) return false;
+        boolean available = localCalls.setAvailability(localVisible && localMessenger.enabled() &&
+                localBackgroundCallsEnabled() && IncomingCallService.canNotify(this));
+        refreshLocalNetwork();
+        return available;
+    }
+
+    void localAvailabilityStopped(boolean requested) {
+        if (requested) saveLocalBackgroundCalls(false);
+        else if (foreground && localVisible) localCallNotice("Локальная сеть в фоне остановлена.");
+        refreshLocalNetwork();
+    }
+
+    private void saveLocalBackgroundCalls(boolean enabled) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(LOCAL_BACKGROUND_CALLS, enabled).apply();
+    }
+
+    private void localCallNotice(String message) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    TextView addLanCallButton(LinearLayout header, String peer, String name) {
+        if (localCalls == null) return null;
+        var call = localCalls.button(peer, name);
+        header.addView(call, new LinearLayout.LayoutParams(dp(46), dp(44)));
+        return call;
+    }
+
+    private void draw() {
+        syncBars();
+        connectionStatus = null;
+        syncCallControls();
+        if (localVisible && localChatScreen != null) {
+            localChatScreen.draw();
+            return;
+        }
+        if (chatVisible && assistantChat != null) {
+            assistantChat.draw();
+            return;
+        }
+        var backdrop = new LinearLayout(this);
+        backdrop.setOrientation(LinearLayout.VERTICAL);
+        int margin = dp(landscape() ? 20 : 19);
+        backdrop.setPadding(margin, dp(landscape() ? 10 : 17), margin, 0);
+        showThemedRoot(backdrop);
+
+        var header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        backdrop.addView(header, new LinearLayout.LayoutParams(-1, dp(landscape() ? 47 : 54)));
+        var brand = new ImageView(this);
+        var look = appearance.style();
+        brand.setImageResource(getResources().getIdentifier("orbit_glyph", "drawable", getPackageName()));
+        brand.setImageTintList(ColorStateList.valueOf(look.accentOn(look.surface)));
+        brand.setBackground(shape(SURFACE, 13, STROKE));
+        brand.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        header.addView(brand, new LinearLayout.LayoutParams(dp(42), dp(40)));
+        var names = column();
+        var nameParams = new LinearLayout.LayoutParams(0, -2, 1);
+        nameParams.leftMargin = dp(11);
+        header.addView(names, nameParams);
+        var brandTitle = label("Orbit Mobile", landscape() ? 19 : 23, PAPER, true);
+        paintHeader(brandTitle, PAPER);
+        brandTitle.setSingleLine(true);
+        brandTitle.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(brandTitle);
+        connectionStatus = label("", 11, MUTED, false);
+        connectionStatus.setSingleLine(true);
+        connectionStatus.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(connectionStatus);
+        paintConnection();
+        if (link != null) {
+            if (panel != null && panel.optBoolean("canUseChats")) {
+                var openChats = button("Чаты", false, view -> openChats());
+                header.addView(openChats, new LinearLayout.LayoutParams(dp(62), dp(44)));
+            }
+            addCallButton(header, null, null);
+            var options = button("⋯", false, view -> options(view));
+            options.setContentDescription("Действия с подключением");
+            header.addView(options, new LinearLayout.LayoutParams(dp(48), dp(44)));
+        } else {
+            var appearance = button("⚙", false, view -> showAppearance());
+            appearance.setContentDescription("Оформление");
+            header.addView(appearance, new LinearLayout.LayoutParams(dp(48), dp(44)));
+        }
+
+        status = label(feedback, 12, MUTED, false);
+        paintHeader(status, MUTED);
+        var statusLayout = new LinearLayout.LayoutParams(-1, -2);
+        statusLayout.topMargin = dp(5);
+        statusLayout.bottomMargin = dp(6);
+        backdrop.addView(status, statusLayout);
+        status.setVisibility(feedback.isEmpty() ? View.GONE : View.VISIBLE);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setClipToPadding(false);
+        scroll.setFillViewport(true);
+        backdrop.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (link != null) {
+            drawPanel(scroll);
+            if (canControlMusic()) {
+                var music = button("♪  Музыка на ПК", false, view -> openMusicRemote());
+                var footer = new LinearLayout.LayoutParams(-1, dp(42));
+                footer.setMargins(0, dp(5), 0, dp(6));
+                backdrop.addView(music, footer);
+            }
+        } else if (pending != null) drawPending(scroll);
+        else drawPairForm(scroll);
+    }
+
+    private void drawPairForm(ScrollView scroll) {
+        var card = card();
+        scroll.addView(card);
+        add(card, label("Подключить телефон к ПК", 22, PAPER, true), 0);
+        add(card, label("В меню Orbit на ПК нажмите «Телефон» и создайте код. После подключения сверьте цифры на двух экранах.", 14, MUTED, false), 7);
+        var name = field("Имя этого телефона", nameDraft, 48, false);
+        add(card, name, 15);
+        watch(name, value -> nameDraft = value);
+        var scan = button("Сканировать QR", true, view -> openPairScanner());
+        scan.setEnabled(!busy && !localOpening);
+        add(card, scan, 10);
+        var code = field("Код Orbit", codeDraft, 900, true);
+        watch(code, value -> codeDraft = value);
+        add(card, code, 9);
+        var actions = new LinearLayout(this);
+        var paste = button("Вставить", false, view -> {
+            var clipboard = (ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null && clipboard.hasPrimaryClip()) {
+                var clip = clipboard.getPrimaryClip();
+                if (clip != null && clip.getItemCount() > 0) code.setText(clip.getItemAt(0).coerceToText(this));
+            }
+        });
+        var connect = button(busy ? "Подключаем…" : "Подключиться", false, view -> {
+            nameDraft = name.getText().toString();
+            codeDraft = code.getText().toString();
+            pair();
+        });
+        connect.setEnabled(!busy);
+        var first = new LinearLayout.LayoutParams(0, dp(48), 1);
+        first.rightMargin = dp(8);
+        actions.addView(paste, first);
+        actions.addView(connect, new LinearLayout.LayoutParams(0, dp(48), 1.3f));
+        add(card, actions, 12);
+        var local = button(localOpening ? "Открываем локальные чаты…" : "Локальные чаты", false, view -> openLocalChats());
+        local.setEnabled(!busy && !localOpening);
+        add(card, local, 12);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void openPairScanner() {
+        if (busy || pending != null || link != null || localVisible) return;
+        try {
+            var intent = new Intent(this, PairScannerActivity.class)
+                    .putExtra(PairScannerActivity.ACCENT, appearance.style().accent);
+            startActivityForResult(intent, SCAN_PAIR_CODE);
+        } catch (RuntimeException error) { update("Не удалось открыть сканер. Вставьте код Orbit вручную."); }
+    }
+
+    private void drawPending(ScrollView scroll) {
+        var card = card();
+        scroll.addView(card);
+        add(card, label("Подтвердите на ПК", 21, PAPER, true), 0);
+        var digits = label(comparison, 36, MINT, true);
+        digits.setLetterSpacing(0.13f);
+        add(card, digits, 12);
+        add(card, label("Сверьте этот номер с тем, который показывает Orbit на компьютере.", 14, MUTED, false), 6);
+        add(card, button("Отменить", false, view -> {
+            generation++;
+            pending = null;
+            busy = false;
+            ui.removeCallbacks(checkPair);
+            io.execute(store::forget);
+            update("");
+            draw();
+        }), 13);
+    }
+
+    private void drawPanel(ScrollView scroll) {
+        gameTiles.clear();
+        readingViews.clear();
+        panelDraw++;
+        var body = column();
+        scroll.addView(body);
+        if (accessRevoked) {
+            var notice = card();
+            add(notice, label("Доступ отозван", 20, PAPER, true), 0);
+            add(notice, label("Чтобы подключиться снова, забудьте этот ПК и создайте новый код в Orbit на компьютере.", 14, MUTED, false), 6);
+            add(notice, button("Забыть этот ПК", true, view -> forget()), 14);
+            body.addView(notice);
+            return;
+        }
+        var tiles = panel == null ? null : panel.optJSONArray("tiles");
+        var layout = panel == null ? null : panel.optJSONArray(landscape() ? "landscape" : "portrait");
+        if (layout == null) layout = tiles;
+        boolean enabled = panel != null && panel.optBoolean("canLaunch");
+        if (layout == null || layout.length() == 0) {
+            var blank = card();
+            add(blank, label("Панель телефона", 20, PAPER, true), 0);
+            add(blank, label(panel == null ? "Обновите подключение, чтобы получить панель с ПК." :
+                    "Выберите приложения или показатели в настройках Orbit на ПК.", 14, MUTED, false), 6);
+            add(blank, button("Обновить", true, view -> refresh()), 12);
+            body.addView(blank);
+            return;
+        }
+        var apps = new HashMap<String, JSONObject>();
+        if (tiles != null) {
+            for (int i = 0; i < tiles.length(); i++) {
+                JSONObject tile = tiles.optJSONObject(i);
+                if (tile != null) apps.put(tile.optString("id"), tile);
+            }
+        }
+        if (!enabled && !apps.isEmpty())
+            add(body, label("Запуск приложений отключён на ПК.", 12, MUTED, false), 3);
+        var grid = new GridLayout(this);
+        grid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
+        grid.setUseDefaultMargins(false);
+        body.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+        int width = getResources().getDisplayMetrics().widthPixels - dp(landscape() ? 40 : 38);
+        int columns = Math.max(2, Math.min(landscape() ? 6 : 4, width / dp(105)));
+        int gap = dp(8);
+        int cell = Math.max(dp(54), (width - columns * gap) / columns);
+        grid.setColumnCount(columns);
+        var placement = new MobileGrid(columns);
+        for (int i = 0; i < layout.length(); i++) {
+            JSONObject tile = layout.optJSONObject(i);
+            if (tile == null) continue;
+            String id = tile.optString("id");
+            if (id.isEmpty()) continue;
+            JSONObject app = apps.get(id);
+            if (app == null && !tile.has("title")) continue;
+            MobileGrid.Slot slot = placement.add(tile.optInt("columns", 1), tile.optInt("rows", 1));
+            View card = app == null ? metricCard(id, tile) : appCard(id, app, enabled, cell * slot.rows);
+            var position = new GridLayout.LayoutParams(GridLayout.spec(slot.row, slot.rows),
+                    GridLayout.spec(slot.column, slot.columns));
+            position.width = cell * slot.columns + gap * (slot.columns - 1);
+            position.height = cell * slot.rows + gap * (slot.rows - 1);
+            position.setMargins(0, 0, gap, gap);
+            grid.addView(card, position);
+        }
+        String scene = (landscape() ? "wide:" : "tall:") + interfaceScale() + ":" + layout;
+        if (!scene.equals(lastBoard)) {
+            lastBoard = scene;
+            if (motionEnabled()) {
+                grid.setAlpha(0f);
+                grid.setTranslationY(dp(8));
+                grid.animate().alpha(1f).translationY(0f).setDuration(210)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+            }
+        }
+        scheduleMetrics(0);
+    }
+
+    private boolean motionEnabled() {
+        return android.animation.ValueAnimator.areAnimatorsEnabled() &&
+                getPreferences(MODE_PRIVATE).getBoolean("panel-motion", true);
+    }
+
+    private View appCard(String id, JSONObject app, boolean enabled, int height) {
+        String label = app.optString("title");
+        String action = app.optString("imAction");
+        String badge = "launch".equals(action) ? "Сборка" : "join".equals(action) ? "Войти" :
+                "host".equals(action) ? "Свой сервер" : "";
+        int separator = label.indexOf(" · ");
+        String title = !badge.isEmpty() && separator >= 0 ? label.substring(separator + 3) : label;
+        String verb = "launch".equals(action) ? "Запустить сборку " : "join".equals(action) ? "Войти на сервер " :
+                "host".equals(action) ? "Запустить сервер " : "Запустить ";
+        var square = column();
+        square.setGravity(Gravity.CENTER);
+        square.setPadding(dp(7), dp(6), dp(7), dp(8));
+        if (title.isEmpty()) return square;
+        View icon = appIcon(app.optString("icon"), title, id);
+        int iconSize = Math.min(height / 2, dp(79));
+        square.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
+        var caption = label(title, 12, PAPER, true);
+        caption.setGravity(Gravity.CENTER);
+        caption.setMaxLines(2);
+        caption.setEllipsize(TextUtils.TruncateAt.END);
+        add(square, caption, 6);
+        var state = label("", 10, INK, true);
+        state.setGravity(Gravity.CENTER);
+        state.setSingleLine(true);
+        state.setPadding(dp(4), dp(1), dp(4), dp(1));
+        state.setTextColor(appearance.style().accentText());
+        state.setBackground(shape(MINT, 8, 0));
+        add(square, state, 4);
+        Runnable paint = () -> {
+            boolean online = Boolean.TRUE.equals(pcOnline);
+            boolean active = online && enabled && id.equals(gameShortcut);
+            boolean pending = active && gameStarting;
+            boolean actionable = online && enabled && !pending;
+            square.setEnabled(actionable);
+            square.setFocusable(actionable);
+            square.setAlpha(enabled && online ? 1f : .52f);
+            square.setBackground(touch(SURFACE, 19, active ? appearance.style().accentOn(appearance.style().surface) : STROKE));
+            square.setContentDescription(!online ? title + " · нет связи с ПК" :
+                    !enabled ? title + " · запуск отключён на ПК" :
+                    (pending ? "Запускается " : active ? "Продолжить " : verb) + title);
+            boolean marked = active || !badge.isEmpty();
+            state.setText(active ? pending ? "Запуск…" : "Продолжить" : badge);
+            state.setVisibility(marked ? View.VISIBLE : View.GONE);
+            state.setTextColor(active ? appearance.style().accentText() : appearance.style().accentOn(appearance.style().surface));
+            state.setBackground(active ? shape(MINT, 8, 0) : null);
+            caption.setMaxLines(marked && height < dp(152) ? 1 : 2);
+            int size = marked ? Math.min(iconSize, Math.max(dp(22), height - dp(height < dp(152) ? 65 : 79))) : iconSize;
+            var params = icon.getLayoutParams();
+            if (params.height != size) {
+                params.width = params.height = size;
+                icon.setLayoutParams(params);
+            }
+        };
+        gameTiles.put(id, paint);
+        paint.run();
+        if (enabled) {
+            square.setOnClickListener(view -> launch(id, title, action));
+            if (motionEnabled()) square.setOnTouchListener((view, event) -> {
+                int touchAction = event.getActionMasked();
+                boolean press = touchAction == android.view.MotionEvent.ACTION_DOWN;
+                if (press || touchAction == android.view.MotionEvent.ACTION_UP || touchAction == android.view.MotionEvent.ACTION_CANCEL) {
+                    float scale = press ? .965f : 1f;
+                    view.animate().scaleX(scale).scaleY(scale).setDuration(press ? 85 : 145)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+                }
+                return false;
+            });
+        }
+        return square;
+    }
+
+    private void readGame(JSONObject reply) {
+        var game = reply != null && panel != null && panel.optBoolean("canLaunch") ? reply.optJSONObject("game") : null;
+        gameRevision = game == null ? null : game.optString("revision", null);
+        gameShortcut = game == null ? null : game.optString("shortcut", null);
+        gameStarting = game != null && game.optBoolean("starting");
+    }
+
+    private void repaintGame(String id) {
+        Runnable paint = gameTiles.get(id);
+        if (paint != null) paint.run();
+    }
+
+    private View metricCard(String id, JSONObject tile) {
+        var card = column();
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(10), dp(5), dp(9), dp(5));
+        card.setBackground(shape(0xFF1E4243, 18, STROKE));
+        var title = label(tile.optString("title"), 11, PAPER, true);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(title);
+        boolean numeric = tile.has("unit");
+        var value = label("—", numeric ? 22 : 14, MINT, true);
+        value.setMaxLines(numeric ? 1 : 2);
+        value.setEllipsize(TextUtils.TruncateAt.END);
+        add(card, value, 4);
+        readingViews.put(id, new ReadingView(value, tile.optString("unit")));
+        return card;
+    }
+
+    private void scheduleMetrics(long delay) {
+        ui.removeCallbacks(checkMetrics);
+        if (foreground && !chatVisible && link != null && panel != null && panel.optBoolean("canReadMetrics") &&
+                !readingViews.isEmpty()) ui.postDelayed(checkMetrics, delay);
+    }
+
+    private final Runnable checkMetrics = () -> readMetrics();
+
+    private void readMetrics() {
+        OrbitLink computer = link;
+        if (!foreground || chatVisible || computer == null || readingViews.isEmpty()) return;
+        if (busy || readingMetrics) { scheduleMetrics(900); return; }
+        readingMetrics = true;
+        int view = panelDraw;
+        boolean horizontal = landscape();
+        run(telemetryIo, () -> computer.metrics(horizontal), response -> {
+            readingMetrics = false;
+            if (view == panelDraw && foreground) {
+                String state = response.optString("state");
+                if ("denied".equals(state) || "changed".equals(state)) {
+                    if (panelRevision() == null) refresh();
+                    else if (presenceSocket == null) schedulePresence(0);
+                    return;
+                }
+                JSONArray readings = response.optJSONArray("readings");
+                if (readings != null) {
+                    var updated = new HashSet<String>();
+                    for (int i = 0; i < readings.length(); i++) {
+                        JSONObject item = readings.optJSONObject(i);
+                        if (item == null) continue;
+                        String id = item.optString("id");
+                        var field = readingViews.get(id);
+                        if (field == null) continue;
+                        updated.add(id);
+                        double number = item.optDouble("value", Double.NaN);
+                        field.label.setText(Double.isFinite(number)
+                                ? numberFormat(number, field.unit) + " " + field.unit : item.optString("text", "—"));
+                    }
+                    readingViews.forEach((id, field) -> { if (!updated.contains(id)) field.label.setText("—"); });
+                }
+            }
+            scheduleMetrics(view == panelDraw ? 3200 : 0);
+        }, error -> {
+            readingMetrics = false;
+            if (view == panelDraw) readingViews.values().forEach(field -> field.label.setText("—"));
+            scheduleMetrics(4200);
+        });
+    }
+
+    private static String numberFormat(double amount, String unit) {
+        var format = java.text.NumberFormat.getNumberInstance();
+        format.setMaximumFractionDigits("%".equals(unit) || amount >= 100 ? 0 : 1);
+        return format.format(amount);
+    }
+
+    private static final class ReadingView {
+        final TextView label;
+        final String unit;
+
+        ReadingView(TextView label, String unit) { this.label = label; this.unit = unit; }
+    }
+
+    private View appIcon(String encoded, String title, String id) {
+        if (!encoded.isEmpty() && encoded.length() <= 3600) {
+            try {
+                byte[] bytes = Base64.getDecoder().decode(encoded);
+                var bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                if (bounds.outWidth == 32 && bounds.outHeight == 32) {
+                    var image = new ImageView(this);
+                    image.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.length));
+                    image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    image.setPadding(dp(6), dp(6), dp(6), dp(6));
+                    image.setBackground(shape(0xFF2C5154, 13, 0));
+                    return image;
+                }
+            } catch (IllegalArgumentException ignored) { }
+        }
+        var initial = label(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(java.util.Locale.ROOT),
+                landscape() ? 22 : 24, PAPER, true);
+        initial.setGravity(Gravity.CENTER);
+        var look = appearance.style();
+        int fallback = look.originalSurface() && look.accent == MobileAppearance.DEFAULT.accent
+                ? TILE_COLORS[Math.floorMod(id.hashCode(), TILE_COLORS.length)] : 0xFF2C5154;
+        initial.setBackground(shape(fallback, 13, 0));
+        initial.setTextColor(MobileAppearance.textOn(look.material(fallback)));
+        return initial;
+    }
+
+    private void pair() {
+        if (busy || nameDraft.trim().isEmpty()) { update("Введите имя телефона."); return; }
+        OrbitLink wanted;
+        try { wanted = OrbitLink.invite(codeDraft, device); }
+        catch (Exception error) { update("Вставьте действующий код привязки Orbit."); return; }
+        busy = true;
+        update("Подключаемся к компьютеру…");
+        draw();
+        run(() -> wanted.begin(nameDraft.trim()), response -> {
+            busy = false;
+            if (!"pending".equals(response.optString("state"))) {
+                update("Код занят или истёк. Создайте новый на ПК.");
+                draw();
+                return;
+            }
+            pending = wanted;
+            comparison = response.optString("comparison");
+            waitUntil = SystemClock.elapsedRealtime() + 120000;
+            update("");
+            draw();
+            schedulePairCheck(900);
+        }, this::networkFailure);
+    }
+
+    private final Runnable checkPair = () -> {
+        OrbitLink wanted = pending;
+        if (wanted == null || !foreground) return;
+        if (SystemClock.elapsedRealtime() >= waitUntil) {
+            pending = null;
+            update("Время подтверждения вышло. Создайте новый код на ПК.");
+            draw();
+            return;
+        }
+        run(() -> {
+            JSONObject result = wanted.pairStatus();
+            if ("paired".equals(result.optString("state"))) store.save(wanted);
+            return result;
+        }, response -> {
+            switch (response.optString("state")) {
+                case "paired":
+                    link = wanted;
+                    pending = null;
+                    codeDraft = "";
+                    computer = response.optString("name", "Компьютер");
+                    pcOnline = true;
+                    if (response.has("tiles")) {
+                        setPanel(response);
+                        update("");
+                        draw();
+                    } else { draw(); refresh(); }
+                    schedulePresence(panelRevision() == null ? 22000 : 0);
+                    break;
+                case "pending":
+                    schedulePairCheck(1000);
+                    break;
+                default:
+                    pending = null;
+                    update("Компьютер завершил запрос. При необходимости создайте новый код.");
+                    draw();
+            }
+        }, error -> {
+            update(networkMessage(error));
+            if (error instanceof SSLHandshakeException) {
+                pending = null;
+                draw();
+            } else schedulePairCheck(2200);
+        });
+    };
+
+    private void schedulePairCheck(long delay) {
+        ui.removeCallbacks(checkPair);
+        if (foreground) ui.postDelayed(checkPair, delay);
+    }
+
+    private void paintConnection() {
+        if (connectionStatus == null) return;
+        String suffix = pcOnline == null ? "" : pcOnline ? " · На связи" : " · Нет связи";
+        connectionStatus.setText(link == null ? "Ассистент" : computer + suffix);
+        paintHeader(connectionStatus, Boolean.TRUE.equals(pcOnline) && link != null ? MINT : MUTED);
+    }
+
+    private void schedulePresence(long delay) {
+        ui.removeCallbacks(checkPresence);
+        if (foreground && !localVisible && link != null && !accessRevoked) ui.postDelayed(checkPresence, delay);
+    }
+
+    private void stopPresence() {
+        ui.removeCallbacks(checkPresence);
+        var socket = presenceSocket;
+        presenceSocket = null;
+        if (socket != null) try { socket.close(); } catch (IOException ignored) { }
+    }
+
+    private String panelRevision() {
+        return chatVisible || panel == null ? null : panel.optString("panelRevision", null);
+    }
+
+    private boolean receivePresence(OrbitLink target, Socket socket) {
+        if (presenceSocket != socket) return false;
+        presenceSocket = null;
+        return foreground && !localVisible && link == target;
+    }
+
+    private final Runnable checkPresence = () -> {
+        OrbitLink target = link;
+        if (!foreground || localVisible || localOpening || target == null) return;
+        if (presenceSocket != null) return;
+        if (busy || recovery != null) { schedulePresence(3500); return; }
+        if (Boolean.FALSE.equals(pcOnline) && panel != null && !chatVisible) { refresh(); return; }
+        String revision = panelRevision();
+        String knownGame = revision == null ? null : gameRevision;
+        var socket = new Socket();
+        presenceSocket = socket;
+        run(presenceIo, () -> {
+            try (socket) { return target.presence(revision, knownGame, socket); }
+        }, reply -> {
+            if (!receivePresence(target, socket)) return;
+            String state = reply.optString("state");
+            if ("activity".equals(state)) {
+                if (!Boolean.TRUE.equals(pcOnline)) {
+                    if (!busy) refresh(); else schedulePresence(800);
+                    return;
+                }
+                if (!chatVisible && revision != null && revision.equals(panelRevision()) &&
+                        revision.equals(reply.optString("panelRevision")) && reply.has("game")) {
+                    String previous = gameShortcut;
+                    readGame(reply);
+                    repaintGame(previous);
+                    if (gameShortcut != null && !gameShortcut.equals(previous)) repaintGame(gameShortcut);
+                    schedulePresence(0);
+                } else schedulePresence(800);
+                return;
+            }
+            if ("panel".equals(state)) {
+                if (!busy && !chatVisible && revision != null && revision.equals(panelRevision())) useAddress(target, reply);
+                else schedulePresence(800);
+                return;
+            }
+            if ("online".equals(state)) {
+                stopRecovery();
+                if (!Boolean.TRUE.equals(pcOnline) || panel == null) {
+                    if (!busy) refresh();
+                    else schedulePresence(3500);
+                    return;
+                }
+                pcOnline = true;
+                if (reply.has("appearance") && appearance.remote(link, reply)) draw();
+                paintConnection();
+                schedulePresence(panelRevision() == null ? 25000 : 0);
+                return;
+            }
+            if ("denied".equals(state)) panelDenied();
+            else schedulePresence(1800);
+        }, error -> {
+            if (!receivePresence(target, socket)) return;
+            pcOnline = false;
+            paintConnection();
+            for (var paint : gameTiles.values()) paint.run();
+            schedulePresence(9000);
+            recoverAddress(target);
+        });
+    };
+
+    private void stopRecovery() {
+        if (recovery != null) recovery.close();
+        recovery = null;
+    }
+
+    private void recoverAddress(OrbitLink previous) {
+        if (closing || !foreground || localVisible || localOpening || recovery != null || link != previous) return;
+        var search = new MobilePcDiscovery(this);
+        recovery = search;
+        run(recoveryIo, () -> search.find(previous), result -> {
+            if (recovery != search) return;
+            stopRecovery();
+            if (result == null || busy || link != previous || !foreground || localVisible || localOpening) return;
+            useAddress(result.link, result.panel);
+            run(() -> { store.save(result.link); return true; }, saved -> {}, error -> {
+                if (link == result.link) update("Новый адрес используется, но сохранить его не удалось.");
+            });
+        }, error -> {
+            if (recovery == search) stopRecovery();
+        });
+    }
+
+    private void useAddress(OrbitLink next, JSONObject response) {
+        stopPresence();
+        if (link != next && assistantChat != null) assistantChat.changeLink(next);
+        link = next;
+        setPanel(response);
+        pcOnline = true;
+        computer = response.optString("name", "Компьютер");
+        if (panel.optBoolean("canControlCalls")) assistantCalls.permissionRefreshed();
+        if (panel.optBoolean("canWatchCalls")) assistantIncoming.permissionRefreshed();
+        update("");
+        draw();
+        schedulePresence(panelRevision() == null ? 25000 : 0);
+    }
+
+    private void refresh() {
+        OrbitLink selected = link;
+        if (selected == null || busy) return;
+        stopPresence();
+        busy = true;
+        update("Получаем панель с компьютера…");
+        run(selected::panel, response -> {
+            busy = false;
+            stopRecovery();
+            switch (response.optString("state")) {
+                case "panel": useAddress(selected, response); break;
+                case "denied": panelDenied(); break;
+                default:
+                    update("Компьютер ещё обрабатывает запрос. Пробуем снова…");
+                    schedulePresence(1400);
+            }
+        }, error -> {
+            networkFailure(error);
+            schedulePresence(9000);
+            recoverAddress(selected);
+        });
+    }
+
+    private void panelDenied() {
+        stopPresence();
+        stopRecovery();
+        setPanel(null);
+        accessRevoked = true;
+        pcOnline = false;
+        if (chatVisible) chatsDenied();
+        update("");
+        draw();
+    }
+
+    private void launch(String id, String title, String action) {
+        OrbitLink selected = link;
+        if (selected == null || busy || !Boolean.TRUE.equals(pcOnline)) return;
+        boolean resume = id.equals(gameShortcut) && !gameStarting;
+        String resumeRevision = resume ? gameRevision : null;
+        busy = true;
+        run(() -> selected.launch(id, resumeRevision), response -> {
+            busy = false;
+            if (link != selected) return;
+            switch (response.optString("state")) {
+                case "accepted":
+                    update("");
+                    String message = resume ? "Возврат к «" : "join".equals(action) ? "Вход на сервер «" :
+                            "host".equals(action) ? "Запуск сервера «" : "launch".equals(action) ? "Запуск сборки «" : "Запуск «";
+                    android.widget.Toast.makeText(this, message + title + "»",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    break;
+                case "duplicate": update("Эта команда уже отправлена."); break;
+                case "changed":
+                    android.widget.Toast.makeText(this, "Состояние игры изменилось. Обновляем панель.",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    refresh();
+                    break;
+                case "busy": update("Компьютер ещё обрабатывает предыдущую команду."); break;
+                case "unavailable":
+                    update("Действие недоступно. Проверьте сборку или сервер в ImLauncher на ПК.");
+                    schedulePresence(650);
+                    break;
+                case "denied": panelDenied(); break;
+                default:
+                    update("Запуск недоступен. Проверьте разрешение на ПК.");
+                    schedulePresence(650);
+            }
+        }, error -> {
+            if (link != selected) { busy = false; return; }
+            networkFailure(error);
+            stopPresence();
+            schedulePresence(6000);
+            recoverAddress(selected);
+        });
+    }
+
+    private void openLocalChats() {
+        if (closing || busy || localOpening) return;
+        stopRecovery();
+        stopPresence();
+        if (localMessenger != null) { showLocalChats(); return; }
+        localOpening = true;
+        update("Открываем локальные чаты…");
+        draw();
+        io.execute(() -> {
+            try {
+                var prepared = new LanMessenger(this);
+                ui.post(() -> {
+                    if (closing) { prepared.close(); return; }
+                    localOpening = false;
+                    localMessenger = prepared;
+                    localCalls = new LanCalls(this, localMessenger);
+                    showLocalChats();
+                });
+            } catch (Exception error) {
+                ui.post(() -> {
+                    if (closing) return;
+                    localOpening = false;
+                    update("Не удалось открыть хранилище локальных чатов.");
+                    draw();
+                    schedulePresence(0);
+                });
+            }
+        });
+    }
+
+    private void showLocalChats() {
+        if (localChatScreen == null)
+            localChatScreen = new MobileChatScreen(this, localMessenger, this::leaveLocalChats, this::leaveLocalChats);
+        if (assistantChat != null) assistantChat.active(false);
+        chatVisible = false;
+        localVisible = true;
+        syncCallControls();
+        ui.removeCallbacks(checkMetrics);
+        stopPresence();
+        getPreferences(MODE_PRIVATE).edit().putBoolean("local-mode", true).apply();
+        localCalls.foreground(foreground);
+        syncLocalAvailability();
+        localChatScreen.active(foreground);
+        draw();
+    }
+
+    private void leaveLocalChats() {
+        localVisible = false;
+        localChatScreen.active(false);
+        localCalls.leave();
+        refreshLocalNetwork();
+        getPreferences(MODE_PRIVATE).edit().putBoolean("local-mode", false).apply();
+        update("");
+        draw();
+        if (link != null) refresh();
+    }
+
+    private void openChats() {
+        if (link == null || panel == null || !panel.optBoolean("canUseChats")) return;
+        if (assistantChat == null) assistantChat = new MobileChatScreen(this, link, this::leaveChats, this::chatsDenied);
+        chatVisible = true;
+        ui.removeCallbacks(checkMetrics);
+        stopPresence();
+        schedulePresence(0);
+        draw();
+        assistantChat.active(foreground);
+    }
+
+    void requestCallMedia(String permission, java.util.function.Consumer<Boolean> reply) {
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            reply.accept(true);
+            return;
+        }
+        if (mediaPermissionResult != null) { reply.accept(false); return; }
+        mediaPermissionResult = reply;
+        requestPermissions(new String[] { permission }, REQUEST_CALL_MEDIA);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQUEST_CALL_MEDIA && mediaPermissionResult != null) {
+            var reply = mediaPermissionResult;
+            mediaPermissionResult = null;
+            reply.accept(results.length == 1 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    void requestCallScreen(boolean soundAvailable, java.util.function.BiConsumer<Intent, Boolean> reply) {
+        if (screenConsentResult != null) { reply.accept(null, false); return; }
+        if (soundAvailable && Build.VERSION.SDK_INT >= 29 &&
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            new AlertDialog.Builder(this).setTitle("Показ экрана")
+                    .setMessage("Со звуком можно показать весь экран и передать разрешённый звук игр и приложений. Зрители слышат его, пока смотрят показ.")
+                    .setNegativeButton("Без звука", (dialog, button) -> openScreenConsent(false, reply))
+                    .setPositiveButton("Экран со звуком", (dialog, button) -> openScreenConsent(true, reply))
+                    .setOnCancelListener(dialog -> reply.accept(null, false))
+                    .show();
+        } else openScreenConsent(false, reply);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void openScreenConsent(boolean audio, java.util.function.BiConsumer<Intent, Boolean> reply) {
+        if (screenConsentResult != null) { reply.accept(null, false); return; }
+        try {
+            var manager = getSystemService(android.media.projection.MediaProjectionManager.class);
+            screenConsentResult = result -> reply.accept(result, audio);
+            Intent consent = audio && Build.VERSION.SDK_INT >= 34
+                    ? manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+                    : manager.createScreenCaptureIntent();
+            startActivityForResult(consent, REQUEST_CALL_SCREEN);
+        } catch (RuntimeException error) {
+            screenConsentResult = null;
+            reply.accept(null, false);
+        }
+    }
+
+    boolean canUseChatPhotos() {
+        return panel != null && panel.optBoolean("canSendPhotos");
+    }
+
+    boolean canUseChatSound() {
+        return panel != null && panel.optBoolean("canUseChatSound");
+    }
+
+    boolean canUseChatFiles() { return panel != null && panel.optBoolean("canUseChatFiles"); }
+
+    boolean canDeleteChatMessages() {
+        return panel != null && panel.optBoolean("canDeleteMessages");
+    }
+
+    boolean pickChatPhoto(boolean camera, java.util.function.BiConsumer<Uri, Runnable> result) {
+        if (photoResult != null) return false;
+        try {
+            Intent intent;
+            if (camera) {
+                captureUri = PhotoCaptureProvider.create(this);
+                intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                intent.putExtra(MediaStore.EXTRA_OUTPUT, captureUri);
+                intent.setClipData(ClipData.newRawUri("Фото Orbit", captureUri));
+                intent.addFlags(CAPTURE_FLAGS);
+            } else {
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("image/*");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+            photoResult = result;
+            startActivityForResult(intent, camera ? CAPTURE_CHAT_PHOTO : PICK_CHAT_PHOTO);
+            return true;
+        } catch (Exception error) {
+            photoResult = null;
+            if (captureUri != null) releaseCapture(captureUri);
+            captureUri = null;
+            return false;
+        }
+    }
+
+    boolean pickChatAudio(java.util.function.BiConsumer<Uri, Runnable> result) {
+        return selectChatDocument(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*"), PICK_CHAT_AUDIO, result);
+    }
+
+    boolean pickChatFile(java.util.function.BiConsumer<Uri, Runnable> result) {
+        return selectChatDocument(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), PICK_CHAT_FILE, result);
+    }
+
+    boolean saveChatFile(String name, java.util.function.BiConsumer<Uri, Runnable> result) {
+        int dot = name.lastIndexOf('.');
+        String mime = dot < 0 ? null : android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+        var intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime == null ? "application/octet-stream" : mime)
+                .putExtra(Intent.EXTRA_TITLE, name).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        return selectChatDocument(intent, SAVE_CHAT_FILE, result);
+    }
+
+    private boolean selectChatDocument(Intent intent, int request, java.util.function.BiConsumer<Uri, Runnable> result) {
+        if (photoResult != null) return false;
+        try {
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            if (request != SAVE_CHAT_FILE) intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            photoResult = result;
+            startActivityForResult(intent, request);
+            return true;
+        } catch (RuntimeException error) {
+            photoResult = null;
+            return false;
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SCAN_PAIR_CODE) {
+            if (resultCode != RESULT_OK || data == null || link != null || pending != null || localVisible) return;
+            String value = data.getStringExtra(PairScannerActivity.CODE);
+            if (value == null || !OrbitLink.isPairCode(value)) return;
+            codeDraft = value;
+            if (busy || nameDraft.trim().isEmpty()) draw();
+            else pair();
+            return;
+        }
+        if (requestCode == REQUEST_CALL_SCREEN) {
+            var reply = screenConsentResult;
+            screenConsentResult = null;
+            if (reply != null) reply.accept(resultCode == RESULT_OK ? data : null);
+            return;
+        }
+        if (requestCode != CAPTURE_CHAT_PHOTO && requestCode != PICK_CHAT_PHOTO && requestCode != PICK_CHAT_AUDIO &&
+                requestCode != PICK_CHAT_FILE && requestCode != SAVE_CHAT_FILE) return;
+        var callback = photoResult;
+        photoResult = null;
+        Uri camera = captureUri;
+        captureUri = null;
+        Uri selected = resultCode != RESULT_OK ? null :
+                requestCode == CAPTURE_CHAT_PHOTO ? camera : data != null ? data.getData() : null;
+        if (camera != null) revokeUriPermission(camera, CAPTURE_FLAGS);
+        if (callback != null) callback.accept(selected, () -> {
+            if (camera != null) PhotoCaptureProvider.remove(this, camera);
+        });
+        else if (camera != null) PhotoCaptureProvider.remove(this, camera);
+    }
+
+    private void releaseCapture(Uri uri) {
+        revokeUriPermission(uri, CAPTURE_FLAGS);
+        PhotoCaptureProvider.remove(this, uri);
+    }
+
+    private void leaveChats() {
+        if (assistantChat != null) assistantChat.active(false);
+        chatVisible = false;
+        stopPresence();
+        schedulePresence(0);
+        draw();
+    }
+
+    private void chatsDenied() {
+        if (assistantChat != null) assistantChat.close();
+        assistantChat = null;
+        chatVisible = false;
+        if (panel != null) panel.remove("canUseChats");
+        update("Доступ к чатам выключен на ПК.");
+        draw();
+        if (panel != null) {
+            stopPresence();
+            schedulePresence(0);
+        }
+    }
+
+    @Override public void onBackPressed() {
+        if (localVisible && localChatScreen != null) localChatScreen.back();
+        else if (chatVisible && assistantChat != null) assistantChat.back();
+        else super.onBackPressed();
+    }
+
+    private boolean canControlMusic() {
+        return panel != null && panel.optBoolean("canControlMusic");
+    }
+
+    private void openMusicRemote() {
+        if (link != null && canControlMusic()) musicRemote.open(link);
+    }
+
+    private void options(View anchor) {
+        var menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(0, 1, 0, "Обновить панель");
+        menu.getMenu().add(0, 2, 1, "Изменить адрес ПК");
+        menu.getMenu().add(0, 3, 2, "Забыть ПК на телефоне");
+        menu.getMenu().add(0, 4, 3, "Локальные чаты");
+        menu.getMenu().add(0, 6, 4, "Оформление");
+        if (canControlMusic()) menu.getMenu().add(0, 7, 6, "Музыка на ПК");
+        if (canReceivePcCalls()) menu.getMenu().add(0, 8, 7, "Звонки с ПК в фоне").setCheckable(true)
+                .setChecked(pcBackgroundCallsEnabled());
+        menu.getMenu().add(0, 5, 5, "Анимации пульта").setCheckable(true)
+                .setChecked(getPreferences(MODE_PRIVATE).getBoolean("panel-motion", true));
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 1) refresh();
+            else if (item.getItemId() == 2) changeAddress();
+            else if (item.getItemId() == 3) forget();
+            else if (item.getItemId() == 4) openLocalChats();
+            else if (item.getItemId() == 6) showAppearance();
+            else if (item.getItemId() == 7) openMusicRemote();
+            else if (item.getItemId() == 8) setPcBackgroundCalls(!item.isChecked());
+            else {
+                getPreferences(MODE_PRIVATE).edit().putBoolean("panel-motion", !item.isChecked()).apply();
+                draw();
+            }
+            return true;
+        });
+        menu.show();
+    }
+
+    void showAppearance() { appearance.edit(); }
+
+    boolean followsComputerAppearance() { return !localVisible; }
+
+    void appearanceChanged() { if (!closing) draw(); }
+
+    void showThemedRoot(View content) { appearance.show(content); }
+
+    int themeColor(int color) { return appearance.style().label(color); }
+
+    void paintHeader(TextView text, int color) {
+        var look = appearance.style();
+        text.setTextColor(color == MINT ? look.accentOn(look.background) : color == MUTED ? look.headerMuted() : look.headerText());
+        if (appearance.image() != null) {
+            boolean light = look.headerText() == PAPER || look.headerText() == Color.WHITE;
+            text.setShadowLayer(rawDp(4), 0, rawDp(1), light ? Color.BLACK : Color.WHITE);
+        }
+    }
+
+    private int interfaceScale() { return appearance.scale(); }
+
+    private void setPanel(JSONObject next) {
+        accessRevoked = false;
+        panel = next;
+        gameTiles.clear();
+        readGame(next);
+        appearance.remote(link, next);
+    }
+
+    private void changeAddress() {
+        if (busy || link == null) return;
+        OrbitLink previous = link;
+        var address = field("IP:порт", previous.host + ":" + previous.port, 25, false);
+        new AlertDialog.Builder(this).setTitle("Адрес компьютера").setView(address)
+                .setNegativeButton("Отмена", null).setPositiveButton("Проверить", (dialog, button) -> {
+                    String[] parts = address.getText().toString().trim().split(":", -1);
+                    OrbitLink next;
+                    try {
+                        if (parts.length > 2) throw new IllegalArgumentException();
+                        next = previous.withAddress(parts[0], parts.length == 1 ? previous.port : Integer.parseInt(parts[1]));
+                    }
+                    catch (Exception error) { update("Введите IPv4 и порт, указанные в Orbit на ПК."); return; }
+                    stopRecovery();
+                    stopPresence();
+                    busy = true;
+                    update("Проверяем новый адрес…");
+                    run(() -> {
+                        JSONObject result = next.panel();
+                        if ("panel".equals(result.optString("state"))) store.save(next);
+                        return result;
+                    }, result -> {
+                        busy = false;
+                        if (!"panel".equals(result.optString("state"))) {
+                            update("На новом адресе доступ недоступен.");
+                            schedulePresence(0);
+                            return;
+                        }
+                        useAddress(next, result);
+                    }, error -> {
+                        networkFailure(error);
+                        schedulePresence(1800);
+                    });
+                }).show();
+    }
+
+    private void forget() {
+        new AlertDialog.Builder(this).setTitle("Забыть этот компьютер?")
+                .setMessage("Для нового подключения потребуется подтверждение на ПК.")
+                .setNegativeButton("Отмена", null).setPositiveButton("Забыть", (dialog, button) -> {
+                    stopRecovery();
+                    stopPresence();
+                    generation++;
+                    readingMetrics = false;
+                    readingViews.clear();
+                    ui.removeCallbacks(checkMetrics);
+                    io.execute(store::forget);
+                    link = null;
+                    setPanel(null);
+                    if (assistantChat != null) assistantChat.close();
+                    assistantChat = null;
+                    chatVisible = false;
+                    busy = false;
+                    computer = "Компьютер";
+                    update("");
+                    draw();
+                }).show();
+    }
+
+    private void networkFailure(Exception error) {
+        busy = false;
+        if (link != null) pcOnline = false;
+        update(networkMessage(error));
+        draw();
+    }
+
+    static String networkMessage(Exception error) {
+        if (error instanceof SSLHandshakeException) return "Не удалось подтвердить сертификат ПК. Проверьте адрес и привязку.";
+        if (error instanceof SocketTimeoutException) return "ПК не ответил. Проверьте локальную сеть или VPN.";
+        return "Не удалось подключиться. Проверьте адрес и откройте Orbit на ПК.";
+    }
+
+    private void update(String text) {
+        feedback = text;
+        if (status != null) {
+            status.setText(text);
+            status.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private <T> void run(Callable<T> work, java.util.function.Consumer<T> done,
+                         java.util.function.Consumer<Exception> fail) {
+        run(io, work, done, fail);
+    }
+
+    private <T> void run(ExecutorService executor, Callable<T> work, java.util.function.Consumer<T> done,
+                         java.util.function.Consumer<Exception> fail) {
+        int request = generation;
+        executor.execute(() -> {
+            try {
+                T value = work.call();
+                ui.post(() -> { if (!closing && request == generation) done.accept(value); });
+            } catch (Exception error) {
+                ui.post(() -> { if (!closing && request == generation) fail.accept(error); });
+            }
+        });
+    }
+
+    private LinearLayout card() {
+        var box = column();
+        box.setPadding(dp(15), dp(16), dp(15), dp(16));
+        box.setBackground(shape(0xFF1B363C, 22, STROKE));
+        return box;
+    }
+
+    LinearLayout column() {
+        var layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    void add(LinearLayout parent, View child, int margin) {
+        var place = new LinearLayout.LayoutParams(-1, -2);
+        place.topMargin = dp(margin);
+        parent.addView(child, place);
+    }
+
+    private void watch(EditText field, java.util.function.Consumer<String> changed) {
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                changed.accept(value.toString());
+            }
+            @Override public void afterTextChanged(Editable value) { }
+        });
+    }
+
+    private EditText field(String hint, String value, int limit, boolean code) {
+        var edit = new EditText(this);
+        edit.setSingleLine(true);
+        edit.setFilters(new InputFilter[] { new InputFilter.LengthFilter(limit) });
+        edit.setInputType(InputType.TYPE_CLASS_TEXT | (code ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD : 0));
+        edit.setText(value);
+        edit.setHint(hint);
+        edit.setTextSize(sp(15));
+        edit.setTextColor(themeColor(PAPER));
+        edit.setHintTextColor(themeColor(MUTED));
+        edit.setPadding(dp(12), dp(8), dp(12), dp(8));
+        edit.setMinHeight(dp(47));
+        edit.setBackground(shape(0xFF122931, 12, STROKE));
+        return edit;
+    }
+
+    TextView label(String value, int size, int color, boolean bold) {
+        var text = new TextView(this);
+        text.setText(value);
+        text.setTextColor(themeColor(color));
+        text.setTextSize(sp(size));
+        text.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
+        return text;
+    }
+
+    TextView button(String title, boolean primary, View.OnClickListener action) {
+        var view = label(title, 14, primary ? INK : PAPER, true);
+        if (primary) view.setTextColor(appearance.style().accentText());
+        view.setGravity(Gravity.CENTER);
+        view.setMinHeight(dp(44));
+        view.setPadding(dp(7), dp(5), dp(7), dp(5));
+        view.setBackground(touch(primary ? MINT : SURFACE, 13, primary ? 0 : STROKE));
+        view.setFocusable(true);
+        view.setOnClickListener(action);
+        return view;
+    }
+
+    RippleDrawable touch(int color, int radius, int stroke) {
+        return new RippleDrawable(ColorStateList.valueOf(MobileAppearance.alpha(appearance.style().accent, 22)), shape(color, radius, stroke),
+                shape(Color.WHITE, radius, 0));
+    }
+
+    GradientDrawable shape(int color, int radius, int stroke) {
+        var shape = new GradientDrawable();
+        var look = appearance.style();
+        shape.setColor(look.material(color));
+        shape.setCornerRadius(dp(radius));
+        if (stroke != 0) shape.setStroke(dp(1), stroke == STROKE ? look.edge() : stroke);
+        return shape;
+    }
+
+    float sp(float value) { return value * interfaceScale() / 100f; }
+
+    int dp(float value) { return rawDp(value * interfaceScale() / 100f); }
+
+    int rawDp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+}

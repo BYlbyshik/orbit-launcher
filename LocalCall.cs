@@ -19,21 +19,24 @@ sealed partial class OrbitSession
     readonly Queue<(string Peer, Guid Session)> recentDirectEnds = new();
     bool findingDirectCall, findingGroupCall;
 
-    async void CallContact(string? conversation)
+    async void CallContact(string? conversation) => await CallContactAsync(conversation);
+
+    async Task CallContactAsync(string? conversation, Func<bool>? allowed = null, bool background = false)
     {
-        if (exiting || preview || conversation is null) return;
+        if (exiting || preview || conversation is null || allowed?.Invoke() == false) return;
         try
         {
             var service = await GetLocalChat();
-            if (!service.Listening) return;
+            if (!service.Listening || allowed?.Invoke() == false) return;
             var target = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == conversation);
             var room = service.Profile.Groups.FirstOrDefault(group => group.Conversation == conversation &&
                 group.State == ChatGroupState.Joined);
             if (target is null && room is null || target is not null && service.IsBlocked(target.Id)) return;
             if (localCall is { } current)
             {
+                if (allowed is not null) return;
                 if (target is not null && current.Ringing && current.Conversation == target.Id) await current.Answer();
-                else OpenTrackedCall(current);
+                else if (!background) OpenTrackedCall(current);
                 return;
             }
             var proposed = Guid.NewGuid();
@@ -45,15 +48,17 @@ sealed partial class OrbitSession
                 try { previous = await service.FindDirectCall(target!.Id, CancellationToken.None); }
                 finally { findingDirectCall = false; }
 
-                if (exiting || !service.Listening || service.IsBlocked(target!.Id) ||
+                if (exiting || allowed?.Invoke() == false || !service.Listening || service.IsBlocked(target!.Id) ||
                     service.Profile.Contacts.All(contact => contact.Id != target.Id)) return;
                 if (localCall is { } recent)
                 {
+                    if (allowed is not null) return;
                     if (recent.Ringing && recent.Conversation == target.Id) await recent.Answer();
-                    else OpenTrackedCall(recent);
+                    else if (!background) OpenTrackedCall(recent);
                     return;
                 }
-                await StartOutgoingCall(service, target, null, proposed, joiningGroup: false, rejoiningDirect: previous);
+                await StartOutgoingCall(service, target, null, proposed, joiningGroup: false,
+                    rejoiningDirect: previous, background: background);
                 return;
             }
             if (findingGroupCall) return;
@@ -62,23 +67,25 @@ sealed partial class OrbitSession
             try
             {
                 var active = await service.CoordinateGroupCall(room, proposed, CancellationToken.None);
-                if (exiting || !service.Listening ||
+                if (exiting || allowed?.Invoke() == false || !service.Listening ||
                     !service.Profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)) return;
                 if (localCall is { } arrived)
                 {
+                    if (allowed is not null) return;
                     if (!arrived.Ringing || arrived.Conversation != conversation)
                     {
-                        OpenTrackedCall(arrived);
+                        if (!background) OpenTrackedCall(arrived);
                         return;
                     }
                     if (!active.HasValue || arrived.SessionId == active) started = arrived.Answer();
                     else
                     {
                         arrived.Shutdown();
-                        started = StartOutgoingCall(service, null, room, active.Value, joiningGroup: true);
+                        started = StartOutgoingCall(service, null, room, active.Value, joiningGroup: true, background: background);
                     }
                 }
-                else started = StartOutgoingCall(service, null, room, active ?? proposed, joiningGroup: active.HasValue);
+                else started = StartOutgoingCall(service, null, room, active ?? proposed, joiningGroup: active.HasValue,
+                    background: background);
             }
             finally
             {
@@ -91,11 +98,11 @@ sealed partial class OrbitSession
     }
 
     async Task StartOutgoingCall(LocalMessenger service, ChatContact? target, ChatGroup? room, Guid session,
-        bool joiningGroup, Guid? rejoiningDirect = null)
+        bool joiningGroup, Guid? rejoiningDirect = null, bool background = false)
     {
         var call = new LocalCall(service, target, room, session, incoming: false, CallClosed, joiningGroup, rejoiningDirect);
         TrackCall(call);
-        call.Show();
+        call.Show(showWindow: !background, keepInBackground: background);
         if (!await call.Start() && ReferenceEquals(localCall, call) && call.SessionId == session &&
             (room is not null || !call.HasMedia))
             call.Fail(rejoiningDirect.HasValue ? "Не удалось восстановить звонок." : "Не удалось связаться с участниками.");
@@ -147,8 +154,10 @@ sealed partial class OrbitSession
     {
         if (!ReferenceEquals(localCall, call)) return;
         call.DockChanged -= CallDockChanged;
+        call.SpeakerChanged -= RefreshConsoleSpeaker;
         localCall = null;
         CallDockChanged();
+        if (call.FailureMessage is { } problem) gameConsole?.ReportConsoleChat(problem);
     }
 }
 
@@ -168,6 +177,7 @@ sealed partial class LocalCall
         internal int Revision { get; set; }
         internal Guid? Member { get; init; }
         internal int Generation { get; init; }
+        internal bool ScreenAudio { get; set; }
         internal bool WaitingForRepairAnswer { get; set; }
     }
 
@@ -197,7 +207,7 @@ sealed partial class LocalCall
     bool sendEnd = true;
     bool ringing, joined, ended, wasConnected;
 
-    string Title => room?.Name ?? caller!.Name;
+    string Title => room?.Name ?? caller!.DisplayName;
 
     internal LocalCall(LocalMessenger messenger, ChatContact? caller, ChatGroup? room, Guid session, bool incoming,
         Action<LocalCall> closed, bool joiningGroup = false, Guid? rejoiningDirect = null)
@@ -249,7 +259,7 @@ sealed partial class LocalCall
         identity.Children.Add(title);
         string caption = rejoiningDirect.HasValue ? "Восстанавливаем звонок…" :
             joiningGroup ? "Присоединяемся к звонку…" : !incoming ? "Приглашаем участников…" :
-            room is null ? "Входящий звонок" : "Приглашает " + caller!.Name;
+            room is null ? "Входящий звонок" : "Приглашает " + caller!.DisplayName;
         var status = Label(caption, 12, Muted);
         status.Margin = new Thickness(0, 3, 0, 0);
         status.TextWrapping = TextWrapping.Wrap;
@@ -274,8 +284,9 @@ sealed partial class LocalCall
         timer.Tick += (_, _) => Tick();
     }
 
-    internal void Show(bool showWindow = true)
+    internal void Show(bool showWindow = true, bool keepInBackground = false)
     {
+        if (keepInBackground) window.ShowActivated = false;
         if (showWindow) window.Show();
         timer.Start();
     }
@@ -289,6 +300,7 @@ sealed partial class LocalCall
     }
 
     internal Guid SessionId => session;
+    internal string? FailureMessage { get; private set; }
 
     internal bool Matches(ChatCallSignal signal) => signal.Session == session && signal.Group == room?.Id &&
         (room?.Members.Contains(signal.Peer) ?? signal.Peer == caller!.Id);
@@ -357,7 +369,7 @@ sealed partial class LocalCall
         {
             joined = true;
             StartMedia();
-            var link = new Link(caller!, Phase.Offering);
+            var link = new Link(caller!, Phase.Offering) { ScreenAudio = signal.ScreenAudio };
             links.Add(link.Peer.Id, link);
             Offer(link);
         }
@@ -370,6 +382,7 @@ sealed partial class LocalCall
             else if (signal.Action == ChatCallAction.Offer && link.Phase == Phase.WaitingOffer)
             {
                 link.Phase = Phase.Answering;
+                link.ScreenAudio = signal.ScreenAudio;
                 _ = ApplyDescription(link, "answer", signal.Description, link.Revision);
             }
             else if (signal.Action == ChatCallAction.Answer && link.Phase == Phase.WaitingAnswer)
@@ -384,8 +397,8 @@ sealed partial class LocalCall
     {
         var addresses = await messenger.CallAddresses(link.Peer.Id, token);
         if (!ended && links.TryGetValue(link.Peer.Id, out var current) && current == link && link.Revision == revision)
-            browser!.Post(new { type = command, peer = link.Peer.Id, name = link.Peer.Name, sdp, addresses, revision,
-                generation = link.Generation });
+            browser!.Post(new { type = command, peer = link.Peer.Id, name = link.Peer.DisplayName, sdp, addresses, revision,
+                generation = link.Generation, screenAudio = link.ScreenAudio });
     }
 
     void RetireLink(Link link)
@@ -411,7 +424,7 @@ sealed partial class LocalCall
         {
             link = new Link(contact, offerer ? Phase.Offering : Phase.WaitingOffer)
             {
-                Member = signal.Member, Generation = linkGenerations.GetValueOrDefault(contact.Id)
+                Member = signal.Member, Generation = linkGenerations.GetValueOrDefault(contact.Id), ScreenAudio = signal.ScreenAudio
             };
             links.Add(contact.Id, link);
         }
@@ -428,7 +441,8 @@ sealed partial class LocalCall
     void Offer(Link link)
     {
         link.Phase = Phase.WaitingAnswer;
-        browser!.Post(new { type = "offer", peer = link.Peer.Id, name = link.Peer.Name, generation = link.Generation });
+        browser!.Post(new { type = "offer", peer = link.Peer.Id, name = link.Peer.DisplayName, generation = link.Generation,
+            screenAudio = link.ScreenAudio });
     }
 
     void StartMedia()
@@ -450,28 +464,22 @@ sealed partial class LocalCall
         _ = browser.Initialize();
     }
 
-    void SetVideoFullscreen(bool fullscreen)
+    void SetVideoExpanded(bool expanded)
     {
-        if (fullscreen)
+        if (expanded)
         {
-            if (ended || windowedBounds.HasValue || window.WindowState == WindowState.Minimized) return;
-            nint handle = new WindowInteropHelper(window).Handle;
-            if (Native.MonitorBounds(handle) is not { } monitor || window.RestoreBounds.IsEmpty) return;
+            if (ended || windowedBounds.HasValue || window.WindowState == WindowState.Minimized ||
+                window.RestoreBounds.IsEmpty) return;
             windowedBounds = window.RestoreBounds;
             windowedState = window.WindowState;
             window.WindowState = WindowState.Normal;
-            window.WindowStyle = WindowStyle.None;
-            window.ResizeMode = ResizeMode.NoResize;
-            content.Margin = new Thickness(0);
-            Native.FillMonitor(handle, monitor);
+            if (!Native.CenterInWorkArea(new WindowInteropHelper(window).Handle, .85)) SetVideoExpanded(false);
             return;
         }
 
         if (windowedBounds is not { } bounds) return;
         windowedBounds = null;
-        window.WindowStyle = WindowStyle.SingleBorderWindow;
-        window.ResizeMode = ResizeMode.CanResize;
-        content.Margin = new Thickness(12);
+        if (window.WindowState != WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Left = bounds.Left;
         window.Top = bounds.Top;
         window.Width = bounds.Width;
@@ -482,10 +490,20 @@ sealed partial class LocalCall
     async void BrowserEvent(CallBrowserEvent message)
     {
         if (ended) return;
+        if (HandleMobileVoiceEvent(message)) return;
         if (message.Type == "end") { window.Close(); return; }
-        if (message.Type == "screen-fullscreen")
+        if (message.Type == "screen-view")
         {
-            SetVideoFullscreen(message.Show);
+            SetVideoExpanded(message.Show);
+            return;
+        }
+        if (message.Type == "audio-paused")
+        {
+            if (PlaybackPaused != message.Show)
+            {
+                PlaybackPaused = message.Show;
+                DockChanged?.Invoke();
+            }
             return;
         }
         if (message.Type == "mute-state")
@@ -499,10 +517,19 @@ sealed partial class LocalCall
         }
         if (message.Type == "overlay")
         {
+            string? speaker = message.Show ? message.Peers.FirstOrDefault(peer => peer.Speaking && !peer.Muted &&
+                links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)?.Id : null;
+            string? speaking = speaker is not null ? links[speaker].Peer.DisplayName :
+                message.Show && message.LocalSpeaking && !message.LocalMuted ? messenger.Profile.Name : null;
+            if (CurrentSpeaker != speaking)
+            {
+                CurrentSpeaker = speaking;
+                SpeakerChanged?.Invoke();
+            }
             if (!message.Show || !links.Values.Any(link => link.Phase == Phase.Connected)) { overlay?.Hide(); return; }
             overlay ??= new LocalCallOverlay(window, messenger.Profile.Name);
             var active = message.Peers.Where(peer => links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)
-                .Select(peer => new CallOverlayRow(links[peer.Id].Peer.Name, peer.Muted, peer.Speaking));
+                .Select(peer => new CallOverlayRow(links[peer.Id].Peer.DisplayName, peer.Muted, peer.Speaking));
             overlay.Update(message.LocalMuted, message.LocalSpeaking, active, message.Overlay ?? CallOverlayOptions.Default);
             return;
         }
@@ -570,6 +597,7 @@ sealed partial class LocalCall
     void Tick()
     {
         if (ended) return;
+        CheckMobileVoice();
         var profile = messenger.Profile;
         if (!profile.Enabled || (room is null && (messenger.IsBlocked(caller!.Id) ||
             profile.Contacts.All(contact => contact.Id != caller!.Id))) ||
@@ -593,12 +621,13 @@ sealed partial class LocalCall
     internal void Fail(string message)
     {
         if (ended) return;
+        FailureMessage = message;
         if (!window.IsVisible)
         {
             window.Close();
             return;
         }
-        SetVideoFullscreen(false);
+        SetVideoExpanded(false);
         Stop();
         content.Children.Clear();
         var box = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(13) };
@@ -631,6 +660,7 @@ sealed partial class LocalCall
         else messenger.RetireDirectCall(session);
         timer.Stop();
         overlay?.Close();
+        CloseMobileVoice();
         browser?.Dispose();
         lifetime.Cancel();
         lifetime.Dispose();

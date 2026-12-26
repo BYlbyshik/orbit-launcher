@@ -17,7 +17,8 @@ sealed partial class OrbitSession
     static readonly IslandTab[] DefaultIslandTabs =
     {
         new("music", "Музыка", "\uE8D6"), new("timer", "Таймер", "\uE916"),
-        new("launch", "Запуск", "\uE7FC"), new("note", "Заметка", "\uE70B")
+        new("launch", "Запуск", "\uE7FC"), new("note", "Заметка", "\uE70B"),
+        new("chats", "Чаты", "\uE8BD")
     };
 
     List<IslandTab> IslandTabs()

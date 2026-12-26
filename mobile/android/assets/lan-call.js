@@ -1,0 +1,375 @@
+'use strict';
+
+const byId = id => document.getElementById(id);
+const send = (kind, data = '') => window.OrbitLanCall.send(kind, typeof data === 'string' ? data : JSON.stringify(data));
+const links = new Map();
+let microphone, microphoneRequest, camera, cameraRevision = 0, audioContext;
+let panel = false, watching = null, muted = false, sharing = false, sharingAudio = false;
+let screenTrack = null, screenAudioTrack = null;
+let focusCamera = null, grid = true;
+const syncProjection = () => Promise.all(Array.from(links.values(), link => link.syncScreen()));
+const projection = new CallProjection(track => {
+  screenTrack = track;
+  return syncProjection();
+}, () => send('screen-error'), track => {
+  screenAudioTrack = track;
+  return syncProjection();
+});
+
+function localDescription(sdp, addresses) {
+  const paths = [...new Set(Array.isArray(addresses) ? addresses : [addresses])].filter(address =>
+    typeof address === 'string' && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(address) &&
+    address.split('.').every(part => Number(part) <= 255)).slice(0, 4);
+  if (!paths.length || typeof sdp !== 'string' || sdp.length > 24576 || !sdp.startsWith('v=0\r\n'))
+    throw new Error('Invalid media description');
+  const sections = sdp.split('\r\nm=');
+  const media = sections.slice(1).map(section => section.split(' ', 1)[0]).join(',');
+  if (media !== 'audio,video,video,application' && media !== 'audio,video,video,audio,application')
+    throw new Error('Unsupported media description');
+  let candidates = 0;
+  const result = sections.map(section => {
+    const ports = new Set();
+    return section.split('\r\n').flatMap(line => {
+      if (line.startsWith('a=remote-candidates:')) return [];
+      if (!line.startsWith('a=candidate:')) return [line];
+      const fields = line.split(' ');
+      const port = Number(fields[5]), priority = Number(fields[3]);
+      if (fields[1] !== '1' || fields[2]?.toLowerCase() !== 'udp' || fields[6] !== 'typ' || fields[7] !== 'host' ||
+        !Number.isInteger(port) || port < 1024 || port > 65535 || !Number.isInteger(priority) ||
+        priority < 1 || priority > 2147483647 || ports.has(port) || candidates >= 24) return [];
+      ports.add(port);
+      return paths.slice(0, 24 - candidates).map((address, rank) =>
+        'a=candidate:orbit' + (++candidates) + ' 1 udp ' + Math.max(1, priority - rank) + ' ' + address + ' ' + port + ' typ host');
+    }).join('\r\n');
+  });
+  if (!candidates) throw new Error('No local media candidates');
+  return result.join('\r\nm=');
+}
+
+function element(type, className) {
+  const media = document.createElement(type);
+  media.className = className;
+  media.autoplay = type === 'video' || className === 'voice';
+  if (type === 'video') media.playsInline = media.muted = true;
+  media.hidden = type === 'video';
+  byId(type === 'video' ? 'videos' : 'players').append(media);
+  return media;
+}
+
+function microphoneTrack() {
+  microphoneRequest ??= navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1 }
+  }).then(stream => {
+    microphone = stream.getAudioTracks()[0];
+    microphone.enabled = !muted;
+    microphone.addEventListener('ended', () => send('capture-error'), { once:true });
+    return microphone;
+  }).catch(() => { send('capture-error'); return null; });
+  return microphoneRequest;
+}
+
+class CallLink {
+  constructor(command) {
+    this.id = command.link;
+    this.gain = command.volume ?? 100;
+    this.connection = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
+    this.connection.ontrack = event => this.track(event);
+    this.connection.ondatachannel = event => {
+      if (event.channel.label === 'orbit-media-state') this.bindControl(event.channel);
+    };
+    this.connection.onconnectionstatechange = this.connection.oniceconnectionstatechange = () => this.updateTransport();
+    this.camera = element('video', 'camera');
+    this.screen = element('video', 'screen');
+    this.audio = element('audio', 'voice');
+    this.screenAudio = element('audio', 'screen-audio');
+    this.remote = {};
+    this.published = '';
+    this.transport = '';
+    this.revision = 0;
+    this.readyDescription = false;
+    this.queue = Promise.resolve();
+    this.screenChanges = Promise.resolve();
+    this.cameraChanges = Promise.resolve();
+    this.closed = false;
+  }
+
+  report(kind, data = {}) { if (!this.closed) send(kind, { ...data, link: this.id }); }
+
+  bindControl(channel) {
+    this.control = channel;
+    channel.onopen = () => this.publish();
+    channel.onclose = () => refresh();
+    channel.onmessage = event => {
+      if (this.closed || typeof event.data !== 'string' || event.data.length > 150) return;
+      try {
+        const state = JSON.parse(event.data);
+        if (typeof state?.muted !== 'boolean' || typeof state.camera !== 'boolean' || typeof state.screen !== 'boolean') return;
+        const before = this.remote.receivingCamera !== false;
+        this.remote = state;
+        if (before !== (state.receivingCamera !== false)) void this.syncCamera();
+        this.report('remote', state);
+        refresh();
+      } catch { }
+    };
+  }
+
+  publish() {
+    if (this.control?.readyState !== 'open') return;
+    const viewed = panel && watching === this.id && this.transport === 'connected' &&
+      this.remote.screen === true && !document.hidden;
+    const message = JSON.stringify({ muted, camera: !!camera, screen: sharing,
+      receivingScreen: viewed, watchingScreen: viewed, receivingCamera: this.cameraVisible() });
+    if (message !== this.published) {
+      this.control.send(message);
+      this.published = message;
+    }
+  }
+
+  updateTransport() {
+    if (this.closed) return;
+    const pc = this.connection;
+    const ice = pc.iceConnectionState;
+    const state = this.readyDescription && pc.connectionState === 'connected' &&
+      (ice === 'connected' || ice === 'completed') ? 'connected' :
+      ['disconnected', 'failed'].includes(pc.connectionState) || ['disconnected', 'failed'].includes(ice) ? 'lost' : '';
+    if (state && state !== this.transport) {
+      this.transport = state;
+      this.report(state, { revision: this.revision });
+      refresh();
+    }
+  }
+
+  track(event) {
+    if (this.closed) return;
+    const index = this.connection.getTransceivers().indexOf(event.transceiver);
+    const stream = new MediaStream([event.track]);
+    if (index === 0) {
+      this.voice?.close();
+      try {
+        const context = audioContext ??= new AudioContext();
+        this.voice = incomingCallVoice(context, stream, context.createGain(), this.gain);
+        this.audio.srcObject = this.voice.stream;
+        this.audio.volume = 1;
+        void context.resume().catch(() => {});
+      } catch {
+        this.voice = null;
+        this.audio.srcObject = stream;
+        this.audio.volume = Math.min(.35, this.gain / 100);
+      }
+      void this.audio.play().catch(() => this.report('playback-error'));
+    } else if (index >= 1 && index <= 3) {
+      const player = index === 1 ? this.camera : index === 2 ? this.screen : this.screenAudio;
+      player.srcObject = stream;
+      if (index !== 3) void player.play().catch(() => {});
+      else player.volume = screenAudioLevel;
+      refresh();
+    }
+  }
+
+  wantsProjection() {
+    return sharing && this.transport === 'connected' && this.control?.readyState === 'open' &&
+      this.remote.receivingScreen !== false && typeof this.remote.screen === 'boolean' && !!this.screenSender;
+  }
+
+  wantsProjectionAudio() {
+    return sharingAudio && this.wantsProjection() && !!this.screenAudioSender &&
+      this.remote.receivingScreen === true && this.remote.watchingScreen === true;
+  }
+
+  syncScreen() {
+    if (this.closed || !this.screenSender) return Promise.resolve();
+    const track = this.wantsProjection() ? screenTrack : null;
+    const sound = track && this.wantsProjectionAudio() ? screenAudioTrack : null;
+    if (track === this.scheduledScreen && sound === this.scheduledScreenAudio) return this.screenChanges;
+    this.scheduledScreen = track;
+    this.scheduledScreenAudio = sound;
+    this.screenChanges = this.screenChanges.then(async () => {
+      if (this.closed || this.scheduledScreen !== track || this.scheduledScreenAudio !== sound) return;
+      if (this.screenSender.track !== track) await replaceProjectedTrack(this.screenSender, track);
+      if (!this.closed && this.scheduledScreenAudio === sound && this.screenAudioSender && this.screenAudioSender.track !== sound)
+        await this.screenAudioSender.replaceTrack(sound);
+    }).catch(() => {});
+    return this.screenChanges;
+  }
+
+  async setup(command) {
+    const offer = command.type === 'offer';
+    const pc = this.connection;
+    if (offer) {
+      const tracks = command.screenAudio ? ['audio', 'video', 'video', 'audio'] : ['audio', 'video', 'video'];
+      for (const kind of tracks) pc.addTransceiver(kind, { direction: 'sendrecv' });
+      this.bindControl(pc.createDataChannel('orbit-media-state'));
+    } else {
+      await pc.setRemoteDescription({ type:'offer', sdp:localDescription(command.sdp, command.addresses) });
+      for (const transceiver of pc.getTransceivers()) transceiver.direction = 'sendrecv';
+    }
+    const [voiceSender, cam, screen, demoAudio] = pc.getTransceivers().map(transceiver => transceiver.sender);
+    this.cameraSender = cam;
+    this.screenSender = screen;
+    this.screenAudioSender = demoAudio;
+    const voice = await microphoneTrack();
+    if (this.closed || !voice) return;
+    await voiceSender.replaceTrack(voice);
+    await this.syncCamera();
+    await this.describe(offer ? 'offer' : 'answer', false);
+  }
+
+  async describe(type, repair) {
+    if (this.closed) return;
+    const pc = this.connection;
+    const description = type === 'offer' ? await pc.createOffer({iceRestart: repair}) : await pc.createAnswer();
+    await pc.setLocalDescription(description);
+    await gatherVoiceIce(pc);
+    if (type === 'answer') this.readyDescription = true;
+    this.report(repair ? 'repair-' + type : type, { revision: this.revision, sdp: pc.localDescription?.sdp });
+    this.updateTransport();
+  }
+
+  negotiate(command) {
+    this.queue = this.queue.then(async () => {
+      if (this.closed) return;
+      const pc = this.connection;
+      if (command.type === 'offer' || command.type === 'answer') await this.setup(command);
+      else if (command.type === 'connect' || command.type === 'repair-connect') {
+        if (command.revision !== this.revision || pc.signalingState !== 'have-local-offer') return;
+        await pc.setRemoteDescription({type:'answer', sdp:localDescription(command.sdp, command.addresses)});
+        this.readyDescription = true;
+        this.updateTransport();
+      } else if (command.revision > this.revision && command.type.startsWith('repair-')) {
+        this.revision = command.revision;
+        this.readyDescription = false;
+        this.transport = '';
+        refresh();
+        if (pc.signalingState === 'have-local-offer') await pc.setLocalDescription({type:'rollback'});
+        if (command.type === 'repair-answer')
+          await pc.setRemoteDescription({type:'offer', sdp:localDescription(command.sdp, command.addresses)});
+        await this.describe(command.type === 'repair-answer' ? 'answer' : 'offer', true);
+      }
+    }).catch(() => this.report(this.revision > 0 ? 'lost' : 'link-error', { revision:this.revision }));
+  }
+
+  level(percent) {
+    this.gain = Math.max(0, Math.min(200, percent));
+    if (this.voice) this.voice.setVolume(this.gain);
+    else this.audio.volume = Math.min(.35, this.gain / 100);
+  }
+
+  cameraVisible() {
+    return panel && !document.hidden && watching === null && (grid || focusCamera === this.id) &&
+      this.remote.camera === true && this.transport === 'connected';
+  }
+
+  syncCamera() {
+    if (this.closed || !this.cameraSender) return Promise.resolve();
+    // Legacy peers omit receivingCamera and continue receiving as before.
+    const wanted = () => this.remote.receivingCamera === false ? null : camera?.getVideoTracks()[0] ?? null;
+    this.cameraChanges = this.cameraChanges.then(async () => {
+      if (this.closed) return;
+      const track = wanted();
+      if (this.cameraSender.track !== track) await this.cameraSender.replaceTrack(track);
+    }).catch(() => {});
+    return this.cameraChanges;
+  }
+
+  close() {
+    this.closed = true;
+    this.voice?.close();
+    this.connection.close();
+    stopCallScreenAudio(this.screenAudio);
+    for (const player of [this.camera, this.screen, this.audio, this.screenAudio]) {
+      player.pause();
+      player.srcObject = null;
+      player.remove();
+    }
+  }
+}
+
+function negotiate(command) {
+  let link = links.get(command.link);
+  if (!link) {
+    if (links.size >= 7 || command.type !== 'offer' && command.type !== 'answer') return;
+    link = new CallLink(command);
+    links.set(command.link, link);
+  }
+  link.negotiate(command);
+}
+
+function drop(id) {
+  const link = links.get(id);
+  if (!link) return;
+  links.delete(id);
+  link.close();
+  if (watching === id) watching = null;
+  refresh();
+}
+
+function refresh() {
+  const selected = panel ? links.get(watching) : null;
+  const screenOpen = selected?.remote.screen === true && selected.transport === 'connected' && !document.hidden;
+  document.body.toggleAttribute('data-screen', screenOpen);
+  document.body.toggleAttribute('data-self', panel && !!camera && !screenOpen && !document.hidden);
+  let count = 0;
+  for (const link of links.values()) {
+    const show = screenOpen && selected === link;
+    link.screen.hidden = !show;
+    link.camera.hidden = !link.cameraVisible();
+    if (!link.camera.hidden) count++;
+    if (show && link.screenAudio.srcObject) playCallScreenAudio(link.screenAudio);
+    else stopCallScreenAudio(link.screenAudio);
+    link.publish();
+  }
+  if (document.body.dataset.cameras !== String(count)) document.body.dataset.cameras = String(count);
+  const viewers = Array.from(links.values());
+  projection.update(viewers.some(link => link.wantsProjection()), viewers.some(link => link.wantsProjectionAudio()));
+  for (const link of viewers) void link.syncScreen();
+}
+document.addEventListener('visibilitychange', refresh);
+
+function mute(value) {
+  muted = value;
+  if (microphone) microphone.enabled = !value;
+  for (const link of links.values()) link.publish();
+}
+
+function level(id, percent) { links.get(id)?.level(percent); }
+
+function viewing(shown, screen, focus = null, showGrid = screen == null && focus == null) {
+  panel = shown;
+  watching = screen;
+  focusCamera = focus;
+  grid = showGrid;
+  refresh();
+}
+
+function shareScreen(on, audio) {
+  sharing = on;
+  sharingAudio = on && audio === true;
+  refresh();
+}
+
+async function useCamera(on) {
+  const attempt = ++cameraRevision;
+  if (!on) {
+    camera?.getTracks().forEach(track => track.stop());
+    camera = null;
+    byId('self').srcObject = null;
+  } else {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio:false, video:{ facingMode:'user',
+        width:{ideal:960,max:1280}, height:{ideal:540,max:720}, frameRate:{ideal:24,max:30} } });
+      if (attempt !== cameraRevision) { stream.getTracks().forEach(track => track.stop()); return; }
+      camera = stream;
+      byId('self').srcObject = stream;
+      void byId('self').play().catch(() => {});
+    } catch {
+      stream?.getTracks().forEach(track => track.stop());
+      if (attempt === cameraRevision) send('camera-error');
+      return;
+    }
+  }
+  await Promise.all(Array.from(links.values(), link => link.syncCamera()));
+  if (attempt === cameraRevision) refresh();
+}
+
+send('ready');

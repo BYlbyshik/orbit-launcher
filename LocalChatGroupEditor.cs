@@ -30,9 +30,9 @@ sealed partial class OrbitSession
         confirm.IsDefault = true;
         void Update() => confirm.IsEnabled = selection.Count is >= 2 and < LocalMessenger.GroupMemberLimit &&
             !string.IsNullOrWhiteSpace(name.Text);
-        foreach (var contact in contacts.OrderBy(contact => contact.Name))
+        foreach (var contact in contacts.OrderBy(contact => contact.DisplayName))
         {
-            var check = new CheckBox { Content = Label(contact.Name, 13, Text), Margin = new Thickness(4) };
+            var check = new CheckBox { Content = Label(contact.DisplayName, 13, Text), Margin = new Thickness(4) };
             check.Checked += (_, _) => { selection.Add(contact.Id); Update(); };
             check.Unchecked += (_, _) => { selection.Remove(contact.Id); Update(); };
             rows.Children.Add(check);

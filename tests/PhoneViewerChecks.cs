@@ -1,0 +1,101 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Orbit;
+
+// Local-only, temporary profile. Android confirms the invitation before any media can move.
+sealed partial class LocalCall
+{
+    Task<string> Probe(string js) => browser!.View.CoreWebView2.ExecuteScriptAsync(js);
+
+    internal async Task CheckViewer(MobileHost phone, LocalCall screen, LocalCall camera, CancellationToken token)
+    {
+        static void Mark(string name, string text = "ok") => File.WriteAllText(name, text);
+        async Task Await(Func<bool> ready, string checkpoint)
+        {
+            Mark("stage", checkpoint);
+            while (!ready())
+            {
+                if (ended || File.Exists("cancel")) throw new Exception("Aborted at " + checkpoint);
+                await Task.Delay(120, token);
+            }
+        }
+        async Task CheckMedia(string expression)
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                if (await Probe("Boolean(" + expression + ")") == "true") return;
+                await Task.Delay(100, token);
+            }
+            throw new Exception("Video routing: " + expression + " " + await Probe(
+                "({watch:phoneVoice.current?.viewing,demo:!!phoneVoice.current?.demoStream,kind:phoneVoice.current?.returnSender?.track?.kind,viewer:phoneVoice.screenViewer?.name})"));
+        }
+        phone.UpdateAppearance(MobileAppearance.Default.WithTheme(GameConsoleTheme.Violet), null);
+        var code = phone.NewInvitation();
+        int split = code.IndexOf(':') + 1;
+        var config = JsonNode.Parse(Convert.FromBase64String(code[split..]))!;
+        config["host"] = "10.0.2.2";
+        Mark("invite-code", code[..split] + Convert.ToBase64String(Encoding.UTF8.GetBytes(config.ToJsonString())));
+        await Await(() => phone.Pending != null, "pairing");
+        var pending = phone.Pending!;
+        Mark("comparison", pending.Comparison);
+        await Await(() => File.Exists("approve"), "comparison");
+        if (!phone.Approve(pending.Id, allowLaunch: false, allowCalls: true, allowCallAudio: true, allowCallVideo: true))
+            throw new Exception("Pairing failed");
+        await Await(() => phone.PhoneOnline(pending.Id), "phone online");
+        // Even with the PC preview hidden, the mobile viewer can request this one screen.
+        await Probe("for (const p of peers.values()) p.receivingScreen = false; refreshStage()");
+        await screen.Probe("window.checkViewerSource(true,true)");
+        await camera.Probe("window.checkViewerSource(false,true)");
+        Mark("paired");
+        await Await(() => PhoneAudio && phoneVoice?.Sources.Length == 2, "phone audio and both sources");
+        var bridge = phoneVoice!;
+        var share = bridge.Sources.Single(entry => entry.Screen);
+        var cam = bridge.Sources.Single(entry => !entry.Screen);
+        if (share.Name != "Мира" || cam.Name != "Никита" || bridge.Viewing || bridge.Camera)
+            throw new Exception("Unexpected initial video choice");
+        await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
+        int before = await InboundAudioForTest();
+        Mark("sources");
+        await Await(() => bridge.Target?.Id == share.Id && bridge.Viewing, "select screen");
+        await CheckMedia("phoneVoice.screenViewer?.name === 'Мира' && phoneVoice.current.demoStream && phoneVoice.current.returnSender.track === phoneVoice.screenViewer.screen.srcObject.getVideoTracks()[0]");
+        Mark("screen");
+        await Await(() => bridge.Target?.Id == cam.Id && bridge.Viewing, "switch to camera");
+        await CheckMedia("!phoneVoice.screenViewer && !phoneVoice.current.demoStream && phoneVoice.current.returnSender.track === [...peers.values()].find(p => p.name === 'Никита').camera.srcObject.getVideoTracks()[0]");
+        await CheckMedia("peers.get(presentingPeer)?.name === 'Мира'");
+        Mark("camera");
+        await Await(() => File.Exists("stop-camera"), "stop remote camera");
+        await camera.Probe("window.checkViewerSource(false,false)");
+        await Await(() => bridge.Sources.Length == 1 && bridge.Target == null && !bridge.Viewing, "no automatic fallback");
+        await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
+        await camera.Probe("window.checkViewerSource(false,true)");
+        await Await(() => bridge.Sources.Length == 2, "new camera generation");
+        var stale = new MobileVoiceCommand("voice-video", bridge.Device, SessionId, bridge.Id, null, "127.0.0.1",
+            false, false, true, false, 0, VideoTarget: cam.Id);
+        var result = await HandleMobileVoice(stale, bridge.Permitted, bridge.VideoPermitted, bridge.ScreenPermitted, token);
+        if (result.Viewing || bridge.Target != null || bridge.Sources.Any(s => s.Id == cam.Id))
+            throw new Exception("Stale target selected");
+        Mark("stopped");
+        await Await(() => bridge.Target?.Id == share.Id && bridge.Viewing, "select again");
+        await CheckMedia("phoneVoice.current.demoStream && phoneVoice.current.returnSender.track");
+        Mark("resumed");
+        await Await(() => !bridge.Viewing, "hide viewer");
+        await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
+        Mark("hidden");
+        await Await(() => bridge.Viewing, "open for revocation");
+        phone.SetVideoPermission(pending.Id, false);
+        await Await(() => !bridge.Video && !bridge.Viewing && bridge.Sources.Length == 0, "revoke video");
+        await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
+        int after = await InboundAudioForTest();
+        if (after <= before || !PhoneAudio || ConnectedForTest != 2) throw new Exception("Voice interrupted");
+        Mark("revoked");
+        await Await(() => File.Exists("finish"), "confirm mobile controls");
+        Console.WriteLine($"Android viewer: independent screen with audio, camera, stale choice, source loss, hide and video revocation passed; minimum audio packets {before} -> {after}.");
+        Mark("passed");
+    }
+}

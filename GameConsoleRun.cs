@@ -1,0 +1,283 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Threading;
+
+namespace Orbit;
+
+sealed record GameLaunchProfile(bool QuietDesktop, bool PauseCharts, bool ReturnToConsole)
+{
+    internal static GameLaunchProfile For(Preferences settings, GameConsoleEntry entry) =>
+        settings.GameLaunchProfiles is { } profiles && profiles.TryGetValue(entry.Key, out var saved) && saved is not null
+            ? saved : entry.Kind == GameConsoleKind.Apps ? new(false, false, false) : new(true, false, true);
+}
+
+sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, long start)
+{
+    internal GameConsoleEntry Entry { get; } = entry;
+    internal GameLaunchProfile Profile { get; set; } = profile;
+    internal long HandoffUntil { get; } = start + 1400;
+    internal long ObserveUntil { get; } = start + 120000;
+    internal RunningWindow? Window { get; set; }
+    internal nint Candidate { get; private set; }
+    internal int Observation { get; private set; }
+    internal bool Inspecting { get; set; }
+    internal long LastActive { get; set; }
+    internal bool Foreground { get; set; }
+    internal bool InHandoff { get; set; } = true;
+    internal string? ImLauncher { get; set; }
+    internal long NextInspection { get; private set; }
+    int retries;
+    long firstMatch, replacementUntil;
+    bool replacementUsed;
+    internal bool ChangingWindows => replacementUntil != 0;
+    internal bool Waiting => InHandoff || ChangingWindows;
+
+    internal bool Quiet => Profile.QuietDesktop && (Foreground || InHandoff);
+    internal bool PauseCharts => Profile.PauseCharts && (Foreground || InHandoff);
+    internal bool ShouldReturn(long now, nint foreground) => Profile.ReturnToConsole &&
+        (Window is not null || ChangingWindows) && LastActive > 0 && now - LastActive is >= 0 and < 3200 &&
+        foreground != 0 && Native.IsDesktopWindow(foreground);
+
+    internal void Match(RunningWindow window, long now)
+    {
+        if (firstMatch == 0) firstMatch = now;
+        Window = window;
+        Foreground = true;
+        LastActive = now;
+        replacementUntil = NextInspection = 0;
+    }
+
+    internal void RetryInspection(long now)
+    {
+        // The foreground event can precede both visibility and process metadata.
+        // Bound retries to startup so an unrelated foreground window is never polled indefinitely.
+        NextInspection = Window is null && now < ObserveUntil && retries < 2 ? now + (++retries * 350) : 0;
+    }
+
+    internal bool WaitForReplacement(long now)
+    {
+        if (ChangingWindows) return now < replacementUntil;
+        if (replacementUsed || Entry.Kind == GameConsoleKind.Apps || firstMatch == 0 ||
+            now - firstMatch > 12000 || now - LastActive >= 1500) return false;
+        // Allow one short gap between a bootstrap window and the main game process.
+        replacementUsed = true;
+        replacementUntil = now + 1450;
+        Window = null;
+        Foreground = false;
+        ChangeCandidate(0);
+        return true;
+    }
+
+    internal void ChangeCandidate(nint handle)
+    {
+        Candidate = handle;
+        Observation++;
+        Inspecting = false;
+        NextInspection = retries = 0;
+    }
+
+    internal RunningWindow? Inspect(nint handle, RunningWindow? prior, string? launcher)
+    {
+        var app = RunningApps.InspectGameWindow(handle);
+        var window = app?.Windows.FirstOrDefault(candidate => candidate.Handle == handle);
+        return app is not null && window is not null && Matches(app, window, prior, launcher) ? window : null;
+    }
+
+    internal bool Matches(RunningApp app, RunningWindow window, RunningWindow? prior, string? launcher)
+    {
+        if (prior is not null && prior.AppProcessId == window.AppProcessId && prior.ProcessStarted == window.ProcessStarted)
+            return true;
+        switch (Entry.Kind)
+        {
+            case GameConsoleKind.Steam:
+                return Entry.App?.SteamInstallDirectory is { Length: > 0 } directory && IsBelow(app.Executable, directory);
+            case GameConsoleKind.Apps:
+                return Entry.App is { } item && RunningApps.Matches(item, app);
+            case GameConsoleKind.Packs:
+                if (launcher is null || Path.GetFileName(app.Executable).ToLowerInvariant() is not ("java.exe" or "javaw.exe"))
+                    return false;
+                return RunningApps.IsLaunchedBy(window, launcher);
+            default:
+                return false;
+        }
+    }
+
+    internal static bool IsBelow(string executable, string directory)
+    {
+        if (!Path.IsPathFullyQualified(executable) || !Path.IsPathFullyQualified(directory)) return false;
+        try
+        {
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + Path.DirectorySeparatorChar;
+            return Path.GetFullPath(executable).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { return false; }
+    }
+}
+
+sealed partial class OrbitSession
+{
+    readonly DispatcherTimer gameRunWatch = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(850) };
+    GameConsoleRun? gameRun;
+    bool restoringConsoleGame;
+
+    bool GameRequiresQuiet => gameRun?.Quiet == true;
+    bool GamePausesCharts => gameRun?.PauseCharts == true && gameConsole?.IsConsoleForeground != true;
+
+    void AttachConsoleRun(GameConsoleWindow console)
+    {
+        console.LaunchStarting += BeginConsoleRun;
+        console.LaunchProfileChanged += ConsoleRunProfileChanged;
+        console.ResumeGameRequested += ResumeConsoleGame;
+        console.ForegroundChanged += active =>
+        {
+            if (active && gameRun is { } run)
+            {
+                run.ChangeCandidate(0);
+                run.Foreground = run.InHandoff = false;
+            }
+            if (!ApplyDesktopFocus()) RefreshIncomingCallNotice();
+        };
+    }
+
+    void BeginConsoleRun(GameConsoleEntry entry)
+    {
+        if (exiting) return;
+        // Opening an auxiliary program or hosting a server should not displace a running game.
+        if (entry.Target?.Action == "host") return;
+        var profile = GameLaunchProfile.For(settings, entry);
+        if (entry.Kind == GameConsoleKind.Apps && !profile.QuietDesktop && !profile.PauseCharts &&
+            !profile.ReturnToConsole && gameRun is { Window: not null, Entry.Kind: not GameConsoleKind.Apps }) return;
+        gameRun = new GameConsoleRun(entry, profile, Environment.TickCount64);
+        if (!monitor.IsEnabled) gameRunWatch.Start();
+        ApplyDesktopFocus();
+    }
+
+    void ConsoleRunProfileChanged(GameConsoleEntry entry, GameLaunchProfile profile)
+    {
+        if (gameRun is not { } run || run.Entry.Key != entry.Key) return;
+        run.Profile = profile;
+        ApplyDesktopFocus();
+    }
+
+    void ObserveConsoleGame(nint foreground)
+    {
+        if (gameRun is not { } run) return;
+        long now = Environment.TickCount64;
+        if (run.InHandoff && now >= run.HandoffUntil) run.InHandoff = false;
+        bool external = foreground != 0 && !Native.IsOwnWindow(foreground) && !Native.IsDesktopWindow(foreground);
+        bool changed = foreground != run.Candidate;
+        if (changed) run.ChangeCandidate(foreground);
+        run.Foreground = external && run.Window is { } tracked && tracked.Handle == foreground &&
+            RunningApps.IsSameGameWindow(tracked);
+        if (run.Foreground) run.LastActive = now;
+        else if (external && !run.Inspecting && (changed || run.NextInspection > 0 && now >= run.NextInspection)
+            && (now < run.ObserveUntil || run.Window is not null))
+            InspectConsoleCandidate(run, foreground);
+    }
+
+    async void InspectConsoleCandidate(GameConsoleRun run, nint handle)
+    {
+        // Resolving a shortcut, a packaged app or Java's parent can take longer than a frame.
+        // Do not block the high-priority foreground hook, or adopt a stale result after Alt+Tab.
+        int observation = run.Observation;
+        run.Inspecting = true;
+        var prior = run.Window;
+        var launcher = run.ImLauncher;
+        RunningWindow? result = null;
+        try { result = await Task.Run(() => run.Inspect(handle, prior, launcher)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
+            or ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+        if (exiting || !ReferenceEquals(gameRun, run) || observation != run.Observation || run.Candidate != handle) return;
+        run.Inspecting = false;
+        run.InHandoff = false;
+        if (result is not null && RunningApps.IsSameGameWindow(result))
+            run.Match(result, Environment.TickCount64);
+        else run.RetryInspection(Environment.TickCount64);
+        ApplyDesktopFocus();
+    }
+
+    void TickConsoleRun()
+    {
+        if (gameRun is null || exiting) { gameRunWatch.Stop(); return; }
+        RefreshFullscreen();
+        CheckConsoleGameLifetime();
+    }
+
+    void CheckConsoleGameLifetime()
+    {
+        if (!exiting && desktopGame is not null) CheckDesktopGame();
+        if (gameRun is not { } run || exiting) return;
+        long now = Environment.TickCount64;
+        if (run.Inspecting && now < run.ObserveUntil) return;
+        // Return only when the tracked process exited and the desktop is still in front.
+        if (run.ChangingWindows || run.Window is { } window && !RunningApps.GameProcessStillRunning(window))
+        {
+            if (run.WaitForReplacement(now)) { ApplyDesktopFocus(); return; }
+            nint foreground = Native.GetForegroundWindow();
+            bool returnNow = run.ShouldReturn(now, foreground);
+            EndConsoleRun();
+            if (returnNow && foreground == Native.GetForegroundWindow()) gameConsole?.Present();
+        }
+        else if (run.Window is null && now >= run.ObserveUntil)
+            EndConsoleRun();
+    }
+
+    void UpdateConsoleRun()
+    {
+        gameConsole?.UpdateIslandTarget(gameRun is { Foreground: true } ? gameRun.Window : null);
+        gameConsole?.SetGameRun(gameRun?.Window is not null ? gameRun.Entry : null,
+            waiting: gameRun?.Waiting == true, chartsPaused: GamePausesCharts);
+        PublishMobileGame();
+    }
+
+    void PublishMobileGame()
+    {
+        if (mobileHost is not { } host) return;
+        var run = gameRun;
+        var target = run is { Waiting: true } or { Window: not null } ? run.Entry.MobileKey : desktopGame?.Entry.MobileKey;
+        host.UpdateGameActivity(target, run?.Waiting == true);
+    }
+
+    void EndConsoleRun()
+    {
+        if (gameRun is null) return;
+        gameRun = null;
+        gameRunWatch.Stop();
+        ApplyDesktopFocus();
+    }
+
+    async Task ResumeConsoleGame()
+    {
+        if (restoringConsoleGame || gameConsole is not { } console || gameRun is not { Window: { } window } run) return;
+        restoringConsoleGame = true;
+        try
+        {
+            var result = await Task.Run(() => RunningApps.Restore(window, () =>
+                !Volatile.Read(ref exiting) && ReferenceEquals(Volatile.Read(ref gameRun), run) &&
+                ReferenceEquals(Volatile.Read(ref gameConsole), console)));
+            if (exiting || !ReferenceEquals(gameConsole, console) || !ReferenceEquals(gameRun, run)) return;
+            if (result == WindowActivation.Foreground)
+            {
+                console.MinimizeForGame();
+                RefreshFullscreen();
+            }
+            else if (result is WindowActivation.Unavailable or WindowActivation.Background)
+            {
+                run.ChangeCandidate(0);
+                if (!RunningApps.GameProcessStillRunning(window)) EndConsoleRun();
+                else
+                {
+                    run.Window = null;
+                    run.Foreground = false;
+                    ApplyDesktopFocus();
+                }
+                console.ShowFailure("Окно игры пока недоступно.");
+            }
+            else console.ShowFailure(result == WindowActivation.Busy ? "Окно игры пока не отвечает." : "Windows ждёт подтверждения в панели задач.");
+        }
+        finally { restoringConsoleGame = false; }
+    }
+}

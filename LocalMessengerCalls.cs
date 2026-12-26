@@ -13,7 +13,7 @@ enum ChatCallAction
 }
 
 sealed record ChatCallSignal(string Peer, Guid Session, ChatCallAction Action, string? Description,
-    Guid? Group = null, int Revision = 0, Guid? Member = null, Guid? Target = null);
+    Guid? Group = null, int Revision = 0, Guid? Member = null, Guid? Target = null, bool ScreenAudio = false);
 
 sealed partial class LocalMessenger
 {
@@ -205,7 +205,7 @@ sealed partial class LocalMessenger
             Contact(peer, includeBlocked: action == ChatCallAction.End) is not { } contact)
             return false;
         var frame = new Frame(1, RepeatableCall, Guid.NewGuid(), Text: description, GroupId: group, CallId: session,
-            CallAction: action, CallRevision: revision, CallMember: member, CallTarget: target);
+            CallAction: action, CallRevision: revision, CallMember: member, CallTarget: target, CallScreenAudio: true);
         if (await Exchange(contact, frame, token).ConfigureAwait(false)) return true;
 
         // Older receivers ignore call-v2. Their fallback goes over one route and keeps the original frame ID.
@@ -230,7 +230,7 @@ sealed partial class LocalMessenger
             recentCallOrder.Enqueue(key);
             if (recentCallOrder.Count > RecentCallLimit) receivedCalls.Remove(recentCallOrder.Dequeue());
             received(new ChatCallSignal(peer, session, action, frame.Text, frame.GroupId, frame.CallRevision,
-                frame.CallMember, frame.CallTarget));
+                frame.CallMember, frame.CallTarget, frame.CallScreenAudio));
             return true;
         }
     }

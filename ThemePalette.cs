@@ -167,16 +167,16 @@ sealed partial class OrbitSession
         return result;
     }
 
-    static string Hex(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+    internal static string Hex(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
 
-    static Color? ParseHex(string raw)
+    internal static Color? ParseHex(string raw)
     {
         string text = raw.Trim().TrimStart('#');
         if (text.Length == 3) text = string.Concat(text.SelectMany(value => new[] { value, value }));
         return ReadThemeColor("#" + text);
     }
 
-    static (double Hue, double Saturation, double Value) ToHsv(Color color)
+    internal static (double Hue, double Saturation, double Value) ToHsv(Color color)
     {
         double r = color.R / 255d, g = color.G / 255d, b = color.B / 255d;
         double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b));
@@ -186,7 +186,7 @@ sealed partial class OrbitSession
         return ((h * 60 + 360) % 360, delta / max, max);
     }
 
-    static Color FromHsv(double hue, double saturation, double value)
+    internal static Color FromHsv(double hue, double saturation, double value)
     {
         double sector = (hue % 360) / 60;
         double chroma = value * saturation, x = chroma * (1 - Math.Abs(sector % 2 - 1)), offset = value - chroma;
@@ -199,7 +199,7 @@ sealed partial class OrbitSession
             (byte)Math.Round(255 * (b + offset)));
     }
 
-    sealed class PaletteField : FrameworkElement
+    internal sealed class PaletteField : FrameworkElement
     {
         static readonly Pen Outer = new(Brushes.Black, 3.2);
         static readonly Pen Inner = new(Brushes.White, 1.4);
@@ -284,17 +284,22 @@ sealed partial class OrbitSession
         protected override void OnKeyDown(KeyEventArgs e)
         {
             double step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? .08 : .015;
+            e.Handled = Nudge(e.Key, step);
+        }
+
+        internal bool Nudge(Key key, double step)
+        {
             double x = saturation, y = hueStrip ? hue / 360 : 1 - brightness;
-            switch (e.Key)
+            switch (key)
             {
                 case Key.Up: y -= step; break;
                 case Key.Down: y += step; break;
                 case Key.Left when !hueStrip: x -= step; break;
                 case Key.Right when !hueStrip: x += step; break;
-                default: return;
+                default: return false;
             }
             Changed?.Invoke(Math.Clamp(x, 0, 1), Math.Clamp(y, 0, 1));
-            e.Handled = true;
+            return true;
         }
     }
 }

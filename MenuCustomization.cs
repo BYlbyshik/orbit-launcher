@@ -15,9 +15,7 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    readonly DispatcherTimer widgetTimer = new() { Interval = TimeSpan.FromSeconds(1) };
-    readonly List<Action> widgetUpdates = new();
-    readonly Dictionary<FrameworkElement, Action> islandWidgetUpdates = new();
+    readonly DispatcherTimer widgetTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
     MenuSection? ActiveSection => settings.Sections.FirstOrDefault(section => SectionPage(section) == page);
     static string SectionPage(MenuSection section) => "section:" + section.Id.ToString("N");
 
@@ -31,12 +29,14 @@ sealed partial class OrbitSession
 
     (Window Dialog, StackPanel Body) CreateEditor(string title, double width = 490)
     {
+        var shown = app.Windows.OfType<Window>().Where(window => window.IsVisible).ToArray();
+        var owner = shown.FirstOrDefault(window => window.IsActive) ??
+            (launcher.IsVisible ? launcher : dock.IsVisible ? dock : shown.FirstOrDefault());
         var dialog = new Window
         {
-            Owner = app.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive)
-                ?? (launcher.IsVisible ? launcher : dock),
+            Owner = owner,
             Title = title, Width = width, SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = owner is not null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen, ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = false, Background = Chrome(ThemeTone.Window, "#161C30"), Foreground = Text, FontFamily = launcher.FontFamily
         };
         var body = new StackPanel { Margin = new Thickness(22, 18, 22, 20) };
@@ -198,6 +198,7 @@ sealed partial class OrbitSession
         MenuWidgetKind.YandexMusic => "Яндекс Музыка",
         MenuWidgetKind.AuraMusic => "Aura · Музыка",
         MenuWidgetKind.LocalChat => "Локальные чаты",
+        MenuWidgetKind.LocalCall => "Текущий звонок",
         MenuWidgetKind.Custom => "Пользовательский виджет",
         MenuWidgetKind.ImLauncher => "ImLauncher",
         MenuWidgetKind.GitHub => "GitHub",
@@ -217,6 +218,7 @@ sealed partial class OrbitSession
         MenuWidgetKind.Custom => "\uE943",
         MenuWidgetKind.ImLauncher => "\uE7FC",
         MenuWidgetKind.LocalChat => "\uE8BD",
+        MenuWidgetKind.LocalCall => "\uE717",
         MenuWidgetKind.GitHub => "\uE943",
         MenuWidgetKind.Html => "\uE943",
         _ => "\uE7FC"
@@ -233,7 +235,7 @@ sealed partial class OrbitSession
         }
         if (WidgetMetrics.IsMonitor(widget))
         {
-            widget.View = WidgetView.Chart;
+            widget.View = VisibleMonitorView(WidgetView.Chart);
             if (EditMonitor(widget) is not { } configured) return null;
             widget = configured;
         }
@@ -284,15 +286,6 @@ sealed partial class OrbitSession
         body.Children.Add(header);
         bool inIsland = ReferenceEquals(widgets, settings.IslandWidgets);
         var menu = new ContextMenu();
-        void TrackRefresh(Action refresh)
-        {
-            if (inIsland)
-            {
-                card.Loaded += (_, _) => islandWidgetUpdates[card] = refresh;
-                card.Unloaded += (_, _) => islandWidgetUpdates.Remove(card);
-            }
-            else (desktopEntry is null ? widgetUpdates : desktopWidgetUpdates).Add(refresh);
-        }
         void EditNote()
         {
             string? updated = EditText("Изменить заметку", "Текст заметки", widget.Content, 3000, multiline: true);
@@ -447,6 +440,11 @@ sealed partial class OrbitSession
             body.Children.Add(ChatWidget(widget, RefreshWidget));
             return card;
         }
+        if (widget.Kind == MenuWidgetKind.LocalCall)
+        {
+            body.Children.Add(CallControls());
+            return card;
+        }
         if (widget.Kind == MenuWidgetKind.ImLauncher)
         {
             body.Children.Add(ImLauncherBody(widget, RefreshWidget));
@@ -493,7 +491,7 @@ sealed partial class OrbitSession
                 : Math.Clamp(desktopEntry.Height - 138, 35, 645);
             body.Children.Add(MonitoringBody(widget, state, out var refresh, plotHeight));
             refresh();
-            TrackRefresh(refresh);
+            WatchWidgetActivity(card, refresh);
             return card;
         }
 
@@ -512,7 +510,7 @@ sealed partial class OrbitSession
             secondary.Text = now.ToString("dddd, d MMMM", CultureInfo.GetCultureInfo("ru-RU"));
         };
         update();
-        TrackRefresh(update);
+        WatchWidgetActivity(card, update);
         return card;
     }
 

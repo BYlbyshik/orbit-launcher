@@ -1,0 +1,206 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Threading;
+
+namespace Orbit;
+
+sealed record MobileCallInfo(Guid? Id, string Phase, string Title, bool CanMute = false, bool Muted = false,
+    bool CanMoveAudio = false, bool PhoneAudio = false, MobileCallParticipant[]? Participants = null);
+sealed record MobileCallParticipant(string Id, string Name);
+sealed record MobileCallCommand(string Kind, Guid CallId, string? Conversation, bool Muted);
+sealed record MobileCallResult(string State, MobileCallInfo? Call = null);
+
+sealed partial class MobileHost
+{
+    readonly Func<MobileHost, MobileCallCommand, Func<bool>, CancellationToken, Task<MobileCallResult>>? dispatchCall;
+    readonly Dictionary<Guid, ChatRequestBudget> callBudgets = new();
+    readonly Dictionary<(Guid Device, Guid Request), long> recentCallRequests = new();
+    readonly Dictionary<Guid, TaskCompletionSource> callWatchers = new();
+    Guid callRevision = Guid.NewGuid();
+    MobileCallInfo? incomingCall;
+
+    internal void SetIncomingCall(MobileCallInfo? value)
+    {
+        lock (gate)
+        {
+            if (closed || incomingCall == value) return;
+            incomingCall = value;
+            callRevision = Guid.NewGuid();
+            foreach (var watcher in callWatchers.Values) watcher.TrySetResult();
+        }
+    }
+
+    bool CallAccess(Guid device, string digest) => !closed && devices.Any(entry => entry.Device.Id == device &&
+        entry.Device.CanControlCalls && MatchesSecret(entry.KeyHash, digest));
+
+    async Task<Reply> WatchCalls(Command command, string digest, CancellationToken token)
+    {
+        if (dispatchCall is null) return new Reply("unavailable");
+        TaskCompletionSource watcher;
+        lock (gate)
+        {
+            if (!CallAccess(command.Device, digest)) return new Reply("denied");
+            seenPhones[command.Device] = Environment.TickCount64;
+            if (panelWatchers.TryGetValue(command.Device, out var panelWatcher)) panelWatcher.TrySetResult();
+            if (command.CallRevision != callRevision) return CallWatchSnapshot();
+            if (callWatchers.TryGetValue(command.Device, out var previous)) previous.TrySetResult();
+            callWatchers[command.Device] = watcher = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        try
+        {
+            try { await watcher.Task.WaitAsync(TimeSpan.FromSeconds(22), token).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+            lock (gate)
+            {
+                if (!CallAccess(command.Device, digest)) return new Reply("denied");
+                return callWatchers.GetValueOrDefault(command.Device) == watcher ? CallWatchSnapshot() : new Reply("changed");
+            }
+        }
+        finally
+        {
+            lock (gate)
+                if (callWatchers.GetValueOrDefault(command.Device) == watcher) callWatchers.Remove(command.Device);
+        }
+    }
+
+    Reply CallWatchSnapshot() => new("call-watch", Call: incomingCall, CallRevision: callRevision);
+
+    internal void SetCallPermission(Guid id, bool allowed)
+    {
+        lock (gate)
+        {
+            if (closed || !devices.Any(entry => entry.Device.Id == id && entry.Device.CanControlCalls != allowed)) return;
+            SaveDevices(devices.Select(entry => entry.Device.Id == id
+                ? entry with { Device = entry.Device with { CanControlCalls = allowed } } : entry).ToArray());
+            if (!allowed) ClearCallRequests(id);
+        }
+        Changed?.Invoke();
+    }
+
+    void ClearCallRequests(Guid device)
+    {
+        callBudgets.Remove(device);
+        if (callWatchers.TryGetValue(device, out var watcher)) watcher.TrySetResult();
+        foreach (var key in recentCallRequests.Keys.Where(key => key.Device == device).ToArray())
+            recentCallRequests.Remove(key);
+    }
+
+    async Task<Reply> HandleCall(Command command, string digest, CancellationToken token)
+    {
+        if (dispatchCall is null) return new Reply("unavailable");
+        string kind = command.Kind!;
+        bool status = kind == "call-status";
+        var key = (command.Device, command.RequestId);
+
+        bool HasPermission() => CallAccess(command.Device, digest);
+
+        bool MayDispatch()
+        {
+            lock (gate) return HasPermission() && (status || recentCallRequests.ContainsKey(key));
+        }
+
+        lock (gate)
+        {
+            if (!HasPermission()) return new Reply("denied");
+            if (!status)
+            {
+                if (command.RequestId == Guid.Empty || (kind == "call-start"
+                    ? command.Conversation is not { Length: > 0 and <= 64 }
+                    : command.CallId == Guid.Empty)) return new Reply("invalid");
+
+                long now = Environment.TickCount64;
+                foreach (var old in recentCallRequests.Where(item => now - item.Value >= 120000).Select(item => item.Key).ToArray())
+                    recentCallRequests.Remove(old);
+                if (recentCallRequests.ContainsKey(key)) return new Reply("duplicate");
+                if (!callBudgets.TryGetValue(command.Device, out var budget))
+                    callBudgets[command.Device] = budget = new ChatRequestBudget(8, 10000);
+                if (!budget.TryTake()) return new Reply("busy");
+                recentCallRequests.Add(key, now);
+            }
+        }
+
+        var request = new MobileCallCommand(kind, command.CallId, command.Conversation, command.Muted);
+        var result = await dispatchCall(this, request, MayDispatch, token).ConfigureAwait(false);
+        lock (gate)
+            return HasPermission() ? new Reply(result.State, Call: result.Call) : new Reply("denied");
+    }
+}
+
+sealed partial class OrbitSession
+{
+    string? mobileDialing;
+
+    MobileCallInfo? MobileCallSnapshot() => localCall is { } call
+        ? new(call.SessionId, call.CallPhase, call.DockTitle, call.HasMedia, call.MicMuted, call.CanMoveAudio, call.PhoneAudio,
+            call.PhoneAudio ? call.PhoneParticipants() : null)
+        : mobileDialing is { } name ? new(null, "dialing", name) : null;
+
+    void PublishMobileIncomingCall()
+    {
+        var call = localCall;
+        mobileHost?.SetIncomingCall(call is { Ringing: true } ? new(call.SessionId, "ringing", call.DockTitle) : null);
+    }
+
+    internal async Task<MobileCallResult> DispatchMobileCall(MobileHost host, MobileCallCommand request,
+        Func<bool> permitted, CancellationToken token)
+    {
+        if (app.Dispatcher.HasShutdownStarted) return new("unavailable");
+        bool Available() => !exiting && ReferenceEquals(mobileHost, host) && permitted();
+
+        return await app.Dispatcher.InvokeAsync(() =>
+        {
+            if (token.IsCancellationRequested || !Available()) return new MobileCallResult("denied");
+            if (request.Kind == "call-status") return new MobileCallResult("call", MobileCallSnapshot());
+            if (request.Kind == "call-start")
+            {
+                if (localCall is not null || mobileDialing is not null || findingDirectCall || findingGroupCall)
+                    return new MobileCallResult("busy", MobileCallSnapshot());
+
+                var service = localChat;
+                if (service?.Listening != true) return new MobileCallResult("offline");
+                string? title = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == request.Conversation &&
+                    !service.IsBlocked(contact.Id))?.DisplayName ??
+                    service.Profile.Groups.FirstOrDefault(room => room.Conversation == request.Conversation &&
+                        room.State == ChatGroupState.Joined)?.Name;
+                if (title is null) return new MobileCallResult("unavailable");
+                mobileDialing = title;
+                _ = DialMobileCall(request.Conversation!, Available);
+                return new MobileCallResult("accepted", MobileCallSnapshot());
+            }
+            if (localCall is not { } current || current.SessionId != request.CallId)
+                return new MobileCallResult("changed", MobileCallSnapshot());
+
+            switch (request.Kind)
+            {
+                case "call-answer" when current.Ringing:
+                    _ = AnswerMobileCall(current);
+                    break;
+                case "call-decline" when current.Ringing:
+                case "call-end":
+                    current.Shutdown();
+                    break;
+                case "call-mute" when current.HasMedia:
+                    current.SetCallMicMuted(request.Muted);
+                    break;
+                default:
+                    return new MobileCallResult("changed", MobileCallSnapshot());
+            }
+            return new MobileCallResult("accepted", MobileCallSnapshot());
+        }, DispatcherPriority.Input, token).Task.ConfigureAwait(false);
+    }
+
+    async Task DialMobileCall(string conversation, Func<bool> permitted)
+    {
+        try { await CallContactAsync(conversation, permitted); }
+        finally { mobileDialing = null; }
+    }
+
+    async Task AnswerMobileCall(LocalCall call)
+    {
+        try { await call.Answer(); }
+        catch (Exception ex) when (ChatError(ex)) { if (!exiting) call.Fail(ex.Message); }
+    }
+}
