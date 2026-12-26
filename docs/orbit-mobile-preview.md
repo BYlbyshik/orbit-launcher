@@ -4,6 +4,47 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 23 and Android Preview 22
+
+Build with `./Build-Network-Preview.ps1 -Desktop` and `./mobile/android/Build-Preview.ps1 -Isolated`. These Windows and Android builds use the existing preview profiles. The Android package name ends in `.preview`. Neither build replaces a production installation.
+
+### Calls after Wi-Fi loss
+
+In standalone mode the clock starts with the first connection. It keeps counting through an interruption. While the call sheet is open, its clock lights up for incoming speech. The group roster identifies each speaker. This meter uses the voice track only. It stops when the sheet closes or the app goes into the background. The independent camera and screen controls still need explicit consent to start sending.
+
+On an ICE restart a browser can report the previous gathering cycle as complete while its new local description has no host candidates. Windows and Android now wait for a usable UDP candidate. The existing peer and address checks still apply. Android retries a missed offer on a bounded schedule. The wait for a new direct call session gives a returning route a chance to work. A group never uses this direct retry. Late rejoin messages require a matching active session.
+
+An assistant with call control and audio permission can show the Windows voice overlay's current speaker in its open call sheet. When audio is on a phone, only the phone carrying it gets the speaker name and volume roster. Close the sheet or disable the Windows voice overlay to stop displaying the name. The assistant uses its existing status requests and can miss brief utterances between polls.
+
+### Checks for these builds
+
+| Check | Expected result |
+| --- | --- |
+| `node --test (Get-ChildItem tests -Filter '*.cjs').FullName` | ICE restart with an empty first description, late candidates, no-route timeout, independent speech meters, mute, screen audio isolation and cleanup |
+| Compile `LanCallRecovery.java` and `tests/LanCallRecoveryChecks.java` together with Java 11 or later, then run `dev.orbit.launcher.mobile.LanCallRecoveryChecks` | Retry spacing, both negotiation roles, stale requests, direct fallback and group isolation |
+| `./tests/Check-GameConsole.ps1 -GameChat` | Three Windows peers, permission and call identity checks for the speaker, text and media during a transfer, consent and return from the game console |
+| `./tests/Check-GameConsole.ps1 -Steam` | Two fictional Steam libraries, modern and legacy manifests, cover and icon loading, quick search and phone shortcut routing. When a game was moved, the existing directory wins and the newest play time survives. The launch callback is intercepted. |
+
+### Two standalone Android peers
+
+Use PowerShell 7.4 on Windows and two disposable Android 14 AVDs with shared virtual Wi-Fi. The test uses no forwarded chat ports. Use `OrbitDuo5690` and `OrbitDuo5692` as AVD names with console ports 5690 and 5692. Launch with synthetic front and rear cameras, host audio off, portrait at 720 × 1280 and density 240. Enable rendering, turn off automatic rotation and mobile data, and keep Wi-Fi on. Install the isolated APK on both fresh profiles and open the pairing screen. Keep both devices unpaired with a computer.
+
+```powershell
+adb connect 127.0.0.1:5691
+adb connect 127.0.0.1:5693
+foreach ($device in '127.0.0.1:5691','127.0.0.1:5693') {
+    adb -s $device install -g ./dist/Orbit-Mobile-3.0.3-Preview.22.apk
+    adb -s $device shell am start -n dev.orbit.launcher.mobile.preview/.MainActivity
+}
+./tests/Check-AndroidPeers.ps1 -AllowVirtualWifiLoss
+```
+
+With a dedicated ADB server, supply its port to each `adb -P` call and pass `-AdbPort` to the script. It checks the AVD names, synthetic cameras and permissions, creates two test contacts, sends a message and places calls in both directions across a process restart. It checks the private camera preview before publishing, interrupts each guest's Wi-Fi in turn, verifies mute and timer continuity, samples the rendered camera area, rotates the viewer and hangs up. It leaves the test contacts in the disposable profiles. Use a fresh pair for a repeat run. UI polling includes Android accessibility delays and cannot measure one-way media latency.
+
+For the assistant check, use a fresh, isolated AVD at the pairing screen and run `./tests/Check-GameMobile.ps1 -Isolated -PhoneViewer -Speaker -Screenshots -Serial emulator-5554` with the actual serial. A simulated speech event enters the Windows call handler. The test verifies the name appears on the linked Android device, disappears on silence, then continues with microphone, screen and camera checks. The integration test does not rate microphone quality. Verify speech clarity, battery use, physical Wi-Fi roaming and interruptions by cellular calls separately.
+
+For a standalone phone calling Windows, use the separate `-DirectPhone -VirtualCameras -AllowEmulatorProjection` scenario below. The AVD console's TCP redirection targets the guest's emulated cellular interface. On a shared Wi-Fi AVD use that interface alone for this check, then restore Wi-Fi before the two-phone test. If the first display surface produces no image, Orbit makes one replacement while a viewer is still requesting frame zero. It reuses the authorized virtual display. In a separate test copy we suppressed the initial image listener. The replacement started delivering frames with the original grant. This injection is absent from both preview binaries.
+
 ## Desktop Preview 22
 
 Build with `./Build-Network-Preview.ps1 -Desktop`. The desktop preview keeps the separate `OrbitGamePreview` profile and uses the same phone protocol as Android Preview 21.

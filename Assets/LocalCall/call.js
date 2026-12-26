@@ -979,20 +979,6 @@ function refreshStage() {
   phoneVoice.syncVideo();
 }
 
-function waitForCandidates(pc) {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve();
-  return new Promise(resolve => {
-    const finish = () => {
-      clearTimeout(timeout);
-      pc.removeEventListener('icegatheringstatechange', changed);
-      resolve();
-    };
-    const changed = () => { if (pc.iceGatheringState === 'complete') finish(); };
-    const timeout = setTimeout(finish, 4500);
-    pc.addEventListener('icegatheringstatechange', changed);
-  });
-}
-
 function directHostCandidates(sdp, addresses = []) {
   // A VPN can carry direct packets even if the peer's mDNS name is unavailable.
   const paths = [...new Set(addresses)].filter(address => typeof address === 'string' &&
@@ -1070,7 +1056,7 @@ async function negotiate(command) {
   ]);
   const local = command.type === 'offer' ? await pc.createOffer() : await pc.createAnswer();
   await pc.setLocalDescription(local);
-  await waitForCandidates(pc);
+  await gatherVoiceIce(pc, 4500);
   if (!disposed && peers.get(command.peer) === peer) send(local.type, { peer: command.peer, sdp: pc.localDescription.sdp, generation });
 }
 
@@ -1100,7 +1086,7 @@ async function repair(command) {
     local = await pc.createAnswer();
   }
   await pc.setLocalDescription(local);
-  await waitForCandidates(pc);
+  await gatherVoiceIce(pc, 4500);
   if (!disposed && peers.get(command.peer) === peer) {
     send('repair-' + local.type, { peer: command.peer, revision, sdp: pc.localDescription.sdp, generation: peer.generation });
     if (local.type === 'answer') {

@@ -12,9 +12,13 @@ param(
     [switch]$VirtualCameras,
     [switch]$Isolated,
     [switch]$PhoneRestart,
+    [switch]$Speaker,
     [switch]$Screenshots
 )
 $ErrorActionPreference = 'Stop'
+if ($Speaker -and (!$Isolated -or !$PhoneViewer)) {
+    throw 'The speaker test requires -PhoneViewer -Isolated.'
+}
 if ($PhoneRestart -and (!$Isolated -or !$PhoneViewer)) {
     throw 'The restart test requires -PhoneViewer -Isolated on a disposable Android emulator.'
 }
@@ -139,12 +143,23 @@ try {
         throw 'Comparison failed. No device approved.'
     }
     if ($PhoneRestart) { Set-OrbitMarker 'restart-app' }
+    if ($Speaker) { Set-OrbitMarker 'speaker-test' }
     Set-OrbitMarker 'approve'
     Wait-OrbitMarker 'paired'
     if ($PhoneViewer) {
         try {
             Tap-OrbitControl (Find-OrbitControl 'В разговоре · Полярная станция')
             Tap-OrbitControl (Find-OrbitControl 'Звук на телефоне')
+            if ($Speaker) {
+                Wait-OrbitMarker 'speaker-active'
+                $talking = Find-OrbitControl "Говорит · Мира`nЗвук на телефоне"
+                Save-OrbitViewer 'speaker'
+                Set-OrbitMarker 'speaker-seen'
+                Wait-OrbitMarker 'speaker-cleared'
+                $quiet = Find-OrbitControl "В разговоре`nЗвук на телефоне"
+                if ($quiet.bounds -ne $talking.bounds) { throw 'Speaker change moved the call controls.' }
+                Write-Output 'Assistant showed the active participant, then cleared the name.'
+            }
             Wait-OrbitMarker 'sources'
             Tap-OrbitControl (Find-OrbitControl 'Включить микрофон телефона')
             Wait-OrbitMarker 'input-on'

@@ -4,6 +4,7 @@ import android.app.Dialog;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -23,6 +24,7 @@ final class MobileCallSheet {
     private final LinearLayout body, controls, footer;
     private final ScrollView scroll;
     final TextView title, caption, status;
+    private final TextView elapsed;
     final FrameLayout video;
     private final FrameLayout stage;
     private final LinearLayout header;
@@ -98,6 +100,16 @@ final class MobileCallSheet {
         caption.setEllipsize(TextUtils.TruncateAt.END);
         activity.add(identity, caption, 4);
         header.addView(identity, new LinearLayout.LayoutParams(0, WRAP, 1));
+        elapsed = activity.label("", 13, MainActivity.MINT, true);
+        elapsed.setSingleLine();
+        elapsed.setFontFeatureSettings("tnum");
+        elapsed.setVisibility(View.GONE);
+        elapsed.setPadding(dp(10), dp(6), dp(10), dp(6));
+        elapsed.setBackground(activity.shape(0xFF1B363C, 14, 0));
+        var timeBounds = new LinearLayout.LayoutParams(WRAP, WRAP);
+        timeBounds.setMarginStart(dp(6));
+        timeBounds.gravity = Gravity.CENTER_VERTICAL;
+        header.addView(elapsed, timeBounds);
         var close = activity.button("×", false, view -> dismiss());
         close.setTextSize(21);
         close.setContentDescription("Закрыть окно звонка");
@@ -193,8 +205,8 @@ final class MobileCallSheet {
             var row = new LinearLayout(activity);
             row.setBaselineAligned(false);
             controls.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
-            addButton(row, buttons[i], false);
-            if (i + 1 < buttons.length) addButton(row, buttons[i + 1], true);
+            addButton(row, buttons[i]);
+            if (i + 1 < buttons.length) addButton(row, buttons[i + 1]);
         }
     }
 
@@ -205,15 +217,34 @@ final class MobileCallSheet {
         end.setBackground(activity.touch(0xFFAB3249, 14, 0));
         end.setCompoundDrawablesRelative(symbol(activity, "handset", 19, Color.WHITE), null, null, null);
         end.setCompoundDrawablePadding(dp(6));
-        addButton(footer, primary, false);
-        addButton(footer, end, true);
+        addButton(footer, primary);
+        addButton(footer, end);
     }
 
-    private void addButton(LinearLayout row, TextView button, boolean second) {
+    void speaking(boolean active) {
+        if (elapsed.isActivated() == active) return;
+        elapsed.setActivated(active);
+        elapsed.setTextColor(activity.themeColor(active ? 0xFF142C34 : MainActivity.MINT));
+        elapsed.setBackground(activity.shape(active ? MainActivity.MINT : 0xFF1B363C, 14, 0));
+    }
+
+    void elapsed(long seconds) {
+        elapsed.setVisibility(seconds < 0 ? View.GONE : View.VISIBLE);
+        if (seconds >= 0) setLabel(elapsed, android.text.format.DateUtils.formatElapsedTime(seconds));
+    }
+
+    private void addButton(LinearLayout row, TextView button) {
+        if (row.getChildCount() == 1) {
+            // LinearLayout omits middle dividers when only one action is visible.
+            var gap = new GradientDrawable();
+            gap.setColor(Color.TRANSPARENT);
+            gap.setSize(dp(6), 1);
+            row.setDividerDrawable(gap);
+            row.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
+        }
         button.setMinHeight(Math.max(dp(48), activity.rawDp(48)));
         var bounds = new LinearLayout.LayoutParams(0, WRAP, 1);
         bounds.topMargin = dp(6);
-        if (second) bounds.setMarginStart(dp(6));
         row.addView(button, bounds);
     }
 

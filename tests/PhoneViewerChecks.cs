@@ -61,6 +61,20 @@ sealed partial class LocalCall
             throw new Exception("Unexpected initial video choice");
         await CheckMedia("!phoneVoice.current.returnTrack && !phoneVoice.current.demoStream && !phoneVoice.screenViewer");
         int before = await InboundAudioForTest();
+        if (File.Exists("speaker-test"))
+        {
+            // Inject a deterministic activity event at the WebView boundary. The synthetic
+            // sine waves from both fixture clients are otherwise indistinguishable here.
+            await Probe("prefs.overlay = false; hideVoiceOverlay()");
+            var mira = links.Values.Single(link => link.Peer.DisplayName == "Мира");
+            var active = new CallPeerStatus(mira.Peer.Id, false, true);
+            var report = new CallBrowserEvent("overlay", null, null, true, false, false, new[] { active }, 0);
+            BrowserEvent(report);
+            Mark("speaker-active");
+            await Await(() => File.Exists("speaker-seen"), "assistant shows the current speaker");
+            BrowserEvent(report with { Show = false });
+            Mark("speaker-cleared");
+        }
         Mark("sources");
         await Await(() => File.Exists("unmuted-phone") && !MicMuted, "unmute phone with current input revision");
         await CheckMedia("phoneVoice.current.active && !muted");

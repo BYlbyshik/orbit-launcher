@@ -296,7 +296,7 @@ static class Catalog
                 libraries.Add(pair.Value);
         }
 
-        var games = new List<Item>();
+        var games = new Dictionary<uint, Item>();
         foreach (var library in libraries)
         {
             string manifests = Path.Combine(library, "steamapps");
@@ -305,8 +305,8 @@ static class Catalog
                 var fields = Pairs(Read(file)).Where(pair => pair.Depth == 1)
                     .GroupBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(g => g.Key, g => g.First().Value, StringComparer.OrdinalIgnoreCase);
-                if (!fields.TryGetValue("appid", out var id) || !uint.TryParse(id, out var appId) ||
-                    appId is 1007 or 228980 || !fields.TryGetValue("name", out var name) ||
+                if (!uint.TryParse(fields.GetValueOrDefault("appid"), NumberStyles.None, CultureInfo.InvariantCulture, out var appId) ||
+                    appId is 0 or 1007 or 228980 || !fields.TryGetValue("name", out var name) ||
                     string.IsNullOrWhiteSpace(name)) continue;
                 if (!int.TryParse(fields.GetValueOrDefault("StateFlags"), out int state) || (state & 4) == 0) continue;
                 long.TryParse(fields.GetValueOrDefault("LastPlayed"), NumberStyles.None, CultureInfo.InvariantCulture, out long played);
@@ -314,13 +314,26 @@ static class Catalog
                 string? installed = directory is { Length: > 0 } && directory is not ("." or "..") &&
                     directory.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
                     ? Path.Combine(manifests, "common", directory) : null;
-                games.Add(new Item(name, "steam://rungameid/" + id, SteamCover(root, id), played)
-                    { SteamInstallDirectory = installed });
+                // After a move the old manifest can outlive the game folder. Probe folders only
+                // for duplicates, and keep the latest play time even if it came from the old copy.
+                if (games.TryGetValue(appId, out var prior))
+                {
+                    bool oldPresent = Directory.Exists(prior.SteamInstallDirectory);
+                    bool newPresent = Directory.Exists(installed);
+                    if (oldPresent == newPresent ? prior.LastPlayed >= played : oldPresent)
+                    {
+                        name = prior.Name;
+                        installed = prior.SteamInstallDirectory;
+                    }
+                    played = Math.Max(played, prior.LastPlayed);
+                }
+                string id = appId.ToString(CultureInfo.InvariantCulture);
+                games[appId] = new Item(name, "steam://rungameid/" + id, prior is null ? SteamCover(root, id) : prior.IconPath, played)
+                    { SteamInstallDirectory = installed };
             }
         }
 
-        return games.OrderByDescending(g => g.LastPlayed).ThenBy(g => g.Name)
-            .DistinctBy(g => g.Target).ToArray();
+        return games.Values.OrderByDescending(g => g.LastPlayed).ThenBy(g => g.Name).ToArray();
     }
 
     static string? SteamCover(string root, string id)

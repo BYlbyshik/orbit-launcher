@@ -178,6 +178,11 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         var request = frame("call-v2", UUID.randomUUID().toString(), sdp)
                 .put("CallId", session).put("CallAction", action).put("CallRevision", revision).put("CallScreenAudio", true)
                 .put("GroupId", group).put("CallMember", member).put("CallTarget", target);
+        if (action >= LanCallSignal.REPAIR_REQUEST) {
+            // A retry must not queue behind a full socket timeout for every old VPN route.
+            var reply = exchangeCallFrame(contact, request, 4200, 1300);
+            return reply != null && "ack".equals(reply.optString("Kind"));
+        }
         return "ack".equals(exchange(contact, request));
     }
 
@@ -228,18 +233,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (contact == null || !canCall(peer, group, false)) return null;
         var request = frame("group-call-state", UUID.randomUUID().toString(), null)
                 .put("GroupId", group).put("CallProposal", proposal);
-        long until = SystemClock.elapsedRealtime() + 2200;
-        var known = callAddresses(peer, null);
-        var candidates = new ArrayList<>(contact.routes);
-        candidates.sort(Comparator.comparingInt(route -> known.contains(route.address) ? 0 : 1));
-        JSONObject reply = null;
-        for (var route : candidates) {
-            long time = SystemClock.elapsedRealtime();
-            if (time >= until) break;
-            long deadline = candidates.size() == 1 ? until : Math.min(until, time + 900);
-            reply = exchangeFrame(contact, request, null, deadline, Collections.singletonList(route));
-            if (reply != null) break;
-        }
+        var reply = exchangeCallFrame(contact, request, 2200, 900);
         if (reply == null) return null;
         if (proposal != null) {
             synchronized (this) {
@@ -248,6 +242,22 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             }
         }
         return uuid(reply.optString("CallId"));
+    }
+
+    private JSONObject exchangeCallFrame(LanContact contact, JSONObject request, long budget, long perRoute) throws Exception {
+        long until = SystemClock.elapsedRealtime() + budget;
+        var known = callAddresses(contact.id, null);
+        var candidates = new ArrayList<>(contact.routes);
+        candidates.sort(Comparator.comparingInt(route -> known.contains(route.address) ? 0 : 1));
+        for (int i = 0; i < candidates.size(); i++) {
+            long time = SystemClock.elapsedRealtime();
+            if (time >= until) break;
+            int remaining = candidates.size() - i;
+            long deadline = remaining == 1 ? until : time + Math.min(perRoute, (until - time) / remaining);
+            var reply = exchangeFrame(contact, request, null, deadline, Collections.singletonList(candidates.get(i)));
+            if (reply != null) return reply;
+        }
+        return null;
     }
 
     synchronized boolean reserveGroupCall(String session) {

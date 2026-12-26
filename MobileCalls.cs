@@ -8,7 +8,19 @@ using System.Windows.Threading;
 namespace Orbit;
 
 sealed record MobileCallInfo(Guid? Id, string Phase, string Title, bool CanMute = false, bool Muted = false,
-    bool CanMoveAudio = false, bool PhoneAudio = false, MobileCallParticipant[]? Participants = null, Guid? AudioRevision = null);
+    bool CanMoveAudio = false, bool PhoneAudio = false, MobileCallParticipant[]? Participants = null, Guid? AudioRevision = null,
+    string? Speaker = null, [property: System.Text.Json.Serialization.JsonIgnore] Guid? AudioDevice = null)
+{
+    // Recheck audio permission after dispatch. Only the phone carrying the call gets the volume roster.
+    internal MobileCallInfo ForPhone(MobileDevice device, MobileCallCommand request)
+    {
+        bool audio = device.CanControlCalls && device.CanUseCallAudio && (!PhoneAudio || AudioDevice == device.Id);
+        bool current = audio && request.Kind == "call-status" && Phase == "connected" &&
+            Id != null && Id == request.CallId && AudioRevision != null && AudioRevision == request.AudioRevision;
+        return this with { Speaker = current ? Speaker : null,
+            Participants = audio && PhoneAudio ? Participants : null, AudioDevice = null };
+    }
+}
 sealed record MobileCallParticipant(string Id, string Name);
 sealed record MobileCallCommand(string Kind, Guid CallId, string? Conversation, bool Muted, Guid? AudioRevision = null);
 sealed record MobileCallResult(string State, MobileCallInfo? Call = null);
@@ -125,7 +137,11 @@ sealed partial class MobileHost
         var request = new MobileCallCommand(kind, command.CallId, command.Conversation, command.Muted, command.AudioRevision);
         var result = await dispatchCall(this, request, MayDispatch, token).ConfigureAwait(false);
         lock (gate)
-            return HasPermission() ? new Reply(result.State, Call: result.Call) : new Reply("denied");
+        {
+            if (!HasPermission()) return new Reply("denied");
+            var device = devices.First(entry => entry.Device.Id == command.Device).Device;
+            return new Reply(result.State, Call: result.Call?.ForPhone(device, request));
+        }
     }
 }
 
@@ -133,9 +149,10 @@ sealed partial class OrbitSession
 {
     string? mobileDialing;
 
-    MobileCallInfo? MobileCallSnapshot() => localCall is { } call
+    MobileCallInfo? MobileCallSnapshot(bool showSpeaker = false) => localCall is { } call
         ? new(call.SessionId, call.CallPhase, call.DockTitle, call.HasMedia, call.MicMuted, call.CanMoveAudio, call.PhoneAudio,
-            call.PhoneAudio ? call.PhoneParticipants() : null, call.AudioRevision)
+            call.PhoneAudio ? call.PhoneParticipants() : null, call.AudioRevision, showSpeaker ? call.PhoneSpeaker : null,
+            call.PhoneAudioDevice)
         : mobileDialing is { } name ? new(null, "dialing", name) : null;
 
     void PublishMobileIncomingCall()
@@ -153,7 +170,7 @@ sealed partial class OrbitSession
         return await app.Dispatcher.InvokeAsync(() =>
         {
             if (token.IsCancellationRequested || !Available()) return new MobileCallResult("denied");
-            if (request.Kind == "call-status") return new MobileCallResult("call", MobileCallSnapshot());
+            if (request.Kind == "call-status") return new MobileCallResult("call", MobileCallSnapshot(request.AudioRevision.HasValue));
             if (request.Kind == "call-start")
             {
                 if (localCall is not null || mobileDialing is not null || findingDirectCall || findingGroupCall)

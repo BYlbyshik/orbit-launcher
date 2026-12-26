@@ -121,7 +121,9 @@ final class OrbitLink implements ChatBackend {
         return request("metrics", new JSONObject().put("landscape", landscape));
     }
 
-    JSONObject callStatus() throws Exception { return request("call-status", new JSONObject()); }
+    JSONObject callStatus(String call, String audioRevision) throws Exception {
+        return request("call-status", new JSONObject().put("callId", call).put("audioRevision", audioRevision));
+    }
 
     JSONObject watchCall(String revision, Socket connection) throws Exception {
         return exchange("call-watch", new JSONObject().put("callRevision", revision), null, null, connection, 30000).status;

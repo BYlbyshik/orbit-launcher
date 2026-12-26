@@ -160,6 +160,17 @@ sealed partial class LocalCall
     internal Guid AudioRevision { get; private set; } = Guid.NewGuid();
     internal bool CanMoveAudio => CallPhase == "connected" && browser?.IsReady == true;
     internal bool PhoneAudio => phoneVoice?.Connected == true;
+    internal Guid? PhoneAudioDevice => phoneVoice is { Connected: true } bridge ? bridge.Device : null;
+    internal string? PhoneSpeaker
+    {
+        get
+        {
+            if (!HasMedia || CurrentSpeaker is null) return null;
+            if (speakingPeer is not { } peer) return MicMuted ? null : CurrentSpeaker;
+            return peer.Phase == Phase.Connected && links.GetValueOrDefault(peer.Peer.Id) == peer &&
+                !messenger.IsBlocked(peer.Peer.Id) ? CurrentSpeaker : null;
+        }
+    }
 
     internal MobileCallParticipant[] PhoneParticipants() => links.Values
         .Select(link => new MobileCallParticipant(link.Peer.Id, link.Peer.DisplayName)).ToArray();
@@ -262,6 +273,7 @@ sealed partial class LocalCall
         {
             current.Connected = true;
             AudioRevision = Guid.NewGuid();
+            if (speakingPeer is null) SetSpeaker();
             DockChanged?.Invoke();
         }
         return true;
@@ -306,6 +318,7 @@ sealed partial class LocalCall
         if (current.Connected)
         {
             AudioRevision = Guid.NewGuid();
+            if (speakingPeer is null) SetSpeaker();
             DockChanged?.Invoke();
         }
         current.Answer.TrySetResult(null);

@@ -31,19 +31,26 @@ function audioPeerSdp(sdp, address, video = false, screen = false, screenAudio =
   return lines.join('\r\n');
 }
 
-function gatherVoiceIce(peer) {
-  if (peer.iceGatheringState === 'complete') return Promise.resolve();
-  return new Promise(resolve => {
+function gatherVoiceIce(peer, timeout = 2000) {
+  // During an ICE restart Chromium can still report the previous generation as
+  // complete while the new local description contains no candidates at all.
+  const routed = () => /^a=candidate:\S+ 1 udp \d+ \S+ \d+ typ host\b/im.test(peer.localDescription?.sdp || '');
+  const ready = () => peer.iceGatheringState === 'complete' && routed();
+  if (ready()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
     const finish = () => {
       clearTimeout(timer);
       peer.removeEventListener('icegatheringstatechange', changed);
-      resolve();
+      peer.removeEventListener('icecandidate', changed);
+      if (routed()) resolve();
+      else reject(new Error('No local voice route'));
     };
-    const changed = () => { if (peer.iceGatheringState === 'complete') finish(); };
-    const timer = setTimeout(finish, 2000);
+    const changed = () => { if (ready()) finish(); };
+    const timer = setTimeout(finish, timeout);
     peer.addEventListener('icegatheringstatechange', changed);
+    peer.addEventListener('icecandidate', changed);
     changed();
   });
 }
 
-if (typeof module !== 'undefined') module.exports = { audioPeerSdp };
+if (typeof module !== 'undefined') module.exports = { audioPeerSdp, gatherVoiceIce };

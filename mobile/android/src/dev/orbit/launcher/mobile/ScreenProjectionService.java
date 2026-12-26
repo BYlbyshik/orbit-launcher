@@ -138,7 +138,7 @@ public final class ScreenProjectionService extends Service {
     private ByteBuffer padding;
     private final ByteArrayOutputStream jpeg = new ByteArrayOutputStream(96 * 1024);
     private int width, height, density;
-    private long nextFrame;
+    private long nextFrame, retrySurfaceAt;
 
     private final MediaProjection.Callback projectionEvents = new MediaProjection.Callback() {
         @Override public void onStop() { requestStop(); }
@@ -193,7 +193,7 @@ public final class ScreenProjectionService extends Service {
                     projection = manager.getMediaProjection(code, consent);
                     if (projection == null) { requestStop(); return; }
                     projection.registerCallback(projectionEvents, capture);
-                    requested.requestFrame = () -> capture.post(this::publishWaitingFrame);
+                    requested.requestFrame = () -> capture.post(this::requestFirstFrame);
                     synchronized (requested) {
                         if (requested.open() && requested.withAudio && Build.VERSION.SDK_INT >= 29)
                             requested.audio = new ProjectionAudio(projection);
@@ -236,13 +236,30 @@ public final class ScreenProjectionService extends Service {
         int nextWidth = Math.max(2, (int) (actualWidth * scale) & ~1);
         int nextHeight = Math.max(2, (int) (actualHeight * scale) & ~1);
         if (nextWidth == width && nextHeight == height) return;
+        attachReader(nextWidth, nextHeight, true);
+    }
+
+    private void requestFirstFrame() {
+        if (reader == null || !share.wantsFrames()) return;
+        // A virtual display may be live but never signal its first image. A viewer
+        // still asking for frame zero can rebind once within the existing grant.
+        if (retrySurfaceAt != 0 && SystemClock.elapsedRealtime() >= retrySurfaceAt) {
+            try { attachReader(width, height, false); }
+            catch (RuntimeException error) { requestStop(); }
+        } else publishWaitingFrame();
+    }
+
+    private void attachReader(int nextWidth, int nextHeight, boolean resized) {
         ImageReader replacement = ImageReader.newInstance(nextWidth, nextHeight, PixelFormat.RGBA_8888, 3);
         try {
+            // Register before handing the surface to its producer. All callbacks
+            // run on this same capture handler, after the reader swap below.
+            replacement.setOnImageAvailableListener(this::receive, capture);
             if (display == null)
                 display = projection.createVirtualDisplay("Orbit Screen", nextWidth, nextHeight, density,
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, replacement.getSurface(), null, capture);
             else {
-                display.resize(nextWidth, nextHeight, density);
+                if (resized) display.resize(nextWidth, nextHeight, density);
                 display.setSurface(replacement.getSurface());
             }
             if (display == null) throw new IllegalStateException("Display capture unavailable");
@@ -257,7 +274,7 @@ public final class ScreenProjectionService extends Service {
         width = nextWidth;
         height = nextHeight;
         nextFrame = 0;
-        reader.setOnImageAvailableListener(this::receive, capture);
+        retrySurfaceAt = resized ? SystemClock.elapsedRealtime() + 1800 : 0;
     }
 
     private void receive(ImageReader source) {
@@ -265,6 +282,7 @@ public final class ScreenProjectionService extends Service {
         try {
             Image image = source.acquireLatestImage();
             if (image == null) return;
+            retrySurfaceAt = 0;
             rememberFrame(image);
             if (!share.wantsFrames()) {
                 share.invalidateFrame();

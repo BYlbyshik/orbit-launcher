@@ -1,7 +1,11 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
     [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
-    [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$Sampling)
+    [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$Sampling, [switch]$Steam)
 $ErrorActionPreference = 'Stop'
+if ($Steam -and ($Audio -or $InspectAura -or $MobileEmulator -or $QuickScreens -or $Boards -or $DesktopCycle -or
+    $GameChat -or $FrameTiming -or $PhoneViewer -or $DirectPhone -or $Sampling)) {
+    throw 'Run -Steam alone to ensure the test reads only the fictional libraries.'
+}
 if ($Sampling -and ($FrameTiming -or $MobileEmulator -or $PhoneViewer -or $DirectPhone -or $GameChat -or $DesktopCycle -or $Boards)) {
     throw 'Select only one test scenario.'
 }
@@ -18,6 +22,7 @@ foreach ($file in 'Orbit.csproj','Orbit.manifest','GameConsoleWindow.xaml','Game
 Copy-Item -LiteralPath (Join-Path $root 'Installer/LoginStartup.cs') -Destination (Join-Path $code 'Installer')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameConsoleChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameControllerChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'SteamLibraryChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopSessionChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TaskbarRecoveryChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneLaunchChecks.cs') -Destination $code
@@ -35,13 +40,18 @@ if ($FrameTiming) {
     & (Join-Path $PSScriptRoot 'Build-FrameScene.ps1') -Work $work
     Write-Output "Frame timing folder: $work"
 }
-if ($GameChat -or $FrameTiming -or $Sampling) {
+if ($GameChat -or $FrameTiming -or $Sampling -or $Steam) {
     function Set-FixtureSource([string]$file, [string]$old, [string]$new) {
         $path = Join-Path $code $file
         $text = [IO.File]::ReadAllText($path)
         if (!$text.Contains($old)) { throw "Update the test fixture for $file before testing." }
         [IO.File]::WriteAllText($path, $text.Replace($old, $new))
     }
+}
+if ($Steam) {
+    # Redirect both the catalog scan and square icons. A missing fixture must never fall back to Steam's registry path.
+    Write-Output "Steam fixture: $work"
+    Set-FixtureSource 'Catalog.cs' 'Registry.GetValue(' 'SteamLibraryChecks.GetValue('
 }
 if ($Sampling) {
     Write-Output "Sampling checks: $work"
@@ -133,6 +143,7 @@ if ($GameChat) {
 }
 if ($FrameTiming) { $mode = @('--frame-timing') }
 if ($Sampling) { $mode = @('--sampling') }
+if ($Steam) { $mode = @('--steam') }
 if ($PhoneViewer) { $mode = @('--phone-viewer') }
 if ($DirectPhone) { $mode = @('--direct-phone') }
 $test = Start-Process -FilePath $exe -ArgumentList $mode -WorkingDirectory $work -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $errors

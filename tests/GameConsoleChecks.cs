@@ -53,6 +53,15 @@ static class GameConsoleChecks
             {
                 typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                     .SetValue(null, Path.GetFullPath("profile"));
+                if (args is ["--steam"])
+                {
+                    MenuTheme.Install(application);
+                    SteamLibraryChecks.Prepare();
+                    using var desktop = new OrbitSession(application, preview: false);
+                    await desktop.CheckSteamLibrary();
+                    exitCode = 0;
+                    return;
+                }
                 if (args is ["--boards"])
                 {
                     MenuTheme.Install(application);

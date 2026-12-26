@@ -58,6 +58,7 @@ sealed partial class LocalCall
         if (link.Phase == Phase.Reconnecting) return;
         var now = DateTime.UtcNow;
         link.Phase = Phase.Reconnecting;
+        if (speakingPeer == link || links.Values.All(other => other.Phase != Phase.Connected)) SetSpeaker();
         DockChanged?.Invoke();
         link.Deadline = now.AddSeconds(50);
         if (room is null) messenger.AdvertiseDirectCall(link.Peer.Id, session, link.Deadline);

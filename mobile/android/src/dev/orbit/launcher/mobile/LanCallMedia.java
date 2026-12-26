@@ -31,7 +31,7 @@ final class LanCallMedia implements AutoCloseable {
     private final BiConsumer<String, JSONObject> event;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ArrayList<String> initial = new ArrayList<>();
-    private boolean ready, closed, camera, shown;
+    private boolean ready, closed, camera, shown, monitoring;
     private Integer watching, focusCamera;
     private boolean grid;
     private volatile ScreenProjectionService.Share projection;
@@ -118,6 +118,12 @@ final class LanCallMedia implements AutoCloseable {
                     .put("revision", revision).put("screenAudio", screenAudio).put("volume", volume);
             run("negotiate(" + command + ")");
         } catch (org.json.JSONException invalid) { event.accept("setup-error", new JSONObject()); }
+    }
+
+    void monitor(boolean enabled) {
+        if (monitoring == enabled) return;
+        monitoring = enabled;
+        run("monitor(" + enabled + ")");
     }
 
     void mute(boolean value) { run("mute(" + value + ")"); }

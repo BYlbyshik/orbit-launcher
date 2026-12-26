@@ -15,8 +15,53 @@ using System.Windows.Threading;
 namespace Orbit;
 
 // These helpers compile in the temporary integration project only.
+static class AssistantSpeakerChecks
+{
+    internal static void Verify()
+    {
+        var id = Guid.NewGuid();
+        var audio = Guid.NewGuid();
+        var owner = new MobileDevice(Guid.NewGuid(), "Test", DateTimeOffset.UtcNow, false,
+            CanControlCalls: true, CanUseCallAudio: true);
+        var request = new MobileCallCommand("call-status", id, null, false, audio);
+        var status = new MobileCallInfo(id, "connected", "Room", AudioRevision: audio, Speaker: "Mira");
+        var bridge = status with { PhoneAudio = true, AudioDevice = owner.Id,
+            Participants = new[] { new MobileCallParticipant("peer", "Mira") } };
+        if (status.ForPhone(owner, request).Speaker != "Mira" ||
+            bridge.ForPhone(owner, request) is not { Speaker: "Mira", Participants.Length: 1, AudioDevice: null })
+            throw new Exception("Active speaker missing on permitted assistant");
+        foreach (var other in new[] { owner with { CanControlCalls = false }, owner with { CanUseCallAudio = false },
+            owner with { Id = Guid.NewGuid() } })
+        {
+            if (bridge.ForPhone(other, request) is not { Speaker: null, Participants: null })
+                throw new Exception("Unexpected speaker or volume roster on another assistant");
+        }
+        foreach (var stale in new[] { request with { Kind = "call-mute" }, request with { CallId = Guid.Empty },
+            request with { AudioRevision = null }, request with { AudioRevision = Guid.NewGuid() } })
+        {
+            if (status.ForPhone(owner, stale).Speaker != null) throw new Exception("Stale assistant speaker");
+        }
+        if ((status with { Phase = "reconnecting" }).ForPhone(owner, request).Speaker != null)
+            throw new Exception("Speaker survived disconnection");
+    }
+}
+
 sealed partial class LocalCall
 {
+    internal void CheckSpeakerEvents()
+    {
+        var peer = links.Values.First(link => link.Phase == Phase.Connected).Peer;
+        var talking = new CallPeerStatus(peer.Id, false, true);
+        var report = new CallBrowserEvent("overlay", null, null, true, false, false, new[] { talking }, 0);
+        BrowserEvent(report);
+        if (PhoneSpeaker != peer.DisplayName) throw new Exception("Remote speaker missing");
+        BrowserEvent(report with { Peers = new[] { talking with { Muted = true } } });
+        if (PhoneSpeaker != null) throw new Exception("Muted speaker retained");
+        BrowserEvent(report);
+        BrowserEvent(report with { Show = false });
+        if (PhoneSpeaker != null) throw new Exception("Hidden speaker retained");
+    }
+
     internal int ConnectedForTest => links.Values.Count(link => link.Phase == Phase.Connected);
     internal async Task CheckAudioState()
     {
@@ -163,6 +208,8 @@ sealed partial class OrbitSession
         Console.WriteLine($"Audio {packets}, panel {panel.IsChatPanelActive}, call {panel.ConsoleCallFrame.IsVisible}, chat {panel.ThreadPanel.IsVisible}, peers {active.ConnectedForTest}.");
         if (packets == 0) await active.CheckAudioState();
         AssertChat(packets > 0 && panel.ConsoleCallFrame.IsVisible && panel.ThreadPanel.IsVisible, "audio or active controller");
+        AssistantSpeakerChecks.Verify();
+        active.CheckSpeakerEvents();
         if (testViewer)
         {
             try

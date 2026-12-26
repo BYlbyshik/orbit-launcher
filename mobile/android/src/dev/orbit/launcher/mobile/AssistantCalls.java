@@ -2,6 +2,7 @@ package dev.orbit.launcher.mobile;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.View;
 import android.widget.TextView;
 
@@ -27,6 +28,9 @@ final class AssistantCalls {
     private String feedback = "";
     private boolean controlLost;
     private String displayedActions;
+    private String speaker;
+    private int speakerEpoch;
+    private final Runnable expireSpeaker = () -> { clearSpeaker(); paintCaption(); };
     private int generation;
     private boolean foreground, reading, acting, denied, closed, voiceAllowed, videoAllowed, screenAllowed, screenAudio, screenDemand;
 
@@ -43,6 +47,10 @@ final class AssistantCalls {
         boolean minimized = foreground && !visible;
         foreground = visible;
         voiceAllowed = allowVoice;
+        if (changed || !foreground || !allowVoice) {
+            clearSpeaker();
+            paintCaption();
+        }
         videoAllowed = allowVideo;
         screenAllowed = allowScreen;
         screenAudio = allowScreen && allowScreenAudio;
@@ -85,6 +93,7 @@ final class AssistantCalls {
 
     void close() {
         closed = true;
+        clearSpeaker();
         link = null;
         chip = null;
         if (sheet != null) sheet.dismiss();
@@ -101,6 +110,7 @@ final class AssistantCalls {
 
     void openIncoming(JSONObject ring, boolean answer) {
         if (!foreground || link == null || ring == null) return;
+        clearSpeaker();
         denied = false;
         call = ring;
         controlLost = false;
@@ -131,6 +141,7 @@ final class AssistantCalls {
         selectedName = name;
         if (!denied) feedback = "";
         var dialog = new MobileCallSheet(activity, () -> {
+            clearSpeaker();
             closePicker();
             sheet = null;
             heading = body = notice = primary = end = audio = camera = video = screen = participants = minimize = null;
@@ -193,6 +204,34 @@ final class AssistantCalls {
         }
     }
 
+    private boolean canShowSpeaker() {
+        return !closed && !denied && !acting && foreground && sheet != null && voiceAllowed && !reconnecting()
+                && "connected".equals(type()) && (!voice.active() || voice.connected())
+                && call.optBoolean("phoneAudio") == voice.connected();
+    }
+
+    private void clearSpeaker() {
+        speakerEpoch++;
+        speaker = null;
+        ui.removeCallbacks(expireSpeaker);
+    }
+
+    private void paintCaption() {
+        if (body == null) return;
+        boolean live = voiceAllowed && "connected".equals(type()) && !reconnecting();
+        boolean speaking = speaker != null && canShowSpeaker();
+        int color = activity.themeColor(speaking ? MainActivity.MINT : MainActivity.MUTED);
+        if (body.getCurrentTextColor() != color) body.setTextColor(color);
+        // Keep the audio route on its own line so the buttons stay still when the speaker changes.
+        String label = speaking ? "Говорит · " + speaker : phase();
+        if (speaking && body.getWidth() > 0) label = android.text.TextUtils.ellipsize(
+                label, body.getPaint(), body.getWidth(), android.text.TextUtils.TruncateAt.END).toString();
+        MobileCallSheet.setLabel(body, reconnecting() ? "Восстанавливаем связь с ПК…" : call == null
+                ? selectedPeer == null ? "Открой чат на телефоне, чтобы позвонить." : "Звук идёт через микрофон и динамики ПК."
+                : label + (live ? "\n" : "  ·  ") + (voice.connected() ? "Звук на телефоне" :
+                    call.optBoolean("phoneAudio") ? "Звук на другом телефоне" : "Микрофон и динамики компьютера"));
+    }
+
     private void paint() {
         paintChip();
         boolean showVolumes = !reconnecting() && voice.connected() && volumes.hasParticipants();
@@ -201,10 +240,8 @@ final class AssistantCalls {
         boolean offline = reconnecting();
         refreshActions(offline);
         MobileCallSheet.setLabel(heading, call == null ? selectedName == null ? "Звонки на ПК" : selectedName : call.optString("title"));
-        MobileCallSheet.setLabel(body, offline ? "Восстанавливаем связь с ПК…" : call == null
-                ? selectedPeer == null ? "Открой чат на телефоне, чтобы позвонить." : "Звук идёт через микрофон и динамики ПК."
-                : phase() + "  ·  " + (voice.connected() ? "Звук на телефоне" :
-                    call.optBoolean("phoneAudio") ? "Звук на другом телефоне" : "Микрофон и динамики компьютера"));
+        if (!canShowSpeaker()) clearSpeaker();
+        paintCaption();
 
         String note = offline ? voice.connected() ?
                 (voice.microphoneOpen() ? "Микрофон телефона включён" : "Микрофон телефона выключен")
@@ -420,10 +457,15 @@ final class AssistantCalls {
         if (closed || link == null || reading || acting || (!foreground && !backgroundAudio())) return;
         final OrbitLink target = link;
         final int revision = generation;
+        // Only a visible sheet opts in. A late reply cannot repopulate a closed or replaced sheet.
+        final int epoch = speakerEpoch;
+        final String id = canShowSpeaker() ? call.optString("id", null) : null;
+        final String audioRevision = id == null ? null : call.optString("audioRevision", null);
+        final long sent = SystemClock.elapsedRealtime();
         reading = true;
         io.execute(() -> {
             JSONObject result;
-            try { result = target.callStatus(); }
+            try { result = target.callStatus(id, audioRevision); }
             catch (Exception failure) { result = null; }
             final JSONObject response = result;
             ui.post(() -> {
@@ -436,6 +478,15 @@ final class AssistantCalls {
                         if (controlLost) feedback = "";
                         controlLost = false;
                         call = response.optJSONObject("call");
+                        Object name = call == null ? null : call.remove("speaker");
+                        boolean fresh = epoch == speakerEpoch && audioRevision != null && canShowSpeaker()
+                                && id.equals(call.optString("id")) && audioRevision.equals(call.optString("audioRevision"));
+                        clearSpeaker();
+                        long remaining = 2250 - (SystemClock.elapsedRealtime() - sent);
+                        if (fresh && remaining > 0 && name instanceof String && !((String) name).trim().isEmpty()) {
+                            speaker = (String) name;
+                            ui.postDelayed(expireSpeaker, remaining);
+                        }
                         updateVoice();
                     } else lostContact();
                     paint();

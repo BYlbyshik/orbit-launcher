@@ -156,3 +156,104 @@ test('direct camera publishing survives opt-out and resumes for the same viewer 
   await app.eval('active.remote.receivingCamera=false; active.syncCamera(); camera=null; active.syncCamera()');
   assert.equal(app.eval('active.cameraSender.track'), null);
 });
+
+function speakingPage() {
+  const app = page();
+  app.eval(`
+    let now = 0, timer, starts = 0, connections = 0, events = [];
+    const performance = { now: () => now };
+    function setInterval(callback, period) {
+      if (timer || period !== 140) throw new Error('one shared timer expected');
+      timer = callback;
+      return ++starts;
+    }
+    function clearInterval(id) {
+      if (!timer || starts !== id) throw new Error('wrong timer');
+      timer = undefined;
+    }
+    function tick() { now += 140; timer(); }
+    window.OrbitLanCall.send = (kind, body) => {
+      if (kind !== 'speaking') return;
+      const data = JSON.parse(body);
+      if (Object.keys(data).sort().join() !== 'active,link') throw new Error('unexpected speaker data');
+      events.push(data.link + (data.active ? '+' : '-'));
+    };
+    class MediaStream { constructor([track]) { this.track = track; } }
+    class AudioContext {
+      constructor() { this.state = 'running'; }
+      async resume() {}
+      createGain() {
+        return {
+          connect(meter) { connections++; meter.track = this.track; },
+          disconnect() { connections--; }
+        };
+      }
+      createAnalyser() {
+        return { getFloatTimeDomainData(buffer) {
+          if (buffer.length !== 512 || buffer.length !== this.fftSize) throw new Error('wrong size');
+          buffer.fill(this.track.amplitude);
+        } };
+      }
+    }
+    function incomingCallVoice(context, stream, tap) {
+      tap.track = stream.track;
+      return { stream, close() {} };
+    }
+    const screenAudioLevel = .32;
+    const player = () => ({ async play() {}, pause() {}, remove() {} });
+    function member(id) {
+      const link = Object.assign(Object.create(CallLink.prototype), {
+        id, gain:100, transport:'connected', remote:{ muted:false }, connection:{
+          getTransceivers: () => [0,1,2,3], close() {}
+        }, camera:player(), screen:player(), screenAudio:player(), audio:player()
+      });
+      links.set(id, link);
+      link.track({ transceiver:0, track:{ readyState:'live', amplitude:0 } });
+      return link;
+    }
+    const first = member(1), second = member(2);
+  `);
+  return app;
+}
+
+test('speech activity is opt-in, per remote voice, transition-only and independent of screen sound', () => {
+  const app = speakingPage();
+  assert.equal(app.eval('starts + connections'), 0);
+  app.eval(`
+    first.track({ transceiver:3, track:{ readyState:'live', amplitude:1 } });
+    first.voiceTrack.amplitude = .01;
+    second.voiceTrack.amplitude = .04;
+    monitor(true); monitor(true); tick(); tick();
+  `);
+  assert.equal(app.eval('starts'), 1);
+  assert.equal(app.eval('connections'), 2);
+  assert.equal(app.eval('events.join()'), '2+');
+  app.eval('first.voiceTrack.amplitude = .04; second.voiceTrack.amplitude = 0; tick(); tick();');
+  assert.equal(app.eval('events.join()'), '2+,1+');
+  assert.equal(app.eval('tick(); events.join()'), '2+,1+,2-');
+  assert.equal(app.eval('first.remote.muted = true; refresh(); events.join()'), '2+,1+,2-,1-');
+  assert.equal(app.eval('second.transport = "lost"; refresh(); !!timer || connections !== 0'), false);
+});
+
+test('phone speaker monitoring stops on hide, track change, loss and drop without reopening stale badges', () => {
+  const app = speakingPage();
+  app.eval('first.voiceTrack.amplitude = .04; monitor(true); tick(); monitor(false);');
+  assert.equal(app.eval('events.join()'), '1+,1-');
+  assert.equal(app.eval('!!timer || connections !== 0'), false);
+  app.eval('monitor(true); tick(); document.hidden = true; refresh();');
+  assert.equal(app.eval('!!timer || connections !== 0'), false);
+  app.eval('document.hidden = false; refresh(); tick(); first.voiceTrack.muted = true; first.voiceTrack.onmute();');
+  assert.equal(app.eval('events.join()'), '1+,1-,1+,1-,1+,1-');
+  app.eval(`
+    const old = first.voiceTrack;
+    old.muted = false; old.onunmute(); tick();
+    first.track({ transceiver:0, track:{ readyState:'live', amplitude:0 } });
+    tick();
+  `);
+  assert.equal(app.eval('old.onmute'), null);
+  assert.equal(app.eval('events.slice(-2).join()'), '1+,1-');
+  app.eval('second.voiceTrack.amplitude = .05; tick(); second.transport = "lost"; refresh();');
+  assert.equal(app.eval('events.slice(-2).join()'), '2+,2-');
+  assert.equal(app.eval('first.voiceTrack.amplitude = .04; tick(); drop(1); events.slice(-2).join()'), '1+,1-');
+  assert.equal(app.eval('!!timer || connections !== 0'), false);
+});

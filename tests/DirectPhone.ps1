@@ -11,6 +11,25 @@ function Get-OrbitTestListeners {
     [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
         Where-Object { $_.Port -eq 45918 }
 }
+function Invoke-OrbitGuestRedir([string]$action) {
+    # adb accepts "emu" only for emulator-<console port>. A dedicated ADB server
+    # may know this AVD only by its loopback transport at console port + 1.
+    $target = $Serial
+    if ($Serial -match '^127\.0\.0\.1:(\d+)$') {
+        $port = [int]$Matches[1] - 1
+        $name = Invoke-OrbitEmulator shell getprop ro.boot.qemu.avd_name
+        if ($port -lt 5554 -or $port -gt 65534 -or $port % 2 -or $name -ne "OrbitDuo$port") {
+            throw 'Expected a disposable OrbitDuo profile on its own emulator console.'
+        }
+        $target = "emulator-$port"
+        $actual = & $Adb -P $AdbPort -s $target emu avd name
+        if ($LASTEXITCODE -or ($actual | Select-Object -First 1).Trim() -ne $name) { throw 'Emulator name mismatch.' }
+    }
+    if ($action -eq 'add') { & $Adb -P $AdbPort -s $target emu redir add tcp:45918:32718 }
+    else { & $Adb -P $AdbPort -s $target emu redir del tcp:45918 }
+    if ($LASTEXITCODE) { throw 'Emulator route command failed.' }
+}
+
 function Select-OrbitAction([string]$Label) {
     Tap-OrbitControl (Find-OrbitControl $Label)
 }
@@ -34,7 +53,7 @@ try {
     Select-OrbitAction 'Закрыть'
     Select-OrbitAction 'Добавить'
     # The Android listener binds the virtual network interface, not adb's loopback.
-    if (!((Invoke-OrbitEmulator emu redir add tcp:45918:32718) -match '^OK')) { throw 'Emulator route unavailable.' }
+    if (!((Invoke-OrbitGuestRedir 'add') -match '^OK')) { throw 'Emulator route unavailable.' }
     $redirected = $true
     $listeners = @(Get-OrbitTestListeners)
     if ($listeners.Count -ne 1 -or $listeners[0].Address.ToString() -ne '127.0.0.1') { throw 'Expected a loopback-only listener.' }
@@ -121,6 +140,6 @@ try {
     Get-Content -LiteralPath (Join-Path $work 'output.txt')
 } finally {
     if ($work -and !(Test-Path -LiteralPath (Join-Path $work 'passed'))) { Set-OrbitMarker 'cancel' }
-    if ($redirected) { Invoke-OrbitEmulator emu redir del tcp:45918 | Out-Null }
+    if ($redirected) { Invoke-OrbitGuestRedir 'del' | Out-Null }
     if ($granted) { Invoke-OrbitEmulator shell am force-stop $package }
 }

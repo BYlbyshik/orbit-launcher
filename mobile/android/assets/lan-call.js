@@ -7,6 +7,8 @@ let microphone, microphoneRequest, camera, cameraRevision = 0, audioContext;
 let panel = false, watching = null, muted = false, sharing = false, sharingAudio = false;
 let screenTrack = null, screenAudioTrack = null;
 let focusCamera = null, grid = true;
+let monitorEnabled = false, meterTimer;
+const samples = new Float32Array(512);
 const syncProjection = () => Promise.all(Array.from(links.values(), link => link.syncScreen()));
 const projection = new CallProjection(track => {
   screenTrack = track;
@@ -139,24 +141,64 @@ class CallLink {
     }
   }
 
+  speaking(active) {
+    if (!active) this.speakingUntil = 0;
+    if (!!this.isSpeaking === active) return;
+    this.isSpeaking = active;
+    this.report('speaking', { active });
+  }
+
+  syncMeter() {
+    const listen = monitorEnabled && !document.hidden && !this.closed && this.transport === 'connected' &&
+      this.remote.muted === false && this.voiceTap && this.voiceTrack.readyState === 'live' && !this.voiceTrack.muted;
+    if (!listen) {
+      this.stopMeter();
+    } else if (!this.meter) {
+      // Only the unamplified voice track is metered. The separate screen audio never enters this tap.
+      const meter = audioContext.createAnalyser();
+      meter.fftSize = samples.length;
+      this.voiceTap.connect(meter);
+      this.meter = meter;
+    }
+  }
+
+  stopMeter() {
+    if (this.meter) this.voiceTap.disconnect();
+    this.meter = null;
+    this.speaking(false);
+  }
+
+  releaseVoice() {
+    this.stopMeter();
+    if (this.voiceTrack) this.voiceTrack.onmute = this.voiceTrack.onunmute = this.voiceTrack.onended = null;
+    this.voiceTrack = this.voiceTap = null;
+    this.voice?.close();
+    this.voice = null;
+  }
+
   track(event) {
     if (this.closed) return;
     const index = this.connection.getTransceivers().indexOf(event.transceiver);
     const stream = new MediaStream([event.track]);
     if (index === 0) {
-      this.voice?.close();
+      this.releaseVoice();
       try {
         const context = audioContext ??= new AudioContext();
-        this.voice = incomingCallVoice(context, stream, context.createGain(), this.gain);
+        const tap = context.createGain();
+        this.voice = incomingCallVoice(context, stream, tap, this.gain);
+        this.voiceTap = tap;
+        this.voiceTrack = event.track;
+        event.track.onmute = event.track.onunmute = event.track.onended = syncMeters;
         this.audio.srcObject = this.voice.stream;
         this.audio.volume = 1;
         void context.resume().catch(() => {});
       } catch {
-        this.voice = null;
+        this.releaseVoice();
         this.audio.srcObject = stream;
         this.audio.volume = Math.min(.35, this.gain / 100);
       }
       void this.audio.play().catch(() => this.report('playback-error'));
+      syncMeters();
     } else if (index >= 1 && index <= 3) {
       const player = index === 1 ? this.camera : index === 2 ? this.screen : this.screenAudio;
       player.srcObject = stream;
@@ -272,8 +314,8 @@ class CallLink {
   }
 
   close() {
+    this.releaseVoice();
     this.closed = true;
-    this.voice?.close();
     this.connection.close();
     stopCallScreenAudio(this.screenAudio);
     for (const player of [this.camera, this.screen, this.audio, this.screenAudio]) {
@@ -303,7 +345,40 @@ function drop(id) {
   refresh();
 }
 
+function monitor(enabled) {
+  monitorEnabled = enabled === true;
+  syncMeters();
+}
+
+function syncMeters() {
+  let needed = false;
+  for (const link of links.values()) {
+    link.syncMeter();
+    if (link.meter) needed = true;
+  }
+  if (needed && meterTimer === undefined) meterTimer = setInterval(sampleVoice, 140);
+  if (!needed && meterTimer !== undefined) {
+    clearInterval(meterTimer);
+    meterTimer = undefined;
+  }
+}
+
+function sampleVoice() {
+  const now = performance.now();
+  for (const link of links.values()) {
+    if (!link.meter) continue;
+    if (audioContext.state !== 'running') { link.speaking(false); continue; }
+    link.meter.getFloatTimeDomainData(samples);
+    let squares = 0;
+    for (const value of samples) squares += value * value;
+    // Match the desktop threshold and hold the indicator over pauses between syllables.
+    if (squares > .025 * .025 * samples.length) link.speakingUntil = now + 420;
+    link.speaking(link.speakingUntil > now);
+  }
+}
+
 function refresh() {
+  syncMeters();
   const selected = panel ? links.get(watching) : null;
   const screenOpen = selected?.remote.screen === true && selected.transport === 'connected' && !document.hidden;
   document.body.toggleAttribute('data-screen', screenOpen);

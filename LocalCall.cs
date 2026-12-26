@@ -192,6 +192,7 @@ sealed partial class LocalCall
     readonly CancellationTokenSource lifetime = new();
     readonly CancellationToken token;
     readonly Dictionary<string, Link> links = new(StringComparer.Ordinal);
+    Link? speakingPeer;
     readonly Dictionary<string, int> linkGenerations = new(StringComparer.Ordinal);
     readonly HashSet<(string Peer, Guid Member)> retiredMembers = new();
     readonly Guid memberInstance = Guid.NewGuid();
@@ -487,6 +488,15 @@ sealed partial class LocalCall
         if (window.WindowState != WindowState.Minimized) window.WindowState = windowedState;
     }
 
+    void SetSpeaker(Link? peer = null, bool local = false)
+    {
+        speakingPeer = peer;
+        var name = peer?.Peer.DisplayName ?? (local ? messenger.Profile.Name : null);
+        if (CurrentSpeaker == name) return;
+        CurrentSpeaker = name;
+        SpeakerChanged?.Invoke();
+    }
+
     async void BrowserEvent(CallBrowserEvent message)
     {
         if (ended) return;
@@ -511,6 +521,7 @@ sealed partial class LocalCall
             if (MicMuted != message.LocalMuted)
             {
                 MicMuted = message.LocalMuted;
+                if (MicMuted && speakingPeer is null) SetSpeaker();
                 DockChanged?.Invoke();
             }
             return;
@@ -519,13 +530,7 @@ sealed partial class LocalCall
         {
             string? speaker = message.Show ? message.Peers.FirstOrDefault(peer => peer.Speaking && !peer.Muted &&
                 links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)?.Id : null;
-            string? speaking = speaker is not null ? links[speaker].Peer.DisplayName :
-                message.Show && message.LocalSpeaking && !message.LocalMuted ? messenger.Profile.Name : null;
-            if (CurrentSpeaker != speaking)
-            {
-                CurrentSpeaker = speaking;
-                SpeakerChanged?.Invoke();
-            }
+            SetSpeaker(speaker is null ? null : links[speaker], message.Show && message.LocalSpeaking && !message.LocalMuted);
             if (!message.Show || !links.Values.Any(link => link.Phase == Phase.Connected)) { overlay?.Hide(); return; }
             overlay ??= new LocalCallOverlay(window, messenger.Profile.Name);
             var active = message.Peers.Where(peer => links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)
@@ -575,6 +580,7 @@ sealed partial class LocalCall
     void Drop(string peer)
     {
         if (!links.Remove(peer, out var link)) return;
+        if (speakingPeer == link || links.Values.All(other => other.Phase != Phase.Connected)) SetSpeaker();
         linkGenerations[peer] = link.Generation + 1;
         browser?.Post(new { type = "drop", peer, generation = link.Generation });
         if (links.Values.All(link => link.Phase != Phase.Connected)) overlay?.Hide();
