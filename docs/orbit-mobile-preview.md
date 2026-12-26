@@ -4,6 +4,32 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 25 and Android Preview 23
+
+Use the two isolated builds together for resumable uploads from the assistant. Build them with `./Build-Network-Preview.ps1 -Desktop` and `./mobile/android/Build-Preview.ps1 -Isolated`. Neither changes the production update channel.
+
+### Sending from the phone
+
+Send a file, then type another message in the same chat. Text can reach the recipient before the file. A new draft stays in the composer while the earlier message is awaiting confirmation. Tap the outgoing strip to check progress, retry a failed submission or remove an item that is waiting. Removing a pending item stops future attempts. A copy already accepted by the PC or a recipient stays there.
+
+Orbit keeps one text operation and one attachment operation in flight. Within each conversation, texts keep their order and attachments keep theirs. When a reply is lost, the phone reuses the request ID for two quick retries. After a network failure it can try once more when the paired PC successfully serves a chat read. A failed item stays available for manual retry. A blocked chat does not hold up the corresponding queue in another conversation.
+
+The phone holds up to 32 unconfirmed submissions in memory. Up to three attachments can be staged across drafts and pending sends. These limits apply to queued items, not file size. Pending assistant submissions are not durable across Android process death. After acceptance, the PC owns the outbox. The standalone client stores accepted messages in its own local database. Removing chat access clears pending assistant data when the phone learns of the revocation.
+
+### File recovery and consent
+
+For regular files the assistant sends the SHA-256 digest calculated while preparing the draft. The PC returns the byte offset already written for the same device, conversation, request, name, size, caption and digest. A completed request receives its receipt without another upload. A legacy host asks for the whole file. Photos, voice notes and inline audio still use their existing whole-message protocol.
+
+The PC keeps up to four interrupted uploads for two minutes each. Permission revocation, forgetting the phone or stopping the host invalidates that state. A later retry can start from zero. The recipient still decides whether to accept the completed file. The phone's progress indicator measures bytes written towards the PC, not delivery to the recipient.
+
+### Reproducing the checks
+
+- Run `./tests/Check-MobileUpload.ps1` for two local Windows peers and a TLS client. It covers interrupted uploads, an unread receipt, duplicate writers, changed metadata, corrupt content, expiry, revocation, cleanup and old clients.
+- On a fresh disposable Android 14 emulator at the pairing screen, use `./tests/Check-GameMobile.ps1 -Isolated -ChatOutbox -Serial emulator-5554` with its actual serial. The host pauses an 8 MiB file after 1 MiB, waits for a text to reach the second peer, then breaks the upload. The check verifies the resume offset, consent, exact bytes and one copy of each submission. It also drops three text receipts and checks that the next attempt keeps the same ID.
+- For an Android test image without DocumentsUI, build the test-only picker with `./tests/Build-ChatPicker.ps1 -Sdk $env:ANDROID_SDK_ROOT -Output "$env:TEMP/Picker.apk"`. Install it only on the disposable emulator with `adb -s emulator-5554 install -t "$env:TEMP/Picker.apk"` and add `-ChatFileProvider` to the outbox test. It supplies one generated fixture to the isolated preview package.
+- For the optional `-SyntheticVoiceDraft` check, use a fresh AVD named `OrbitChatRecovery34` with host audio input and output disabled and the emulator's `-no-audio` flag. Install the isolated APK with `-g`. The test cancels the first recording and sends the second to a test peer. It checks consent and the WAV data. It cannot assess microphone fidelity.
+- Compile `ChatSendQueue.java`, `LanDeliveryRetry.java` and their two matching classes in `tests/*Checks.java` together with Java 11 or later. Run `dev.orbit.launcher.mobile.ChatSendQueueChecks` and `dev.orbit.launcher.mobile.LanDeliveryRetryChecks`. Run `node --test tests/android-outbox.cjs` with Node 22.13 or later for the SQLite restart and cancellation checks.
+
 ## Desktop Preview 24
 
 The Game Mode footer shows the first available global exit shortcut. Orbit tries **Ctrl+Alt+G**, **Ctrl+Alt+Shift+G** and **Ctrl+Alt+Shift+F11** in that order. If another app already owns all three combinations, switch back to Orbit and choose **Выйти в Windows**. Esc or controller B backs out of open panels first.
@@ -50,11 +76,13 @@ Use PowerShell 7.4 on Windows and two disposable Android 14 AVDs with shared vir
 adb connect 127.0.0.1:5691
 adb connect 127.0.0.1:5693
 foreach ($device in '127.0.0.1:5691','127.0.0.1:5693') {
-    adb -s $device install -g ./dist/Orbit-Mobile-3.0.3-Preview.22.apk
+    adb -s $device install -g ./dist/Orbit-Mobile-3.0.3-Preview.23.apk
     adb -s $device shell am start -n dev.orbit.launcher.mobile.preview/.MainActivity
 }
-./tests/Check-AndroidPeers.ps1 -AllowVirtualWifiLoss
+./tests/Check-AndroidPeers.ps1 -AllowVirtualWifiLoss -CheckOutbox
 ```
+
+On some test images the mobile network remains connected when the mobile data setting reads zero. On the two disposable emulators only, enable airplane mode and then enable Wi-Fi again. Check that Wi-Fi is the only connected network in `adb shell dumpsys connectivity`. On ATD images, set `debug.hwui.drawing_enabled` to `1` before starting the app to enable video frame checks. The outbox check takes the receiver offline, deletes the first queued message, restarts the sender and checks that only the second message arrives.
 
 With a dedicated ADB server, supply its port to each `adb -P` call and pass `-AdbPort` to the script. It checks the AVD names, synthetic cameras and permissions, creates two test contacts, sends a message and places calls in both directions across a process restart. It checks the private camera preview before publishing, interrupts each guest's Wi-Fi in turn, verifies mute and timer continuity, samples the rendered camera area, rotates the viewer and hangs up. It leaves the test contacts in the disposable profiles. Use a fresh pair for a repeat run. UI polling includes Android accessibility delays and cannot measure one-way media latency.
 

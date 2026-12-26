@@ -908,6 +908,7 @@ public final class MainActivity extends Activity {
         }, response -> {
             switch (response.optString("state")) {
                 case "paired":
+                    discardAssistantChat();
                     link = wanted;
                     pending = null;
                     codeDraft = "";
@@ -1096,7 +1097,6 @@ public final class MainActivity extends Activity {
         setPanel(null);
         accessRevoked = true;
         pcOnline = false;
-        if (chatVisible) chatsDenied();
         update("");
         draw();
     }
@@ -1377,10 +1377,14 @@ public final class MainActivity extends Activity {
         draw();
     }
 
-    private void chatsDenied() {
+    private void discardAssistantChat() {
         if (assistantChat != null) assistantChat.close();
         assistantChat = null;
         chatVisible = false;
+    }
+
+    private void chatsDenied() {
+        discardAssistantChat();
         if (panel != null) panel.remove("canUseChats");
         update("Доступ к чатам выключен на ПК.");
         draw();
@@ -1459,6 +1463,8 @@ public final class MainActivity extends Activity {
     private int interfaceScale() { return appearance.scale(); }
 
     private void setPanel(JSONObject next) {
+        // Revocation also applies to a chat left behind the remote or the local client.
+        if (next == null || !next.optBoolean("canUseChats")) discardAssistantChat();
         accessRevoked = false;
         panel = next;
         gameTiles.clear();
@@ -1515,9 +1521,6 @@ public final class MainActivity extends Activity {
                     io.execute(store::forget);
                     link = null;
                     setPanel(null);
-                    if (assistantChat != null) assistantChat.close();
-                    assistantChat = null;
-                    chatVisible = false;
                     busy = false;
                     computer = "Компьютер";
                     update("");

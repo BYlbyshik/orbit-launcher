@@ -37,7 +37,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.UUID;
+
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -51,6 +51,8 @@ final class MobileChatScreen {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService reads = Executors.newSingleThreadExecutor();
     private final ExecutorService textWrites = Executors.newSingleThreadExecutor();
+    private final ExecutorService mediaWrites = Executors.newSingleThreadExecutor();
+    private final ChatSendQueue<Draft> outbox = new ChatSendQueue<>();
     private final ExecutorService writes = Executors.newSingleThreadExecutor();
     private final ExecutorService mediaReads = Executors.newSingleThreadExecutor();
     private final LruCache<String, Bitmap> inlinePhotos = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
@@ -73,13 +75,13 @@ final class MobileChatScreen {
     private TextView networkState, chatTitle;
     private LinearLayout groupInvite;
     private JSONObject conversation;
-    private boolean active, closed, polling, sending, marking, preparingAttachment, photoAction, moreChats, moreHistory;
+    private boolean active, closed, polling, marking, preparingAttachment, photoAction, moreChats, moreHistory;
     private int viewGeneration, linkGeneration, historyMutation;
     private long historyRevision = -1;
     private boolean deleting;
     private int chatPages = 1;
     private String latestPage = "", chatPage = "", notice = "", attachmentNotice = "";
-    private TextView status, send, attach, removePhoto;
+    private TextView status, send, attach, removePhoto, pendingBar;
     private TextView recordVoice, voiceLabel, voicePlay, voiceRemove;
     private LinearLayout voiceTray;
     private ProgressBar voiceMeter;
@@ -91,7 +93,7 @@ final class MobileChatScreen {
 
     private static final class Draft {
         String text = "";
-        String request = "";
+        void discard() { if (file != null) file.discard(); }
         ChatPhotoDraft photo;
         ChatAudioDraft audio;
         ChatFileDraft file;
@@ -123,14 +125,22 @@ final class MobileChatScreen {
     }
 
     void changeLink(OrbitLink value) {
+        // A recovery address belongs to the same pinned PC. Never move a pending draft to a new pairing.
+        if (!(link instanceof OrbitLink)) return;
+        var previous = (OrbitLink) link;
+        if (!previous.pin.equalsIgnoreCase(value.pin) || !previous.device.equals(value.device) || !previous.key.equals(value.key)) {
+            denied.run();
+            return;
+        }
         link = value;
         linkGeneration++;
+        previous.interruptFile();
         inlinePhotos.evictAll();
         photoRequests.clear();
         missingPhotos.clear();
-        polling = sending = marking = preparingAttachment = photoAction = deleting = exportingFile = false;
+        polling = marking = preparingAttachment = photoAction = deleting = exportingFile = false;
         setAttachmentNotice("");
-        historyRevision = -1;
+        // Keep the loaded page and its revision together so deletions on the PC invalidate older pages.
         latestPage = chatPage = "";
         schedule(0);
     }
@@ -152,7 +162,10 @@ final class MobileChatScreen {
         ui.removeCallbacksAndMessages(null);
         conversations.clear();
         history.clear();
-        for (var draft : drafts.values()) if (draft.file != null) draft.file.discard();
+        mediaWrites.shutdownNow();
+        if (link instanceof OrbitLink) ((OrbitLink) link).interruptFile();
+        for (var row : outbox.pending(null)) { outbox.complete(row); row.payload.discard(); }
+        for (var draft : drafts.values()) draft.discard();
         drafts.clear();
         acknowledged.clear();
         reads.shutdownNow();
@@ -275,6 +288,15 @@ final class MobileChatScreen {
             @Override public void onScroll(AbsListView view, int first, int visible, int total) { scheduleRead(); }
         });
 
+        pendingBar = activity.label("", 13, MainActivity.MINT, true);
+        pendingBar.setSingleLine(true);
+        pendingBar.setEllipsize(TextUtils.TruncateAt.END);
+        pendingBar.setGravity(Gravity.CENTER_VERTICAL);
+        pendingBar.setPadding(dp(13), 0, dp(13), 0);
+        pendingBar.setBackground(activity.shape(0xFF1B363E, 13, MainActivity.STROKE));
+        pendingBar.setOnClickListener(v -> inspectPending());
+        root.addView(pendingBar, new LinearLayout.LayoutParams(-1, dp(44)));
+        paintPending();
         if (conversation == null) { input = null; send = null; return; }
         photoTray = new LinearLayout(activity);
         photoTray.setGravity(Gravity.CENTER_VERTICAL);
@@ -340,9 +362,7 @@ final class MobileChatScreen {
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
-                String text = value.toString();
-                if (!text.trim().equals(draft.text.trim())) draft.request = "";
-                draft.text = text;
+                draft.text = value.toString();
                 updateComposer();
             }
             @Override public void afterTextChanged(Editable value) { }
@@ -356,7 +376,7 @@ final class MobileChatScreen {
     private void updateComposer() {
         if (conversation == null || send == null) return;
         boolean writable = conversation.optBoolean("canSend");
-        boolean busy = sending || preparingAttachment || recording != null;
+        boolean busy = preparingAttachment || recording != null;
         input.setEnabled(writable && recording == null);
         var draft = drafts.get(conversation.optString("id"));
         var photo = draft == null ? null : draft.photo;
@@ -374,7 +394,7 @@ final class MobileChatScreen {
         photoThumbnail.setImageBitmap(photo == null ? null : photo.thumbnail);
         removePhoto.setEnabled(!busy);
         send.setAlpha(send.isEnabled() ? 1f : .45f);
-        updateVoiceTray(writable && !preparingAttachment && !sending, photo != null, voice, audio, file);
+        updateVoiceTray(writable && !preparingAttachment, photo != null, voice, audio, file);
     }
 
     private void makeVoiceTray(LinearLayout root) {
@@ -414,10 +434,10 @@ final class MobileChatScreen {
         voiceTray.setVisibility(capturing || voice != null || audio != null || file != null ? View.VISIBLE : View.GONE);
         voiceMeter.setVisibility(capturing ? View.VISIBLE : View.GONE);
         voicePlay.setVisibility(capturing || file != null ? View.GONE : View.VISIBLE);
-        voicePlay.setEnabled(!sending);
+
         voicePlay.setText("draft".equals(voicePlaybackKey) ? "■" : "▶");
         voicePlay.setContentDescription("draft".equals(voicePlaybackKey) ? "Остановить запись" : "Прослушать черновик");
-        voiceRemove.setEnabled(!sending);
+
         voiceRemove.setContentDescription(capturing ? "Отменить запись" : "Убрать вложение");
         if (capturing) updateRecordingMeter();
         else if (voice != null) voiceLabel.setText("Голосовой черновик  ·  " + ChatVoiceClip.duration(ChatVoiceClip.milliseconds(voice.length)));
@@ -435,7 +455,7 @@ final class MobileChatScreen {
         if (!soundAvailable() || !active || selected == null || microphonePending || !selected.optBoolean("canSend")) return;
         var draft = drafts.get(selected.optString("id"));
         if (draft == null || draft.hasAttachment()) return;
-        if (drafts.values().stream().filter(Draft::hasAttachment).count() >= 3) {
+        if (drafts.values().stream().filter(Draft::hasAttachment).count() + outbox.attachments() >= ChatSendQueue.MEDIA_LIMIT) {
             setNotice("Убери или отправь вложение из другого черновика.");
             return;
         }
@@ -491,7 +511,6 @@ final class MobileChatScreen {
         if (closed || !active || selected != conversation || !soundAvailable()) return;
         if (wav != null) {
             draft.voice = wav;
-            draft.request = "";
         } else setNotice(failed ? "Не удалось записать голос. Проверь микрофон." : "Запись получилась слишком короткой.");
         updateComposer();
     }
@@ -509,7 +528,7 @@ final class MobileChatScreen {
             updateComposer();
             return;
         }
-        if (conversation == null || sending) return;
+        if (conversation == null) return;
         var draft = drafts.get(conversation.optString("id"));
         if (draft == null) return;
         if ("draft".equals(voicePlaybackKey)) stopVoicePlayback();
@@ -517,7 +536,6 @@ final class MobileChatScreen {
         draft.audio = null;
         if (draft.file != null) draft.file.discard();
         draft.file = null;
-        draft.request = "";
         setAttachmentNotice("");
         updateComposer();
     }
@@ -723,7 +741,7 @@ final class MobileChatScreen {
                     else if (anchorAt >= 0) list.setSelectionFromTop(anchorAt + adapter.historyOffset(), top);
                     else if (before != null) list.setSelection(Math.max(0, incoming.size() + adapter.historyOffset()));
                 }
-                if (!sending) {
+                if (outbox.pending(selected.optString("id")).isEmpty()) {
                     if (conversation.optBoolean("invited")) setNotice("");
                     else if (standalone != null && conversation.optBoolean("group") && !conversation.optBoolean("canSend"))
                         setNotice("Добавь к себе контакты участников, чтобы отправлять им сообщения.");
@@ -743,7 +761,13 @@ final class MobileChatScreen {
 
     private boolean accept(JSONObject response, String expected) {
         String state = response.optString("state");
-        if (expected.equals(state)) return true;
+        if (expected.equals(state)) {
+            if (standalone == null && outbox.reconnected()) {
+                dispatch(false);
+                dispatch(true);
+            }
+            return true;
+        }
         if ("denied".equals(state)) { denied.run(); return false; }
         setNotice(standalone == null ? "Переписка недоступна на ПК." : "Локальный чат недоступен.");
         return false;
@@ -762,7 +786,7 @@ final class MobileChatScreen {
             return true;
         }
         if (conversation == null || !conversation.optBoolean("canSend") || preparingAttachment ||
-                sending || recording != null) return true;
+                recording != null) return true;
         String chat = conversation.optString("id");
         var draft = drafts.get(chat);
         if (draft != null && draft.hasAttachment()) {
@@ -774,7 +798,7 @@ final class MobileChatScreen {
     }
 
     private void chooseAttachment() {
-        if (conversation == null || preparingAttachment || sending || recording != null) return;
+        if (conversation == null || preparingAttachment || recording != null) return;
         String chat = conversation.optString("id");
         var options = new ArrayList<String>();
         if (photoAvailable()) { options.add("Камера"); options.add("Галерея"); }
@@ -864,14 +888,13 @@ final class MobileChatScreen {
             preparingAttachment = false;
             var draft = drafts.computeIfAbsent(chat, key -> new Draft());
             long others = drafts.values().stream().filter(entry -> entry != draft && entry.hasAttachment()).count();
-            if (others >= 3 || draft.voice != null || draft.audio != null || draft.file != null) {
+            if (others + outbox.attachments() >= ChatSendQueue.MEDIA_LIMIT || draft.voice != null || draft.audio != null || draft.file != null) {
                 if (attachment.file != null) attachment.file.discard();
                 setAttachmentNotice("Убери или отправь вложение из черновика.");
             } else {
                 draft.photo = attachment.photo;
                 draft.audio = attachment.audio;
                 draft.file = attachment.file;
-                draft.request = "";
                 setAttachmentNotice("");
             }
             updateComposer();
@@ -886,94 +909,162 @@ final class MobileChatScreen {
     }
 
     private void removePhoto() {
-        if (conversation == null || sending) return;
+        if (conversation == null) return;
         var draft = drafts.get(conversation.optString("id"));
         if (draft == null) return;
         draft.photo = null;
-        draft.request = "";
         setAttachmentNotice("");
         updateComposer();
     }
 
     private void sendDraft() {
-        var selected = conversation;
-        if (!active || sending || selected == null || !selected.optBoolean("canSend")) return;
-        String id = selected.optString("id");
-        Draft draft = drafts.get(id);
+        if (!active || closed || conversation == null || !conversation.optBoolean("canSend")) return;
+        String id = conversation.optString("id");
+        var draft = drafts.get(id);
         if (draft == null || preparingAttachment || recording != null || !draft.hasAttachment() && draft.text.trim().isEmpty() ||
                 !soundAvailable() && (draft.voice != null || draft.audio != null) || draft.file != null && !filesAvailable()) return;
-        var photo = draft.photo;
-        var voice = draft.voice;
-        var audio = draft.audio;
-        var file = draft.file;
-        if ((voice != null || audio != null) && "draft".equals(voicePlaybackKey)) stopVoicePlayback();
-        String text = draft.text.trim();
-        if (draft.request.isEmpty()) draft.request = UUID.randomUUID().toString();
-        String request = draft.request;
-        int view = viewGeneration;
-        var current = link;
-        // Clear a submitted local text immediately so fast typing starts a new message.
-        boolean localText = standalone != null && !draft.hasAttachment();
-        if (localText) {
-            input.setText("");
-            // Preserve enough room to restore the submitted text if storage fails.
-            input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(Math.max(0, 1999 - text.length())) });
+        if (outbox.full()) {
+            setNotice("Очередь заполнена. Проверьте отправку сообщений.");
+            return;
         }
-        Runnable restore = () -> {
-            if (!localText) return;
-            if (input != null) input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(2000) });
-            String next = draft.text;
-            draft.text = next.isEmpty() ? text : text + "\n" + next;
-            draft.request = next.isEmpty() ? request : "";
-            if (conversation != null && id.equals(conversation.optString("id")) && input != null) {
-                input.setText(draft.text);
-                input.setSelection(input.length());
-            }
-        };
-        sending = true;
+        if ("draft".equals(voicePlaybackKey)) stopVoicePlayback();
+        // Keep the text watcher attached to the empty draft. A delayed ACK must never clear
+        // text the user has typed since tapping Send, even after rotating or reopening a chat.
+        var submitted = new Draft();
+        submitted.text = draft.text.trim();
+        submitted.photo = draft.photo;
+        submitted.voice = draft.voice;
+        submitted.audio = draft.audio;
+        submitted.file = draft.file;
+        if (outbox.add(id, submitted, submitted.hasAttachment()) == null) {
+            setNotice("Дождитесь отправки предыдущих вложений.");
+            return;
+        }
+        draft.photo = null;
+        draft.voice = null;
+        draft.audio = null;
+        draft.file = null;
+        input.setText("");
         attachmentNotice = "";
+        setNotice("");
         updateComposer();
-        setNotice(standalone == null ? "Отправляем на ПК…" : "Сохраняем сообщение…");
-        run(localText ? textWrites : writes, () -> {
-            if (voice != null) return current.sendSound(id, text, request, voice, null);
-            if (audio != null) return current.sendSound(id, text, request, audio.bytes, audio.name);
-            if (photo != null) return current.sendPhoto(id, text, request, photo.jpeg);
-            if (file != null) return current.sendFile(id, text, request, file);
-            return current.sendText(id, text, request);
-        }, response -> {
-            sending = false;
-            String state = response.optString("state");
-            if (!"queued".equals(state)) restore.run();
-            else if (localText && input != null) input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(2000) });
-            if ("denied".equals(state)) { denied.run(); return; }
-            if ("queued".equals(state)) {
-                if (photo != null && draft.photo == photo) draft.photo = null;
-                if (voice != null && draft.voice == voice) draft.voice = null;
-                if (audio != null && draft.audio == audio) draft.audio = null;
-                if (file != null && draft.file == file) { file.discard(); draft.file = null; }
-                if (draft.request.equals(request) && draft.text.trim().equals(text)) {
-                    draft.text = "";
-                    draft.request = "";
-                    if (view == viewGeneration && input != null) input.setText("");
-                }
-                if (view == viewGeneration) {
-                    setNotice(standalone == null ? "Сохранено в очереди ПК." : "Сохранено в локальной очереди.");
-                    if (list != null) list.setSelection(Math.max(0, adapter.getCount() - 1));
-                }
-                messageChange.run();
-            } else if (view == viewGeneration && "no-space".equals(state)) {
-                setNotice("На ПК недостаточно места для файла.");
-            } else if (view == viewGeneration) setNotice("busy".equals(state) ?
-                    "Слишком много сообщений. Повторите отправку чуть позже." :
-                    "Не удалось поставить сообщение в очередь. Черновик сохранён.");
-            updateComposer();
-        }, failure -> {
-            sending = false;
-            restore.run();
-            if (view == viewGeneration) setNotice(standalone == null ? "Ответ ПК не получен. Нажмите отправку ещё раз." :
-                    failure instanceof IllegalStateException ? failure.getMessage() : "Не удалось сохранить сообщение. Черновик сохранён.");
-            updateComposer();
+        dispatch(submitted.hasAttachment());
+    }
+
+    private void dispatch(boolean media) {
+        if (closed) return;
+        var item = outbox.start(media, SystemClock.elapsedRealtime());
+        paintPending();
+        if (item == null) return;
+        var current = link;
+        (media ? mediaWrites : textWrites).execute(() -> {
+            try {
+                var response = send(current, item);
+                ui.post(() -> submitted(item, response.optString("state"), null));
+            } catch (Exception error) {
+                ui.post(() -> submitted(item, "", error));
+            }
         });
+    }
+
+    private JSONObject send(ChatBackend current, ChatSendQueue.Item<Draft> item) throws Exception {
+        var draft = item.payload;
+        String id = item.chat, text = draft.text, request = item.request;
+        if (draft.voice != null) return current.sendSound(id, text, request, draft.voice, null);
+        if (draft.audio != null) return current.sendSound(id, text, request, draft.audio.bytes, draft.audio.name);
+        if (draft.photo != null) return current.sendPhoto(id, text, request, draft.photo.jpeg);
+        if (draft.file == null) return current.sendText(id, text, request);
+        if (current instanceof OrbitLink) {
+            return ((OrbitLink) current).sendFile(id, text, request, draft.file, bytes -> ui.post(() -> {
+                if (closed || !item.sending()) return;
+                item.sent = bytes;
+                if (active) paintPending();
+            }));
+        }
+        return current.sendFile(id, text, request, draft.file);
+    }
+
+    private void submitted(ChatSendQueue.Item<Draft> item, String state, Exception error) {
+        if (closed) return;
+        if ("denied".equals(state)) { denied.run(); return; }
+        if ("queued".equals(state)) {
+            outbox.complete(item);
+            item.payload.discard();
+            if (conversation != null && item.chat.equals(conversation.optString("id"))) {
+                setNotice("");
+                if (list != null) list.setSelection(Math.max(0, adapter.getCount() - 1));
+            }
+            messageChange.run();
+        } else {
+            boolean network = standalone == null && error instanceof IOException &&
+                    !(error instanceof javax.net.ssl.SSLHandshakeException);
+            boolean retry = network || standalone == null && "busy".equals(state) && item.payload.file != null;
+            String reason = "no-space".equals(state) ? "На ПК недостаточно места для файла." :
+                    "busy".equals(state) ? "Отправка временно недоступна." :
+                    error instanceof IllegalStateException && error.getMessage() != null ? error.getMessage() :
+                    standalone == null ? "ПК не подтвердил отправку." : "Не удалось сохранить сообщение.";
+            long delay = outbox.fail(item, reason, retry, SystemClock.elapsedRealtime(), network);
+            if (delay > 0) ui.postDelayed(() -> dispatch(item.media), delay);
+        }
+        dispatch(item.media);
+    }
+
+    private String pendingLabel(ChatSendQueue.Item<Draft> row) {
+        var draft = row.payload;
+        String title = draft.file != null ? draft.file.name : draft.audio != null ? draft.audio.name :
+                draft.voice != null ? "Голосовое сообщение" : draft.photo != null ? "Фото" : draft.text;
+        if (row.waitingForPc()) return "Ждём подключения к ПК  ·  " + title;
+        if (row.error != null) return "Нет подтверждения  ·  " + title;
+        if (row.retrying()) return "Повторяем отправку  ·  " + title;
+        if (!row.sending()) return "В очереди  ·  " + title;
+        if (draft.file != null && draft.file.length > 0 && standalone == null) {
+            return (row.sent == draft.file.length ? "Проверка" : (int)(row.sent * 100d / draft.file.length) + "%") + "  ·  " + title;
+        }
+        return (standalone == null ? "На ПК" : "Сохранение") + "  ·  " + title;
+    }
+
+    private List<ChatSendQueue.Item<Draft>> pendingRows() {
+        return outbox.pending(conversation == null ? null : conversation.optString("id"));
+    }
+
+    private void paintPending() {
+        if (pendingBar == null || closed) return;
+        var rows = pendingRows();
+        pendingBar.setVisibility(rows.isEmpty() ? View.GONE : View.VISIBLE);
+        if (rows.isEmpty()) return;
+        var first = rows.get(0);
+        for (var row : rows) if (row.error != null) { first = row; break; }
+        pendingBar.setTextColor(first.error == null ? MainActivity.MINT : 0xFFFFBFA3);
+        String value = pendingLabel(first) + (rows.size() > 1 ? "   +" + (rows.size() - 1) : "");
+        if (!TextUtils.equals(pendingBar.getText(), value)) pendingBar.setText(value);
+    }
+
+    private void inspectPending() {
+        var rows = pendingRows();
+        if (rows.isEmpty()) return;
+        if (rows.size() == 1) { inspect(rows.get(0)); return; }
+        String[] labels = new String[rows.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = pendingLabel(rows.get(i));
+        new AlertDialog.Builder(activity).setTitle("Исходящие").setItems(labels, (dialog, which) -> inspect(rows.get(which)))
+                .setNegativeButton("Закрыть", null).show();
+    }
+
+    private void inspect(ChatSendQueue.Item<Draft> item) {
+        if (closed || !pendingRows().contains(item)) return;
+        String title = pendingLabel(item);
+        var prompt = new AlertDialog.Builder(activity).setTitle("Исходящие")
+                .setMessage(item.error == null ? title : title + "\n\n" + item.error)
+                .setNegativeButton("Закрыть", null);
+        if (item.error != null) prompt.setPositiveButton("Повторить", (dialog, which) -> {
+            if (!closed && outbox.retry(item)) dispatch(item.media);
+        });
+        if (!item.sending()) prompt.setNeutralButton("Убрать из очереди", (dialog, which) -> {
+            if (!closed && outbox.discard(item)) {
+                item.payload.discard();
+                dispatch(item.media);
+            }
+        });
+        prompt.show();
     }
 
     private void scheduleRead() {

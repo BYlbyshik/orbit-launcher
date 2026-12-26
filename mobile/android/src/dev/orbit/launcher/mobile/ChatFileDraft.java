@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
+import java.util.function.LongConsumer;
 
 final class ChatFileDraft {
     final String name, digest;
@@ -70,8 +71,14 @@ final class ChatFileDraft {
     }
 
     static long copy(InputStream input, OutputStream output, long limit, MessageDigest hash) throws IOException {
+        return copy(input, output, limit, hash, null);
+    }
+
+    static long copy(InputStream input, OutputStream output, long limit, MessageDigest hash,
+                     LongConsumer progress) throws IOException {
         var buffer = new byte[65536];
         long total = 0;
+        long nextTick = 0;
         int count;
         while ((count = input.read(buffer)) != -1) {
             if (Thread.currentThread().isInterrupted()) throw new IOException("Передача прервана.");
@@ -79,6 +86,10 @@ final class ChatFileDraft {
             if (hash != null) hash.update(buffer, 0, count);
             output.write(buffer, 0, count);
             total += count;
+            if (progress != null && (total == limit || System.nanoTime() >= nextTick)) {
+                progress.accept(total);
+                nextTick = System.nanoTime() + 250_000_000L;
+            }
         }
         return total;
     }

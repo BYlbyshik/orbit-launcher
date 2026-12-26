@@ -48,7 +48,8 @@ sealed partial class MobileHost : IDisposable
         string? MessageKey = null, MobileMusicRequest? Music = null, string? WallpaperId = null,
         Dictionary<string, int>? VoiceVolumes = null, Guid MediaId = default, string? Media = null,
         string? FileName = null, Guid CallRevision = default, long FileOffset = 0, bool StreamFile = false, bool ScreenAudio = false, bool ScreenDemand = false,
-        Guid PanelRevision = default, Guid? GameRevision = null, Guid? VideoTarget = null, Guid? AudioRevision = null);
+        Guid PanelRevision = default, Guid? GameRevision = null, Guid? VideoTarget = null, Guid? AudioRevision = null,
+        string? FileDigest = null);
     sealed record GameActivity(Guid Revision, Guid? Shortcut, bool Starting);
     sealed record Tile(Guid Id, string Title, string? Icon, string? ImAction = null);
     sealed record LayoutTile(Guid Id, int Columns, int Rows, string? Title = null, string? Unit = null);
@@ -63,7 +64,8 @@ sealed partial class MobileHost : IDisposable
         bool CanControlMusic = false, MobileMusicState? Music = null, MobileAppearance? Appearance = null,
         bool CanUseChatSound = false, bool CanWatchCalls = false, Guid? CallRevision = null,
         bool CanUseChatFiles = false, long? FileLength = null, string? FileDigest = null, byte[]? FileData = null, bool PhoneScreenAudio = false, bool PhoneScreenDemand = false,
-        Guid? PanelRevision = null, GameActivity? Game = null, MobileVideoSource[]? VideoSources = null);
+        Guid? PanelRevision = null, GameActivity? Game = null, MobileVideoSource[]? VideoSources = null,
+        long? FileOffset = null);
 
     readonly object gate = new();
     readonly SemaphoreSlim requestSlots = new(MaximumConnections, MaximumConnections);
@@ -407,6 +409,7 @@ sealed partial class MobileHost : IDisposable
             SaveDevices(devices.Where(entry => entry.Device.Id != id).Append(new SavedDevice(device, waiting.KeyHash)).ToArray());
             ClearLaunchRequests(id);
             ClearCallRequests(id);
+            ClearUploads(id);
             seenPhones.Remove(id);
             pairing = null;
             invitation = null;
@@ -445,6 +448,7 @@ sealed partial class MobileHost : IDisposable
             if (closed || !devices.Any(entry => entry.Device.Id == id && entry.Device.CanUseChats != allowed)) return;
             SaveDevices(devices.Select(entry => entry.Device.Id == id
                 ? entry with { Device = entry.Device with { CanUseChats = allowed } } : entry).ToArray());
+            if (!allowed) ClearUploads(id);
         }
         Changed?.Invoke();
     }
@@ -460,6 +464,7 @@ sealed partial class MobileHost : IDisposable
             ClearCallRequests(id);
             voiceBudgets.Remove(id);
             chatBudgets.Remove(id);
+            ClearUploads(id);
             if (pairing?.Request.Id == id) { pairing = null; invitation = null; }
         }
         Changed?.Invoke();
@@ -727,6 +732,8 @@ sealed partial class MobileHost : IDisposable
                 if (command.RequestId == Guid.Empty || command.Text is not { Length: > 0 and <= LocalMessenger.MessageLimit } text)
                     return new Reply("invalid");
                 Guid id = MobileChats.MessageId(command.Device, command.RequestId);
+                if (uploads.ContainsKey(id) || service.Profile.Attachments.Any(row => row.Outgoing && row.BatchId == id))
+                    return new Reply("invalid");
                 if (!service.Profile.Messages.Any(message => message.Outgoing && message.Id == id) &&
                     !TakeChatBudget(command.Device)) return new Reply("busy");
                 var message = service.QueueMessage(conversation, text, id);
@@ -776,6 +783,7 @@ sealed partial class MobileHost : IDisposable
         {
             if (closed) return;
             closed = true;
+            ClearUploads();
             pairing = null;
             invitation = null;
         }

@@ -266,7 +266,8 @@ final class LanChatStore extends SQLiteOpenHelper {
 
     boolean stillPending(Pending message) {
         return DatabaseUtils.longForQuery(getReadableDatabase(),
-                "SELECT count(*) FROM deliveries WHERE message=? AND peer=? AND state=0",
+                "SELECT count(*) FROM deliveries d JOIN messages m ON m.sequence=d.message " +
+                "WHERE d.message=? AND d.peer=? AND d.state=0 AND m.delivered=0",
                 new String[] { Long.toString(message.sequence), message.peer }) != 0;
     }
 

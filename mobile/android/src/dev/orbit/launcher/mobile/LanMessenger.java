@@ -639,12 +639,12 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             var keys = new HashSet<String>();
             for (var message : pending) keys.add(message.peer + "/" + message.conversation);
             synchronized (this) {
-                textRetry.retain(keys);
+                textRetry.retain(keys, SystemClock.elapsedRealtime());
                 for (var message : pending) {
                     if (!listening() || closed || sendingTo.size() >= 3) return;
                     String key = message.peer + "/" + message.conversation;
                     if (permitted(message.peer) == null || sendingTo.contains(message.peer)) continue;
-                    long due = textRetry.due(key);
+                    long due = textRetry.due(key, message.sequence);
                     if (due > SystemClock.elapsedRealtime()) {
                         next = Math.min(next, due);
                         continue;
@@ -669,22 +669,22 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private void deliverMessage(LanChatStore.Pending pending, String key) {
         try {
             var peer = permitted(pending.peer);
-            if (!listening() || peer == null || !store.stillPending(pending)) return;
+            if (!listening() || peer == null) return;
             var request = frame(pending.group == null ? "text" : "group-text", pending.id, pending.text);
             if (pending.group != null) request.put("GroupId", pending.group);
-            String receipt = exchange(peer, request);
+            String receipt = exchange(peer, request, pending);
             if ("ack".equals(receipt) || pending.group != null && "group-declined".equals(receipt)) {
                 store.delivered(pending, "group-declined".equals(receipt));
                 synchronized (this) { textRetry.delivered(key); }
                 messagesChanged();
             } else {
                 synchronized (this) {
-                    if (networkOn()) textRetry.failed(key, SystemClock.elapsedRealtime(), "rate-limited".equals(receipt));
+                    if (networkOn()) textRetry.failed(key, pending.sequence, SystemClock.elapsedRealtime(), "rate-limited".equals(receipt));
                 }
             }
         } catch (Exception error) {
             synchronized (this) {
-                if (networkOn()) textRetry.failed(key, SystemClock.elapsedRealtime(), false);
+                if (networkOn()) textRetry.failed(key, pending.sequence, SystemClock.elapsedRealtime(), false);
             }
         } finally {
             synchronized (this) {
@@ -1109,7 +1109,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 if (attachment.kind == Kind.FILE) {
                     var source = document(attachment.documentKey, false);
                     state = !source.isFile() || source.length() != attachment.length ? LanAttachment.FAILED :
-                            attachmentState(upload, exchangeFrame(peer, upload, null, Long.MAX_VALUE, peer.routes, source), state);
+                            attachmentState(upload, exchangeFrame(peer, upload, null, Long.MAX_VALUE, peer.routes, source, null), state);
                 } else {
                     byte[] data = readAttachment(attachment.chat, Long.toString(attachment.message), attachment.kind);
                     state = data == null ? LanAttachment.FAILED : attachmentState(upload, exchangeFrame(peer, upload, data), state);
@@ -1180,8 +1180,12 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     }
 
     private String exchange(LanContact peer, JSONObject request) throws Exception {
+        return exchange(peer, request, null);
+    }
+
+    private String exchange(LanContact peer, JSONObject request, LanChatStore.Pending pending) throws Exception {
         long sentRevision = revision;
-        JSONObject reply = exchangeFrame(peer, request, null);
+        JSONObject reply = exchangeFrame(peer, request, null, Long.MAX_VALUE, peer.routes, null, pending);
         if (reply == null) return null;
         String kind = reply.optString("Kind");
         if ("ack".equals(kind)) {
@@ -1201,11 +1205,11 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
 
     private JSONObject exchangeFrame(LanContact peer, JSONObject request, byte[] payload, long until,
                                      List<LanContact.Route> candidates) throws Exception {
-        return exchangeFrame(peer, request, payload, until, candidates, null);
+        return exchangeFrame(peer, request, payload, until, candidates, null, null);
     }
 
     private JSONObject exchangeFrame(LanContact peer, JSONObject request, byte[] payload, long until,
-                                     List<LanContact.Route> candidates, File file) throws Exception {
+                                     List<LanContact.Route> candidates, File file, LanChatStore.Pending pending) throws Exception {
         String kind = request.optString("Kind");
         // Some Android TLS providers omit the local certificate on a resumed session.
         boolean freshHandshake = payload != null || file != null || "call-v2".equals(kind) || "group-call-state".equals(kind)
@@ -1213,6 +1217,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         for (var route : candidates) {
             long remaining = until - SystemClock.elapsedRealtime();
             if (remaining <= 0 || !networkOn() || permitted(peer.id) == null) return null;
+            if (pending != null && !store.stillPending(pending)) return null;
             ScheduledFuture<?> deadline = null;
             SSLSocket socket = null;
             try {
@@ -1228,6 +1233,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 socket.startHandshake();
                 if (!peer.id.equals(fingerprint(socket)) || socket.getSession().getLocalCertificates() == null ||
                         !networkOn() || permitted(peer.id) == null) continue;
+                // A delete or group exit can commit while connecting. Never replay a cancelled row on another route.
+                if (pending != null && !store.stillPending(pending)) return null;
                 write(socket, request);
                 var reply = read(socket);
                 if (!matches(request, reply) || !expectedReply(request, reply)) continue;

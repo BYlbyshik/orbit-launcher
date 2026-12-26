@@ -8,6 +8,9 @@ param(
     [switch]$ImLauncher,
     [switch]$PhoneViewer,
     [switch]$DirectPhone,
+    [switch]$ChatOutbox,
+    [switch]$ChatFileProvider,
+    [switch]$SyntheticVoiceDraft,
     [switch]$AllowEmulatorProjection,
     [switch]$VirtualCameras,
     [switch]$Isolated,
@@ -16,6 +19,11 @@ param(
     [switch]$Screenshots
 )
 $ErrorActionPreference = 'Stop'
+if ($ChatFileProvider -and !$ChatOutbox) { throw 'Use -ChatFileProvider only with the disposable outbox fixture.' }
+if ($SyntheticVoiceDraft -and !$ChatOutbox) { throw 'Use -SyntheticVoiceDraft only with -ChatOutbox and host audio disabled.' }
+if ($ChatOutbox -and (!$Isolated -or $PhoneViewer -or $DirectPhone -or $ImLauncher)) {
+    throw 'Use -ChatOutbox -Isolated on an empty Android test emulator.'
+}
 if ($Speaker -and (!$Isolated -or !$PhoneViewer)) {
     throw 'The speaker test requires -PhoneViewer -Isolated.'
 }
@@ -27,6 +35,7 @@ if ($DirectPhone -and (!$Isolated -or !$AllowEmulatorProjection -or $PhoneViewer
     throw 'Use -DirectPhone -Isolated -AllowEmulatorProjection only on an empty Android 14 test emulator.'
 }
 $package = if ($Isolated) { 'dev.orbit.launcher.mobile.preview' } else { 'dev.orbit.launcher.mobile' }
+$work = $null
 $remote = '/sdcard/orbit-emulator-' + [guid]::NewGuid().ToString('N') + '.xml'
 function Invoke-OrbitEmulator {
     & $Adb -P $AdbPort -s $Serial @args
@@ -34,6 +43,10 @@ function Invoke-OrbitEmulator {
 }
 if ($Serial -notmatch '^(emulator-|127\.0\.0\.1:)\d+$' -or
     (Invoke-OrbitEmulator shell getprop ro.kernel.qemu) -ne '1') { throw 'Specify a disposable local emulator.' }
+if ($SyntheticVoiceDraft -and ((Invoke-OrbitEmulator shell getprop ro.boot.qemu.avd_name) -ne 'OrbitChatRecovery34' -or
+    !((Invoke-OrbitEmulator shell dumpsys package $package) -match 'android.permission.RECORD_AUDIO: granted=true'))) {
+    throw 'Use a disposable OrbitChatRecovery34 AVD with -no-audio, a synthetic microphone and an isolated APK installed with -g.'
+}
 if ((Invoke-OrbitEmulator shell settings get system user_rotation) -ne '0' -or
     (Invoke-OrbitEmulator shell settings get system accelerometer_rotation) -ne '0') {
     throw 'Set portrait orientation and disable auto-rotate in the test emulator.'
@@ -103,7 +116,7 @@ function Wait-OrbitMarker([string]$Name) {
     $path = Join-Path $work $Name
     while (!(Test-Path -LiteralPath $path) -or !(Get-Item -LiteralPath $path).Length) {
         $errors = Join-Path $work 'errors.txt'
-        if ($DirectPhone -and (Test-Path -LiteralPath $errors) -and (Get-Item -LiteralPath $errors).Length) {
+        if (($DirectPhone -or $ChatOutbox) -and (Test-Path -LiteralPath $errors) -and (Get-Item -LiteralPath $errors).Length) {
             throw (Get-Content -LiteralPath $errors -Raw)
         }
         if ($clock.Elapsed.TotalSeconds -gt 24) {
@@ -123,9 +136,10 @@ try {
         return
     }
     if ($PhoneViewer -and $ImLauncher) { throw 'Use one scenario at a time.' }
-    $result = & (Join-Path $PSScriptRoot 'Check-GameConsole.ps1') -MobileEmulator:(!$PhoneViewer) -PhoneViewer:$PhoneViewer
+    $result = & (Join-Path $PSScriptRoot 'Check-GameConsole.ps1') -MobileEmulator:(!$PhoneViewer) -PhoneViewer:$PhoneViewer -ChatOutbox:$ChatOutbox
     if ($result[-1] -notmatch '^Android emulator fixture directory: (.+)$') { throw 'No emulator host.' }
     $work = $Matches[1]
+    if ($ChatOutbox) { Write-Output "Android chat outbox: $work" }
     if ($PhoneViewer) { Write-Output "Android viewer: $work" }
     Wait-OrbitMarker 'invite-code'
     $code = Get-Content -LiteralPath (Join-Path $work 'invite-code') -Raw
@@ -144,8 +158,13 @@ try {
     }
     if ($PhoneRestart) { Set-OrbitMarker 'restart-app' }
     if ($Speaker) { Set-OrbitMarker 'speaker-test' }
+    if ($SyntheticVoiceDraft) { Set-OrbitMarker 'voice-draft' }
     Set-OrbitMarker 'approve'
     Wait-OrbitMarker 'paired'
+    if ($ChatOutbox) {
+        . (Join-Path $PSScriptRoot 'ChatOutbox.ps1')
+        return
+    }
     if ($PhoneViewer) {
         try {
             Tap-OrbitControl (Find-OrbitControl 'В разговоре · Полярная станция')
@@ -294,6 +313,7 @@ try {
     Write-Output 'Offline state, automatic reconnect, permissions, exit and revocation passed.'
 }
 finally {
+    if ($ChatOutbox -and $work -and !(Test-Path -LiteralPath (Join-Path $work 'passed'))) { Set-OrbitMarker 'cancel' }
     Invoke-OrbitEmulator shell settings put system user_rotation 0
     Invoke-OrbitEmulator shell rm -f $remote
 }

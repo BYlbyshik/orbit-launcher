@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -10,6 +11,160 @@ namespace Orbit;
 sealed partial class MobileHost
 {
     readonly SemaphoreSlim mediaTransfers = new(2, 2);
+
+    // Only the paired device can resume its own request. Keep the staging handle exclusive
+    // and the running hash in memory so reconnecting never rereads a large prefix.
+    sealed record FileSubmission(Guid Device, string Conversation, string Name, long Length, string Digest, string? Caption);
+    sealed class PhoneUpload(LocalMessenger service, FileSubmission file, string path)
+    {
+        internal readonly LocalMessenger Service = service;
+        internal readonly FileSubmission File = file;
+        internal readonly FileStream Stream = new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, useAsync: true);
+        internal readonly IncrementalHash Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        internal CancellationTokenSource? Active;
+        internal bool Revoked;
+        internal Timer? Idle;
+        internal long PausedAt;
+    }
+
+    readonly Dictionary<Guid, PhoneUpload> uploads = new();
+    static readonly TimeSpan UploadLifetime = TimeSpan.FromMinutes(2);
+
+    // All reservation and cleanup transitions run under gate. An active stream is owned by
+    // its writer until cancellation completes, even if permission is immediately re-granted.
+    void ClearUploads(Guid? device = null)
+    {
+        foreach (var (id, upload) in uploads.ToArray())
+        {
+            if (device.HasValue && upload.File.Device != device) continue;
+            upload.Revoked = true;
+            if (upload.Active is { } writer) _ = writer.CancelAsync();
+            else DiscardUpload(id, upload);
+        }
+    }
+
+    void DiscardUpload(Guid id, PhoneUpload upload)
+    {
+        uploads.Remove(id);
+        upload.Idle?.Dispose();
+        upload.Hash.Dispose();
+        upload.Stream.Dispose();
+        upload.Service.DiscardStagedMedia(upload.Stream.Name, ChatCacheKind.File);
+    }
+
+    void PauseUpload(Guid id, PhoneUpload upload)
+    {
+        upload.Active = null;
+        upload.PausedAt = Environment.TickCount64;
+        Timer? expiry = null;
+        expiry = new Timer(_ =>
+        {
+            lock (gate)
+                if (upload.Idle == expiry && uploads.GetValueOrDefault(id) == upload)
+                    DiscardUpload(id, upload);
+        }, null, UploadLifetime, Timeout.InfiniteTimeSpan);
+        upload.Idle = expiry;
+        // Bound abandoned transfers without imposing a size limit on a file.
+        var paused = uploads.Where(pair => pair.Value.Idle != null).OrderBy(pair => pair.Value.PausedAt);
+        if (paused.Count() > 4)
+        {
+            var oldest = paused.First();
+            DiscardUpload(oldest.Key, oldest.Value);
+        }
+    }
+
+    string ReserveUpload(LocalMessenger service, Guid id, FileSubmission file, CancellationTokenSource budget,
+        out PhoneUpload? upload)
+    {
+        upload = null;
+        var profile = service.Profile;
+        if (profile.DeletedSubmissions.Contains(id) || profile.Messages.Any(row => row.Outgoing && row.Id == id))
+            return "invalid";
+        if (!MobileChats.CanSendMedia(service, file.Conversation)) return "unavailable";
+        if (profile.Attachments.FirstOrDefault(row => row.Outgoing && row.BatchId == id) is { } sent)
+            return sent.CacheKind == ChatCacheKind.File && sent.Conversation == file.Conversation &&
+                sent.Name == file.Name && sent.Length == file.Length && sent.Digest == file.Digest &&
+                sent.Caption == file.Caption ? "queued" : "invalid";
+
+        if (uploads.TryGetValue(id, out var saved))
+        {
+            if (saved.Active != null) return "busy";
+            if (saved.Service != service || saved.File != file)
+            {
+                DiscardUpload(id, saved);
+                return "invalid";
+            }
+            if (!LocalMessenger.HasDiskSpace(profile, saved.Stream.Name, file.Length - saved.Stream.Position))
+                return "no-space";
+            saved.Idle?.Dispose();
+            saved.Idle = null;
+            upload = saved;
+        }
+        else
+        {
+            if (!TakeChatBudget(file.Device)) return "busy";
+            string path = service.NewMobileFilePath();
+            if (!LocalMessenger.HasDiskSpace(profile, path, file.Length)) return "no-space";
+            upload = new PhoneUpload(service, file, path);
+            uploads.Add(id, upload);
+        }
+        upload.Active = budget;
+        return "upload";
+    }
+
+    async Task ReceiveFile(LocalMessenger service, Guid id, FileSubmission file, Stream connection,
+        CancellationTokenSource budget, Func<bool> permitted)
+    {
+        PhoneUpload? upload = null;
+        string state;
+        lock (gate)
+            state = permitted() ? ReserveUpload(service, id, file, budget, out upload) : "denied";
+        if (upload is null)
+        {
+            await WriteReply(connection, new Reply(state), budget.Token).ConfigureAwait(false);
+            return;
+        }
+
+        bool waitingForPeer = true;
+        try
+        {
+            long offset = upload.Stream.Position;
+            await WriteReply(connection, new Reply("upload", FileOffset: offset), budget.Token).ConfigureAwait(false);
+            var buffer = new byte[65536];
+            while (upload.Stream.Position < file.Length)
+            {
+                budget.CancelAfter(TimeSpan.FromSeconds(20));
+                int count = (int)Math.Min(buffer.Length, file.Length - upload.Stream.Position);
+                int bytes = await connection.ReadAsync(buffer.AsMemory(0, count), budget.Token).ConfigureAwait(false);
+                if (bytes == 0) throw new EndOfStreamException();
+                waitingForPeer = false;
+                await upload.Stream.WriteAsync(buffer.AsMemory(0, bytes), budget.Token).ConfigureAwait(false);
+                upload.Hash.AppendData(buffer, 0, bytes);
+                waitingForPeer = true;
+            }
+            waitingForPeer = false;
+            upload.Stream.Dispose();
+            bool valid = Convert.ToHexString(upload.Hash.GetHashAndReset()) == file.Digest;
+            lock (gate)
+            {
+                budget.Token.ThrowIfCancellationRequested();
+                state = !permitted() ? "denied" : valid ? "queued" : "invalid";
+                if (state == "queued")
+                    service.QueueChatMedia(file.Conversation, upload.Stream.Name, file.Name, file.Length,
+                        file.Digest, file.Caption, ChatCacheKind.File, id);
+            }
+        }
+        finally
+        {
+            lock (gate)
+            {
+                if (waitingForPeer && !upload.Revoked && upload.Stream.Position > 0 && permitted())
+                    PauseUpload(id, upload);
+                else DiscardUpload(id, upload);
+            }
+        }
+        await WriteReply(connection, new Reply(state), budget.Token).ConfigureAwait(false);
+    }
 
     async Task HandleChatMedia(Command command, Stream connection, CancellationTokenSource budget)
     {
@@ -77,9 +232,23 @@ sealed partial class MobileHost
                     await ReplyWith("invalid").ConfigureAwait(false);
                     return;
                 }
+                Guid submission = MobileChats.MessageId(command.Device, command.RequestId);
+                if (file && command.FileDigest is { } digestText)
+                {
+                    if (!ValidSecret(digestText))
+                    {
+                        await ReplyWith("invalid").ConfigureAwait(false);
+                        return;
+                    }
+                    var metadata = new FileSubmission(command.Device, conversation, name!, command.Length,
+                        digestText.ToUpperInvariant(), string.IsNullOrWhiteSpace(command.Text) ? null : command.Text.Trim());
+                    await ReceiveFile(service, submission, metadata, connection, budget, StillPermitted).ConfigureAwait(false);
+                    return;
+                }
                 string readiness;
                 lock (gate)
-                    readiness = !Permitted() ? "denied" : !MobileChats.CanSendMedia(service, conversation) ? "unavailable" :
+                    readiness = !Permitted() ? "denied" : uploads.ContainsKey(submission) ? "busy" :
+                        !MobileChats.CanSendMedia(service, conversation) ? "unavailable" :
                         TakeChatBudget(command.Device) ? "upload" : "busy";
                 long length = command.Length;
                 string? path = readiness == "upload" && file ? service.NewMobileFilePath() : null;
@@ -121,8 +290,7 @@ sealed partial class MobileHost
                     budget.Token.ThrowIfCancellationRequested();
                     result = Permitted() ? "queued" : "denied";
                     if (result == "queued")
-                        service.QueueChatMedia(conversation, staged, name!, length, digest, command.Text, kind,
-                            MobileChats.MessageId(command.Device, command.RequestId));
+                        service.QueueChatMedia(conversation, staged, name!, length, digest, command.Text, kind, submission);
                 }
                 await ReplyWith(result).ConfigureAwait(false);
                 return;

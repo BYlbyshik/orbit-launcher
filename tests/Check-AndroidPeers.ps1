@@ -7,7 +7,8 @@ param(
     [ValidateRange(1,65535)] [int] $AdbPort = 5037,
     [ValidateRange(5554, 65534)] [int] $FirstPort = 5690,
     [ValidateRange(5554, 65534)] [int] $SecondPort = 5692,
-    [switch] $AllowVirtualWifiLoss
+    [switch] $AllowVirtualWifiLoss,
+    [switch] $CheckOutbox
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +29,7 @@ function Assert-OrbitDuo([int]$port) {
         (Invoke-Duo $port shell getprop ro.build.version.sdk) -ne '34' -or
         (Invoke-Duo $port shell getprop vendor.qemu.sf.fake_camera) -ne 'both' -or
         (Invoke-Duo $port shell settings get global mobile_data) -ne '0' -or
+        (Invoke-Duo $port shell dumpsys connectivity | Select-String 'NetworkAgentInfo.*ni\{MOBILE.*CONNECTED') -or
         (Invoke-Duo $port shell settings get system accelerometer_rotation) -ne '0' -or
         (Invoke-Duo $port shell settings get system user_rotation) -ne '0' -or
         !(Invoke-Duo $port shell cmd wifi status | Select-String 'Wifi is enabled')) {
@@ -145,6 +147,9 @@ function Test-DuoReconnect([int]$offline, [int]$peer) {
     try {
         Invoke-Duo $offline shell svc wifi disable
         Start-Sleep -Milliseconds 3200
+        if (!(Invoke-Duo $offline shell dumpsys connectivity | Select-String 'Active default network: none')) {
+            throw 'The emulator still has a default network. Disable mobile data and other fallback networks.'
+        }
         $state = Get-DuoUi $offline
         if ($state.text -notcontains 'Восстанавливаем соединение…' -or
             $state.'content-desc' -notcontains 'Завершить звонок') { throw 'Missing recovery status or hang-up action.' }
@@ -171,6 +176,35 @@ function New-DuoPeer([int]$port,[string]$name) {
     Set-DuoName $port $name
 }
 
+function Test-DuoOutbox([int]$sender,[int]$receiver) {
+    # Keep the sending phone online so it really attempts delivery while the other peer is away.
+    try {
+        Invoke-Duo $receiver shell svc wifi disable
+        Start-Sleep -Seconds 2
+        Send-DuoText $sender 'DiscardWhileAway'
+        $null = Find-DuoUi $sender 'DiscardWhileAway'
+        $stamp = Get-DuoUi $sender | Where-Object { $_.text -like '* · В очереди' } | Select-Object -Last 1
+        if (!$stamp -or $stamp.bounds -notmatch '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') { throw 'No queued outgoing message.' }
+        $x = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+        $y = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
+        Invoke-Duo $sender shell input swipe $x $y $x $y 850
+        Select-DuoUi $sender 'Удалить у себя'
+        Select-DuoUi $sender 'Удалить'
+        Send-DuoText $sender 'KeepWhileAway'
+        $null = Find-DuoUi $sender 'KeepWhileAway'
+        if ((Get-DuoUi $sender).text -contains 'DiscardWhileAway') { throw 'Pending text survived deletion.' }
+        Invoke-Duo $sender shell "am force-stop $pkg; am start -n $pkg/.MainActivity" | Out-Null
+        Select-DuoUi $sender 'Polaris'
+        $null = Find-DuoUi $sender 'KeepWhileAway'
+    } finally { Invoke-Duo $receiver shell svc wifi enable }
+    $null = Find-DuoUi $receiver 'KeepWhileAway' 50
+    $seen = (Get-DuoUi $receiver).text
+    if ($seen -contains 'DiscardWhileAway' -or @($seen | Where-Object { $_ -eq 'KeepWhileAway' }).Count -ne 1) {
+        throw 'Cancelled or duplicate text delivered after reconnection.'
+    }
+    Write-Output 'Standalone outbox: deleted offline text stayed deleted, next text survived restart and arrived exactly once.'
+}
+
 foreach ($port in $a,$b) { Assert-OrbitDuo $port }
 Add-Type -AssemblyName System.Drawing
 $codeA = New-DuoPeer $a Aster
@@ -181,6 +215,7 @@ Select-DuoUi $a 'Polaris'
 Select-DuoUi $b 'Aster'
 Send-DuoText $a 'HiPolaris'
 $null = Find-DuoUi $b 'HiPolaris'
+if ($CheckOutbox) { Test-DuoOutbox $a $b }
 Select-DuoUi $a 'Позвонить · Polaris'
 Select-DuoUi $b 'Ответить'
 $null = Find-DuoUi $a 'На связи' 34

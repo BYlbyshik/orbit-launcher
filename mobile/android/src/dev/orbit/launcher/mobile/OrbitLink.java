@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.LongConsumer;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -234,17 +235,40 @@ final class OrbitLink implements ChatBackend {
     }
 
     @Override public JSONObject sendFile(String chat, String text, String requestId, ChatFileDraft file) throws Exception {
+        return sendFile(chat, text, requestId, file, ignored -> { });
+    }
+
+    // Only one upload runs on the media lane. Closing it must not affect calls, text or downloads.
+    private volatile Socket fileSocket;
+
+    void interruptFile() {
+        var active = fileSocket;
+        if (active != null) try { active.close(); } catch (IOException ignored) { }
+    }
+
+    JSONObject sendFile(String chat, String text, String requestId, ChatFileDraft file, LongConsumer progress) throws Exception {
         var fields = new JSONObject().put("conversation", chat).put("text", text).put("requestId", requestId)
-                .put("fileName", file.name).put("length", file.length);
-        return exchange("chat-file", fields, null, null, new Socket(), 22000, (in, out, response) -> {
-            if (!"upload".equals(response.optString("state"))) return new MediaReply(response, null);
-            try (var source = new FileInputStream(file.source)) {
-                if (file.source.length() != file.length || ChatFileDraft.copy(source, out, file.length, null) != file.length)
-                    throw new IOException("Черновик файла изменился.");
-            }
-            out.flush();
-            return new MediaReply(readReply(in), null);
-        }).status;
+                .put("fileName", file.name).put("length", file.length).put("fileDigest", file.digest);
+        try (var socket = new Socket()) {
+            fileSocket = socket;
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            return exchange("chat-file", fields, null, null, socket, 22000, (in, out, response) -> {
+                if (!"upload".equals(response.optString("state"))) return new MediaReply(response, null);
+                // Hosts predating file resumption always start at zero.
+                long offset = response.has("fileOffset") ? response.getLong("fileOffset") : 0;
+                if (offset < 0 || offset > file.length) throw new IllegalStateException("Некорректная позиция файла.");
+                try (var source = new FileInputStream(file.source)) {
+                    if (source.getChannel().size() != file.length) throw new IllegalStateException("Файл изменился.");
+                    source.getChannel().position(offset);
+                    progress.accept(offset);
+                    long bytes = ChatFileDraft.copy(source, out, file.length - offset, null,
+                            count -> progress.accept(offset + count));
+                    if (bytes != file.length - offset) throw new IllegalStateException("Файл изменился.");
+                }
+                out.flush();
+                return new MediaReply(readReply(in), null);
+            }).status;
+        } finally { fileSocket = null; }
     }
 
     @Override public JSONObject decideFile(String chat, String id, boolean accept) throws Exception {

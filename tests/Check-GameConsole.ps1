@@ -1,8 +1,16 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
     [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
     [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$Sampling, [switch]$Steam, [switch]$Taskbar,
-    [switch]$IsolatedInput)
+    [switch]$IsolatedInput, [switch]$ChatOutbox)
 $ErrorActionPreference = 'Stop'
+if ($ChatOutbox) {
+    if ($Audio -or $InspectAura -or $QuickScreens -or $Boards -or $DesktopCycle -or $Taskbar -or
+        $GameChat -or $FrameTiming -or $PhoneViewer -or $DirectPhone -or $Sampling -or $Steam) {
+        throw 'Use -ChatOutbox only with the disposable Android chat fixture.'
+    }
+    $MobileEmulator = $true
+    $IsolatedInput = $true
+}
 if ($Taskbar -and ($Audio -or $InspectAura -or $MobileEmulator -or $QuickScreens -or $Boards -or $DesktopCycle -or
     $GameChat -or $FrameTiming -or $PhoneViewer -or $DirectPhone -or $Sampling -or $Steam)) {
     throw 'Run -Taskbar alone. It uses only hidden fixture windows.'
@@ -59,6 +67,14 @@ if ($IsolatedInput -or $FrameTiming) {
     Set-FixtureSource 'GameController.cs' 'input is null ? ReadXInput((uint)i, pad.Previous)' 'input is null ? null'
     Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint handle, int id, uint mods, uint key);' 'internal static bool RegisterHotKey(nint handle, int id, uint mods, uint key) => true;'
     Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint handle, int id);' 'internal static bool UnregisterHotKey(nint handle, int id) => true;'
+}
+if ($ChatOutbox) {
+    # Inject a pause and one broken socket only into this throwaway Windows host.
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ChatOutboxChecks.cs') -Destination $code
+    Set-FixtureSource 'GameConsoleChecks.cs' 'await session.CheckAndroidRemote();' 'await ChatOutboxChecks.Run();'
+    Set-FixtureSource 'MobileHost.cs' 'else if (command.Kind == "wallpaper")' 'else if (command.Kind == "chat-send" && command.Text == "after") { var receipt = await Process(command, source, budget.Token).ConfigureAwait(false); if (ChatOutboxChecks.LoseReceipt(command.RequestId)) return; await WriteReply(tls, receipt, budget.Token).ConfigureAwait(false); } else if (command.Kind == "wallpaper")'
+    Set-FixtureSource 'MobileChatMedia.cs' 'long offset = upload.Stream.Position;' 'long offset = upload.Stream.Position; ChatOutboxChecks.BeginUpload(offset);'
+    Set-FixtureSource 'MobileChatMedia.cs' 'int count = (int)Math.Min(buffer.Length, file.Length - upload.Stream.Position);' 'await ChatOutboxChecks.Checkpoint(upload.Stream.Position, connection).ConfigureAwait(false); int count = (int)Math.Min(buffer.Length, file.Length - upload.Stream.Position);'
 }
 if ($Steam) {
     # Redirect both the catalog scan and square icons. A missing fixture must never fall back to Steam's registry path.
