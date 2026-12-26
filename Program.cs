@@ -59,6 +59,7 @@ static class Program
             if (mobilePreview) Catalog.UseMobilePreviewProfile();
             else if (gamePreview) Catalog.UseGamePreviewProfile();
             else if (networkPreview) Catalog.UseNetworkPreviewProfile();
+            else if (!preview) TaskbarRecovery.RecoverPrevious();
             using var orbit = new OrbitSession(app, preview, networkPreview);
             using var shutdown = preview || networkPreview || mobilePreview || gamePreview ? null :
                 new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OrbitLauncher.Shutdown");

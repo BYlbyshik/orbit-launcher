@@ -30,8 +30,13 @@ static class TaskbarRecoveryChecks
             File.WriteAllText("restored", "");
             return 0;
         }
+        if (args is ["--test-recover"])
+        {
+            TaskbarRecovery.RecoverPrevious(TestBar, Environment.CurrentDirectory);
+            return 0;
+        }
         if (args is not ["--test-clip", var mode]) return null;
-        var guard = new TaskbarRecovery(TestBar);
+        var guard = new TaskbarRecovery(TestBar, Environment.CurrentDirectory);
         var bar = TestBar();
         var deadline = Environment.TickCount64 + 7500;
         while (!guard.Apply(bar, Mask(0)))
@@ -39,7 +44,7 @@ static class TaskbarRecoveryChecks
             if (Environment.TickCount64 > deadline) return 2;
             Thread.Sleep(20);
         }
-        if (!guard.Apply(bar, Mask(24)) || !guard.Apply(bar, Mask(48))) return 3;
+        if (!guard.Apply(bar, Mask(24)) || mode != "relaunch-visible" && !guard.Apply(bar, Mask(48))) return 3;
         File.WriteAllText("clipped", "");
         if (!Wait("release")) return 4;
         if (mode == "clean") guard.Dispose();
@@ -70,8 +75,13 @@ static class TaskbarRecoveryChecks
 
     internal static async Task Run()
     {
-        foreach (string mode in new[] { "clean", "abrupt", "plain", "changed", "replacement", "lost" })
+        foreach (string mode in new[] { "clean", "abrupt", "plain", "changed", "replacement", "lost",
+            "relaunch", "relaunch-plain", "relaunch-visible", "relaunch-changed", "relaunch-replacement",
+            "relaunch-unmarked", "relaunch-truncated", "relaunch-invalid", "relaunch-reused" })
         {
+            bool restart = mode.StartsWith("relaunch", StringComparison.Ordinal);
+            string scenario = mode.Replace("relaunch-", "");
+            int clipped = scenario == "visible" ? 5 : 3;
             string dir = Directory.CreateDirectory("recovery-" + mode).FullName;
             string FileAt(string file) => Path.Combine(dir, file);
             var first = new Window { ShowInTaskbar = false, ShowActivated = false, WindowStyle = WindowStyle.None };
@@ -80,36 +90,83 @@ static class TaskbarRecoveryChecks
             nint other = new WindowInteropHelper(second).EnsureHandle();
             try
             {
-                SetShape(bar, mode == "plain" ? 0 : 1);
+                SetShape(bar, scenario == "plain" ? 0 : 1);
                 SetShape(other, 2);
                 File.WriteAllText(FileAt("bar.hwnd"), bar.ToString());
-                if (mode == "lost") File.WriteAllText(FileAt("stop-guard"), "");
+                if (restart || mode == "lost") File.WriteAllText(FileAt("stop-guard"), "");
                 using var owner = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--test-clip " + mode)
                 {
                     WorkingDirectory = dir, UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true
                 })!;
                 await GameConsoleChecks.Until(() => File.Exists(FileAt("clipped")) || owner.HasExited);
-                if (owner.HasExited || !ShapeEquals(bar, 3))
+                if (owner.HasExited || !ShapeEquals(bar, clipped))
                     throw new InvalidOperationException($"Failed to clip fixture in {mode} (exit {(owner.HasExited ? owner.ExitCode : -1)}).");
-                if (mode == "changed") SetShape(bar, 4);
-                if (mode == "replacement") File.WriteAllText(FileAt("bar.hwnd"), other.ToString());
-                if (mode == "lost") await GameConsoleChecks.Until(() => File.Exists(FileAt("restored")));
+                if (scenario == "changed") SetShape(bar, 4);
+                if (scenario == "replacement") File.WriteAllText(FileAt("bar.hwnd"), other.ToString());
+                if (scenario == "unmarked" && RemoveProp(bar, TaskbarRecovery.Marker) == 0)
+                    throw new InvalidOperationException("Missing fixture recovery marker.");
+                if (restart || mode == "lost") await GameConsoleChecks.Until(() => File.Exists(FileAt("restored")));
+                if (mode == "relaunch")
+                {
+                    await Relaunch(dir);
+                    if (!ShapeEquals(bar, clipped)) throw new InvalidOperationException("Recovered over a live Orbit owner.");
+                }
                 File.WriteAllText(FileAt("release"), "");
                 await owner.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(12));
                 await GameConsoleChecks.Until(() => File.Exists(FileAt("restored")));
-                int expected = mode switch { "plain" => 0, "changed" => 4, "replacement" => 3, _ => 1 };
+                if (restart)
+                {
+                    if (!ShapeEquals(bar, scenario == "changed" ? 4 : clipped))
+                        throw new InvalidOperationException("Expected a stranded fixture mask before relaunch.");
+                    if (scenario is "truncated" or "invalid" or "reused")
+                    {
+                        string snapshot = Directory.GetFiles(dir, "taskbar-v1-*.bin") is [var path] ? path :
+                            throw new InvalidOperationException("Expected one recovery file per session.");
+                        var original = File.ReadAllBytes(snapshot);
+                        var damaged = (byte[])original.Clone();
+                        if (scenario == "truncated") Array.Resize(ref damaged, 17);
+                        if (scenario == "invalid") damaged[64] ^= 0xff; // RGNDATAHEADER.dwSize
+                        if (scenario == "reused") damaged[48] ^= 1; // Different process creation time.
+                        File.WriteAllBytes(snapshot, damaged);
+                        await Relaunch(dir);
+                        if (!ShapeEquals(bar, clipped) || GetProp(bar, TaskbarRecovery.Marker) == 0)
+                            throw new InvalidOperationException("Accepted a damaged or stale snapshot: " + scenario);
+                        File.WriteAllBytes(snapshot, original);
+                    }
+                    await Relaunch(dir);
+                }
+                int expected = scenario switch { "plain" => 0, "changed" => 4, "replacement" or "unmarked" => 3, _ => 1 };
                 if (owner.ExitCode != 0 || !ShapeEquals(bar, expected) || !ShapeEquals(other, 2))
                     throw new InvalidOperationException($"Taskbar recovery failed in {mode}, owner exit {owner.ExitCode}.");
+                if (scenario != "replacement" && GetProp(bar, TaskbarRecovery.Marker) != 0)
+                    throw new InvalidOperationException($"Stranded recovery marker in {mode}.");
+                if (mode == "relaunch")
+                {
+                    SetShape(bar, 3);
+                    await Relaunch(dir);
+                    if (!ShapeEquals(bar, 3)) throw new InvalidOperationException("Replayed an already restored mask.");
+                }
             }
             finally { first.Close(); second.Close(); }
         }
-        Console.WriteLine("Taskbar fixture: clean exit, unclean exit, plain and shaped windows, external change, replacement and helper loss passed.");
+        Console.WriteLine("Taskbar fixture: 15 cases passed, including live owner, helper loss, dual exit, new launch, damaged data and external changes.");
+    }
+
+    static async Task Relaunch(string dir)
+    {
+        using var recovery = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--test-recover")
+        {
+            WorkingDirectory = dir, UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true
+        })!;
+        await recovery.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
+        if (recovery.ExitCode != 0) throw new InvalidOperationException("Recovery process failed.");
     }
 
     static nint Shape(int kind) => kind switch
     {
         0 => 0,
         3 => CreateRectRgn(0, 0, 0, 0),
+        5 => CreateRoundRectRgn(540, 24, 721, 49, 21, 21),
         _ => CreateRoundRectRgn(10 * kind, 2, 720, 48, 9 + kind, 13)
     };
 
@@ -132,6 +189,8 @@ static class TaskbarRecoveryChecks
         finally { DeleteObject(copy); if (expected != 0) DeleteObject(expected); }
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint GetProp(nint handle, string key);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint RemoveProp(nint handle, string key);
     [DllImport("user32.dll")] static extern int SetWindowRgn(nint handle, nint region, bool redraw);
     [DllImport("user32.dll")] static extern int GetWindowRgn(nint bar, nint region);
     [DllImport("gdi32.dll")] static extern bool EqualRgn(nint left, nint right);

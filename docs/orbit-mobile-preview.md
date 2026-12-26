@@ -4,6 +4,23 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
+## Desktop Preview 24
+
+The Game Mode footer shows the first available global exit shortcut. Orbit tries **Ctrl+Alt+G**, **Ctrl+Alt+Shift+G** and **Ctrl+Alt+Shift+F11** in that order. If another app already owns all three combinations, switch back to Orbit and choose **Выйти в Windows**. Esc or controller B backs out of open panels first.
+
+When a controller takes time to respond, Orbit drops an outdated confirmation if a phone has answered the call or taken over its microphone. The same check protects AURA playback when the player, track or play state changes. Speaker names and elapsed time can still update during a press.
+
+Build the standalone Windows test EXE with `./Build-Network-Preview.ps1 -Desktop`. The current Android counterpart remains Preview 22. Desktop Preview leaves the Windows taskbar alone. The regular launcher can now recover the taskbar shape at startup if both Orbit and its helper exited unexpectedly. Compact mode stores one 64 KiB snapshot per Windows session under the local Orbit profile. Recovery requires the same shell window, owner process lifetime, window marker and matching Orbit region.
+
+| Windows check | What to verify |
+| --- | --- |
+| `./tests/Check-GameConsole.ps1 -Taskbar` | Hidden substitute windows and independent processes check normal exit, loss of one or both processes, recovery on relaunch, a changed region, a replacement window, missing marker, damaged snapshot and a live owner. |
+| `./tests/Check-GameConsole.ps1 -DesktopCycle -IsolatedInput` | Exercise all exit shortcut conflicts and three console round trips, including exit over an open chat. Closed console windows and phone subscriptions should be released. |
+| `./tests/Check-GameConsole.ps1 -GameChat -IsolatedInput` | Three local peers, synthetic voice, file integrity, delayed controller input, a simulated phone handoff and a fixture AURA player. |
+| `./tests/Check-GameConsole.ps1 -FrameTiming` | Offscreen D3D11 test with a 60 Hz target. Check for background library rebuilds and a single refresh on return. |
+
+`-IsolatedInput` replaces global key registration and physical controller reads only in the temporary test build. The frame timing check uses this isolation automatically. Hardware focus, real controller input, shell integration and frame times in a running game still need a separate check.
+
 ## Desktop Preview 23 and Android Preview 22
 
 Build with `./Build-Network-Preview.ps1 -Desktop` and `./mobile/android/Build-Preview.ps1 -Isolated`. These Windows and Android builds use the existing preview profiles. The Android package name ends in `.preview`. Neither build replaces a production installation.

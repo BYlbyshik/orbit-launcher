@@ -1,7 +1,12 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
     [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
-    [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$Sampling, [switch]$Steam)
+    [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$Sampling, [switch]$Steam, [switch]$Taskbar,
+    [switch]$IsolatedInput)
 $ErrorActionPreference = 'Stop'
+if ($Taskbar -and ($Audio -or $InspectAura -or $MobileEmulator -or $QuickScreens -or $Boards -or $DesktopCycle -or
+    $GameChat -or $FrameTiming -or $PhoneViewer -or $DirectPhone -or $Sampling -or $Steam)) {
+    throw 'Run -Taskbar alone. It uses only hidden fixture windows.'
+}
 if ($Steam -and ($Audio -or $InspectAura -or $MobileEmulator -or $QuickScreens -or $Boards -or $DesktopCycle -or
     $GameChat -or $FrameTiming -or $PhoneViewer -or $DirectPhone -or $Sampling)) {
     throw 'Run -Steam alone to ensure the test reads only the fictional libraries.'
@@ -40,13 +45,20 @@ if ($FrameTiming) {
     & (Join-Path $PSScriptRoot 'Build-FrameScene.ps1') -Work $work
     Write-Output "Frame timing folder: $work"
 }
-if ($GameChat -or $FrameTiming -or $Sampling -or $Steam) {
+if ($GameChat -or $FrameTiming -or $Sampling -or $Steam -or $IsolatedInput) {
     function Set-FixtureSource([string]$file, [string]$old, [string]$new) {
         $path = Join-Path $code $file
         $text = [IO.File]::ReadAllText($path)
         if (!$text.Contains($old)) { throw "Update the test fixture for $file before testing." }
         [IO.File]::WriteAllText($path, $text.Replace($old, $new))
     }
+}
+if ($IsolatedInput -or $FrameTiming) {
+    # Keep background checks from reserving system shortcuts or using a connected gamepad.
+    # Explicit fixture input delegates still drive the production polling path.
+    Set-FixtureSource 'GameController.cs' 'input is null ? ReadXInput((uint)i, pad.Previous)' 'input is null ? null'
+    Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint handle, int id, uint mods, uint key);' 'internal static bool RegisterHotKey(nint handle, int id, uint mods, uint key) => true;'
+    Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint handle, int id);' 'internal static bool UnregisterHotKey(nint handle, int id) => true;'
 }
 if ($Steam) {
     # Redirect both the catalog scan and square icons. A missing fixture must never fall back to Steam's registry path.
@@ -79,8 +91,6 @@ if ($GameChat -or $FrameTiming) {
     if ($FrameTiming) {
         # The probe never becomes foreground and doesn't need system-wide shortcuts.
         Set-FixtureSource 'FullscreenMode.cs' 'ApplyForegroundWindow(Native.GetForegroundWindow())' 'ApplyForegroundWindow(gameConsole?.FixtureForeground ?? 0)'
-        Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint handle, int id, uint mods, uint key);' 'internal static bool RegisterHotKey(nint handle, int id, uint mods, uint key) => true;'
-        Set-FixtureSource 'Native.cs' '[DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint handle, int id);' 'internal static bool UnregisterHotKey(nint handle, int id) => true;'
         Set-FixtureSource 'GameConsoleQuick.cs' 'QuickGrid.Children.Clear();' 'PageRedrawsForTest++; QuickGrid.Children.Clear();'
         Set-FixtureSource 'GameConsoleWindow.xaml.cs' 'loading = false;' 'CatalogUpdatesForTest++; loading = false;'
     } else { Write-Output "Game chat checks: $work" }
@@ -144,6 +154,7 @@ if ($GameChat) {
 if ($FrameTiming) { $mode = @('--frame-timing') }
 if ($Sampling) { $mode = @('--sampling') }
 if ($Steam) { $mode = @('--steam') }
+if ($Taskbar) { $mode = @('--taskbar') }
 if ($PhoneViewer) { $mode = @('--phone-viewer') }
 if ($DirectPhone) { $mode = @('--direct-phone') }
 $test = Start-Process -FilePath $exe -ArgumentList $mode -WorkingDirectory $work -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $errors

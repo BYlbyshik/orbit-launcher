@@ -212,10 +212,13 @@ sealed partial class GameConsoleWindow
         else Close();
     }
 
-    bool HandlePlayerController(int pressed)
+    bool HandlePlayerController(int pressed, AuraMusic? observed)
     {
         if (!MusicBar.IsVisible) return false;
         if ((pressed & 0x8000) != 0) ToggleQueue();
+        // X and the shoulder buttons have other meanings in chat. Check them only in the player.
+        else if ((pressed & 0x4300) != 0 && !ReferenceEquals(observed, consoleTrack) &&
+            ControllerTarget.Player(null, observed) != ControllerTarget.Player(null, consoleTrack)) return true;
         else if ((pressed & 0x4000) != 0 && MusicPlayButton.IsEnabled) ToggleCurrentTrack();
         else if ((pressed & 0x0100) != 0 && PreviousButton.IsEnabled) SendPlayerCommand(MusicCommand.Previous);
         else if ((pressed & 0x0200) != 0 && NextButton.IsEnabled) SendPlayerCommand(MusicCommand.Next);

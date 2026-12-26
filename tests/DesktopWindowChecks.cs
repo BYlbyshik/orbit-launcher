@@ -51,6 +51,7 @@ sealed partial class OrbitSession
             return null;
         }
         static void Press(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        await GameConsoleWindow.CheckExitShortcuts();
         bool installed = DesktopPreview.StableRunning();
         Check(otherDock == installed, "coexistence");
         otherDock = true;
@@ -129,7 +130,8 @@ sealed partial class OrbitSession
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Check(active.IsChatPanelActive && ReferenceEquals(identity, await GetLocalChat()), "chat panel");
             references.Add(new WeakReference(active));
-            active.Close();
+            if (i == 1) active.ExitFromChatForCheck();
+            else active.Close();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Check(gameConsole is null && !exiting && !DesktopWorkPaused && !dock.IsVisible &&
                 !updateTimer.IsEnabled && steamTimer.IsEnabled && !gameRunWatch.IsEnabled &&
@@ -192,6 +194,57 @@ sealed partial class OrbitSession
 
 sealed partial class GameConsoleWindow
 {
+    bool SendExitForCheck()
+    {
+        bool handled = false;
+        WindowMessage(source?.Handle ?? 0, 0x0312, ExitHotkey, 0, ref handled);
+        return handled;
+    }
+
+    internal void ExitFromChatForCheck()
+    {
+        // Dispatch in process. No keystrokes or window messages go to the desktop.
+        if (!hotkey) { ExitConsole(this, new RoutedEventArgs()); return; }
+        if (!SendExitForCheck()) throw new InvalidOperationException("Exit shortcut ignored over the chat panel.");
+    }
+
+    internal static async Task CheckExitShortcuts()
+    {
+        var chords = new[] { (0x4003u, 0x47u, "Ctrl+Alt+G"), (0x4007u, 0x47u, "Ctrl+Alt+Shift+G"),
+            (0x4007u, 0x7Au, "Ctrl+Alt+Shift+F11") };
+        // These windows never create an HWND. Collision simulation cannot reserve a system shortcut.
+        for (int blocked = 0; blocked <= chords.Length; blocked++)
+        {
+            var panel = new GameConsoleWindow(0, new Preferences(), _ => Task.CompletedTask,
+                _ => { }, () => { }, () => { }, new AuraMusicBridge(Path.GetFullPath("fixture-player")),
+                new AppAudioSession(() => null));
+            int attempts = 0, closedCount = 0;
+            panel.Closed += (_, _) => closedCount++;
+            panel.RegisterExitShortcut(123, (handle, id, modifiers, key) =>
+            {
+                if (handle != 123 || id != ExitHotkey || attempts >= chords.Length ||
+                    (modifiers, key) != (chords[attempts].Item1, chords[attempts].Item2))
+                    throw new InvalidOperationException("Unexpected exit hotkey or retry order.");
+                return attempts++ == blocked;
+            });
+            bool available = blocked < chords.Length;
+            string expected = available ? $"Выход  Esc / {chords[blocked].Item3} / B" : "Выход  Esc / B (в окне)";
+            if (attempts != Math.Min(blocked + 1, chords.Length) || panel.ExitHint.Text != expected ||
+                panel.SendExitForCheck() != available)
+                throw new InvalidOperationException("Wrong exit key, hint or collision handling.");
+            if (!available)
+            {
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                if (panel.closed) throw new InvalidOperationException("Unregistered shortcut closed the console.");
+                panel.BackOrExit();
+            }
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (!panel.closed || closedCount != 1 || panel.SendExitForCheck())
+                throw new InvalidOperationException("Console exit or stale shortcut cleanup failed.");
+        }
+        Console.WriteLine("Game exit: primary, both fallback shortcuts, total collision and local exit passed.");
+    }
+
     internal GameConsoleTheme SavedThemeForCheck() => theme;
     internal bool SettledMeters() => !sampling && readings.Length > 0 && readings.All(row => row.Monitor.Revision > 0);
     internal bool CheckColdMeters() => !sampling && readings.Length > 0 &&

@@ -1,7 +1,8 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-
+using System.Windows;
+using System.Windows.Input;
 
 namespace Orbit;
 
@@ -106,11 +107,34 @@ sealed class GameController(RunningWindow? game, Func<uint, ushort?>? input = nu
     static extern uint XInputGetState(uint index, out ControllerState state);
 }
 
+// Snapshot the action, not the changing speaker, cover art or playback position.
+readonly record struct ControllerTarget(IInputElement? Control, CallButtonState? Call = null, long Confirmation = 0,
+    string? Session = null, string? Track = null, bool? Playing = null, bool? Favorite = null)
+{
+    internal static ControllerTarget Player(IInputElement? control, AuraMusic? music, bool like = false) =>
+        new(control, Session: music?.Session, Track: music?.TrackKey, Playing: music?.Track.Playing,
+            Favorite: like ? music?.Favorite : null);
+
+    internal int Filter(int pressed, ControllerTarget current) =>
+        current == this ? pressed : pressed & ~0x1000;
+}
+
 sealed partial class GameConsoleWindow
 {
     GameController? pad;
     RunningWindow? controllerTarget;
     bool readingController;
+    ControllerTarget pendingTarget;
+
+    ControllerTarget CaptureTarget(IInputElement? focus)
+    {
+        if (gameIsland is { } island) return island.PadTarget;
+        if (focus == PreviousButton || focus == MusicPlayButton || focus == NextButton || focus == LikeButton)
+            return ControllerTarget.Player(focus, consoleTrack, focus == LikeButton);
+        return focus == AnswerConsoleCallButton || focus == MuteConsoleCallButton ||
+            focus == EndConsoleCallButton || focus == OpenConsoleCallButton
+            ? new(focus, consoleCall?.Buttons) : new(focus);
+    }
 
     bool DirectionReady(int pressed)
     {
@@ -150,18 +174,23 @@ sealed partial class GameConsoleWindow
         }
         readingController = true;
         GameController.Sample sample;
+        var observedPlayer = consoleTrack;
         long started = Environment.TickCount64;
         try
         {
+            // A linked phone can accept the call or move the microphone while XInput is busy.
+            if (current.Game is null) pendingTarget = CaptureTarget(Keyboard.FocusedElement);
             // Probing an unplugged XInput slot can stall in a device driver.
             sample = await Task.Run(current.Poll);
+            if ((sample.Pressed & 0x1000) != 0)
+                sample = sample with { Pressed = pendingTarget.Filter(sample.Pressed, CaptureTarget(Keyboard.FocusedElement)) };
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
             if (current == pad) controller.Stop();
             return;
         }
-        finally { readingController = false; }
+        finally { pendingTarget = default; readingController = false; }
 
         if (closed || current != pad || !controller.IsEnabled) return;
         if (Environment.TickCount64 - started > 300)
@@ -178,6 +207,6 @@ sealed partial class GameConsoleWindow
                 Present();
             return;
         }
-        if (IsConsoleForeground) HandleController(sample.Pressed, sample.Buttons);
+        if (IsConsoleForeground) HandleController(sample.Pressed, sample.Buttons, observedPlayer);
     }
 }

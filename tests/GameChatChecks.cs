@@ -266,6 +266,7 @@ sealed partial class OrbitSession
         await Wait(() => active.MicMuted && MobileCallSnapshot()?.Muted == true, "mute in console");
         await panel.CaptureThreadForTest();
         await panel.TestControllerReply();
+        await panel.CheckDelayedCallPress();
         await CheckIslandOnGame(panel, () => active.MicMuted);
         AssertChat(await Send(c, "У входа. Можете спускаться."), "new message during call");
         await Wait(() => panel.ThreadShows("У входа. Можете спускаться."), "update during call");

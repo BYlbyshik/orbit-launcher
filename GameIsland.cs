@@ -302,6 +302,11 @@ sealed partial class GameIsland : Window
         (pressed is null || pressed == Snapshot());
 
     Button? selected;
+    internal ControllerTarget PadTarget =>
+        selected == Play || selected == Previous || selected == Next
+            ? ControllerTarget.Player(selected, player)
+            : new(selected, call?.Buttons, selected == End ? confirmUntil : 0);
+
     void Choose(Button? next)
     {
         if (selected == next) return;

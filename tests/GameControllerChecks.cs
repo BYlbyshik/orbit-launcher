@@ -20,7 +20,7 @@ sealed partial class GameConsoleWindow
         testButtons = buttons;
         testController ??= new GameController(null, slot => slot == 0 ? testButtons : null);
         var report = testController.Poll();
-        HandleController(report.Pressed, report.Buttons);
+        HandleController(report.Pressed, report.Buttons, consoleTrack);
     }
 
     static void CheckPad(bool ok, string detail)
@@ -160,6 +160,86 @@ sealed partial class GameConsoleWindow
         CloseRunEditor(false);
         Library.SelectedIndex = 0;
         Console.WriteLine("Gamepad: profile navigation, unknown Steam path, three profile sizes passed.");
+    }
+
+    internal async Task CheckDelayedCallPress()
+    {
+        const int accept = 0x1000;
+        var call = consoleCall ?? throw new InvalidOperationException("Need a connected call");
+        var earlier = call with { AudioRevision = Guid.NewGuid() };
+        var talking = call with { Speaker = "Полюс" };
+        // The fixture is hidden, so supply the focused control instead of taking focus from the desktop.
+        SetChatBadge(earlier, chatUnread);
+        var mute = CaptureTarget(MuteConsoleCallButton);
+        SetChatBadge(call with { Ringing = true, HasMedia = false }, chatUnread);
+        var decline = CaptureTarget(EndConsoleCallButton);
+        SetChatBadge(call, chatUnread);
+        CheckPad(mute.Filter(accept, CaptureTarget(MuteConsoleCallButton)) == 0, "mic moved to phone");
+        CheckPad(decline.Filter(accept, CaptureTarget(EndConsoleCallButton)) == 0, "call already answered");
+        mute = CaptureTarget(MuteConsoleCallButton);
+        SetChatBadge(talking, chatUnread);
+        CheckPad(mute.Filter(accept, CaptureTarget(MuteConsoleCallButton)) == accept, "speaker blocked mic");
+        CheckPad(mute.Filter(accept | 8, CaptureTarget(EndConsoleCallButton)) == 8, "focus moved from mic to end");
+
+        controller.Stop();
+        await GameConsoleChecks.Until(() => !readingController);
+        var savedPad = pad;
+        var previous = CallActionRequested;
+        int toggles = 0;
+        CallActionRequested = (_, action) =>
+        {
+            CheckPad(action == GameConsoleCallAction.ToggleMic, "unexpected call control");
+            toggles++;
+            return Task.CompletedTask;
+        };
+        async Task DelayedPress(GameConsoleCall before, GameConsoleCall after)
+        {
+            var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            bool neutral = true;
+            pad = new GameController(null, index =>
+            {
+                if (index != 0) return null;
+                if (neutral) return 0;
+                read.TrySetResult();
+                return release.Wait(2000) ? (ushort)accept : (ushort)0;
+            });
+            pad.Poll();
+            neutral = false;
+            SetChatBadge(before, chatUnread);
+            controller.Interval = TimeSpan.FromSeconds(10);
+            controller.Start();
+            PollController();
+            try
+            {
+                await read.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                SetChatBadge(after, chatUnread);
+            }
+            finally { release.Set(); }
+            await GameConsoleChecks.Until(() => !readingController);
+            controller.Stop();
+        }
+        try
+        {
+            FixtureForeground = source!.Handle;
+            var island = await CheckIslandShortcut();
+            for (int step = 0; step < 6 && island.PadTarget.Control != island.Mic; step++) island.HandlePad(8);
+            CheckPad(island.PadTarget.Control == island.Mic, "island mic selection");
+            await DelayedPress(earlier, call);
+            CheckPad(toggles == 0, "delayed island input toggled replacement microphone");
+            await DelayedPress(call, talking);
+            CheckPad(toggles == 1, "speaker discarded valid island input");
+            Console.WriteLine("Gamepad: delayed A guarded across phone handoff, answer and focus changes; speaker update accepted.");
+        }
+        finally
+        {
+            controller.Stop();
+            pad = savedPad;
+            CallActionRequested = previous;
+            gameIsland?.Close();
+            FixtureForeground = null;
+            SetChatBadge(call, chatUnread);
+        }
     }
 
     internal async Task CheckControllerReturn(RunningWindow game, Action<bool> enable)

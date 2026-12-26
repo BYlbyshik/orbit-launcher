@@ -53,6 +53,12 @@ static class GameConsoleChecks
             {
                 typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                     .SetValue(null, Path.GetFullPath("profile"));
+                if (args is ["--taskbar"])
+                {
+                    await TaskbarRecoveryChecks.Run();
+                    exitCode = 0;
+                    return;
+                }
                 if (args is ["--steam"])
                 {
                     MenuTheme.Install(application);

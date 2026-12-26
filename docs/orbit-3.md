@@ -38,14 +38,18 @@ In either mode, tap **Enable camera** and allow camera access. The first view is
 
 ## Game Mode (Beta)
 
-Choose **Игры** or press **Ctrl+Alt+F9**. Start with a borderless game if you want to use the island. Keyboard shortcuts can have a fallback when already in use. Check the footer for the active combination. Use **Выйти в Windows** to leave.
+Choose **Игры** to enter Game Mode. Start with a borderless game if you want to use the island. Orbit tries the global shortcuts below in order and registers the first available combination for each action. Check the console footer for the active shortcuts.
 
 | Control | Action |
 | --- | --- |
 | Ctrl+P | Configure the phone remote from the library |
 | Ctrl+Tab | Switch windows |
-| Ctrl+Alt+F8 | Show the game island while a supported window is active |
-| Ctrl+Alt+Shift+G | Leave Game Mode |
+| Ctrl+Alt+F9 or Ctrl+Alt+Shift+F9 | Open Game Mode or switch between Orbit and the current game |
+| Ctrl+Alt+F8 or Ctrl+Alt+Shift+F8 | Show the game island while a supported window is active |
+| Ctrl+Alt+G or Ctrl+Alt+Shift+G | Leave Game Mode, including while a game has focus |
+| Esc or controller B | Back out of a panel, then leave Game Mode from the library |
+
+Desktop Preview 24 also tries **Ctrl+Alt+Shift+F11** if both exit shortcuts are busy. If all global exit shortcuts are taken, switch back to Orbit and choose **Выйти в Windows**. Leaving Game Mode keeps the game running.
 
 Use **Оформление → Тема и вид** for presets, including **Рубин**, **Аметист** and **Обсидиан**. Open **Палитра** to tune nine individual colors per theme. The phone can follow the PC or use a local wallpaper and palette.
 

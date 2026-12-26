@@ -220,20 +220,27 @@ sealed partial class GameConsoleWindow : Window
         StatusLine.ToolTip = message;
     }
 
+    void RegisterExitShortcut(nint handle, Func<nint, int, uint, uint, bool> register)
+    {
+        // Reserve only one chord and leave every existing binding untouched.
+        foreach (var (modifiers, key, label) in new[] { (0x4003u, Key.G, "Ctrl+Alt+G"),
+            (0x4007u, Key.G, "Ctrl+Alt+Shift+G"), (0x4007u, Key.F11, "Ctrl+Alt+Shift+F11") })
+        {
+            if (!register(handle, ExitHotkey, modifiers, (uint)KeyInterop.VirtualKeyFromKey(key))) continue;
+            hotkey = true;
+            ExitHint.Text = $"Выход  Esc / {label} / B";
+            return;
+        }
+        ExitHint.Text = "Выход  Esc / B (в окне)";
+        ExitHint.ToolTip = "Глобальное сочетание недоступно. Вернитесь в Orbit и нажмите «Выйти в Windows».";
+    }
+
     void StartWindow()
     {
         nint handle = new WindowInteropHelper(this).Handle;
         source = HwndSource.FromHwnd(handle);
         source?.AddHook(WindowMessage);
-        ExitHint.Text = "Выход  Esc / B";
-        foreach (var (modifiers, key, label) in new[] { (0x4003u, Key.G, "Ctrl+Alt+G"),
-            (0x4007u, Key.G, "Ctrl+Alt+Shift+G"), (0x4003u, Key.F12, "Ctrl+Alt+F12") })
-        {
-            if (!Native.RegisterHotKey(handle, ExitHotkey, modifiers, (uint)KeyInterop.VirtualKeyFromKey(key))) continue;
-            hotkey = true;
-            ExitHint.Text = $"Выход  Esc / {label} / B";
-            break;
-        }
+        RegisterExitShortcut(handle, Native.RegisterHotKey);
         foreach (var (modifiers, key, label) in new[] { (0x4003u, Key.F10, "Ctrl+Alt+F10"),
             (0x4007u, Key.F10, "Ctrl+Alt+Shift+F10") })
         {
@@ -259,7 +266,7 @@ sealed partial class GameConsoleWindow : Window
 
     nint WindowMessage(nint handle, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (message == 0x0312 && (int)wParam == ExitHotkey)
+        if (message == 0x0312 && (int)wParam == ExitHotkey && hotkey && !closed)
         {
             handled = true;
             Dispatcher.BeginInvoke(() => { if (!closed) Close(); });
@@ -566,7 +573,7 @@ sealed partial class GameConsoleWindow : Window
         });
     }
 
-    void HandleController(int pressed, ushort buttons)
+    void HandleController(int pressed, ushort buttons, AuraMusic? observedPlayer)
     {
         if (pressed != 0) QuickInputChanged(true);
         if (gameIsland?.HandlePad(pressed) == true) return;
@@ -613,7 +620,7 @@ sealed partial class GameConsoleWindow : Window
             FocusLibrary();
             return;
         }
-        if (HandlePlayerController(pressed)) return;
+        if (HandlePlayerController(pressed, observedPlayer)) return;
         if ((pressed & 0x1000) != 0)
         {
             if (LibrarySearch.IsKeyboardFocused && !appearanceOpen && !meterEditorOpen && !runEditorOpen)

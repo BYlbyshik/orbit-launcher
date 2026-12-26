@@ -104,6 +104,31 @@ sealed partial class GameIsland
         if (expected != handled) throw new InvalidOperationException("Unexpected island binding " + key);
     }
 
+    internal void CheckHeldMusicPress()
+    {
+        var track = player ?? throw new InvalidOperationException("Need an active player");
+        var savedSelection = selected;
+        try
+        {
+            Choose(Play);
+            const int accept = 0x1000;
+            var held = PadTarget;
+            player = track with { TrackKey = "another" };
+            if (held.Filter(accept, PadTarget) != 0) throw new InvalidOperationException("Stale track command.");
+            player = track with { Session = "replacement" };
+            if (held.Filter(accept, PadTarget) != 0) throw new InvalidOperationException("Stale player session.");
+            player = track with { Track = track.Track with { Playing = !track.Track.Playing } };
+            if (held.Filter(accept, PadTarget) != 0) throw new InvalidOperationException("Pause turned into play.");
+            player = track with { Track = track.Track with { Position = track.Track.Position + 1 } };
+            if (held.Filter(accept, PadTarget) != accept) throw new InvalidOperationException("Position blocked pause.");
+            var liked = ControllerTarget.Player(null, track with { Favorite = true }, true);
+            if (liked.Filter(accept, ControllerTarget.Player(null, track with { Favorite = false }, true)) != 0)
+                throw new InvalidOperationException("Favorite changed during button press.");
+            Console.WriteLine("Gamepad: AURA session, song, pause and like protected, playback progress accepted.");
+        }
+        finally { player = track; Choose(savedSelection); }
+    }
+
     internal void CheckHeldPress()
     {
         if (call is not { } current) throw new InvalidOperationException("Need an active call");
@@ -159,6 +184,7 @@ sealed partial class OrbitSession
             await GameConsoleChecks.Until(() => island.Play.IsVisible && island.Play.IsEnabled &&
                 island.Headline.Text == "В свете полярной ночи");
             await island.CaptureForCheck("island-track");
+            island.CheckHeldMusicPress();
             island.CheckKey(Key.F7, false);
             island.CheckKey(Key.F6, true);
             var command = Path.Combine(folder, "command.json");
