@@ -1,11 +1,25 @@
 param([string]$RuntimeVersion = '8.0.34', [switch]$Audio, [switch]$InspectAura, [switch]$MobileEmulator,
     [switch]$QuickScreens, [switch]$Boards, [string]$FixtureCover, [switch]$DesktopCycle, [switch]$GameChat, [switch]$FrameTiming,
     [switch]$PhoneViewer, [switch]$DirectPhone, [switch]$GroupRecovery, [switch]$Sampling, [switch]$Steam, [switch]$Taskbar,
-    [switch]$IsolatedInput, [switch]$ChatOutbox, [switch]$Tray, [switch]$GameDirect)
+    [switch]$Covers, [switch]$IsolatedInput, [switch]$ChatOutbox, [switch]$Tray, [switch]$GameDirect, [switch]$GameCallCycle)
 $ErrorActionPreference = 'Stop'
+if ($GameCallCycle) {
+    if ($PSBoundParameters.Keys | Where-Object { $_ -notin 'GameCallCycle','RuntimeVersion','IsolatedInput' }) {
+        throw 'Run -GameCallCycle separately.'
+    }
+    # Reuse the hidden, muted, synthetic WebRTC hosts and isolate all input.
+    $GameChat = $true
+    $IsolatedInput = $true
+}
 if ($GameDirect) {
     if ($PSBoundParameters.Keys | Where-Object { $_ -notin 'GameDirect','RuntimeVersion','IsolatedInput' }) {
         throw 'Run -GameDirect separately.'
+    }
+    $IsolatedInput = $true
+}
+if ($Covers) {
+    if ($PSBoundParameters.Keys | Where-Object { $_ -notin 'Covers','RuntimeVersion','IsolatedInput' }) {
+        throw 'Run -Covers separately.'
     }
     $IsolatedInput = $true
 }
@@ -55,6 +69,8 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PhoneLaunchChecks.cs') -Destina
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameMobileChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PanelSizingChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'QuickLaunchChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameCoverChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GamePlayerChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopWindowChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameChatChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'HiddenCallChecks.cs') -Destination $code
@@ -130,6 +146,9 @@ if ($Sampling) {
     Set-FixtureSource 'WidgetMonitor.cs' 'PdhCollectQueryData(query)' 'WidgetSamplingChecks.Collect(query, PdhCollectQueryData)'
 }
 if ($GameChat -or $FrameTiming) {
+    # Hold the direct and group lookups before they open any sockets. Search cancellation and
+    # the post-await permission check run in the actual desktop and assistant dispatchers.
+    Set-FixtureSource 'LocalMessengerCalls.cs' 'using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);' 'if (HoldDialLookup is { } waitForDial) { await waitForDial(token); return null; } using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);'
     Set-FixtureSource 'LocalMessengerFiles.cs' 'string name = displayName ?? info.Name;' 'string name = displayName ?? info.Name; if (name == "fixture-slow.bin") { OrbitSession.HashStarted.TrySetResult(); await OrbitSession.AllowHash.Task.WaitAsync(token); }'
     if ($DesktopCycle) { throw 'Use one integration scenario at a time.' }
     # The fixture runs in its own project and profile. No device recording or speaker output.
@@ -150,6 +169,18 @@ if ($GameChat -or $FrameTiming) {
     if ($PhoneViewer) {
         Set-FixtureSource 'MobileHost.cs' 'Name: Environment.MachineName' 'Name: "Полюс"'
         Set-FixtureSource 'GameChatChecks.cs' 'dispatchVoice: DispatchMobileVoice' 'dispatchVoice: RelayDispatchVoice'
+    }
+    if ($GameCallCycle) {
+        # Only this throwaway build can replace app activation with a hidden child.
+        # Feed its HWND to the foreground observer. Leave the user's shell untouched.
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GameCallCycleChecks.cs') -Destination $code
+        Set-FixtureSource 'GameConsoleChecks.cs' 'else await desktop.CheckGameChat(args[0] == "--phone-viewer");' 'else await desktop.CheckGameCallCycle();'
+        Set-FixtureSource 'GameConsoleChecks.cs' 'child.Show();' 'child.IsHitTestVisible = false; Native.MakeOverlayClickThrough(new WindowInteropHelper(child).EnsureHandle()); child.Show();'
+        Set-FixtureSource 'GameConsoleChecks.cs' 'args[0] == "--mobile-window" ? 600 : 25' 'args[0] == "--mobile-window" ? 600 : 75'
+        Set-FixtureSource 'GameConsole.cs' 'ActivateApp(item, launchError: ShowFailure, allowed: Current, fromConsole: true)' 'StartCycleGame(item, Current)'
+        Set-FixtureSource 'GameIsland.cs' 'Show();' 'Native.MakeOverlayClickThrough(new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle()); Show();'
+        Set-FixtureSource 'FullscreenMode.cs' 'ApplyForegroundWindow(Native.GetForegroundWindow())' 'ApplyForegroundWindow(gameConsole?.FixtureForeground ?? 0)'
+        Set-FixtureSource 'FullscreenMode.cs' 'if (!desktopReady) return true;' 'if (!desktopReady || otherDock) return true;'
     }
     if ($GroupRecovery) {
         # Intercept the first authenticated phone JOIN at each recipient. Suppress
@@ -222,6 +253,10 @@ if ($GameChat) {
     if ($FixtureCover) { Copy-Item -LiteralPath $FixtureCover -Destination (Join-Path $work 'fixture-cover.png') }
 }
 if ($FrameTiming) { $mode = @('--frame-timing') }
+if ($Covers) {
+    Write-Output "Cover checks: $work"
+    $mode = @('--covers')
+}
 if ($GameDirect) { $mode = @('--game-direct') }
 if ($Sampling) { $mode = @('--sampling') }
 if ($Steam) { $mode = @('--steam') }

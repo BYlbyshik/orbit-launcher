@@ -44,14 +44,17 @@ sealed partial class GameConsoleWindow
         PhoneButton.Focus();
     }
 
+    internal static bool PressPhoneButton(int pressed, IInputElement? target)
+    {
+        if ((pressed & 0x1000) == 0 || target is not ButtonBase { IsEnabled: true } button) return false;
+        if (button is ToggleButton option) option.IsChecked = option.IsChecked != true;
+        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        return true;
+    }
+
     void HandlePhoneController(int pressed, ushort buttons)
     {
-        if ((pressed & 0x1000) != 0 && Keyboard.FocusedElement is ButtonBase { IsEnabled: true } button)
-        {
-            if (button is ToggleButton option) option.IsChecked = option.IsChecked != true;
-            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            return;
-        }
+        if (PhoneLayer.IsKeyboardFocusWithin && PressPhoneButton(pressed, Keyboard.FocusedElement)) return;
         int direction = buttons & 15;
         if (direction == 0) return;
         if (!DirectionReady(pressed)) return;
@@ -70,6 +73,9 @@ sealed partial class GameConsoleWindow
         (Keyboard.FocusedElement as FrameworkElement)?.BringIntoView();
     }
 
+    internal static bool MatchesPhoneGame(GameConsoleEntry? entry, Item shortcut) =>
+        entry is not null && entry.MobileKey == shortcut.Target && entry.Target?.LinkedPackId == shortcut.ImLauncherPackId;
+
     // Only handle a shortcut already authorized and resolved by the paired-device host.
     // Unknown shortcuts keep their normal activation path. Never match merely by display name.
     internal Task<MobileLaunchOutcome>? TryPhoneLaunch(Item shortcut, bool resumeOnly = false,
@@ -78,10 +84,12 @@ sealed partial class GameConsoleWindow
         if (closed) return null;
         if (allowed?.Invoke() == false) return Task.FromResult(MobileLaunchOutcome.Forbidden);
         GameConsoleEntry? entry;
+        bool tracked = MatchesPhoneGame(trackedEntry, shortcut);
         if (MobileImLauncher.Reserved(shortcut))
         {
-            if (trackedEntry?.MobileKey == shortcut.Target) entry = trackedEntry;
-            else if (verifiedTarget != null && MobileImLauncher.Key(verifiedTarget) == shortcut.Target)
+            if (tracked) entry = trackedEntry;
+            else if (verifiedTarget != null && MobileImLauncher.Key(verifiedTarget) == shortcut.Target &&
+                verifiedTarget.LinkedPackId == shortcut.ImLauncherPackId)
                 entry = MobileImLauncher.Entry(verifiedTarget);
             else return Task.FromResult(MobileLaunchOutcome.Unavailable);
         }
@@ -89,8 +97,9 @@ sealed partial class GameConsoleWindow
             string.Equals(app.Target, shortcut.Target, StringComparison.Ordinal));
         if (entry is null) return null;
         if (launching || LaunchPending(entry) || resumingGame) return Task.FromResult(MobileLaunchOutcome.Busy);
-        if (!resumeOnly || trackedEntry?.Key == entry.Key) CloseWindows(false);
-        if (trackedEntry?.Key == entry.Key)
+        bool resume = tracked && trackedEntry?.Key == entry.Key;
+        if (!resumeOnly || resume) CloseWindows(false);
+        if (resume)
         {
             CloseQuick(false);
             ClosePhone();

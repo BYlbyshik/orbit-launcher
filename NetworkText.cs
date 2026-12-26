@@ -94,8 +94,10 @@ sealed partial class NetworkCoordination
             textRate = 0;
             TextChanged?.Invoke("");
         }
-        else if (texts.Remove(member, out var chat))
+        else
         {
+            textRoster.Remove(member);
+            if (!texts.Remove(member, out var chat)) return;
             chat.Sending?.Cancel();
             textTotal -= chat.History.Count;
             TextChanged?.Invoke(member);
@@ -112,11 +114,18 @@ sealed partial class NetworkCoordination
             textSelf = group.Self;
         }
         bool changed = false;
+        Dictionary<string, string>? finalTickets = null;
         var members = group.Members ?? [];
         foreach (var row in members)
         {
             var next = (row.Linked, row.Ticket, row.Name);
             if (textRoster.TryGetValue(row.ID, out var old) && next == old) continue;
+            // The core can accept a verified message and then lose the edge
+            // before a single UI poll. Trust the previous ticket only in this
+            // final snapshot for the same room, identity and offline member.
+            if (old.Linked && !string.IsNullOrEmpty(old.Ticket) && !row.Linked &&
+                string.IsNullOrEmpty(row.Ticket) && group.Messages is { Length: > 0 })
+                (finalTickets ??= new(StringComparer.Ordinal))[row.ID] = old.Ticket;
             textRoster[row.ID] = next;
             changed = true;
         }
@@ -125,7 +134,6 @@ sealed partial class NetworkCoordination
             foreach (var id in textRoster.Keys.ToArray())
             {
                 if (members.Any(row => row.ID == id)) continue;
-                textRoster.Remove(id);
                 ClearText(id);
                 changed = true;
             }
@@ -136,8 +144,9 @@ sealed partial class NetworkCoordination
         {
             var incoming = batch[i];
             if (incoming is null || string.IsNullOrEmpty(incoming.Peer) || string.IsNullOrEmpty(incoming.Ticket) ||
-                !textRoster.TryGetValue(incoming.Peer, out var row) || !row.Linked || row.Ticket != incoming.Ticket)
-                continue;
+                !textRoster.TryGetValue(incoming.Peer, out var row)) continue;
+            var expected = row.Linked ? row.Ticket : finalTickets?.GetValueOrDefault(incoming.Peer);
+            if (incoming.Ticket != expected) continue;
             AcceptText(incoming.Peer, incoming.ID, incoming.Text, false);
         }
     }

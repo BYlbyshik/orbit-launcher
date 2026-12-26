@@ -133,7 +133,8 @@ sealed partial class GameConsoleWindow
                         Stretch = Stretch.Uniform
                     });
                 symbol.Visibility = Visibility.Collapsed;
-            }, size: cover ? 512 : 96, square: !cover && entry.Kind == GameConsoleKind.Steam, token: quickArt!.Token);
+            }, size: cover ? 512 : 96, square: !cover && entry.Kind == GameConsoleKind.Steam,
+                token: quickArt!.Token, missing: () => outstandingQuickIcons--);
         }
 
         string sourceName = entry.Kind switch

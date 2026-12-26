@@ -289,7 +289,7 @@ sealed class TransportSession
 }
 
 internal sealed record TransportState(string Key, bool Verified, string Phase, bool Paused, bool Muted,
-    bool CanMute, bool Video, int Unread)
+    bool CanMute, bool Video, int Unread, bool PhoneReady = false, Guid? PhoneDevice = null)
 {
     internal static readonly TransportState Empty = new("", false, "idle", false, false, false, false, 0);
     internal bool HasCall => Phase is "ringing" or "dialing" or "connecting" or "connected";
@@ -344,18 +344,36 @@ sealed class TransportWindow : Window
     internal event Action? Changed;
     internal Func<bool>? CanStartMedia { get; set; }
     bool MediaAvailable => CanStartMedia?.Invoke() != false;
-    internal void RefreshMediaAccess() => Post(MediaAvailable ? "available" : "busy");
+    string? noteTag;
+    bool CanRecord => State.Verified && !State.HasCall && !State.Paused && MediaAvailable;
+    void StopNote()
+    {
+        if (noteTag is null) return;
+        noteTag=null;
+        Post("note-stop");
+    }
+    internal DirectPhoneRelay Phone { get; }
+    internal void RefreshMediaAccess()
+    {
+        Phone.Check();
+        if (!MediaAvailable) StopNote();
+        Post(MediaAvailable ? "available" : "busy");
+    }
     int link = -1, generation = -1, received;
     bool showCall;
 
     void UpdateState(TransportState next)
     {
-        if (State == next) return;
-        State = next;
-        Changed?.Invoke();
+        var previous=State;
+        State=next;
+        Phone.Check(false);
+        State=next with { PhoneDevice=Phone.Device };
+        if (previous.Key!=State.Key || (noteTag!=null && !CanRecord)) StopNote();
+        if (previous!=State) Changed?.Invoke();
     }
 
-    // Only metadata is accepted from the navigation-locked top document.
+    // The status packet is metadata only. Phone SDP has a separate, bounded
+    // path scoped to the current document, verified pair, call and bridge.
     // The WPF key stays in this process and is never the transport/session ID.
     void ReadStatus(string? value)
     {
@@ -366,7 +384,7 @@ sealed class TransportWindow : Window
         if (fields.Length != 6 || fields[0] != "direct1" ||
             !Number(fields[1], out int pair) || !Number(fields[2], out int call) ||
             !Number(fields[4], out int flags) || !Number(fields[5], out int total) ||
-            pair < link || call < generation || flags > 31 ||
+            pair < link || call < generation || flags > 63 ||
             (pair == link ? total < received : call <= generation)) return;
 
         string phase = fields[3];
@@ -383,7 +401,8 @@ sealed class TransportWindow : Window
         link = pair;
         generation = call;
         received = total;
-        UpdateState(new TransportState(key, verified, phase, paused, muted, canMute, video, unread));
+        bool phoneReady=(flags & 32)!=0 && verified && !paused && phase=="connected" && canMute;
+        UpdateState(new TransportState(key, verified, phase, paused, muted, canMute, video, unread, phoneReady));
     }
 
     bool Post(string command)
@@ -431,6 +450,9 @@ sealed class TransportWindow : Window
 
     internal TransportWindow(FontFamily font, Action local)
     {
+        Phone=new DirectPhoneRelay(()=>State,
+            json=>Post("phone|"+this.link+"|"+generation+"|"+json),
+            ()=>{State=State with {PhoneDevice=Phone?.Device};Changed?.Invoke();});
         Title = "Прямая связь · Orbit";
         FontFamily = font;
         Background = Chrome(ThemeTone.Window, "#161421");
@@ -501,7 +523,7 @@ sealed class TransportWindow : Window
     async void UpdateVisibility()
     {
         UpdateForeground();
-        if (!Showing) { suspended = true; return; }
+        if (!Showing) { StopNote(); suspended = true; return; }
         if (!suspended) return;
         suspended = false;
         // OrbitCall.background is mobile-only and terminates the call. Keep
@@ -516,6 +538,7 @@ sealed class TransportWindow : Window
     void Stop()
     {
         ready = false;
+        noteTag=null;
         session?.Stop();
         session = null;
         link = generation = -1;
@@ -623,6 +646,25 @@ sealed class TransportWindow : Window
                         ChooseFile(active, choice, UserHere);
                     return;
                 }
+                if (packet is { Length: <= 64 } && packet.StartsWith("note1|",StringComparison.Ordinal))
+                {
+                    if (noteTag!=null && packet=="note1|done|"+noteTag) noteTag=null;
+                    string tag=link+"|"+generation+"|";
+                    string begin="note1|begin|"+tag;
+                    if (noteTag==null && UserHere() && CanRecord && packet.Length==begin.Length+24 &&
+                        packet.StartsWith(begin,StringComparison.Ordinal) && packet[begin.Length..].All(char.IsAsciiHexDigitLower))
+                    {
+                        noteTag=tag+packet[begin.Length..];
+                        if (!Post("note-ok|"+noteTag)) noteTag=null;
+                    }
+                    return;
+                }
+                if (packet is {Length: <= 24650} && packet.StartsWith("phone1|",StringComparison.Ordinal))
+                {
+                    string prefix="phone1|"+link+"|"+generation+"|";
+                    if (packet.StartsWith(prefix,StringComparison.Ordinal)) Phone.Receive(packet[prefix.Length..]);
+                    return;
+                }
                 ReadStatus(packet);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or COMException) { }
@@ -686,12 +728,17 @@ sealed class TransportWindow : Window
                 _ => null
             };
             string key = State.Key;
-            bool SameCall() => State.HasCall && State.Key == key && MediaAvailable;
-            if (input == null || !UserHere() || !SameCall()) return;
+            string? recording=noteTag;
+            bool Permitted() => State.Key == key && MediaAvailable && (recording is null
+                ? State.HasCall
+                : recording==noteTag && CanRecord && args.PermissionKind==CoreWebView2PermissionKind.Microphone);
+            if (input == null || !UserHere() || !Permitted()) return;
+            string prompt=recording is null
+                ? $"Разрешить прямой связи использовать {input} на этом компьютере?\n\nПри сворачивании звонок продолжится. Закрой окно, чтобы завершить сеанс."
+                : "Включить микрофон для голосового сообщения? До отправки запись можно прослушать или удалить.";
             Ask(args.GetDeferral(), () =>
             {
-                if (UserHere() && SameCall() && Confirm($"Разрешить прямой связи использовать {input} на этом компьютере?\n\n" +
-                    "При сворачивании звонок продолжится. Закрой окно, чтобы завершить сеанс.") && Showing && Live() && SameCall())
+                if (UserHere() && Permitted() && Confirm(prompt) && Showing && Live() && Permitted())
                     args.State = CoreWebView2PermissionState.Allow;
             });
         };

@@ -412,9 +412,7 @@ sealed partial class GameConsoleWindow : Window
         if (closed || libraryPaused) return;
         var selected = Library.SelectedItem as GameConsoleEntry;
         PaintHeroPin();
-        transitions.Finish(HeroArtwork);
-        HeroArtwork.Background = null;
-        SetHeroBitmap(null);
+        AnimateHeroCaption(selected?.Key);
         HeroIcon.Source = null;
         HeroIcon.Visibility = Visibility.Collapsed;
         HeroKind.Text = selected?.Kind switch
@@ -432,35 +430,31 @@ sealed partial class GameConsoleWindow : Window
         ApplyPreset();
         if (selected is { Kind: GameConsoleKind.Steam, App: { IconPath: not null } item })
         {
-            heroPending = true;
-            heroRequest = new CancellationTokenSource();
-            IconLoader.Bind(HeroArtwork, item, icon =>
-            {
-                heroPending = false;
-                if (closed || !ReferenceEquals(selected, Library.SelectedItem)) return;
-                HeroArtwork.Background = new ImageBrush(icon) { Stretch = Stretch.UniformToFill, AlignmentY = AlignmentY.Top };
-                SetHeroBitmap(icon as BitmapSource);
-                if (IsConsoleForeground && ConsoleMotion)
-                    transitions.Fade(HeroArtwork, .53, 180);
-            }, size: 960, token: heroRequest.Token);
+            var token = BeginHeroRead();
+            IconLoader.Bind(HeroArtwork, item, icon => CompleteHeroRead(icon), size: 960, token: token,
+                missing: () => CompleteHeroRead(null));
+            HoldHeroUntilReady(token);
         }
         else if (selected is { Target: not null, PhoneTile: { } tile })
         {
             HeroIcon.Source = MobileImLauncher.Icon(tile);
             FitHero();
-            ShowLauncherArt(selected);
+            var token = BeginHeroRead();
+            ShowLauncherArt(token);
+            HoldHeroUntilReady(token);
         }
-        else if (selected?.App is { } app)
+        else
         {
-            heroPending = true;
-            heroRequest = new CancellationTokenSource();
+            SetHeroArtwork(null);
+            if (selected?.App is not { } app) return;
+            var token = BeginHeroRead();
             IconLoader.Bind(HeroIcon, app, icon =>
             {
                 heroPending = false;
-                if (closed || !ReferenceEquals(selected, Library.SelectedItem)) return;
                 HeroIcon.Source = icon;
                 FitHero();
-            }, size: 96, square: selected.Kind == GameConsoleKind.Steam, token: heroRequest.Token);
+            }, size: 96, square: selected.Kind == GameConsoleKind.Steam, token: token,
+                missing: () => heroPending = false);
         }
     }
 
@@ -519,7 +513,11 @@ sealed partial class GameConsoleWindow : Window
                 Viewport = cover ? new Rect(0, 0, 1, 1) :
                     televisionShelf ? new Rect(.22, .06, .56, .48) : new Rect(.17, .15, .66, .7)
             };
-        }, size: televisionShelf ? 256 : 96, square: !cover && entry.Kind == GameConsoleKind.Steam, token: thumbnailRequest.Token);
+        }, size: televisionShelf ? 256 : 96, square: !cover && entry.Kind == GameConsoleKind.Steam,
+            token: thumbnailRequest.Token, missing: () =>
+            {
+                if (ReferenceEquals(thumbnail.DataContext, entry)) ForgetThumbnail(thumbnail, null);
+            });
     }
     void SelectSteam(object sender, RoutedEventArgs e) => ShowCategory(GameConsoleKind.Steam);
     void SelectApps(object sender, RoutedEventArgs e) => ShowCategory(GameConsoleKind.Apps);

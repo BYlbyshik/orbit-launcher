@@ -164,6 +164,40 @@ sealed partial class GameConsoleWindow
             window.ShowCategory(GameConsoleKind.Steam);
             var e = new RoutedEventArgs();
             string key = window.SelectedProfileKey!;
+            window.UpdateLayout();
+            var gauge = window.readings[0];
+            Check(gauge.Dial != null && gauge.Bar != null && gauge.Dial.IsVisible && !gauge.Bar.IsVisible,
+                "ring with a visible fallback");
+            window.FitDial(gauge, 88);
+            Check(!gauge.Dial!.IsVisible && gauge.Bar!.IsVisible, "ring obscured a narrow card");
+            window.FitMeterStrip();
+            Check(gauge.Dial.IsVisible && !gauge.Bar!.IsVisible, "ring did not return after resize");
+            gauge.Dial.ShowLevel(null, window.transitions, true);
+            Check(gauge.Dial.Level == null, "unavailable gauge");
+            gauge.Dial.ShowLevel(0, window.transitions, false);
+            Check(gauge.Dial.Level == 0, "zero gauge");
+            gauge.Dial.ShowLevel(1, window.transitions, true);
+            window.CheckForeground(true);
+            window.CheckForeground(false);
+            Check(gauge.Dial.Level == 1 && !window.transitions.Running && !window.sampler.IsEnabled,
+                "hidden ring kept running");
+            window.CheckForeground(true);
+            window.controller.Stop();
+            window.OpenMeterEditor(window, e);
+            window.MeterEditorList.SelectedIndex = 0;
+            void Cycle(string name)
+            {
+                window.ChangeMeterView(window, e);
+                Check((string)window.MeterViewButton.Content == "Вид · " + name, "select " + name);
+            }
+            Cycle("Число"); Cycle("Шкала"); Cycle("Кольцо");
+            window.ToggleBackgroundHistory(window, e);
+            Cycle("График"); Cycle("Число"); Cycle("Шкала"); Cycle("Кольцо");
+            window.ToggleBackgroundHistory(window, e);
+            window.CommitMeterPreset(window, e);
+            Check(Catalog.Load().GameConsoleTelemetry!.Layout(GameConsolePreset.Balanced).Cards[0] is
+                { View: WidgetView.Bar, Dial: true }, "ring preference did not persist");
+            Console.WriteLine("Meter rings: controls, unavailable, zero, full, resize, history gate, suspend and persistence passed.");
             window.OpenMeterEditor(window, e);
             window.TogglePresetScope(window, e);
             window.CycleMeterInterval(window, e);
@@ -202,7 +236,7 @@ sealed partial class GameConsoleWindow
                     $"clipped row {label}, {cards.Sum(b => b.ActualWidth + b.Margin.Right)} > {window.Metrics.ActualWidth}");
                 foreach (var b in cards)
                 {
-                    var content = (StackPanel)b.Child;
+                    var content = (FrameworkElement)b.Child;
                     Check(content.ActualHeight <= b.ActualHeight - 7, $"clipped content {label}, {content.ActualHeight} in {b.ActualHeight}");
                 }
                 Check(window.PresetButton.IsVisible && window.PresetButton.ActualWidth >= 42, "preset shortcut " + label);
@@ -256,7 +290,7 @@ sealed partial class GameConsoleWindow
             Check(window.meterPageCount == 1, "five default cards fit beside widgets");
             var all = Enum.GetValues<WidgetMetric>().Where(m => m != WidgetMetric.Default)
                 .Select((m,i) => new GameConsoleMeter(m, (i % 3) switch { 0 => WidgetView.Chart, 1 => WidgetView.Bar, _ => WidgetView.Number },
-                    Wide: i % 2 == 0)).ToArray();
+                    Wide: i % 2 == 0, Dial: i % 3 == 1)).ToArray();
             window.telemetry.BackgroundCharts = true;
             window.telemetry.Presets[state.GameConsolePreset] = new(all);
             window.ApplyPreset();

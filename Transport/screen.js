@@ -52,10 +52,11 @@ const orbitScreen = (() => {
     listen.disabled=el('Accept').disabled;
     bar.hidden=!connected&&!sharing;
     share.hidden=mode.hidden=!available;
-    share.disabled=!!c?.orbitPending && !sharing;
+    if (c?.orbitPending && c.orbitPhoneBusy && !sharing) c.orbitPickerBlocked=true;
+    share.disabled=!!(c?.orbitPending||c?.orbitPhoneBusy) && !sharing;
     share.textContent=sharing?'Остановить показ':c?.orbitPending?'Выбор окна…':'Показать экран';
     share.className=sharing?'danger':'primary';
-    mode.disabled=!!c?.orbitPending||sharing;
+    mode.disabled=!!c?.orbitPending||!!c?.orbitPhoneBusy||sharing;
     if (sharing) el('Camera').hidden=true;
     local.hidden=!!c?.orbitNoCamera||sharing;
     if (bar.hidden && root.classList.contains('viewing')) expand(false);
@@ -129,29 +130,36 @@ const orbitScreen = (() => {
     pressed=null;
     if (!event.isTrusted||!validPress||!c||!current(c)) return;
     if (c.orbitSharing) {await end(c);return;}
-    if (!available||c.orbitPending||c.state!=='connected'||!video(c)||document.hidden) return;
+    if (!available||c.orbitPending||c.orbitPhoneBusy||c.state!=='connected'||!video(c)||document.hidden) return;
     const sender=c.pc.getTransceivers().find(t=>t.receiver.track.kind==='video')?.sender;
     if (!sender) return;
     const [width,height,fps,mbps]=profiles[mode.selectedIndex]||profiles[0];
     const token=++seq;
-    const valid=()=>token===seq&&current(c)&&c.state==='connected'&&c.pc.signalingState!=='closed';
+    const owns=()=>token===seq&&current(c)&&c.pc.signalingState!=='closed'&&!c.orbitPhoneBusy;
+    const valid=()=>owns()&&!c.orbitPickerBlocked&&c.state==='connected'&&!document.hidden;
     c.orbitPending=true;
+    c.orbitPickerBlocked=false;
     c.orbitNote='Выберите окно или экран в системном диалоге.';
     draw();
-    let stream;
+    let stream,screen,previous;
     try {
       stream=await navigator.mediaDevices.getDisplayMedia({video:{
         width:{ideal:width,max:width},height:{ideal:height,max:height},
         frameRate:{ideal:fps,max:fps}},audio:false});
-      if (!valid()||document.hidden) return;
-      const screen=stream.getVideoTracks()[0];
+      if (!valid()) return;
+      screen=stream.getVideoTracks()[0];
       if (!screen||screen.readyState!=='live') return;
       try {screen.contentHint=fps===60?'motion':'detail';} catch {}
-      const camera=track(c,'video');
-      if (camera) camera.enabled=false;
+      // Keep the camera's live user setting intact until the swap commits.
+      // A late chooser result must not publish the screen even briefly.
+      previous=sender.track;
+      screen.enabled=false;
       await sender.replaceTrack(screen);
       if (!valid()||screen.readyState!=='live') return;
+      const camera=track(c,'video');
+      if (camera) camera.enabled=false;
       c.orbitSharing=stream;
+      screen.enabled=true;
       c.orbitSender=sender;
       screen.onended=()=>{if (c.orbitSharing===stream) end(c);};
       c.orbitNote='Виден выбранный источник. Звук идёт с микрофона. Цель '+height+'p при '+fps+' кадр/с.';
@@ -170,7 +178,16 @@ const orbitScreen = (() => {
     } catch(e) {
       if (valid()) c.orbitNote=e?.name==='NotAllowedError'?'Показ отменён или нет разрешения.':'Не удалось начать показ. Попробуйте выбрать другое окно.';
     } finally {
-      if (stream && stream!==c.orbitSharing) stopped(stream);
+      if (stream && stream!==c.orbitSharing) {
+        stopped(stream);
+        // Ending during replaceTrack can leave an ended track attached. Never
+        // overwrite a phone source, a newer selection or a replacement call.
+        if (screen && owns() && sender.track===screen) {
+          const restore=previous?.readyState==='live' && previous===track(c,'video') ? previous : null;
+          try { await sender.replaceTrack(restore); }
+          catch { if (owns()) c.orbitNote='Показ остановлен. Не удалось вернуть видео.'; }
+        }
+      }
       if (token===seq&&current(c)) {
         c.orbitPending=false;
         if (!c.orbitSharing&&c.orbitNote.startsWith('Выберите окно')) c.orbitNote='Показ отменён.';

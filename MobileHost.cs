@@ -87,6 +87,7 @@ sealed partial class MobileHost : IDisposable
     Guid panelRevision = Guid.NewGuid();
     GameActivity game = new(Guid.NewGuid(), null, false);
     string? gameTarget;
+    Guid? gamePackId;
     bool gameStarting;
     readonly Dictionary<Guid, TaskCompletionSource> panelWatchers = new();
     readonly MobileMetricReader metricReader;
@@ -280,12 +281,13 @@ sealed partial class MobileHost : IDisposable
     }
 
     // Keep executable paths on the PC. Only a shortcut already published on a board can be marked.
-    internal void UpdateGameActivity(string? target, bool starting)
+    internal void UpdateGameActivity(string? target, bool starting, Guid? linkedPackId = null)
     {
         lock (gate)
         {
-            if (closed || gameTarget == target && gameStarting == starting) return;
+            if (closed || gameTarget == target && gamePackId == linkedPackId && gameStarting == starting) return;
             gameTarget = target;
+            gamePackId = linkedPackId;
             gameStarting = starting;
             RefreshGameActivity();
         }
@@ -293,8 +295,10 @@ sealed partial class MobileHost : IDisposable
 
     void RefreshGameActivity()
     {
+        // A server can keep both its ID and its tile when it changes packs.
+        // Retire the old resume revision on rebind without exposing either pack ID.
         Guid? shortcut = gameTarget is null ? null : shortcuts.FirstOrDefault(tile =>
-            string.Equals(tile.App.Target, gameTarget, StringComparison.Ordinal))?.Id;
+            string.Equals(tile.App.Target, gameTarget, StringComparison.Ordinal) && tile.App.ImLauncherPackId == gamePackId)?.Id;
         bool starting = shortcut is not null && gameStarting;
         if (game.Shortcut == shortcut && game.Starting == starting) return;
         game = new GameActivity(Guid.NewGuid(), shortcut, starting);

@@ -79,7 +79,26 @@ static class MobileImLauncher
             "launch" => "Сборка", "join" => "Вход", "host" => "Свой сервер",
             _ => throw new ArgumentOutOfRangeException(nameof(target))
         };
-        return new Item(action + " · " + target.Name, Key(target));
+        return new Item(action + " · " + target.Name, Key(target)) { ImLauncherPackId = target.LinkedPackId };
+    }
+
+    internal static bool LegacyJoin(Item item) => item.ImLauncherPackId is null && ActionOf(item) == "join";
+
+    // Older preferences stored only the server ID. Capture the first known
+    // binding once, without changing either layout or an existing binding.
+    internal static bool BindLegacyJoins(List<MobileShortcut> shortcuts, ImLauncherCatalog catalog)
+    {
+        var joins = ImLauncherIntegration.Targets(catalog).Where(row => row.Action == "join")
+            .ToDictionary(Key, StringComparer.OrdinalIgnoreCase);
+        bool changed = false;
+        for (int i = 0; i < shortcuts.Count; i++)
+        {
+            var tile = shortcuts[i];
+            if (!LegacyJoin(tile.App) || !joins.TryGetValue(tile.App.Target, out var current)) continue;
+            shortcuts[i] = tile with { App = Tile(current) };
+            changed = true;
+        }
+        return changed;
     }
 
     internal static string Title(Item item)

@@ -111,6 +111,13 @@ static class GameConsoleChecks
                     exitCode = 0;
                     return;
                 }
+                if (args is ["--covers"])
+                {
+                    MenuTheme.Install(application);
+                    await GameConsoleWindow.CheckCoverTransitions();
+                    exitCode = 0;
+                    return;
+                }
                 if (args is ["--boards"])
                 {
                     MenuTheme.Install(application);
@@ -163,6 +170,7 @@ static class GameConsoleChecks
                 await GameConsoleWindow.CheckQuickLaunch(args.Contains("--quick-screens"));
                 await TaskbarRecoveryChecks.Run();
                 await CheckBridge();
+                await GameConsoleWindow.CheckPlayerSeek();
                 if (args.Contains("--check-audio")) await Task.Run(CheckAppAudio);
                 if (args.Contains("--inspect-aura"))
                 {
@@ -403,14 +411,39 @@ sealed partial class OrbitSession
         var nextAttempt = gameRun!;
         Check(firstAttempt != nextAttempt && !CancelConsoleLaunch(firstAttempt) && gameRun == nextAttempt,
             "A late failure cancelled another attempt");
+        void ToggleConfirmedProfile()
+        {
+            Click("RunProfileButton");
+            Click("QuietOption");
+            Click("ChartsOption");
+            Click("ReturnOption");
+            Click("RunSaveButton");
+        }
+        var pendingProfile = nextAttempt.Profile;
+        ToggleConfirmedProfile();
+        var editedProfile = GameLaunchProfile.For(settings, entry);
+        Check(editedProfile == new GameLaunchProfile(false, false, false, true) && nextAttempt.Profile == pendingProfile &&
+            nextAttempt.Quiet && !nextAttempt.PauseCharts, "Editing the confirmed game changed the pending game's profile");
         Check(CancelConsoleLaunch(nextAttempt) && gameRun == run && run.Window == found &&
             !run.Foreground && !run.Quiet && !run.PauseCharts && !run.ShouldReturn(Environment.TickCount64, GameConsoleChecks.GetShellWindow()) &&
             Equals(((Button)console.FindName("PlayButton")).Content, "Продолжить"), "A failed replacement lost the game or stale focus survived");
+        ObserveConsoleGame(handle);
+        Check(run.Profile == editedProfile && run.Foreground && !GameRequiresQuiet && !GamePausesCharts &&
+            !run.ShouldReturn(run.LastActive + 1, GameConsoleChecks.GetShellWindow()), "Failed launch restored stale profile options");
         gameRun = new GameConsoleRun(otherGame, new(true, false, true), Environment.TickCount64 - 125000, run);
+        ToggleConfirmedProfile();
         CheckConsoleGameLifetime();
         Check(gameRun == run && GameConsoleRun.FindResumeWindow(found) == found, "Timed-out launch lost resume");
         ObserveConsoleGame(handle);
-        Check(run.Foreground && GameRequiresQuiet && GamePausesCharts, "Restored profile did not follow its window");
+        Check(run.Profile == GameLaunchProfile.For(settings, entry) && run.Foreground && GameRequiresQuiet && GamePausesCharts &&
+            run.ShouldReturn(run.LastActive + 1, GameConsoleChecks.GetShellWindow()), "Timeout restored stale profile options");
+        var sameKey = gameRun = new GameConsoleRun(entry, run.Profile, Environment.TickCount64, run);
+        Click("RunProfileButton");
+        Click("ControllerOption");
+        Click("RunSaveButton");
+        Check(!sameKey.Profile.ControllerShortcut && CancelConsoleLaunch(sameKey) && gameRun == run &&
+            !run.Profile.ControllerShortcut, "A same-key retry lost the controller option on rollback");
+        ObserveConsoleGame(handle);
 
         var late = new GameConsoleRun(entry, new(true, false, true), 1);
         late.RetryInspection(100);

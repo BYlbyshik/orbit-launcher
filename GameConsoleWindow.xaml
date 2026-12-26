@@ -424,11 +424,13 @@
         </Border.Style>
         <Grid>
           <Border x:Name="HeroArtwork" CornerRadius="22" IsHitTestVisible="False" />
+          <Border x:Name="HeroPrevious" CornerRadius="22" IsHitTestVisible="False" />
+          <Border x:Name="HeroReflection" CornerRadius="22" IsHitTestVisible="False" />
           <Border CornerRadius="22" Background="{DynamicResource ConsoleWash}">
             <Grid x:Name="HeroContent" VerticalAlignment="Bottom" Margin="30,22,30,26">
               <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
               <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-              <StackPanel VerticalAlignment="Center">
+              <StackPanel x:Name="HeroCaption" VerticalAlignment="Center">
               <Image x:Name="HeroIcon" Width="62" Height="62" Margin="0,0,0,15" HorizontalAlignment="Left"
                      RenderOptions.BitmapScalingMode="HighQuality" Visibility="Collapsed" />
               <TextBlock x:Name="HeroKind" Foreground="{DynamicResource ConsoleAccent}" FontSize="15" FontWeight="Bold"

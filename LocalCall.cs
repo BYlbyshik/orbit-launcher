@@ -21,7 +21,8 @@ sealed partial class OrbitSession
 
     async void CallContact(string? conversation) => await CallContactAsync(conversation);
 
-    async Task CallContactAsync(string? conversation, Func<bool>? allowed = null, bool background = false)
+    async Task CallContactAsync(string? conversation, Func<bool>? allowed = null, bool background = false,
+        CancellationToken searchToken = default, Action? searchComplete = null)
     {
         if (exiting || preview || conversation is null || allowed?.Invoke() == false) return;
         try
@@ -50,7 +51,7 @@ sealed partial class OrbitSession
                 if (findingDirectCall) return;
                 findingDirectCall = true;
                 Guid? previous;
-                try { previous = await service.FindDirectCall(target!.Id, CancellationToken.None); }
+                try { previous = await service.FindDirectCall(target!.Id, searchToken); }
                 finally { findingDirectCall = false; }
 
                 if (exiting || allowed?.Invoke() == false || !service.Listening || service.IsBlocked(target!.Id) ||
@@ -62,6 +63,7 @@ sealed partial class OrbitSession
                     else if (!background) OpenTrackedCall(recent);
                     return;
                 }
+                searchComplete?.Invoke();
                 await StartOutgoingCall(service, target, null, proposed, joiningGroup: false,
                     rejoiningDirect: previous, background: background);
                 return;
@@ -71,7 +73,7 @@ sealed partial class OrbitSession
             Task started;
             try
             {
-                var active = await service.CoordinateGroupCall(room, proposed, CancellationToken.None);
+                var active = await service.CoordinateGroupCall(room, proposed, searchToken);
                 if (exiting || allowed?.Invoke() == false || !service.Listening ||
                     !service.Profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)) return;
                 if (localCall is { } arrived)
@@ -89,8 +91,12 @@ sealed partial class OrbitSession
                         started = StartOutgoingCall(service, null, room, active.Value, joiningGroup: true, background: background);
                     }
                 }
-                else started = StartOutgoingCall(service, null, room, active ?? proposed, joiningGroup: active.HasValue,
-                    background: background);
+                else
+                {
+                    searchComplete?.Invoke();
+                    started = StartOutgoingCall(service, null, room, active ?? proposed, joiningGroup: active.HasValue,
+                        background: background);
+                }
             }
             finally
             {
@@ -99,6 +105,7 @@ sealed partial class OrbitSession
             }
             await started;
         }
+        catch (OperationCanceledException) when (searchToken.IsCancellationRequested) { }
         catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }
     }
 

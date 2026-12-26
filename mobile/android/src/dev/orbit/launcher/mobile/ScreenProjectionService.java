@@ -71,9 +71,10 @@ public final class ScreenProjectionService extends Service {
         Frame next(long previous) {
             long until = SystemClock.elapsedRealtime() + 260;
             lastFetch = SystemClock.elapsedRealtime();
-            var request = requestFrame;
-            if (previous == 0 && request != null) request.run();
             synchronized (this) {
+                // Rotation invalidates the image, but an existing viewer keeps
+                // its last sequence number. Wake the reader in either case.
+                if (!closed && frame == null && requestFrame != null) requestFrame.run();
                 while (!closed && (frame == null || frame.number <= previous)) {
                     long remaining = until - SystemClock.elapsedRealtime();
                     if (remaining <= 0) return null;
@@ -89,6 +90,7 @@ public final class ScreenProjectionService extends Service {
         // A new subscriber starts with after=0. Never satisfy that request
         // with a JPEG superseded by a rotation or a newer unencoded image.
         synchronized void invalidateFrame() { frame = null; }
+        synchronized boolean needsFrame() { return frame == null; }
 
         synchronized void publish(byte[] jpeg) {
             if (closed) return;
@@ -196,7 +198,7 @@ public final class ScreenProjectionService extends Service {
                     requested.requestFrame = () -> capture.post(this::requestFirstFrame);
                     synchronized (requested) {
                         if (requested.open() && requested.withAudio && Build.VERSION.SDK_INT >= 29)
-                            requested.audio = new ProjectionAudio(projection);
+                            requested.audio = new ProjectionAudio(projection, () -> audioUnavailable(requested));
                     }
                     DisplayMetrics metrics = metrics();
                     density = metrics.densityDpi;
@@ -215,6 +217,16 @@ public final class ScreenProjectionService extends Service {
         return metrics;
     }
 
+    private void audioUnavailable(Share current) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (live.get() != current || !current.open()) return;
+            try { getSystemService(NotificationManager.class).notify(NOTICE, notification(current)); }
+            catch (RuntimeException ignored) { }
+            android.widget.Toast.makeText(this, "Звук приложений недоступен. Показ продолжается без звука.",
+                    android.widget.Toast.LENGTH_LONG).show();
+        });
+    }
+
     private Notification notification(Share current) {
         var manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Показ экрана Orbit", NotificationManager.IMPORTANCE_LOW));
@@ -223,8 +235,9 @@ public final class ScreenProjectionService extends Service {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentTitle("Orbit показывает экран")
-                .setContentText(current.withAudio ? "Экран и разрешённый звук доступны зрителям" :
-                        "Участники звонка могут открыть показ экрана")
+                .setContentText(!current.withAudio ? "Участники звонка могут открыть показ экрана" :
+                        current.audio != null && !current.audio.available() ? "Показ без звука · захват звука недоступен" :
+                                "Экран и разрешённый звук доступны зрителям")
                 .setOngoing(true).setOnlyAlertOnce(true)
                 .addAction(new Notification.Action.Builder(null, "Остановить", stopAction).build())
                 .build();
@@ -241,12 +254,13 @@ public final class ScreenProjectionService extends Service {
 
     private void requestFirstFrame() {
         if (reader == null || !share.wantsFrames()) return;
-        // A virtual display may be live but never signal its first image. A viewer
-        // still asking for frame zero can rebind once within the existing grant.
-        if (retrySurfaceAt != 0 && SystemClock.elapsedRealtime() >= retrySurfaceAt) {
+        // A virtual display may not signal the first image after a resize.
+        // Rebind once per surface and reuse the existing MediaProjection grant.
+        if (waitingFrame != null) publishWaitingFrame();
+        else if (retrySurfaceAt != 0 && SystemClock.elapsedRealtime() >= retrySurfaceAt) {
             try { attachReader(width, height, false); }
             catch (RuntimeException error) { requestStop(); }
-        } else publishWaitingFrame();
+        }
     }
 
     private void attachReader(int nextWidth, int nextHeight, boolean resized) {
@@ -282,7 +296,6 @@ public final class ScreenProjectionService extends Service {
         try {
             Image image = source.acquireLatestImage();
             if (image == null) return;
-            retrySurfaceAt = 0;
             rememberFrame(image);
             if (!share.wantsFrames()) {
                 share.invalidateFrame();
@@ -342,8 +355,10 @@ public final class ScreenProjectionService extends Service {
                 output = scaled;
             }
             jpeg.reset();
-            if (output.compress(Bitmap.CompressFormat.JPEG, 70, jpeg) && jpeg.size() <= MAX_FRAME)
+            if (output.compress(Bitmap.CompressFormat.JPEG, 70, jpeg) && jpeg.size() <= MAX_FRAME) {
+                retrySurfaceAt = 0;
                 share.publish(jpeg.toByteArray());
+            }
         } catch (RuntimeException error) { requestStop(); }
     }
 

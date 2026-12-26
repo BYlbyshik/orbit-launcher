@@ -12,7 +12,7 @@ namespace Orbit;
 
 static class IconLoader
 {
-    sealed record Subscriber(Dispatcher Dispatcher, Action<ImageSource> Apply, CancellationToken Token);
+    sealed record Subscriber(Dispatcher Dispatcher, Action<ImageSource> Apply, CancellationToken Token, Action? Missing);
     sealed record Request(string Key, Item Item, int Size, bool Square)
     {
         internal readonly List<Subscriber> Views = new();
@@ -42,7 +42,7 @@ static class IconLoader
     }
 
     public static void Bind(FrameworkElement owner, Item item, Action<ImageSource> apply, int size = 144,
-        bool square = false, CancellationToken token = default)
+        bool square = false, CancellationToken token = default, Action? missing = null)
     {
         if (token.IsCancellationRequested) return;
         string key = Catalog.IconKey(item, size, square);
@@ -57,11 +57,13 @@ static class IconLoader
                     pending.Add(key, request);
                     work.Add(request);
                 }
-                request.Views.Add(new(owner.Dispatcher, apply, token));
+                request.Views.Add(new(owner.Dispatcher, apply, token, missing));
                 return;
             }
         }
-        if (image is not null && !token.IsCancellationRequested) apply(image);
+        if (token.IsCancellationRequested) return;
+        if (image is not null) apply(image);
+        else missing?.Invoke();
     }
 
     static void Read(Request request)
@@ -88,15 +90,17 @@ static class IconLoader
         {
             pending.Remove(request.Key);
             // Queue callbacks before marking the request complete for preview renders.
-            if (image is not null)
-                foreach (var view in request.Views)
+            foreach (var view in request.Views)
+            {
+                if (view.Token.IsCancellationRequested || view.Dispatcher.HasShutdownStarted ||
+                    (image is null && view.Missing is null)) continue;
+                view.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
                 {
-                    if (view.Token.IsCancellationRequested || view.Dispatcher.HasShutdownStarted) continue;
-                    view.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
-                    {
-                        if (!view.Token.IsCancellationRequested) view.Apply(image);
-                    });
-                }
+                    if (view.Token.IsCancellationRequested) return;
+                    if (image is not null) view.Apply(image);
+                    else view.Missing?.Invoke();
+                });
+            }
             request.Complete();
         }
     }

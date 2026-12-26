@@ -9,7 +9,8 @@ namespace Orbit;
 
 sealed record MobileCallInfo(Guid? Id, string Phase, string Title, bool CanMute = false, bool Muted = false,
     bool CanMoveAudio = false, bool PhoneAudio = false, MobileCallParticipant[]? Participants = null, Guid? AudioRevision = null,
-    string? Speaker = null, [property: System.Text.Json.Serialization.JsonIgnore] Guid? AudioDevice = null, bool Direct = false)
+    string? Speaker = null, [property: System.Text.Json.Serialization.JsonIgnore] Guid? AudioDevice = null, bool Direct = false,
+    bool Searching = false)
 {
     // Recheck audio permission after dispatch. Only the phone carrying the call gets the volume roster.
     internal MobileCallInfo ForPhone(MobileDevice device, MobileCallCommand request)
@@ -18,7 +19,7 @@ sealed record MobileCallInfo(Guid? Id, string Phase, string Title, bool CanMute 
         bool audio = controlInput && device.CanUseCallAudio;
         bool current = audio && request.Kind == "call-status" && Phase == "connected" &&
             Id != null && Id == request.CallId && AudioRevision != null && AudioRevision == request.AudioRevision;
-        return this with { CanMute = controlInput && CanMute, AudioRevision = controlInput ? AudioRevision : null,
+        return this with { CanMoveAudio = audio && CanMoveAudio, CanMute = controlInput && CanMute, AudioRevision = controlInput ? AudioRevision : null,
             Speaker = current ? Speaker : null, Participants = audio && PhoneAudio ? Participants : null, AudioDevice = null };
     }
 }
@@ -100,8 +101,30 @@ sealed partial class MobileHost
         Changed?.Invoke();
     }
 
+    // A search lives past the original request's reply, but not past the
+    // initiating device's grant or this host. Its ID is never a call session.
+    internal sealed record CallSearch(Guid Id, Guid? Device, string Title, CancellationTokenSource Stop);
+    CallSearch? pendingSearch;
+
+    internal CallSearch? BeginSearch(Guid? device, string title, Func<bool> permitted)
+    {
+        lock (gate)
+        {
+            if (closed || pendingSearch != null || !permitted()) return null;
+            return pendingSearch = new(Guid.NewGuid(), device, title, CancellationTokenSource.CreateLinkedTokenSource(stop));
+        }
+    }
+
+    internal void FinishSearch(CallSearch search)
+    {
+        lock (gate)
+            if (ReferenceEquals(search, pendingSearch)) pendingSearch = null;
+        search.Stop.Dispose();
+    }
+
     void ClearCallRequests(Guid device)
     {
+        if (pendingSearch is { } search && search.Device == device) search.Stop.Cancel();
         callBudgets.Remove(device);
         if (callWatchers.TryGetValue(device, out var watcher)) watcher.TrySetResult();
         foreach (var key in recentCallRequests.Keys.Where(key => key.Device == device).ToArray())
@@ -167,13 +190,14 @@ sealed partial class LocalCall
 
 sealed partial class OrbitSession
 {
-    string? mobileDialing;
+    MobileHost.CallSearch? mobileDialing;
 
     MobileCallInfo? MobileCallSnapshot(bool showSpeaker = false) => localCall is { } call
         ? new(call.SessionId, call.CallPhase, call.DockTitle, call.HasMedia, call.MicMuted, call.CanMoveAudio, call.PhoneAudio,
             call.PhoneAudio ? call.PhoneParticipants() : null, call.AudioRevision, showSpeaker ? call.PhoneSpeaker : null,
             call.PhoneAudioDevice)
-        : DirectPhoneSnapshot() ?? (mobileDialing is { } name ? new(null, "dialing", name) : null);
+        : DirectPhoneSnapshot() ?? (mobileDialing is { Stop.IsCancellationRequested: false } search
+            ? new(search.Id, "dialing", search.Title, Searching: true) : null);
 
     void PublishMobileIncomingCall()
     {
@@ -216,11 +240,19 @@ sealed partial class OrbitSession
                     service.Profile.Groups.FirstOrDefault(room => room.Conversation == request.Conversation &&
                         room.State == ChatGroupState.Joined)?.Name;
                 if (title is null) return new MobileCallResult("unavailable");
-                mobileDialing = title;
-                _ = DialMobileCall(request.Conversation!, Available);
+                var search = host.BeginSearch(request.Device, title, Available);
+                if (search == null) return new MobileCallResult("denied");
+                mobileDialing = search;
+                _ = DialMobileCall(host, search, request.Conversation!, Available);
                 return new MobileCallResult("accepted", MobileCallSnapshot());
             }
             if (localCall is null && DirectState.HasCall) return ControlDirectFromPhone(request);
+            if (localCall is null && request.Kind == "call-end" &&
+                mobileDialing is { Stop.IsCancellationRequested: false } pending && pending.Id == request.CallId)
+            {
+                pending.Stop.Cancel();
+                return new MobileCallResult("accepted", MobileCallSnapshot());
+            }
             if (localCall is not { } current || current.SessionId != request.CallId)
                 return new MobileCallResult("changed", MobileCallSnapshot());
 
@@ -243,10 +275,19 @@ sealed partial class OrbitSession
         }, DispatcherPriority.Input, token).Task.ConfigureAwait(false);
     }
 
-    async Task DialMobileCall(string conversation, Func<bool> permitted)
+    async Task DialMobileCall(MobileHost host, MobileHost.CallSearch search, string conversation, Func<bool> permitted)
     {
-        try { await CallContactAsync(conversation, permitted); }
-        finally { mobileDialing = null; }
+        bool Current() => ReferenceEquals(mobileDialing, search) && !search.Stop.IsCancellationRequested && permitted();
+        // Retire the ticket before sending INVITE. Ending a call while its first
+        // response is in flight must not expose the old search a second time.
+        void Complete()
+        {
+            if (!ReferenceEquals(mobileDialing, search)) return;
+            mobileDialing = null;
+            host.FinishSearch(search);
+        }
+        try { await CallContactAsync(conversation, Current, searchToken: search.Stop.Token, searchComplete: Complete); }
+        finally { Complete(); }
     }
 
     async Task AnswerMobileCall(LocalCall call)

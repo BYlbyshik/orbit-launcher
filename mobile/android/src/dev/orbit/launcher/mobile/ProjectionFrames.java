@@ -15,8 +15,11 @@ final class ProjectionFrames {
         if (source.get() != projection || !projection.open()) return blocked();
         var headers = new HashMap<String, String>();
         headers.put("Cache-Control", "no-store");
-        if (image == null)
+        if (image == null) {
+            // A static screen is healthy. Only a new surface without an image needs a timeout.
+            if (projection.needsFrame()) headers.put("X-Orbit-Waiting", "1");
             return new WebResourceResponse("image/jpeg", null, 204, "No Content", headers, new ByteArrayInputStream(new byte[0]));
+        }
         headers.put("X-Orbit-Frame", Long.toString(image.number));
         return new WebResourceResponse("image/jpeg", null, 200, "OK", headers, new ByteArrayInputStream(image.jpeg));
     }
@@ -26,9 +29,12 @@ final class ProjectionFrames {
         if (projection == null || !projection.open() || !projection.withAudio) return blocked();
         var audio = projection.audio;
         var packet = audio == null ? null : audio.next(sequence(after));
-        if (source.get() != projection || !projection.open() || audio != null && !audio.available()) return blocked();
+        if (source.get() != projection || !projection.open()) return blocked();
         var headers = new HashMap<String, String>();
         headers.put("Cache-Control", "no-store");
+        if (audio != null && !audio.available())
+            return new WebResourceResponse("text/plain", "UTF-8", 503, "Audio unavailable", headers,
+                    new ByteArrayInputStream(new byte[0]));
         if (packet == null)
             return new WebResourceResponse("application/octet-stream", null, 204, "No Content", headers,
                     new ByteArrayInputStream(new byte[0]));

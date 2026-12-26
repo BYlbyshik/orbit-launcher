@@ -46,8 +46,77 @@ static class AssistantSpeakerChecks
     }
 }
 
+sealed partial class MobileHost
+{
+    internal async Task CheckDialCancellation(LocalMessenger service, string peer, string room,
+        Func<bool> idle, CancellationToken token)
+    {
+        static void Check(bool success, string stage)
+        {
+            if (!success) throw new InvalidOperationException("Assistant outgoing search: " + stage);
+        }
+        var id = Guid.NewGuid();
+        var device = new MobileDevice(id, "Test controller", DateTimeOffset.UtcNow, false, CanControlCalls: true);
+        var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        lock (gate) devices = devices.Append(new SavedDevice(device, key)).ToArray();
+        Task<Reply> Send(string kind, Guid call = default, string? target = null) =>
+            HandleCall(new Command(1, kind, id, null, null, null, default, Guid.NewGuid(),
+                CallId: call, Conversation: target), key, token);
+        var stale = Guid.NewGuid();
+        try
+        {
+            foreach (var target in new[] { peer, room })
+            {
+                var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                service.HoldDialLookup = async lookup =>
+                {
+                    entered.TrySetResult(lookup);
+                    await release.Task.WaitAsync(token);
+                    // The group lookup can also complete successfully after a cancellation.
+                    if (target == peer) lookup.ThrowIfCancellationRequested();
+                };
+                try
+                {
+                    var initial = await Send("call-start", target: target);
+                    Check(initial is { State: "accepted", Call: { Searching: true, Phase: "dialing", Id: not null } }, "missing cancellable ID");
+                    var search = initial.Call!.Id!.Value;
+                    var lookup = await entered.Task.WaitAsync(TimeSpan.FromSeconds(2), token);
+                    Check(search != Guid.Empty && search != stale && lookup.CanBeCanceled, "invalid ticket or search token");
+                    Check((await Send("call-status")).Call?.Id == search, "status lost the search");
+                    Check((await Send("call-end", stale)).State == "changed" && !lookup.IsCancellationRequested,
+                        "late cancellation interrupted the next search");
+                    if (target == peer)
+                    {
+                        Check(await Send("call-end", search) is { State: "accepted", Call: null }, "manual cancel");
+                    }
+                    else
+                    {
+                        SetCallPermission(id, false);
+                        Check((await Send("call-end", search)).State == "denied", "revoked caller");
+                        SetCallPermission(id, true);
+                    }
+                    Check(lookup.IsCancellationRequested && (await Send("call-end", search)).State == "changed" &&
+                        (await Send("call-status")).Call == null, "cancelled search appeared again");
+                    stale = search;
+                }
+                finally
+                {
+                    service.HoldDialLookup = null;
+                    release.TrySetResult();
+                }
+                for (int i = 0; i < 80 && !idle(); ++i) await Task.Delay(20, token);
+                Check(idle() && (await Send("call-status")).Call == null, "lookup left a call behind");
+            }
+        }
+        finally { Revoke(id); }
+        Console.WriteLine("Assistant calls: cancel during direct lookup, stale ID and group permission revocation passed.");
+    }
+}
+
 sealed partial class LocalMessenger
 {
+    internal Func<CancellationToken, Task>? HoldDialLookup;
     // Null leaves ReceiveCall without a handler, so both call-v2 and its legacy
     // fallback fail delivery. A filter instead consumes a frame *after* receipt.
     internal Action InterceptCallsForTest(Func<ChatCallSignal, bool>? filter)
@@ -146,6 +215,24 @@ sealed partial class OrbitSession
         }
         using var phone = mobileHost = new MobileHost(MobileFolder, IPAddress.Loopback,
             DispatchMobileLaunch, port: 0, dispatchCall: TestControl, dispatchVoice: DispatchMobileVoice);
+        if (!testViewer)
+        {
+            int invites = 0;
+            bool CountInvite(ChatCallSignal signal)
+            {
+                if (signal.Action is ChatCallAction.Invite or ChatCallAction.Join) Interlocked.Increment(ref invites);
+                return false;
+            }
+            var restoreB = b.InterceptCallsForTest(CountInvite);
+            var restoreC = c.InterceptCallsForTest(CountInvite);
+            try
+            {
+                await phone.CheckDialCancellation(a, b.Id, room.Conversation,
+                    () => mobileDialing == null && !findingDirectCall && !findingGroupCall && localCall == null, limit.Token);
+                AssertChat(invites == 0, "cancelled assistant search sent a call invitation");
+            }
+            finally { restoreB(); restoreC(); }
+        }
         string? cover = File.Exists("fixture-cover.png") ? Path.GetFullPath("fixture-cover.png") : null;
         GameConsoleWindow StartPanel()
         {

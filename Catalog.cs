@@ -18,6 +18,10 @@ namespace Orbit;
 record Item(string Name, string Target, string? IconPath = null, long LastPlayed = 0)
 {
     internal string? SteamInstallDirectory { get; init; }
+    // Local metadata for a pinned ImLauncher join. The phone receives only
+    // the opaque shortcut ID and the existing display fields.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ImLauncherPackId { get; init; }
 }
 record DesktopPin(Item Item, double X, double Y);
 enum MenuWidgetKind { Clock, Note, System, Storage, Network, Steam, Picture, Music, Custom, GitHub, Html, ImLauncher, YandexMusic, AuraMusic, LocalChat, LocalCall }

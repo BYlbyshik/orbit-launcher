@@ -367,7 +367,110 @@ sealed partial class OrbitSession
             gameConsole = console;
             await Task.Delay(710, token);
             Check(State(await Request("launch", Guid.NewGuid())) == "unavailable" && requests.Count == 3, "unlinked server");
+
+            // Same server ID, same pack name, different pack ID. A name comparison
+            // would let the old game card, desktop widget and phone start another pack.
+            var other = catalog.Packs[0] with { Id = Guid.NewGuid() };
+            var changedCatalog = catalog with
+            {
+                Packs = catalog.Packs.Append(other).ToArray(),
+                Servers = new[] { catalog.Servers[0] with { Pack = other.Id } }
+            };
+            var replacement = ImLauncherIntegration.Targets(changedCatalog).Single(t => t.Action == "join");
+            var newTile = MobileImLauncher.Tile(replacement);
+            var oldTile = MobileImLauncher.Tile(actions[1]);
+            Check(replacement.Detail == actions[1].Detail && newTile.Target == oldTile.Target &&
+                oldTile.ImLauncherPackId == catalog.Packs[0].Id && newTile.ImLauncherPackId == other.Id, "pack identity");
+            var legacy = JsonSerializer.Deserialize<MobileShortcut>(JsonSerializer.Serialize(new
+            {
+                Id = shortcut, App = new { oldTile.Name, oldTile.Target }
+            }))!;
+            var upgraded = new System.Collections.Generic.List<MobileShortcut> { legacy };
+            Check(MobileImLauncher.BindLegacyJoins(upgraded, catalog) &&
+                !MobileImLauncher.BindLegacyJoins(upgraded, changedCatalog) &&
+                upgraded.Single() == new MobileShortcut(shortcut, oldTile), "legacy join changed twice or lost its ID");
+
+            WritePhoneTestCatalog(changedCatalog);
+            console.SetGameRun(null, false, false);
+            Check(await LaunchConsoleEntry(active, () => true) == MobileLaunchOutcome.Unavailable &&
+                console.TryPhoneLaunch(oldTile, verifiedTarget: replacement) is { } blocked &&
+                await blocked == MobileLaunchOutcome.Unavailable, "stale console join");
+            await PressWidget(joinWidget);
+            await Task.Delay(710, token);
+            Check(State(await Request("launch", Guid.NewGuid())) == "unavailable" && requests.Count == 3,
+                "relinked phone join opened a different game");
             gameConsole = null;
+            await Task.Delay(710, token);
+            Check(State(await Request("launch", Guid.NewGuid())) == "unavailable" && !File.Exists("im-join.txt"),
+                "relinked server launched outside the console");
+            gameConsole = console;
+
+            // A different pack may already be running when the phone still has the old binding.
+            var previousWindow = new RunningWindow(0, "original pack");
+            gameRun = new GameConsoleRun(MobileImLauncher.Entry(replacement), new(true, false, false), Environment.TickCount64)
+            {
+                InHandoff = false, Window = new RunningWindow(0, "replacement pack")
+            };
+            UpdateConsoleRun();
+            await Task.Delay(710, token);
+            Check(!(await Request("panel")).GetProperty("game").TryGetProperty("shortcut", out _) &&
+                State(await Request("launch", Guid.NewGuid())) == "unavailable" && requests.Count == 3 && resumed == 3,
+                "old binding resumed a different pack");
+
+            // Change only the running pack, then rebind a visible shortcut while
+            // the original pack is still running. Neither server nor tile IDs change.
+            gameRun = new GameConsoleRun(active, new(true, false, false), Environment.TickCount64)
+            {
+                InHandoff = false, Window = previousWindow
+            };
+            UpdateConsoleRun();
+            var oldPanel = await Request("panel");
+            Check(oldPanel.GetProperty("game").GetProperty("shortcut").GetGuid() == shortcut,
+                "catalog edit alone invalidated the original session");
+            string Layouts() => JsonSerializer.Serialize(new { settings.MobilePortrait, settings.MobileLandscape });
+            string beforeRebind = Layouts();
+            var pick = PhonePick(console, newTile, () => { }, out _);
+            var refresh = CallTree<WidgetButton>(pick).Single(b => b.Name == "PinSelectedToPhone");
+            foreach (int width in new[] { 284, 460, 680 })
+            {
+                pick.Measure(new Size(width, double.PositiveInfinity));
+                pick.Arrange(new Rect(0, 0, width, pick.DesiredSize.Height));
+                Check(refresh.IsEnabled && refresh.Focusable && refresh.ActualWidth > 80 &&
+                    refresh.TranslatePoint(new Point(refresh.ActualWidth, 0), pick).X <= width &&
+                    refresh.Content is System.Windows.Controls.TextBlock { Text: "Обновить привязку" },
+                    "phone binding button clipped or missing");
+            }
+            Check(!GameConsoleWindow.PressPhoneButton(0x2000, refresh) &&
+                GameConsoleWindow.PressPhoneButton(0x1000, refresh) && !refresh.IsEnabled &&
+                !GameConsoleWindow.PressPhoneButton(0x1000, refresh), "gamepad rebind");
+            var rebound = await Request("panel");
+            Check(Layouts() == beforeRebind && Catalog.Load().MobileShortcuts.Single(t => t.Id == shortcut).App == newTile &&
+                !rebound.GetRawText().Contains(other.Id.ToString()), "rebind lost layout or exposed a pack ID");
+            Check(Revision(rebound) != Revision(oldPanel) && !rebound.GetProperty("game").TryGetProperty("shortcut", out _) &&
+                State(await Request("launch", Guid.NewGuid(), gameRevision: Revision(oldPanel))) == "changed" &&
+                requests.Count == 3 && resumed == 3, "new binding inherited the old session");
+            await Task.Delay(710, token);
+            Check(State(await Request("launch", Guid.NewGuid())) == "accepted" && requests.Count == 4 &&
+                requests.Last() == replacement && resumed == 3, "updated binding did not launch the selected pack");
+            gameRun = null;
+            UpdateConsoleRun();
+            await PressWidget(joinWidget);
+            await GameConsoleChecks.Until(() => File.Exists("im-join.txt") && new FileInfo("im-join.txt").Length > 0);
+            Check(File.ReadAllLines("im-join.txt").Single() == replacement.Id.ToString("D"), "widget reconfirmation");
+            gameConsole = null;
+            desktopGame = new DesktopGame(active, previousWindow);
+            PublishMobileGame();
+            Check(!(await Request("panel")).GetProperty("game").TryGetProperty("shortcut", out _),
+                "desktop session for the original pack marked the rebound tile active");
+            await Task.Delay(710, token);
+            Check(State(await Request("launch", Guid.NewGuid())) == "accepted" && desktopGame?.Entry == active,
+                "desktop tried to resume the previous pack");
+            await GameConsoleChecks.Until(() => File.ReadAllLines("im-join.txt").Length == 2);
+            Check(File.ReadAllLines("im-join.txt").All(line => line == replacement.Id.ToString("D")),
+                "unexpected desktop join command");
+            desktopGame = null;
+            PublishMobileGame();
+            Console.WriteLine("ImLauncher relink: active game on console and desktop, widget, phone, same names, legacy settings and gamepad confirmation passed.");
             shortcut = pins[2];
             await Task.Delay(710, token);
             Check(State(await Request("launch", Guid.NewGuid())) == "accepted", "local server outside console");
@@ -383,6 +486,7 @@ sealed partial class OrbitSession
         {
             Environment.SetEnvironmentVariable("IMLAUNCHER_DATA_DIR", oldCatalog);
             gameRun = null;
+            desktopGame = null;
             mobileHost = null;
             gameConsole = null;
             console.Close();

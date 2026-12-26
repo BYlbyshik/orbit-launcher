@@ -15,6 +15,8 @@ final class ProjectionAudio {
     private static final int CHANNELS = 2;
     private static final int SAMPLES = RATE * CHANNELS / 25;
     private static final int IDLE_MS = 850;
+    private static final int STALLED_MS = 2200;
+    private static final int[] RETRY_MS = { 250, 650, 1400 };
 
     static final class Packet {
         final long number;
@@ -27,16 +29,23 @@ final class ProjectionAudio {
     }
 
     private final MediaProjection projection;
+    private final Runnable unavailable;
     private final ArrayDeque<Packet> packets = new ArrayDeque<>();
     private boolean closed, failed, running;
-    private long sequence, lastFetch;
+    private long sequence, lastFetch, retryAfter;
+    private int failures, healthyPackets;
 
-    ProjectionAudio(MediaProjection projection) { this.projection = projection; }
+    ProjectionAudio(MediaProjection projection, Runnable unavailable) {
+        this.projection = projection;
+        this.unavailable = unavailable;
+    }
 
     synchronized Packet next(long previous) {
         if (closed || failed) return null;
         lastFetch = SystemClock.elapsedRealtime();
-        if (!running) {
+        // A new attempt requires a live viewer. Do not retain the recorder or
+        // schedule a background restart after the last viewer closes the stream.
+        if (!running && lastFetch >= retryAfter) {
             running = true;
             Thread worker = new Thread(this::capture, "Orbit Screen Audio");
             worker.setDaemon(true);
@@ -86,13 +95,17 @@ final class ProjectionAudio {
             if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IllegalStateException();
             var samples = new short[SAMPLES];
             int collected = 0;
+            long lastData = SystemClock.elapsedRealtime();
             while (wanted()) {
                 int count = record.read(samples, collected, samples.length - collected, AudioRecord.READ_NON_BLOCKING);
                 if (count < 0) throw new IllegalStateException();
                 if (count == 0) {
+                    if (SystemClock.elapsedRealtime() - lastData >= STALLED_MS)
+                        throw new IllegalStateException("Audio capture stalled");
                     SystemClock.sleep(10);
                     continue;
                 }
+                lastData = SystemClock.elapsedRealtime();
                 collected += count;
                 if (collected == SAMPLES) {
                     publish(samples);
@@ -100,19 +113,29 @@ final class ProjectionAudio {
                 }
             }
         } catch (RuntimeException error) {
-            synchronized (this) { failed = true; }
+            synchronized (this) {
+                healthyPackets = 0;
+                if (error instanceof SecurityException || failures >= RETRY_MS.length) failed = true;
+                else retryAfter = SystemClock.elapsedRealtime() + RETRY_MS[failures++];
+            }
         } finally {
-            if (record != null) record.release();
+            if (record != null) try { record.release(); } catch (RuntimeException ignored) { }
+            boolean warn;
             synchronized (this) {
                 packets.clear();
                 running = false;
+                warn = !closed && failed;
                 notifyAll();
             }
+            if (warn) unavailable.run();
         }
     }
 
     private synchronized void publish(short[] samples) {
         if (closed) return;
+        // Don't reset the retry budget for a flapping recorder that returns
+        // only a few packets after each restart. A second of PCM is healthy.
+        if (failures != 0 && ++healthyPackets >= 25) failures = 0;
         byte[] pcm = new byte[samples.length * 2];
         for (int i = 0; i < samples.length; i++) {
             pcm[i * 2] = (byte)samples[i];

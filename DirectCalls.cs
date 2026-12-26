@@ -46,7 +46,7 @@ sealed partial class OrbitSession
             dismissedDirectKey = null;
         }
         if (swapped || old.CanMute != state.CanMute || old.Muted != state.Muted || old.Paused != state.Paused ||
-            old.Phase != state.Phase)
+            old.Phase != state.Phase || old.PhoneDevice != state.PhoneDevice)
             directMicRevision = state.HasCall ? Guid.NewGuid() : Guid.Empty;
 
         if (!state.Ringing) dismissedDirectKey = null;
@@ -99,7 +99,8 @@ sealed partial class OrbitSession
     MobileCallInfo? DirectPhoneSnapshot() => DirectState is { HasCall: true } link && directCallId != Guid.Empty
         ? new(directCallId, link.Paused && !link.Ringing ? "reconnecting" : link.Phase, DirectTitle(link),
             link.CanMute && !(link.Paused && link.Muted), link.Muted,
-            AudioRevision: directMicRevision, Direct: true)
+            CanMoveAudio: transportWindow?.Phone.CanMove==true, PhoneAudio: link.PhoneDevice!=null,
+            AudioRevision: directMicRevision, AudioDevice:link.PhoneDevice, Direct: true)
         : null;
 
     MobileCallResult ControlDirectFromPhone(MobileCallCommand command)
@@ -114,7 +115,8 @@ sealed partial class OrbitSession
             "call-answer" when link.Ringing => "open",
             "call-decline" when link.Ringing => "decline",
             "call-end" when !link.Ringing => "end",
-            "call-mute" when command.AudioRevision == directMicRevision && link.CanMute =>
+            "call-mute" when command.AudioRevision == directMicRevision && link.CanMute &&
+                transportWindow?.Phone.CanMute(command.Device)==true =>
                 command.Muted ? "mute" : "unmute",
             _ => null
         };

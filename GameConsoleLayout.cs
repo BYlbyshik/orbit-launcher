@@ -140,7 +140,8 @@ sealed partial class GameConsoleWindow
             {
                 ("ButtonText", 15d), ("HeaderSize", 30d), ("SectionSize", 23d), ("EntryNameSize", 18d),
                 ("EntryDetailSize", 12d), ("PlayTextSize", 19d), ("PlayHeight", 52d), ("LibraryRowHeight", 64d),
-                ("MeterHeight", 79d), ("MeterTitleSize", 11.5), ("MeterValueSize", 16d), ("ChartHeight", 22d)
+                ("MeterHeight", 79d), ("MeterTitleSize", 11.5), ("MeterValueSize", 16d), ("ChartHeight", 22d),
+                ("DialSize", 48d), ("DialValueSize", 23d)
             }) Resources["Console" + key] = Math.Round(size * scale, 1);
         }
         if (!shelf) return;

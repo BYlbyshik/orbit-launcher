@@ -206,8 +206,10 @@ sealed partial class GameConsoleWindow
 
     void CommitSeek()
     {
-        if (pendingSeek is not { } request || !queueOpen || closed || !musicTimer.IsEnabled ||
-            consoleTrack is not { } player || player.Session != request.Session || player.TrackKey != request.Track)
+        // Closing the queue ends editing. The last committed position may
+        // still be waiting for the previous command to leave the bridge.
+        if (pendingSeek is not { } request || closed || !musicTimer.IsEnabled ||
+            consoleTrack is not { Track.CanSeek: true } player || player.Session != request.Session || player.TrackKey != request.Track)
         {
             CancelSeek();
             return;

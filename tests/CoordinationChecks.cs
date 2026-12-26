@@ -159,8 +159,47 @@ static partial class CoordinationChecks
         public void Dispose() {Stop(); http.Dispose();}
     }
 
+    static void CheckLastText(string path)
+    {
+        Stage("Retain the last verified text when a direct edge drops between polls");
+        using var control = new NetworkCoordination((_,_,_,_,_)=>throw new InvalidOperationException(),
+            Path.Combine(path,"last-text"), _=>throw new InvalidOperationException());
+        var member = new GroupMember { ID = new string('b',24), Name = "Fixture", Linked = true, Ticket = new string('c',24) };
+        var online = new GroupStatus { Room = new string('d',24), Self = new string('a',24), Members = [member] };
+        var last = new GroupText { Peer = member.ID, ID = new string('e',32), Ticket = member.Ticket, Text = "Last verified text" };
+        var stale = last with { ID = new string('f',32), Ticket = new string('1',24) };
+        var offline = online with { Members = [member with { Linked = false, Ticket = "" }], Messages = [stale,last] };
+        control.Update(online);
+        control.Update(offline);
+        Check(control.TextLines(member.ID).Single().Id == last.ID && control.UnreadText(member.ID) == 1);
+        control.MarkTextRead(member.ID);
+        control.Update(offline);
+        control.Update(offline with { Messages = [last with { ID = new string('2',32) }] });
+        Check(control.TextCount(member.ID) == 1 && control.UnreadText(member.ID) == 0);
+
+        // A forgotten member, another room or a newly established ticket must
+        // never revive a previous edge, even if a stale batch remains in memory.
+        control.Update(online);
+        control.Manual("forget",member.ID);
+        control.Update(offline);
+        Check(control.TextCount(member.ID) == 0);
+        control.Update(online);
+        control.Update(offline with { Room = new string('3',24) });
+        Check(control.TextCount(member.ID) == 0);
+        control.Update(online);
+        control.Update(offline with { Self = new string('4',24) });
+        Check(control.TextCount(member.ID) == 0);
+        control.Update(online);
+        control.Update(online with { Members = [member with { Ticket = new string('5',24) }], Messages = [last] });
+        Check(control.TextCount(member.ID) == 0);
+        control.Update(online);
+        control.Update(offline with { Members = [] });
+        Check(control.TextCount(member.ID) == 0);
+    }
+
     static async Task Run(string image,string path)
     {
+        CheckLastText(path);
         await VisitCheck(image,Path.Combine(path,"visit"));
         wire.Clear();
         foreach(var queue in inbox) queue.Clear();
@@ -239,13 +278,17 @@ static partial class CoordinationChecks
         Stage("Disabling during an automated invitation cancels only its own pending ticket");
         a.Stop();b.Stop();
         var leader=x.IsLeader(sa)?a:b;
+        var waitingInbox=inbox[leader==a?1:0];
+        int priorOffers=waitingInbox.Count;
         await leader.Start();
-        for(int i=0;i<60&&leader.Status.Pending==null;i++)
+        // Keep the first offer in the mock broker while its addressee is
+        // offline. The restarted host must supersede that obsolete attempt.
+        for(int i=0;i<100&&(leader.Status.Pending==null || waitingInbox.Count==priorOffers);i++)
         {
             await Task.Delay(100);
             await leader.Command();
         }
-        Check(leader.Status.Pending!=null);
+        Check(leader.Status.Pending is { Stage:"offer" } && waitingInbox.Count>priorOffers);
         leader.Coordinator.Disable(false);
         for(int i=0;i<60&&leader.Status.Pending!=null;i++)
         {
@@ -255,7 +298,7 @@ static partial class CoordinationChecks
         Check(leader.Status.Pending==null&&!leader.Coordinator.Connected);
         await leader.Coordinator.Enable("");
         Check(leader.Coordinator.Connected);
-        Stage("Restart both real hosts, recover after a temporary bot outage and restore addresses");
+        Stage("Restart both hosts, supersede the queued stale offer and recover after the temporary outage");
         outage=1;
         a.Stop();b.Stop();
         await a.Start();await b.Start();

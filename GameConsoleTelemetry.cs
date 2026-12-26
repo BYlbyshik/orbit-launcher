@@ -12,7 +12,7 @@ using System.Windows.Threading;
 
 namespace Orbit;
 
-sealed record GameConsoleMeter(WidgetMetric Metric, WidgetView View = WidgetView.Number, string Source = "", bool Wide = false);
+sealed record GameConsoleMeter(WidgetMetric Metric, WidgetView View = WidgetView.Number, string Source = "", bool Wide = false, bool Dial = false);
 sealed record GameConsoleMeterLayout(GameConsoleMeter[] Cards, int IntervalSeconds = 2, int HistoryMinutes = 2)
 {
     internal static GameConsoleMeterLayout Defaults(GameConsolePreset preset) => new(preset switch
@@ -20,7 +20,8 @@ sealed record GameConsoleMeterLayout(GameConsoleMeter[] Cards, int IntervalSecon
         GameConsolePreset.Minimal => new[] { new GameConsoleMeter(WidgetMetric.Cpu), new(WidgetMetric.Memory) },
         GameConsolePreset.Detailed => new[] { new GameConsoleMeter(WidgetMetric.Cpu, WidgetView.Bar), new(WidgetMetric.Gpu, WidgetView.Bar),
             new(WidgetMetric.Memory), new(WidgetMetric.DiskActive), new(WidgetMetric.Download) },
-        _ => new[] { new GameConsoleMeter(WidgetMetric.Cpu), new(WidgetMetric.Gpu), new(WidgetMetric.Memory) }
+        _ => new[] { new GameConsoleMeter(WidgetMetric.Cpu, WidgetView.Bar, Dial: true),
+            new(WidgetMetric.Gpu, WidgetView.Bar, Dial: true), new(WidgetMetric.Memory, WidgetView.Bar, Dial: true) }
     });
 
     internal GameConsoleMeterLayout Normalize()
@@ -30,6 +31,7 @@ sealed record GameConsoleMeterLayout(GameConsoleMeter[] Cards, int IntervalSecon
             .DistinctBy(card => card.Metric).Select(card => card with
             {
                 View = Enum.IsDefined(card.View) ? card.View : WidgetView.Number,
+                Dial = card.Dial && card.View == WidgetView.Bar,
                 Source = (WidgetMetrics.IsDisk(card.Metric) || WidgetMetrics.IsNetwork(card.Metric)) &&
                     card.Source is { Length: <= 256 } source && !source.Any(char.IsControl) ? source : ""
             }).ToArray();
@@ -102,6 +104,7 @@ sealed partial class GameConsoleWindow
         internal readonly WidgetMonitor Monitor = monitor;
         internal TextBlock? Value;
         internal ProgressBar? Bar;
+        internal MeterDial? Dial;
         internal WidgetChart? Chart;
         internal bool OnPage = true;
         internal int Revision = -1;
@@ -112,7 +115,8 @@ sealed partial class GameConsoleWindow
         GameConsolePreset.Minimal => "Минимум", GameConsolePreset.Detailed => "Подробно", _ => "Баланс"
     };
 
-    static string ViewName(WidgetView view) => view switch
+    static string ViewName(GameConsoleMeter card, bool background) => card.Dial && card.View == WidgetView.Bar
+        ? "Кольцо" : VisibleView(card, background) switch
     {
         WidgetView.Bar => "Шкала", WidgetView.Chart => "График", _ => "Число"
     };
@@ -341,7 +345,7 @@ sealed partial class GameConsoleWindow
         MeterPageButton.Visibility = meterPageCount > 1 ? Visibility.Visible : Visibility.Collapsed;
         double weight = 0;
         for (int i = first; i < last; i++) weight += Weight(readings[i]);
-        double limit = QuickWidgetsActive && last - first >= 3 ? 392 : 252;
+        double limit = last - first >= 3 && (QuickWidgetsActive || readings.Any(row => row.Dial != null)) ? 392 : 252;
         double unit = Math.Clamp((room - 7 * (last - first)) / Math.Max(1, weight), 1, limit * consoleTextScale);
         bool changed = false;
         for (int i = 0; i < readings.Length; i++)
@@ -352,7 +356,12 @@ sealed partial class GameConsoleWindow
             row.OnPage = visible;
             var card = (Border)Metrics.Children[i];
             card.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            if (visible) card.Width = Math.Floor(unit * Weight(row));
+            if (visible)
+            {
+                card.Width = Math.Floor(unit * Weight(row));
+                card.Padding = card.Width >= 194 * consoleTextScale ? new Thickness(15, 3, 11, 3) : new Thickness(8, 3, 8, 3);
+                FitDial(row, card.Width);
+            }
         }
         if (changed) { UpdateMeterActivity(); RefreshMeters(); }
         else RefreshMeterPreview();
@@ -394,6 +403,7 @@ sealed partial class GameConsoleWindow
             });
             row.Value = value;
             row.Bar = null;
+            row.Dial = null;
             row.Chart = null;
             row.Revision = -1;
             if (row.View == WidgetView.Bar)
@@ -417,9 +427,21 @@ sealed partial class GameConsoleWindow
                 row.Chart = chart;
             }
 
+            FrameworkElement face = content;
+            if (row.View == WidgetView.Bar && row.Card.Dial)
+            {
+                var layout = new Grid { VerticalAlignment = VerticalAlignment.Center };
+                layout.ColumnDefinitions.Add(new ColumnDefinition());
+                layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.Dial = new MeterDial(row.Card.Metric);
+                Grid.SetColumn(row.Dial, 1);
+                layout.Children.Add(content);
+                layout.Children.Add(row.Dial);
+                face = layout;
+            }
             var border = new Border
             {
-                Child = content, CornerRadius = new CornerRadius(13),
+                Child = face, CornerRadius = new CornerRadius(13),
                 Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 0, 6, 0), BorderThickness = new Thickness(1)
             };
             border.SetResourceReference(Border.BackgroundProperty, "ConsolePanel");
@@ -442,7 +464,13 @@ sealed partial class GameConsoleWindow
             value.Text = monitor.Value is { } number
                 ? $"{number.ToString(WidgetMetrics.IsPercent(monitor.Metric) ? "0" : "0.##", CultureInfo.CurrentCulture)} {WidgetMetrics.Unit(monitor.Metric)}"
                 : "—";
-            if (row.Bar is { } bar) bar.Value = Math.Clamp(monitor.Value.GetValueOrDefault() / monitor.Scale, 0, 1);
+            if (row.Bar is { } bar)
+            {
+                double? sample = monitor.Value is double raw && monitor.Scale > 0
+                    ? Math.Clamp(raw / monitor.Scale, 0, 1) : null;
+                bar.Value = sample ?? 0;
+                row.Dial?.ShowLevel(sample, transitions, ConsoleMotion && IsConsoleForeground && !metersHidden);
+            }
             row.Chart?.InvalidateVisual();
         }
         RefreshMeterPreview();
@@ -521,7 +549,7 @@ sealed partial class GameConsoleWindow
             MeterPicker.Source when card is not null => WidgetMetrics.Sources(card.Metric)
                 .Select(source => new MeterChoice(source.Title, "", card.Metric, source.Id)).ToArray(),
             _ => layout.Cards.Select(item => new MeterChoice(MeterName(item.Metric),
-                ViewName(VisibleView(item, editingBackground)) + (item.Wide ? " · широкая" : "") +
+                ViewName(item, editingBackground) + (item.Wide ? " · широкая" : "") +
                 (item.Source.Length == 0 ? "" : " · свой источник"), item.Metric)).ToArray()
         };
         MeterEditorList.SelectedIndex = MeterEditorList.Items.Count == 0 ? -1 :
@@ -555,7 +583,7 @@ sealed partial class GameConsoleWindow
         int index = MeterEditorList.SelectedIndex;
         var card = index >= 0 && index < cards.Length ? cards[index] : null;
         UpdateMeterEditorActions(card is not null, index, cards.Length);
-        MeterViewButton.Content = card is null ? "Вид" : $"Вид · {ViewName(VisibleView(card, editingBackground))}";
+        MeterViewButton.Content = card is null ? "Вид" : $"Вид · {ViewName(card, editingBackground)}";
         MeterViewButton.IsEnabled = card is not null;
         MeterWidthButton.Content = card?.Wide == true ? "Широкая" : "Компактная";
         MeterWidthButton.IsEnabled = card is not null;
@@ -622,10 +650,7 @@ sealed partial class GameConsoleWindow
     void BackMeterPicker(object sender, RoutedEventArgs e) => SetMeterPicker(MeterPicker.Cards);
     void RemoveMeter(object sender, RoutedEventArgs e) => EditMeter(null);
     void ChangeMeterWidth(object sender, RoutedEventArgs e) => EditMeter(card => card with { Wide = !card.Wide });
-    void ChangeMeterView(object sender, RoutedEventArgs e) => EditMeter(card => card with
-    {
-        View = (WidgetView)(((int)VisibleView(card, editingBackground) + 1) % (editingBackground ? 3 : 2))
-    });
+    void ChangeMeterView(object sender, RoutedEventArgs e) => EditMeter(card => NextMeterView(card, editingBackground));
 
     void EditMeter(Func<GameConsoleMeter, GameConsoleMeter>? change)
     {

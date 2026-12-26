@@ -251,7 +251,8 @@ final class AssistantCalls {
                 label, body.getPaint(), body.getWidth(), android.text.TextUtils.TruncateAt.END).toString();
         MobileCallSheet.setLabel(body, reconnecting() ? "Восстанавливаем связь с ПК…" : call == null
                 ? selectedPeer == null ? "Открой чат на телефоне, чтобы позвонить." : "Звук идёт через микрофон и динамики ПК."
-                : label + (live ? "\n" : "  ·  ") + (voice.connected() ? "Звук на телефоне" :
+                : call.optBoolean("searching") ? "Ищем собеседника…" :
+                label + (live ? "\n" : "  ·  ") + (voice.connected() ? "Звук на телефоне" :
                     call.optBoolean("phoneAudio") ? "Звук на другом телефоне" : "Микрофон и динамики компьютера"));
     }
 
@@ -272,6 +273,9 @@ final class AssistantCalls {
                 : acting ? "Передаём команду…" : voice.connecting() ? "Подключаем звук телефона…" : feedback;
         if (note.isEmpty() && call != null && call.optBoolean("direct") && "ringing".equals(type()))
             note = "Для ответа подтвердите звонок в окне Orbit на компьютере.";
+        if (note.isEmpty() && call != null && call.optBoolean("direct") && voice.canShareScreen())
+            note = voice.sharingScreen() ? "Собеседник видит экран и слышит только микрофон."
+                    : "При показе экран заменит камеру. Звук идёт с микрофона.";
         MobileCallSheet.setLabel(notice, note);
         notice.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
 
@@ -291,8 +295,9 @@ final class AssistantCalls {
         end.setVisibility(call != null && call.has("id") ? View.VISIBLE : View.GONE);
         end.setEnabled(!offline && !acting && !denied);
         end.setAlpha(end.isEnabled() ? 1f : .4f);
-        MobileCallSheet.setLabel(end, ringing ? "Отклонить" : "Завершить");
-        end.setContentDescription(ringing ? "Отклонить" : "Завершить звонок");
+        boolean searching = call != null && call.optBoolean("searching");
+        MobileCallSheet.setLabel(end, ringing ? "Отклонить" : searching ? "Отменить вызов" : "Завершить");
+        end.setContentDescription(ringing ? "Отклонить" : searching ? "Отменить вызов" : "Завершить звонок");
         boolean canMove = voiceAllowed && call != null && call.optBoolean("canMoveAudio") && !call.optBoolean("phoneAudio");
         audio.setVisibility(!offline && canMove || voice.active() ? View.VISIBLE : View.GONE);
         audio.setEnabled(voice.active() || !offline && !acting && !denied);
@@ -384,7 +389,8 @@ final class AssistantCalls {
                     mediaChanged();
                 });
                 feedback = backgroundAudio() ? "" : "Фоновый звук недоступен.";
-                voice.start(link, id, videoAllowed, screenAllowed, screenAudio, screenDemand);
+                // Direct C1 carries one voice stream. Never offer Android playback capture on this path.
+                voice.start(link, id, videoAllowed, screenAllowed, screenAudio && !call.optBoolean("direct"), screenDemand);
             } else {
                 feedback = "Разреши Orbit доступ к микрофону телефона.";
                 paint();

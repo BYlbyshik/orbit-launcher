@@ -147,7 +147,14 @@ static partial class RunningApps
         {
             nint foreground = GetForegroundWindow();
             await beforeTray().ConfigureAwait(false);
-            if (!current() || foreground != GetForegroundWindow()) return WindowActivation.Unavailable;
+            if (!current()) return WindowActivation.Unavailable;
+            var now = GetForegroundWindow();
+            if (foreground != now)
+            {
+                // It may already have activated itself. Never move focus again.
+                return now != 0 && ProcessStillRunning(target) && ReturnedWindow(target)?.Handle == now &&
+                    !IsIconic(now) && current() ? WindowActivation.Foreground : WindowActivation.Unavailable;
+            }
         }
         return await RecoverFromTray(target, names, seen, current).ConfigureAwait(false);
     }
@@ -226,7 +233,6 @@ static partial class RunningApps
     static async Task<WindowActivation> RecoverWindow(RunningWindow window, string[] names, bool seen, Func<bool> current)
     {
         if (!current()) return WindowActivation.Unavailable;
-        if (Interlocked.CompareExchange(ref shellBusy, 1, 0) != 0) return WindowActivation.Busy;
         var foreground = GetForegroundWindow();
         bool StillRequested()
         {
@@ -235,13 +241,18 @@ static partial class RunningApps
             return now == foreground || now != 0 && GetWindowThreadProcessId(now, out uint pid) != 0 &&
                 pid == window.AppProcessId;
         }
+        // Opening the compact tray can take several frames. If the application
+        // restored itself meanwhile, invoking a toggle icon would hide it again.
+        if (ReturnedWindow(window) is { } ready)
+            return await Restore(ready, StillRequested).ConfigureAwait(false);
+        if (Interlocked.CompareExchange(ref shellBusy, 1, 0) != 0) return WindowActivation.Busy;
         long expires = Environment.TickCount64 + TrayActivation.ShellBudgetMs;
         var invoke = Task.Run(() =>
         {
             try
             {
-                return GetForegroundWindow() == foreground && TrayActivation.Invoke(names, () => Environment.TickCount64 < expires && current() &&
-                    !(OwnsWindow(window) && IsWindowVisible(window.Handle)));
+                return GetForegroundWindow() == foreground && TrayActivation.Invoke(names,
+                    () => Environment.TickCount64 < expires && current(), () => ReturnedWindow(window) is null);
             }
             finally { Volatile.Write(ref shellBusy, 0); }
         });
@@ -263,7 +274,7 @@ static partial class RunningApps
 
         // Some apps destroy their main HWND on close. A tray callback can recreate
         // it, but only accept the original process instance, never a look-alike.
-        if (invoked)
+        if (invoked || ReturnedWindow(window) is not null)
         {
             foreach (int delay in new[] { 0, 40, 90, 150, 210, 280, 360 })
             {
@@ -290,6 +301,14 @@ static partial class RunningApps
         if (!IsWindowVisible(handle) && !ShowWindowAsync(handle, 4)) return WindowActivation.Background;
         for (int i = 0; i < 15 && !IsWindowVisible(handle); ++i) await Task.Delay(20).ConfigureAwait(false);
         return await Restore(window, StillRequested).ConfigureAwait(false);
+    }
+
+    // A selected, retained HWND must not be replaced by a visible sibling.
+    // Search for a new main window only when the old HWND has disappeared.
+    static RunningWindow? ReturnedWindow(RunningWindow window)
+    {
+        if (OwnsWindow(window)) return IsWindowVisible(window.Handle) ? window with { InBackground = false } : null;
+        return window.OwnerProcessId == window.AppProcessId ? VisibleForProcess(window) : null;
     }
 
     static RunningWindow? VisibleForProcess(RunningWindow window)

@@ -4,6 +4,10 @@ The [direct session integration](../Transport/README.md) is available from Deskt
 
 Desktop Preview 37 and Android Preview 34 add streamed originals in the direct session. Windows also has screen sharing and an independent [multi-PC network with optional coordination](../Transport/README.md#orbit-network-on-windows). Each network pair has its own approvals and transport session. Group IP links and short private network chats do not migrate existing group calls, the local conversation database or mobile assistant credentials. Bot coordination and backup text are separate opt-ins. The integration does not install a server.
 
+Desktop Preview 38 and Android Preview 35 extend the verified direct session with [voice messages, attachment previews and assistant call handoff](../Transport/README.md#direct-calls-and-attachments). The PC handles the external call. The assistant uses its existing paired media path and can send its camera or screen in the call's video slot. The PC never forwards verification codes to the phone. Direct screen sharing carries microphone audio. The independent LAN call path still supports optional screen audio.
+
+The Windows coordinator replaces a stale automatic invitation after a restart only for the same bound peer and its own unconfirmed attempt. The last verified text received at disconnect is retained for that final UI refresh. Local chats work without the coordinator. Manual disconnect pauses reconnection. Leaving the network removes its local coordination profile.
+
 The map below covers the existing v1 paths. Standalone phones have their own contacts and history. The paired assistant uses the PC's identity and permissions. Groups, contact history and the PC assistant retain these paths during migration.
 
 Windows paths start at the repository root. Android class names refer to [the mobile Java package](../mobile/android/src/dev/orbit/launcher/mobile). Android scripts live in [mobile assets](../mobile/android/assets).

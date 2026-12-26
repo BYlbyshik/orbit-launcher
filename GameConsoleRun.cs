@@ -244,7 +244,11 @@ sealed partial class OrbitSession
 
     void ConsoleRunProfileChanged(GameConsoleEntry entry, GameLaunchProfile profile)
     {
-        if (gameRun is not { } run || run.Entry.Key != entry.Key) return;
+        if (gameRun is not { } run) return;
+        // A pending launch may fail or time out after the user edits the last
+        // confirmed game. Keep its saved choices without applying them to a different game.
+        if (run.Previous is { } prior && prior.Entry.Key == entry.Key) prior.Profile = profile;
+        if (run.Entry.Key != entry.Key) return;
         run.Profile = profile;
         ApplyDesktopFocus();
     }
@@ -337,8 +341,8 @@ sealed partial class OrbitSession
     {
         if (mobileHost is not { } host) return;
         var run = gameRun;
-        var target = run is { Waiting: true } or { Window: not null } ? run.Entry.MobileKey : desktopGame?.Entry.MobileKey;
-        host.UpdateGameActivity(target, run?.Waiting == true);
+        var entry = run is { Waiting: true } or { Window: not null } ? run.Entry : desktopGame?.Entry;
+        host.UpdateGameActivity(entry?.MobileKey, run?.Waiting == true, entry?.Target?.LinkedPackId);
     }
 
     void EndConsoleRun()

@@ -16,7 +16,7 @@ namespace Orbit;
 sealed record ImLauncherPack(Guid Id, string Name, string Minecraft);
 sealed record ImLauncherServer(Guid Id, string Name, Guid? Pack, bool Local);
 sealed record ImLauncherCatalog(int Version, string Executable, ImLauncherPack[] Packs, ImLauncherServer[] Servers);
-sealed record ImLauncherTarget(string Action, Guid Id, string Name, string Detail, string Button);
+sealed record ImLauncherTarget(string Action, Guid Id, string Name, string Detail, string Button, Guid? LinkedPackId = null);
 
 static class ImLauncherIntegration
 {
@@ -60,7 +60,7 @@ static class ImLauncherIntegration
         {
             if (server is not { Id: var id, Name: { Length: > 0 } } || id == Guid.Empty || !seen.Add(id)) continue;
             if (server.Pack is { } pack && packs.TryGetValue(pack, out var linked))
-                yield return new("join", id, server.Name, $"Вход на сервер · {linked.Name}", "Войти");
+                yield return new("join", id, server.Name, $"Вход на сервер · {linked.Name}", "Войти", linked.Id);
             if (server.Local)
                 yield return new("host", id, server.Name, "Локальный сервер", "Запустить");
         }
@@ -245,6 +245,16 @@ sealed partial class OrbitSession
                     return;
                 }
                 name.Text = current.Name;
+                if (current.LinkedPackId != target.LinkedPackId)
+                {
+                    target = current;
+                    detail.Text = "Другая сборка. Снова нажмите «Войти».";
+                    detail.ToolTip = current.Detail;
+                    detail.TextWrapping = TextWrapping.Wrap;
+                    name.Text = current.Name + " · " + current.Detail;
+                    name.ToolTip = name.Text;
+                    return;
+                }
                 var command = ImLauncherIntegration.Command(catalog, current);
                 using var process = await Task.Run(() => Process.Start(command));
                 if (process is null) throw new InvalidOperationException();

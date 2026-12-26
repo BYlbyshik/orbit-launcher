@@ -153,15 +153,24 @@ sealed partial class OrbitSession
         {
             var catalog = await Task.Run(ImLauncherIntegration.Read);
             if (!Current()) return Cancelled();
-            if (catalog is null || !ImLauncherIntegration.Targets(catalog).Any(value => value.Id == target.Id && value.Action == target.Action))
+            var targets = catalog is null ? Array.Empty<ImLauncherTarget>() : ImLauncherIntegration.Targets(catalog).ToArray();
+            var current = targets.FirstOrDefault(value => value.Id == target.Id && value.Action == target.Action);
+            if (catalog is null || current is null)
             {
                 ShowFailure("Сборка или сервер больше недоступны. Обнови библиотеку.");
                 return MobileLaunchOutcome.Unavailable;
             }
-            run?.ExpectImLauncher(catalog, target);
+            if (current.LinkedPackId != target.LinkedPackId)
+            {
+                consolePacks = targets;
+                FillConsoleLibrary();
+                ShowFailure("У сервера другая сборка. Проверь её и снова нажми «Войти».");
+                return MobileLaunchOutcome.Unavailable;
+            }
+            run?.ExpectImLauncher(catalog, current);
             bool started = await Task.Run(() =>
             {
-                var command = ImLauncherIntegration.Command(catalog, target);
+                var command = ImLauncherIntegration.Command(catalog, current);
                 if (!Current()) return false;
                 using var process = Process.Start(command);
                 return process is not null;

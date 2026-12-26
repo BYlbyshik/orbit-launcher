@@ -59,6 +59,8 @@ Open **Оформление → Виджеты** to show the clock, choose a loc
 
 If you see a page counter such as **1/3 ›**, click it, focus it and press **A** on a controller, or use the mouse wheel over the row. Orbit pauses readings on hidden pages unless you enable continuous charts. On small screens the graph icon opens the meter editor.
 
+In the local Desktop Preview 38, choose a number, a bar or a ring for live percentages. Narrow cards can switch to a bar for readability. Charts require continuous monitoring. Cover transitions respect reduced motion and keep the last image visible until a new one is ready.
+
 Choose **Metrics → For this game** to save independent presets, sampling intervals and chart history for a game or pack. Switching back to the shared set and saving removes that game's overrides. You can cancel before saving.
 
 ## Feedback

@@ -419,6 +419,16 @@ sealed partial class NetworkCoordination : IDisposable
         }
         if (signal.Kind=="offer" && !lead)
         {
+            // The broker can deliver the previous host's invitation after a
+            // restart. Open has authenticated a strictly newer sequence. Only
+            // supersede our own unanswered attempt with this same bound peer.
+            if (current is { Compared:false } prior && prior.Peer==p && prior.Run!=signal.Attempt &&
+                state.Pending is { Stage:"preparing" or "answer" } pending &&
+                pending.Ticket==prior.Ticket && pending.Peer==p.Member)
+            {
+                await CancelAttempt(prior);
+                if (cancel.IsCancellationRequested || !profile.Peers.Contains(p) || !profile.Fits(state)) return;
+            }
             await Begin(p,signal.Attempt,signal.Data,cancel);
             return;
         }

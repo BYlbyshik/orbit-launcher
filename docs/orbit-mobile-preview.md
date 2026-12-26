@@ -2,6 +2,13 @@
 
 For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md). The following notes describe development builds with isolated profiles and their test history.
 
+## Mobile Preview 35 and Desktop Preview 38
+
+- In the assistant, **Отменить вызов** stops lookup before a call is sent. The attempt has its own ID so an old tap cannot end the next call. The PC rechecks permission before sending an invitation.
+- A verified direct call on Windows can move audio to a paired phone. The Direct video slot can show the phone camera or screen. See [Direct calls and attachments](../Transport/README.md#direct-calls-and-attachments) for permissions, microphone behavior and the local package requirements.
+- In LAN screen sharing, a late viewer can receive a static image. A rotation with a missing first frame retries the surface on the same projection. An interrupted playback capture can resume independently of the picture. The phone reports a persistent audio failure.
+- Run `node tests/mobile-projection.cjs` for the renderer. The disposable fixture in [New-ProjectionFixture.ps1](../tests/New-ProjectionFixture.ps1) exercises the real projection path with injected failures. On an Android 14 emulator the relay recovered a rotated picture and test tone. The second, closed viewer received neither stream. Revoke, return to muted PC and stale stop checks passed. Physical devices, app-specific capture policies and external networks remain field tests.
+
 The Windows assistant opens in a separate window and uses its own profile in `%LOCALAPPDATA%\OrbitMobilePreview`. It can run alongside the stable Orbit launcher. The Android preview uses Android 8.0 or later.
 
 ## Desktop Preview 37 with Android Preview 34

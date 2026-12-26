@@ -173,6 +173,16 @@ details .stack { gap:8px; padding-top:8px }
 .message small { display:block; font-size:12px; margin-top:4px; text-align:right }
 .mine small { color:#ffd7e1 }
 #compose { display:flex; gap:8px; align-items:flex-end }
+#msg { flex:1; min-width:0 }
+.orbitNote[hidden],#voiceNote[hidden],.orbitNote button[hidden] { display:none!important }
+#voiceNote { flex:none; width:42px; height:46px; border-radius:16px; padding:8px }
+#voiceNote svg { width:21px; height:21px }
+.orbitNote { display:flex; flex-direction:column; gap:10px; min-width:0; border-radius:18px;
+  padding:12px; background:#99738914; border:1px solid #d77d961f; overflow-wrap:anywhere }
+.orbitNote time { font-variant-numeric:tabular-nums; color:var(--muted) }
+.orbitNote audio,#acceptedMedia img { width:100%; min-width:0; max-height:36vh; object-fit:contain; border-radius:12px }
+#draftTools { flex-wrap:wrap }
+#draftTools button { flex:auto; padding-inline:10px }
 #msg { min-height:46px; max-height:130px; resize:none; padding:11px 13px; border-radius:17px }
 #send { flex:none; width:46px; height:46px; border-radius:16px }
 #messages,#msg { scrollbar-color:#80738255 transparent }
@@ -1044,7 +1054,7 @@ new MutationObserver(()=>{
   incoming=next;
 }).observe(byId('orbitTools'),{subtree:true,attributes:true,attributeFilter:['data-state','hidden']});
 window.OrbitTransport={
-  background() { window.OrbitCall?.background() },
+  background() { window.OrbitNoteSuspend?.(); window.OrbitCall?.background() },
   refresh
 };
 window.addEventListener('pagehide',()=>{

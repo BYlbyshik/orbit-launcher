@@ -20,7 +20,7 @@ static partial class TrayRestoreChecks
 {
     const string DesktopFile = "tray-desktop.txt", Report = "tray-result.txt", Ready = "tray-ready.txt";
     const int Callback = 0x8000 + 141;
-    const int ReadHandle = 1, Hide = 2, Destroy = 3, Quit = 4, ReadClicks = 5, Release = 6, DoubleClick = 0x203;
+    const int ReadHandle = 1, Hide = 2, Destroy = 3, Quit = 4, ReadClicks = 5, Release = 6, OpenNow = 7, DoubleClick = 0x203;
     static nint receiver;
     static uint fixturePid;
     static bool hasIcon = true;
@@ -181,6 +181,7 @@ static partial class TrayRestoreChecks
                 case ReadHandle: return surface == null ? 0 : new WindowInteropHelper(surface).Handle;
                 case ReadClicks: return deliveries;
                 case Release: released = true; break;
+                case OpenNow: Open(); break;
                 case Hide: surface!.Hide(); break;
                 case Destroy: surface!.Close(); surface = null; break;
                 case DoubleClick: deliveries++; delay.Start(); break;
@@ -242,10 +243,10 @@ static partial class TrayRestoreChecks
 
     // Only the copied project redirects these OS boundaries. No real notification
     // area, foreground activation, attention flash, shortcut or external launch.
-    static int switched, changeFocus;
+    static int switched, changeFocus, appearBeforeInvoke;
     internal static nint Foreground() => Volatile.Read(ref switched) == 1 ? -1 : 0;
 
-    internal static bool Invoke(string[] names, Func<bool> current)
+    internal static bool Invoke(string[] names, Func<bool> current, Func<bool> stillHidden)
     {
         if (!current()) return false;
         Interlocked.Increment(ref attempts);
@@ -253,7 +254,9 @@ static partial class TrayRestoreChecks
         if (!Volatile.Read(ref hasIcon)) return false;
         Check(TrayActivation.Select(names, new[] { "Unrelated", "TrayStar" }) == 1,
             "wrong tooltip candidates: " + string.Join(", ", names));
-        if (!current()) return false;
+        if (Interlocked.Exchange(ref appearBeforeInvoke, 0) != 0)
+            Check(Send(OpenNow) == 1, "fixture did not recreate its window during icon lookup");
+        if (!stillHidden() || !current()) return false;
         Check(Send(DoubleClick) == 1, "click rejected");
         if (Interlocked.Increment(ref clicks) == 1)
         {
@@ -412,6 +415,30 @@ static partial class TrayRestoreChecks
 
 
         Volatile.Write(ref hasIcon, true);
+        // The dock retained only a process ID. Its window returns during the
+        // compact tray animation, before UI Automation should even start.
+        var missing = Background(Snapshot(), true);
+        int priorAttempts = attempts;
+        var dockState = await RunningApps.ActivateExisting(pin, () => true, group: missing, beforeTray: () =>
+        {
+            Check(Send(OpenNow) == 1, "window did not return during tray reveal");
+            return Task.CompletedTask;
+        });
+        Check(dockState == WindowActivation.Foreground && attempts == priorAttempts && clicks == afterMobile &&
+            starts == 0 && IsWindowVisible(Send(ReadHandle)), "dock toggled an already restored window");
+
+        // For Resume the previous HWND is stale. Let the new window appear
+        // later still, between lookup and invoking the notification icon.
+        var previous = Snapshot().Windows.Single();
+        var entry = new GameConsoleEntry(pin.Target, pin.Name, "Windows", GameConsoleKind.Apps, pin);
+        Check(Send(Destroy) == 1, "could not destroy the previous console window");
+        Volatile.Write(ref appearBeforeInvoke, 1);
+        var resumed = await RunningApps.ResumeConfirmed(entry, previous, () => true, () => Task.CompletedTask);
+        Check(resumed.State == WindowActivation.Foreground && resumed.Window?.Handle == Send(ReadHandle) &&
+            resumed.Window?.ProcessStarted == previous.ProcessStarted && attempts == priorAttempts + 1 &&
+            clicks == afterMobile && Send(ReadClicks) == afterMobile && starts == 0,
+            "resume toggled or lost a window recreated during tray lookup");
+
         await session.CheckResumeFromTray(pin, Snapshot(), () => Send(Destroy), () => Send(ReadHandle));
         Check(starts == 0 && clicks == afterMobile + 2, "wrong number of resume requests");
         Check(Send(Quit) == 1, "exit command failed");

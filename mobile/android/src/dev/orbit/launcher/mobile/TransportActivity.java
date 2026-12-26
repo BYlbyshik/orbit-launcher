@@ -243,7 +243,10 @@ public final class TransportActivity extends Activity {
         String devices = permissions.size() == 2 ? "камеру и микрофон" :
                 permissions.contains(Manifest.permission.CAMERA) ? "камеру" : "микрофон";
         media = request;
-        confirm("Включить " + devices + " для этого звонка? При выходе с экрана звонок завершится.", "Включить", () -> {
+        String purpose = permissions.contains(Manifest.permission.CAMERA)
+                ? " для этого звонка? При выходе с экрана звонок завершится."
+                : " для звонка или голосового сообщения? При выходе с экрана микрофон отключится.";
+        confirm("Включить " + devices + purpose, "Включить", () -> {
             if (media != request) return;
             permissions.removeIf(p -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED);
             if (permissions.isEmpty()) finishMedia(true);

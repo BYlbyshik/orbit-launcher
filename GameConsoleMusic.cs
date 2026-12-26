@@ -191,7 +191,8 @@ sealed partial class GameConsoleWindow
     {
         if (!queueOpen) return;
         queueOpen = false;
-        CancelSeek();
+        CancelDrag(AuraSeek);
+        if (pendingSeek is not null) CommitSeek();
         QueueCard.Visibility = Visibility.Collapsed;
         LibraryCard.Visibility = Visibility.Visible;
         QueueButton.Content = "Очередь";
@@ -236,7 +237,7 @@ sealed partial class GameConsoleWindow
 
     async void SendPlayerCommand(MusicCommand command, double position = 0)
     {
-        if (closed || (!IsVisible || WindowState == WindowState.Minimized) && gameIsland?.WantsMusic != true || musicSending ||
+        if (closed || !musicTimer.IsEnabled || musicSending ||
             consoleTrack is not { } current || Environment.TickCount64 < nextGameMusicCommand) return;
         musicSending = true;
         nextGameMusicCommand = Environment.TickCount64 + 230;

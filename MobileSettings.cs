@@ -323,10 +323,17 @@ sealed partial class OrbitSession
             if (!Allowed() || Hidden(item)) return MobileLaunchOutcome.Forbidden;
             if (im && !resumeOnly && target == null) return MobileLaunchOutcome.Unavailable;
             if (im && !resumeOnly && mobileImLaunches.Pending(item.Target)) return MobileLaunchOutcome.Busy;
-            if (gameConsole is null && desktopGame is { } saved && saved.Entry.MobileKey == item.Target)
+            if (gameConsole is null && desktopGame is { } saved && GameConsoleWindow.MatchesPhoneGame(saved.Entry, item))
             {
                 pending = ResumeDesktopGame(saved, Allowed);
                 return null;
+            }
+            if (target is not null && target.LinkedPackId != item.ImLauncherPackId &&
+                !GameConsoleWindow.MatchesPhoneGame(gameRun?.Entry, item))
+            {
+                mobileStatus = ChangedImBinding;
+                MobileOptionsChanged?.Invoke();
+                return MobileLaunchOutcome.Unavailable;
             }
             pending = gameConsole?.TryPhoneLaunch(item, resumeOnly, target, Allowed);
             if (pending != null) return null;
@@ -336,7 +343,8 @@ sealed partial class OrbitSession
         }, DispatcherPriority.Input, token).Task.ConfigureAwait(false);
         if (result.HasValue) return result.Value;
         if (pending is not null) return await pending.ConfigureAwait(false);
-        if (target == null || catalog == null) return MobileLaunchOutcome.Unavailable;
+        if (target == null || catalog == null || target.LinkedPackId != item.ImLauncherPackId)
+            return MobileLaunchOutcome.Unavailable;
         return await mobileImLaunches.Start(item.Target, Allowed, () =>
         {
             using var process = System.Diagnostics.Process.Start(ImLauncherIntegration.Command(catalog, target));
@@ -364,11 +372,25 @@ sealed partial class OrbitSession
         };
     }
 
+    const string ChangedImBinding = "У сервера другая сборка. Откройте список плиток и нажмите «Обновить» рядом с сервером.";
+
     async void PublishMobileShortcuts(MobileHost host)
     {
         int version = ++mobilePanelVersion;
+        if (mobileStatus == ChangedImBinding) mobileStatus = "";
         var selected = settings.MobileShortcuts.Where(tile => !Hidden(tile.App)).Take(MobileHost.ShortcutLimit).ToArray();
         host.UpdateShortcuts(selected, portraitLayout: settings.MobilePortrait, landscapeLayout: settings.MobileLandscape, scale: settings.MobileUiScale);
+        if (selected.Any(tile => MobileImLauncher.LegacyJoin(tile.App)))
+        {
+            var catalog = await Task.Run(ImLauncherIntegration.Read);
+            if (exiting || !ReferenceEquals(mobileHost, host) || version != mobilePanelVersion) return;
+            if (catalog != null && MobileImLauncher.BindLegacyJoins(settings.MobileShortcuts, catalog))
+            {
+                Save();
+                selected = settings.MobileShortcuts.Where(tile => !Hidden(tile.App)).Take(MobileHost.ShortcutLimit).ToArray();
+                host.UpdateShortcuts(selected, portraitLayout: settings.MobilePortrait, landscapeLayout: settings.MobileLandscape, scale: settings.MobileUiScale);
+            }
+        }
         var icons = new Dictionary<Guid, string>();
         foreach (var tile in selected)
         {
@@ -830,6 +852,24 @@ sealed partial class OrbitSession
                     hint.Text = $"Выбрано {selected.Count} из {MobileHost.ShortcutLimit}";
                 };
                 rows.Children.Add(check);
+                if (item.ImLauncherPackId is not null && selected.TryGetValue(item.Target, out var saved) &&
+                    saved.App.ImLauncherPackId != item.ImLauncherPackId)
+                {
+                    var warning = new DockPanel { Margin = new Thickness(23, 0, 0, 7) };
+                    var update = Button(Label("Обновить", 12, Accent, true), () =>
+                    {
+                        if (!selected.TryGetValue(item.Target, out var previous)) return;
+                        selected[item.Target] = previous with { App = item };
+                        Refresh();
+                    }, padding: new Thickness(10, 5, 10, 5));
+                    DockPanel.SetDock(update, Dock.Right);
+                    warning.Children.Add(update);
+                    var message = Label("Сборка изменилась. " + check.ToolTip, 11.5, Muted);
+                    message.TextWrapping = TextWrapping.Wrap;
+                    warning.Children.Add(message);
+                    check.Unchecked += (_, _) => warning.Visibility = Visibility.Collapsed;
+                    rows.Children.Add(warning);
+                }
             }
             if (rows.Children.Count == 0) rows.Children.Add(Label(filter.Length == 0 ? "Ничего не найдено." :
                 "Нет подходящих действий. Проверьте библиотеку ImLauncher.", 12, Muted));
@@ -844,7 +884,9 @@ sealed partial class OrbitSession
             if (!dialog.IsVisible) return;
             packs = catalog == null ? Array.Empty<ImLauncherTarget>() : ImLauncherIntegration.Targets(catalog).ToArray();
             foreach (var current in packs.Select(MobileImLauncher.Tile))
-                if (selected.TryGetValue(current.Target, out var saved)) selected[current.Target] = saved with { App = current };
+                if (selected.TryGetValue(current.Target, out var saved) &&
+                    (saved.App.ImLauncherPackId == null || saved.App.ImLauncherPackId == current.ImLauncherPackId))
+                    selected[current.Target] = saved with { App = current };
             Refresh();
         };
         search.TextChanged += (_, _) => Refresh();

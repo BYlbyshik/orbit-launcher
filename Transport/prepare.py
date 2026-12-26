@@ -96,6 +96,15 @@ def prepare(archive, target, driver):
             if name not in assets and not name.endswith(".go"):
                 continue
             data = src.read(entry)
+            if name == "files.js":
+                # Hook the pinned F1 renderer, session changes and module init.
+                rows = data.decode("utf8").splitlines()
+                if "progress(t)" not in rows[112] or "window.OrbitFiles" not in rows[388]:
+                    raise ValueError("Unexpected F1 media hooks")
+                rows.insert(388, (HERE / "notes.js").read_text(encoding="utf-8"))
+                rows.insert(376, "    orbitNotes?.refresh(ctx);")
+                rows.insert(113, "    orbitNotes?.draw();")
+                data = ("\n".join(rows) + "\n").encode()
             if name == "call.js":
                 # Keep the C1 offer shape and the existing permission / track
                 # teardown paths. An optional video transceiver may start empty.
@@ -104,16 +113,23 @@ def prepare(archive, target, driver):
                     if "video(c)" not in rows[pos - 1]:
                         raise ValueError("Unexpected video source hook")
                     rows[pos - 1] = rows[pos - 1].replace("video(c)", "(video(c) && !c.orbitNoCamera)", 1)
+                # Phone media is negotiated only by the approved PC assistant.
+                # Reuse the LAN call's SDP validation, mixer and device controls.
+                assistant = HERE.parent / "Assets" / "LocalCall"
+                libraries = "\n".join((assistant / path).read_text(encoding="utf-8")
+                                      for path in ("voice-ice.js", "call-output.js", "call-phone-voice.js"))
+                phone = (HERE / "phone.js").read_text(encoding="utf-8").replace("/* shared assistant media */", libraries)
                 hooks = {
-                    83: "orbitScreen.draw();",
-                    184: "orbitScreen.retire(c);",
+                    83: "orbitScreen.draw(); orbitPhone?.draw();",
+                    184: "orbitPhone?.retire(c,true); orbitScreen.retire(c);",
                     289: """if (current(c) && obj.type==='offer' && c.orbitNoCamera) {
                       const link=c.pc.getTransceivers().find(t=>t.receiver.track.kind==='video');
                       if(link) link.direction='sendrecv';
                     }""",
-                    311: "if(c.orbitSharing) orbitScreen.retire(c);",
+                    311: "orbitPhone?.retire(c); if(c.orbitSharing) orbitScreen.retire(c);",
                     352: "if(c.orbitNoCamera && c.caller) pc.addTransceiver('video',{direction:'sendrecv'});",
-                    424: (HERE / "screen.js").read_text(encoding="utf-8"),
+                    418: "if(kind==='audio' && orbitPhone?.toggle()) return;",
+                    424: (HERE / "screen.js").read_text(encoding="utf-8") + "\n" + phone,
                 }
                 for pos, value in sorted(hooks.items(), reverse=True):
                     rows.insert(pos, value)

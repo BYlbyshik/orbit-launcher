@@ -150,18 +150,10 @@ sealed partial class GameConsoleWindow
 
     Task<BitmapSource?>? launcherArt;
 
-    async void ShowLauncherArt(GameConsoleEntry entry)
+    async void ShowLauncherArt(CancellationToken token)
     {
         var bitmap = await (launcherArt ??= Task.Run(() => ReadSceneImage(false, "Orbit.Gateway.png")));
-        if (closed || bitmap == null || !ReferenceEquals(entry, Library.SelectedItem)) return;
-        if (libraryPaused) { heroPending = true; return; }
-        HeroArtwork.Background = Frozen(new ImageBrush(bitmap)
-        {
-            Stretch = Stretch.UniformToFill, AlignmentX = AlignmentX.Right, AlignmentY = AlignmentY.Center
-        });
-        SetHeroBitmap(bitmap);
-        if (IsConsoleForeground && ConsoleMotion)
-            transitions.Fade(HeroArtwork, .70, 150);
+        if (!token.IsCancellationRequested) CompleteHeroRead(bitmap, launcher: true);
     }
 
     static BitmapSource? ReadSceneImage(bool desktop, string bundled = "Orbit.Satin.png")

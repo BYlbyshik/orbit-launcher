@@ -157,12 +157,16 @@ static partial class TrayRestoreChecks
         Check(!Open("MissingFixture"), "UIA invoked an unrelated notification");
         Expect(1, 2, 0);
         Check(!IsWindowVisible(providerPopup), "UIA left its unmatched overflow open");
+        Check(!TrayActivation.Invoke(new[] { "YandexMusic" }, () => true, () => false),
+            "UIA clicked an application that was already visible");
+        Expect(1, 4, 0);
+        Check(!IsWindowVisible(providerPopup), "UIA did not close its own overflow after cancellation");
         Check(Open("YandexMusic"), "UIA did not open overflow and invoke the matching alias");
-        Expect(1, 3, 1);
+        Expect(1, 5, 1);
         Check(IsWindowVisible(providerPopup), "fixture overflow not open for ambiguity test");
         Check(!Open("TrayStar"), "UIA accepted duplicate icons across the two roots");
         Check(IsWindowVisible(providerPopup), "UIA closed a pre-existing flyout");
-        Expect(1, 3, 1);
+        Expect(1, 5, 1);
     }
 
     static async Task CheckProvider()

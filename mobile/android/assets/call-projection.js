@@ -22,15 +22,19 @@ class CallProjection {
     }
     if (!this.current) void this.capture(this.current = { abort: new AbortController() });
     const run = this.current;
-    if (withAudio && !run.audio)
+    if (withAudio && !run.audio && !run.audioBlocked)
       void this.captureAudio(run, run.audio = { abort: new AbortController() });
-    else if (!withAudio) this.stopAudio(run);
+    else if (!withAudio) {
+      this.stopAudio(run);
+      run.audioBlocked = false;
+    }
   }
 
   stopAudio(run) {
     const sound = run.audio;
     if (!sound) return;
     run.audio = null;
+    clearTimeout(sound.retry);
     sound.abort.abort();
     sound.track?.stop();
     void sound.context?.close().catch(() => {});
@@ -45,9 +49,10 @@ class CallProjection {
     return this.audioPending;
   }
 
-  async captureAudio(run, sound) {
+  async captureAudio(run, sound, retries = 0) {
     const rate = 48000, frames = 1920;
     let number = '0', next = 0;
+    let unavailable = false, delivered = 0;
     const active = () => this.current === run && run.audio === sound;
     try {
       while (active()) {
@@ -57,7 +62,12 @@ class CallProjection {
           await new Promise(resolve => setTimeout(resolve, 30));
           continue;
         }
-        if (!response.ok) break;
+        if (!response.ok) {
+          // Native capture retries transient recorder failures itself, returning
+          // 204 until it has a new packet. Never retry a revoked grant.
+          unavailable = response.status === 403 || response.status === 503;
+          break;
+        }
         number = response.headers.get('X-Orbit-Audio') ?? number;
         const pcm = new DataView(await response.arrayBuffer());
         if (!active()) return;
@@ -87,15 +97,20 @@ class CallProjection {
         source.onended = () => source.disconnect();
         source.start(next);
         next += buffer.duration;
+        if (++delivered === 25) retries = 0;
       }
     } catch { }
     if (active()) {
-      // Keep video running if the device or the playing app cannot share audio.
-      sound.abort.abort();
-      sound.track?.stop();
-      void sound.context?.close().catch(() => {});
-      sound.context = sound.track = null;
-      void this.attachAudio(null).catch(() => {});
+      // A WebView stream read can also fail independently of AudioRecord.
+      // Keep video running, and cancel any delayed restart on hide/stop.
+      this.stopAudio(run);
+      if (unavailable || retries >= 2) run.audioBlocked = true;
+      else {
+        const pending = run.audio = { abort: new AbortController() };
+        pending.retry = setTimeout(() => {
+          if (this.current === run && run.audio === pending) void this.captureAudio(run, pending, retries + 1);
+        }, 350 * (retries + 1));
+      }
     }
   }
 
@@ -111,14 +126,29 @@ class CallProjection {
     const canvas = document.createElement('canvas');
     const drawing = canvas.getContext('2d', { alpha: false });
     let number = '0';
-    let lastFrame = performance.now();
+    let waitingSince = performance.now(), lastSent = 0;
 
     try {
       while (this.current === run) {
         const response = await fetch('/projection/frame?after=' + number, { cache: 'no-store', signal: run.abort.signal });
         if (this.current !== run) break;
         if (response.status === 204) {
-          if (!run.track && performance.now() - lastFrame > 6500) throw new Error('No screen frames');
+          // During a rotation we may already have a live canvas track showing
+          // the previous orientation. A paused/static image is not a failure.
+          if (!run.track || response.headers.get('X-Orbit-Waiting') === '1') {
+            waitingSince ??= performance.now();
+            if (performance.now() - waitingSince > 6500) throw new Error('No screen frames');
+          } else {
+            waitingSince = null;
+            // A relay can attach the viewer only after it has seen our first
+            // keyframe. Give late viewers a fresh frame on a static screen,
+            // without re-encoding a JPEG or replaying a superseded surface.
+            if (performance.now() - lastSent >= 1000) {
+              drawing.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+              run.track.requestFrame?.();
+              lastSent = performance.now();
+            }
+          }
           continue;
         }
         if (!response.ok) throw new Error('Screen capture ended');
@@ -141,7 +171,8 @@ class CallProjection {
             if (this.current !== run) break;
           }
           run.track.requestFrame?.();
-          lastFrame = performance.now();
+          waitingSince = null;
+          lastSent = performance.now();
           number = response.headers.get('X-Orbit-Frame') ?? number;
         } finally { bitmap.close(); }
       }

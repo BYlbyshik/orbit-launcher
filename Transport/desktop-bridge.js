@@ -29,6 +29,29 @@
     let pair = '', verified = false, paused = false, current = false;
     let link = 0, generation = 0, received = 0, ids = new Set(), previousRevision;
     let last = '', foreground = false, mediaAvailable = false;
+    let note=null;
+    const mayRecord=()=>foreground && verified && !paused && !current && mediaAvailable && !document.hidden;
+    window.orbitNoteHost={
+      request(token) {
+        if(note || !mayRecord() || !navigator.userActivation?.isActive || !document.hasFocus() ||
+           !/^[a-f0-9]{24}$/.test(token)) return Promise.resolve(false);
+        const tag=link+'|'+generation+'|'+token;
+        return new Promise(resolve=>{
+          note={tag,token,resolve};
+          send('note1|begin|'+tag);
+          setTimeout(()=>{
+            if(note?.token===token && note.resolve) window.orbitNoteHost.done(token);
+          },2500);
+        });
+      },
+      done(token) {
+        if(note?.token!==token)return;
+        const previous=note;
+        note=null;
+        previous.resolve?.(false);
+        send('note1|done|'+previous.tag);
+      }
+    };
     const busy = document.createElement('div');
     busy.hidden = true;
     busy.setAttribute('role','status');
@@ -51,7 +74,8 @@
         !button('Tools')?.hidden && /^(true|false)$/.test(mic.getAttribute('aria-pressed'));
       const muted = canMute && mic.getAttribute('aria-pressed') === 'false';
       const flags = (verified ? 1 : 0) | (verified && (paused || raw === 'reconnecting') ? 2 : 0) |
-        (muted ? 4 : 0) | (canMute ? 8 : 0) | (current && card.dataset.media === 'video' ? 16 : 0);
+        (muted ? 4 : 0) | (canMute ? 8 : 0) | (current && card.dataset.media === 'video' ? 16 : 0) |
+        (canMute && !paused && phase==='connected' && window.orbitPhonePort?.ready() ? 32 : 0);
       const packet = ['direct1',link,generation,phase,flags,received].join('|');
       if (packet !== last) { last = packet; send(packet); }
       return {phase,canMute,muted};
@@ -81,6 +105,10 @@
           if (!changed && verified && !ids.has(row.ID)) received++;
         }
         ids = batch;
+      }
+      if (changed || paused || !verified) {
+        window.orbitPhonePort?.detach();
+        window.OrbitNoteSuspend?.();
       }
       const result = bridge.apply(this, arguments);
       snapshot();
@@ -135,12 +163,38 @@
 
     host.addEventListener('message', event => {
       const command = event.data;
-      if (typeof command !== 'string' || command.length > 64) return;
+      if (typeof command !== 'string' || command.length > 24650) return;
+      if (command==='direct1|note-stop') { window.OrbitNoteSuspend?.();return; }
+      if (note && command==='direct1|note-ok|'+note.tag) {
+        const complete=note.resolve;
+        note.resolve=null;
+        complete?.(mayRecord());
+        return;
+      }
+      if (command.startsWith('direct1|phone|')) {
+        const state=snapshot();
+        const epoch=link+'|'+generation+'|';
+        const prefix='direct1|phone|'+epoch;
+        if (!command.startsWith(prefix) || !current || !verified || !window.orbitPhonePort) return;
+        try {
+          const info=JSON.parse(command.slice(prefix.length));
+          if (info.type!=='close' && (!mediaAvailable || paused || state.phase!=='connected')) return;
+          window.orbitPhonePort.receive(info, packet=>{
+            if (epoch===link+'|'+generation+'|') send('phone1|'+epoch+JSON.stringify(packet));
+          });
+        } catch { }
+        return;
+      }
+      if (command.length>64) return;
       if (command === 'direct1|sync') { last = ''; snapshot(); return; }
       if (command === 'direct1|foreground') { foreground = true; return; }
       if (command === 'direct1|background') { foreground = false; return; }
       if (command === 'direct1|available' || command === 'direct1|busy') {
         mediaAvailable = command === 'direct1|available';
+        if (!mediaAvailable) {
+          window.orbitPhonePort?.detach();
+          window.OrbitNoteSuspend?.();
+        }
         busy.hidden = mediaAvailable;
         return;
       }

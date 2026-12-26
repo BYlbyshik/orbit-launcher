@@ -33,7 +33,12 @@ On Windows, choose **Экран** and let the peer answer with **Принять 
 
 In Desktop Preview 36, the launcher footer, call widget, island, Game Mode and a paired assistant follow the same direct call. Minimize the direct window to keep the current session on Windows. Closing it ends the session. The footer badge counts incoming messages when the window is inactive. The context menu keeps **Локальные чаты** available. Only the current session can handle its controls. An active local call takes priority.
 
-**Открыть на ПК** on the phone brings up the PC call for a local answer. Accept camera and microphone access on the PC. A phone with call control permission can decline, mute or end the PC call. The assistant does not receive direct chat text, media or verification codes. For a call using the phone's own camera and mic, start a separate direct session on Android.
+**Открыть на ПК** on the phone brings up the PC call for a local answer. Accept camera and microphone access on the PC. A phone with call control permission can decline, mute or end the PC call. The assistant does not receive direct chat history or verification codes.
+
+With Desktop Preview 38 and Mobile Preview 35, choose **Звук на телефоне** in the assistant after the PC call connects. Give the paired device call and audio permission first. A video call can use the phone camera or screen with separate grants. Sharing the screen replaces the camera image. Direct calls carry microphone audio only. The PC must stay connected. Return with **Звук на ПК** or **Вернуть звук на ПК**. The PC microphone stays muted until you turn it on again. Revocation and a missed phone heartbeat release the bridge. A standalone direct session on Android still uses the phone's own identity.
+
+- In a verified direct conversation with no active call or F1 transfer, press the microphone beside the message. Stop, listen, then discard or choose **Предложить**. The recipient can decline before any recording bytes are sent. A draft lasts up to three minutes and 8 MiB in memory. Hiding the window during capture cancels recording. Recording needs WebM support in the installed WebView.
+- Use **Открыть фото** or **Прослушать** to preview a received F1 image or audio file after acceptance and verification. Playback requires an explicit action. Clear removes the in-memory copy. Streamed F2 originals are saved separately.
 
 - On Windows, use the paperclip or paste a single file or screenshot in the message field with Ctrl+V. Preview local PNG, JPEG or WebP images and cancel without sending. Windows sends the original file, which may contain metadata.
 - On Android Preview 33, choose **Выбрать файл**, then **Галерея** or **Камера**. Review the shot and select **Прикрепить фото**. Orbit prepares a JPEG without EXIF, up to 1600 pixels on the long edge and 2 MiB. Choose **Файл** for the original, including any metadata.
@@ -97,8 +102,12 @@ python -B tests/transport_recovery.py
 python -B tests/transport_mesh.py $hostImage
 python -B tests/transport_bulk.py $hostImage --ui
 python -B tests/transport_screen.py $hostImage
+python -B tests/transport_assistant.py $hostImage
+./tests/Check-GameConsole.ps1 -GameCallCycle -IsolatedInput
 ./tests/Check-Coordination.ps1
 ```
+
+The assistant check runs two local Direct hosts with the Android assistant script on a third Chromium page. It exercises discard, capture interruption, voice and photo consent, two-way audio, muted handoff, picture replacement and cleanup. The browser test uses a mock WebView message pipe and generated media. The game cycle check follows a real local WebRTC call from a fixture game window to the island and desktop widget.
 
 The mesh test runs three separate local hosts. The coordination test uses two hosts with a synthetic HTTP broker and no real Telegram accounts. File checks use temporary data. The screen test decodes synthetic canvas frames on the receiving peer. These checks do not measure carrier NAT, VPN drivers, the live Telegram service or real gameplay performance.
 

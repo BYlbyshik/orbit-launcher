@@ -130,6 +130,13 @@ sealed partial class OrbitSession
         return await app.Dispatcher.InvokeAsync(async () =>
         {
             if (token.IsCancellationRequested || !Available()) return new MobileVoiceResult("denied");
+            if (localCall is null && transportWindow is { } window && directCallId!=Guid.Empty &&
+                request.CallId==directCallId && window.State.HasCall)
+            {
+                bool SameCall() => Available() && localCall is null && transportWindow==window &&
+                    directCallId==request.CallId && window.State.HasCall;
+                return await window.Phone.Handle(request, SameCall, videoPermitted, screenPermitted, token);
+            }
             if (localCall is not { } current || current.SessionId != request.CallId) return new MobileVoiceResult("changed");
             return await current.HandleMobileVoice(request, Available, videoPermitted, screenPermitted, token);
         }, DispatcherPriority.Input, token).Task.Unwrap().ConfigureAwait(false);

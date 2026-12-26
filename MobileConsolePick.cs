@@ -17,11 +17,17 @@ sealed partial class OrbitSession
     {
         if (Hidden(item) || string.IsNullOrWhiteSpace(item.Target)) return false;
         var tile = ShortcutFor(item);
+        bool rebind = tile is not null && item.ImLauncherPackId.HasValue && tile.App.ImLauncherPackId != item.ImLauncherPackId;
         if (tile is null)
         {
             if (settings.MobileShortcuts.Count >= MobileHost.ShortcutLimit) return false;
             tile = new MobileShortcut(Guid.NewGuid(), item);
             settings.MobileShortcuts.Add(tile);
+        }
+        else if (rebind)
+        {
+            int index = settings.MobileShortcuts.IndexOf(tile);
+            settings.MobileShortcuts[index] = tile with { App = item };
         }
 
         // Null uses the default layout. A custom board can intentionally omit older shortcuts.
@@ -32,8 +38,11 @@ sealed partial class OrbitSession
             return MobilePanelCell.Normalize(layout.Append(new MobilePanelCell(tile.Id)),
                 settings.MobileShortcuts.Select(row => row.Id)).ToList();
         }
-        settings.MobilePortrait = Pin(settings.MobilePortrait);
-        settings.MobileLandscape = Pin(settings.MobileLandscape);
+        if (!rebind)
+        {
+            settings.MobilePortrait = Pin(settings.MobilePortrait);
+            settings.MobileLandscape = Pin(settings.MobileLandscape);
+        }
         Save();
         if (mobileHost is { } host) PublishMobileShortcuts(host);
         return true;
@@ -91,12 +100,14 @@ sealed partial class OrbitSession
         {
             var tile = ShortcutFor(item);
             bool full = tile is null && settings.MobileShortcuts.Count >= MobileHost.ShortcutLimit;
+            bool rebind = tile is not null && item.ImLauncherPackId.HasValue && tile.App.ImLauncherPackId != item.ImLauncherPackId;
             bool pinned = tile is not null &&
                 settings.MobilePortrait?.All(cell => cell.Id != tile.Id) != true &&
                 settings.MobileLandscape?.All(cell => cell.Id != tile.Id) != true;
-            add.IsEnabled = !full && !pinned && !Hidden(item);
-            caption.Text = pinned ? "На пульте  ✓" : "Добавить на пульт";
-            detail.Text = full ? "Пульт заполнен. Уберите одну из плиток." : pinned
+            add.IsEnabled = !full && (!pinned || rebind) && !Hidden(item);
+            caption.Text = rebind ? "Обновить привязку" : pinned ? "На пульте  ✓" : "Добавить на пульт";
+            detail.Text = rebind ? "Сборка изменилась. " + (console.Library.SelectedItem as GameConsoleEntry)?.Detail :
+                full ? "Пульт заполнен. Уберите одну из плиток." : pinned
                 ? "Есть в обеих раскладках телефона." : imAction switch
                 {
                     "join" => "Запустит привязанную сборку и подключится к серверу.",

@@ -84,7 +84,7 @@ static class TrayActivation
         return selected;
     }
 
-    internal static bool Invoke(string[] names, Func<bool> current)
+    internal static bool Invoke(string[] names, Func<bool> current, Func<bool>? stillHidden = null)
     {
         long start = Environment.TickCount64;
         bool Active() => current() && Environment.TickCount64 - start < ShellBudgetMs;
@@ -96,7 +96,7 @@ static class TrayActivation
             if (foreground == 0 || desktop == 0 || GetWindowThreadProcessId(desktop, out int pid) == 0) return false;
             using var shell = Process.GetProcessById(pid);
             if (!shell.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase)) return false;
-            var area = new Area(desktop, pid, aliases, Active, start);
+            var area = new Area(desktop, pid, aliases, Active, start, stillHidden);
             return area.Open(foreground);
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or ElementNotEnabledException or COMException
@@ -111,7 +111,7 @@ static class TrayActivation
     readonly record struct Root(nint Handle, string Kind);
     sealed record Button(AutomationElement Element, Root Host, Root Scope, string Label, bool IsChevron);
 
-    sealed class Area(nint desktop, int pid, HashSet<string> names, Func<bool> current, long start)
+    sealed class Area(nint desktop, int pid, HashSet<string> names, Func<bool> current, long start, Func<bool>? stillHidden)
     {
         readonly Root bar = new(FindWindowEx(0, 0, Bar, null), Bar);
 
@@ -217,6 +217,9 @@ static class TrayActivation
                 return false;
             // Leave time for discovery and cleanup before opening a hidden flyout.
             if (button.IsChevron && popup is null && Environment.TickCount64 - start > 950) return false;
+            // The window can reappear while Explorer resolves an overflow icon.
+            // Suppress only the app action so we can still close our own flyout.
+            if (!button.IsChevron && stillHidden?.Invoke() == false) return false;
             if (!ValidHost(button.Host) || !Valid(button.Scope) || !Safe(foreground, popup)) return false;
             invoke.Invoke();
             return true;
