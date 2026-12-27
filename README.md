@@ -4,7 +4,7 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.7** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.7/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
+**Windows · 3.0.8** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.8/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
 
 **Android · 3.0.5 Preview 1** — [Get the APK](https://github.com/BYlbyshik/orbit-launcher/releases/tag/android-3.0.5-preview.1) or [read the Android testing notes](docs/connections-3.0.5.md#android). The preview uses its own profile alongside the stable app.
 
@@ -43,11 +43,12 @@ The screenshots use fictional shortcuts, original artwork, and synthetic perform
 - **Только Orbit** supports individual and group calls, screen sharing and file offers with the virtual adapter off. For group calls, update each Windows PC to 3.0.7 and connect each pair of participants over Orbit or LAN.
 - **Полноценный VPN** adds private IPv4 routes to the participants you approve. Both people must enable VPN access. Connect a game to the other player's Orbit address.
 - **Сети** gives the creator control over invitations and membership. Each PC chooses its own VPN permissions. Existing members can connect independently of the creator.
-- **Координация** can restore verified connections after a restart. Enable automatic pairing on both computers or pair each other manually.
+- **Сети → Настройки сети** remembers the last network and lets you choose a Windows adapter for new direct connections. Trusted peers can rejoin automatically when their authenticated LAN chat is reachable. VPN stays off until you enable it.
+- **Координация** pairs Telegram bots to exchange fresh connection details when friends are on different networks. Use **Прокси → SOCKS5** for the selected network's bot, including Cloudflare One Client in Local proxy mode. [Setup and screenshots](docs/bots-ru.md#proxy).
 
 **Upgrading an existing room?** Update all Windows participants. A member may need to verify a new code with the creator once. Keep the existing network profile. Older builds, including the current Android preview, cannot join upgraded rooms.
 
-[Connection guide and screenshots](docs/connections-3.0.7.md) · [Настройка ботов и автосвязи](docs/bots-ru.md) · [Windows chat storage and migration](docs/local-chat.md) · [Transport internals](Transport/README.md)
+[Connection guide and screenshots](docs/connections-3.0.7.md) · [Настройка ботов и автосвязи](docs/bots-ru.md) · [Telegram proxy](docs/bots-ru.md#proxy) · [Windows chat storage and migration](docs/local-chat.md) · [Transport internals](Transport/README.md)
 
 ## Orbit Mobile
 

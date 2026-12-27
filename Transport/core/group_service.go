@@ -428,6 +428,13 @@ func (g *groupService) startPeer(r groupRequest) bool {
 		g.issue = groupDenied
 		return false
 	}
+	// Read the local choice afresh on both sides of each new ICE exchange.
+	// Existing connections keep their sockets until the user reconnects.
+	route, err := loadDirectRoute(g.folder)
+	if err != nil {
+		g.issue = err.Error()
+		return false
+	}
 	if r.Action == "offer" {
 		if g.profile.Auth == nil {
 			if g.profile.Room == "" || membersOnly || r.Peer != g.profile.Founder {
@@ -526,6 +533,7 @@ func (g *groupService) startPeer(r groupRequest) bool {
 	p.public, p.permit = card.Public, card.Permit
 	p.membersOnly = membersOnly || card.MembersOnly
 	cfg := g.profile.config(r.Action == "answer")
+	cfg.route = route
 	if err := p.engine.command(r.Action, cfg, msg); err != nil {
 		g.issue = commandIssue(r.Action, err)
 		if g.joining {

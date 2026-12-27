@@ -76,12 +76,7 @@ internal sealed class NetworkBotClient : IDisposable
         internal int Have;
     }
 
-    internal NetworkBotClient(string token) : this(token, new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false, MaxConnectionsPerServer = 3, ActivityHeadersPropagator = null,
-        ConnectTimeout = TimeSpan.FromSeconds(10), PooledConnectionLifetime = TimeSpan.FromMinutes(10),
-        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
-    }) { }
+    internal NetworkBotClient(string token) : this(token, new NetworkBotProxy().CreateHandler()) { }
 
     internal NetworkBotClient(string token, HttpMessageHandler handler, Func<long>? clock = null,
         Func<int, CancellationToken, Task>? wait = null)

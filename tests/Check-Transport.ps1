@@ -65,6 +65,12 @@ foreach ($change in @(
 }
 [IO.File]::WriteAllText($call, $test)
 $project = Join-Path $code 'Orbit.csproj'
+# Use fictitious adapter labels for the network settings screenshot.
+$picker = Join-Path $code 'NetworkRouteWindow.cs'
+$source = [IO.File]::ReadAllText($picker)
+if (!$source.Contains('NetworkRoutePreference.Available()')) {throw 'Update route fixture'}
+[IO.File]::WriteAllText($picker,$source.Replace('NetworkRoutePreference.Available()',
+    'new NetworkRoutePreference.Choice[] { new(Guid.NewGuid(),"Ethernet","\uE839"),new(Guid.NewGuid(),"Wi-Fi","\uE701") }'))
 $packages = Join-Path $root 'artifacts/packages'
 $properties = @('-r','win-x64',"-p:OrbitRuntimeVersion=$RuntimeVersion",'-p:TargetLatestRuntimePatch=true',
     '-p:Configuration=Release','-p:SelfContained=true','-p:StartupObject=Orbit.TransportChecks',

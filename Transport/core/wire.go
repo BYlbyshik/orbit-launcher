@@ -200,6 +200,7 @@ func (w *wire) rtc() error {
 	se := webrtc.SettingEngine{}
 	direct := c.direct != nil
 	withSTUN := direct && w.p.Mode == directSTUNMode
+	var discovery *discoveryNet
 	stats := directICEStats{RemoteHost: -1, RemoteSrflx: -1}
 	update := func() {
 		if w.iceReport != nil {
@@ -232,14 +233,19 @@ func (w *wire) rtc() error {
 			}
 		}
 		se.SetNet(n)
+		discovery = n
 		se.SetSTUNGatherTimeout(6 * time.Second)
 		w.note("STUN • сбор адресов по UDP, без TURN")
 	}
 	se.SetIncludeLoopbackCandidate(!direct)
 	if direct {
 		se.SetICETimeouts(15*time.Second, 180*time.Second, 3*time.Second)
-		se.SetIPFilter(func(ip net.IP) bool { return ip.IsGlobalUnicast() })
-		se.SetInterfaceFilter(directInterface)
+		if c.route != nil {
+			c.route.configureICE(ctx, &se, discovery)
+		} else {
+			se.SetIPFilter(func(ip net.IP) bool { return ip.IsGlobalUnicast() })
+			se.SetInterfaceFilter(directInterface)
+		}
 	}
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
 	pc, e := webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(cfg)

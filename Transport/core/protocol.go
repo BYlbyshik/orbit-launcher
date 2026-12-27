@@ -29,6 +29,7 @@ type Config struct {
 	ExtendedICE                bool
 	Extra                      string
 	direct                     *directLink
+	route                      *directRoute // local only, never supplied by a peer
 	Host                       string
 	Port                       int
 	Secret, Pin                string

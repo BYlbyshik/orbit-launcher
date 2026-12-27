@@ -31,6 +31,9 @@ internal sealed record RoomSignal(string Type,string Room="",string Name="",bool
                     char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format) ? v : null;
             if (v.Type=="query") return v==new RoomSignal("query") ? v : null;
             if (v.Room.Length!=24 || !v.Room.All(char.IsAsciiHexDigit)) return null;
+            if (v.Type=="resume")
+                return v.Name=="" && !v.Internet && CoordinationPeer.ValidId(v.Run,24) &&
+                    v.Code.Length is > 0 and <=30000 ? v : null;
             if (v.Type=="withdraw") return v==new RoomSignal("withdraw",v.Room) ? v : null;
             if (v.Name.Length is 0 or > 60 || v.Name!=v.Name.Trim() ||
                 v.Name.Any(c=>char.IsControl(c) || char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format)) return null;
@@ -71,7 +74,9 @@ sealed partial class OrbitSession
         var contacts=new ChatPresenceView(service=>service.Profile.Contacts.Select(c=>c.Id),
             center.RefreshNetworkDirectory,false);
         center.WatchDirectory=visible=>WatchChatPresence(contacts,visible);
-        center.Closed+=(_,_)=>WatchChatPresence(contacts,false);
+        var reconnect=new ChatPresenceView(_=>center.ReturnContacts(),()=>{});
+        center.WatchReturnContacts=visible=>WatchChatPresence(reconnect,visible);
+        center.Closed+=(_,_)=>{WatchChatPresence(contacts,false);WatchChatPresence(reconnect,false);};
     }
 }
 
@@ -79,6 +84,8 @@ sealed partial class TransportWindow
 {
     internal Func<LocalMessenger?>? LocalService;
     internal Action<bool>? WatchDirectory;
+    internal Action<bool>? WatchReturnContacts;
+    internal IEnumerable<string> ReturnContacts() => network?.WaitingContacts() ?? [];
     bool networkUpdates;
     string? DirectPeer => ready && State.Verified && !State.Paused && link>=0 ? "direct/"+link : null;
     readonly Dictionary<string,(RoomSignal Signal,long Expiry)> cards = new(StringComparer.Ordinal);
@@ -124,6 +131,11 @@ sealed partial class TransportWindow
     internal void ReceiveSignal(string peer,string data)
     {
         if (closed || NetworkPeerName(peer)==null || RoomSignal.Read(data) is not {} msg) return;
+        if (msg.Type=="resume")
+        {
+            if (peer!=DirectPeer) network?.ReceiveReturn(peer,msg);
+            return;
+        }
         if (msg.Type=="profile")
         {
             if (peer==DirectPeer && pairedName!=msg.Name)

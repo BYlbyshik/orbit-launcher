@@ -128,9 +128,10 @@ sealed class CoordinationProfile
 {
     public int Version { get; set; } = 1;
     public string Token { get; set; } = "";
+    public NetworkBotProxy Proxy { get; set; } = new();
     public NetworkBot? Own { get; set; }
     public bool Enabled { get; set; }
-    public bool Startup { get; set; }
+    public bool Startup { get; set; } = true;
     public bool AutoBind { get; set; }
     public HashSet<string> ManualOnly { get; set; } = new();
     public string Room { get; set; } = "";
@@ -177,6 +178,7 @@ sealed class CoordinationProfile
         {
             var p = JsonSerializer.Deserialize<CoordinationProfile>(raw);
             if (p is not { Version: 1, Peers.Count: <= 250, ManualOnly.Count: <= 250, Token.Length: <= 256, Room.Length: <= 24, Self.Length: <= 24 } ||
+                p.Proxy is null || !p.Proxy.TryNormalize(out _,out _) ||
                 p.ManualOnly.Any(id=>!CoordinationPeer.ValidId(id,24) || id==p.Self) ||
                 (p.Enabled && (p.Own is not { Id: > 0 } || string.IsNullOrEmpty(p.Token))) ||
                 p.Peers.Any(b => b is null || b.Local is null || b.Remote is null ||

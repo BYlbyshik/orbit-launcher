@@ -16,6 +16,20 @@ sealed record NetworkSlot(string Room,string Name,bool Publish)
     public string Self { get; init; } = "";
     public bool Revoked { get; init; }
     public bool Missing { get; init; }
+    // Store only preferences and verified membership references, never an
+    // invitation, ephemeral session, endpoint or the running adapter state.
+    public bool ReturnOnStart { get; init; } = true;
+    public bool Offline { get; init; }
+    public bool? HasPeers { get; init; }
+    public string[] Paused { get; init; } = [];
+    internal bool Restorable => !Missing && !Revoked && !Offline &&
+        CoordinationPeer.ValidId(Room,24) && CoordinationPeer.ValidId(Self,24);
+    internal bool ShouldStart(CoordinationProfile profile)
+    {
+        if (!Restorable) return false;
+        if (profile.Enabled) return profile.Startup && profile.Own!=null && profile.Room==Room && profile.Self==Self;
+        return ReturnOnStart && (Publish || HasPeers!=false);
+    }
     internal static string Folder(Guid slot) => slot==Guid.Empty
         ? Path.Combine(Catalog.Data,"group-network")
         : Path.Combine(Catalog.Data,"group-network","profiles",slot.ToString("N"));
@@ -38,13 +52,31 @@ sealed partial class TransportWindow
         var previous=storage.Networks.GetValueOrDefault(slot);
         NetworkSlot next;
         if (status.Established)
-            next=new NetworkSlot(status.Room,status.Name,status.Admin && (publish??ShouldPublish(status.Room)))
-                { Self=status.Self, Revoked=status.Revoked };
+        {
+            var source=previous?.Room==status.Room && previous.Self==status.Self
+                ? previous : new NetworkSlot(status.Room,status.Name,false);
+            var paused=source.Paused??[];
+            if (paused.Length>0 && paused.Any(id=>!status.Members.Any(m=>m.ID==id && m.Approved)))
+                paused=paused.Where(id=>status.Members.Any(m=>m.ID==id && m.Approved)).ToArray();
+            next=source with { Name=status.Name, Self=status.Self, Revoked=status.Revoked, Missing=false,
+                Publish=status.Admin && (publish??ShouldPublish(status.Room)), Paused=paused,
+                HasPeers=status.Managed && !status.NeedsApproval && status.Members.Any(m=>m.Approved) };
+        }
         else if (previous!=null && !status.Joining && status.Room=="" && status.Error=="")
             next=previous with { Missing=true, Publish=false };
         else return;
         if (previous==next) return;
         storage.Networks[slot]=next;
+        SaveNetworks?.Invoke();
+    }
+
+    internal NetworkSlot? CurrentSlot => NetworkPreferences.Networks.GetValueOrDefault(NetworkPreferences.ActiveNetwork);
+    internal void UpdateSlot(Func<NetworkSlot,NetworkSlot> change)
+    {
+        if (closed || CurrentSlot is not {} slot) return;
+        var next=change(slot);
+        if (slot==next) return;
+        NetworkPreferences.Networks[NetworkPreferences.ActiveNetwork]=next;
         SaveNetworks?.Invoke();
     }
 

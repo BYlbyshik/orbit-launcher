@@ -293,7 +293,7 @@ func (e *Engine) startDirect(action string, c Config, msg string) error {
 		d.answer = directCard{ID: d.offer.ID, Mode: c.Mode, Device: id, Public: peerKey, Answer: true}
 	}
 	// No server configuration or secrets from the relay tab are inherited here.
-	c = Config{Mode: c.Mode, ExtendedICE: c.ExtendedICE && d.side == 1 && c.Mode == directSTUNMode, Stun: stunURI, Extra: strings.TrimSpace(c.Extra), Count: c.Count, Secret: hash("orbit/bootstrap/" + d.offer.ID + d.offer.Public), direct: d}
+	c = Config{Mode: c.Mode, ExtendedICE: c.ExtendedICE && d.side == 1 && c.Mode == directSTUNMode, Stun: stunURI, Extra: strings.TrimSpace(c.Extra), Count: c.Count, Secret: hash("orbit/bootstrap/" + d.offer.ID + d.offer.Public), direct: d, route: c.route}
 	e.stop()
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
@@ -312,6 +312,9 @@ func (e *Engine) startDirect(action string, c Config, msg string) error {
 		e.mu.Lock()
 		e.direct = nil
 		e.view.State = failureState(e.exchange.Stage, c.Mode, r.Connected)
+		if c.route != nil && e.exchange.Stage == "preparing" && !r.Connected {
+			e.view.State = "Не удалось подготовить связь через выбранный адаптер. Проверьте его подключение и доступность UDP."
+		}
 		e.exchange = directDisplay{}
 		e.view.Running = false
 		e.view.Verify = ""

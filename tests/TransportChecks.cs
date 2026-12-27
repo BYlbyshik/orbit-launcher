@@ -117,6 +117,10 @@ sealed partial class TransportWindow
             await Until(()=>Task.FromResult(host.network!.HasProfile && client.network!.HasProfile));
             Verify(!host.IsActive && !client.IsActive);
             await host.network!.CreateSample();
+            host.network.RouteSample();
+            await Until(()=>Task.FromResult(FindCenter<TextBlock>(host,b=>b.Text=="Wi-Fi")!=null));
+            host.CaptureCenter("network-settings");
+            host.network.RouteSample(false);
             Verify(!client.VisibleNetworks().Any());
             host.network.PublishSample();
             await Until(()=>Task.FromResult(client.VisibleNetworks().Count()==1));
@@ -249,6 +253,21 @@ sealed partial class TransportWindow
             host.SwitchNetwork(Guid.Empty);
             await Until(()=>Task.FromResult(host.network!.HasProfile));
             Verify(host.network!.SlotIdentity==original && host.network.StoredRestriction);
+            Step("Restore a previous room over authenticated LAN contacts without entering another code");
+            client.network.Close();
+            Guest=true;
+            try {client.SelectPage(true);}
+            finally {Guest=false;}
+            await Until(()=>Task.FromResult(client.network!.HasProfile));
+            Verify(client.network!.RoomId==host.network.RoomId && client.network.StoredRestriction);
+            // Fixture ports are ephemeral, so emulate address discovery on the test LAN.
+            left.Enable(true);
+            right.Enable(true);
+            left.AddContact(right.ContactCode());
+            right.AddContact(left.ContactCode());
+            Verify(await left.Ping(right.Id,CancellationToken.None));
+            await Until(()=>Task.FromResult(host.network.LinkedSample && client.network.LinkedSample));
+            Verify(host.network.ChatOnlySample && client.network.ChatOnlySample);
         }
         finally { host.Close();client.Close(); }
     }
@@ -335,20 +354,82 @@ sealed partial class TransportWindow
             Verify(button is {IsEnabled:true});
             button!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
-        static async Task<Window> Setup(GroupNetworkWindow panel,NetworkCoordination control,SetupBot bot,bool capture)
+        static Window ShowFixture(Window dialog)
         {
-            var dialog=panel.MakeCoordinationDialog();
             dialog.ShowInTaskbar=dialog.ShowActivated=dialog.IsHitTestVisible=false;
             dialog.WindowStyle=WindowStyle.None;
             dialog.Opacity=0;
             Native.MakeOverlayClickThrough(new WindowInteropHelper(dialog).EnsureHandle());
             dialog.Show();
             dialog.UpdateLayout();
+            Verify(!dialog.IsActive);
+            return dialog;
+        }
+        static T Field<T>(Window w,string name) where T:FrameworkElement
+        {
+            w.UpdateLayout();
+            var input=FindCenter<T>(w,b=>b.IsVisible && b.IsEnabled && AutomationProperties.GetName(b)==name);
+            Verify(input!=null);
+            return input!;
+        }
+        static async Task Finish(Window w,string text)
+        {
+            w.UpdateLayout();
+            Press(w,text);
+            await Until(()=>Task.FromResult(!w.IsVisible));
+        }
+        static async Task ProxyFixture(GroupNetworkWindow panel,NetworkCoordination control,bool socks)
+        {
+            // Only exercise the offline editor. Never press the connection test
+            // or enable a bot before resetting its proxy to the default mode.
+            Verify(!control.Connected && !control.Enabled && control.Proxy.Mode=="system");
+            const string kind="socks5", label="Адрес SOCKS5", address="127.0.0.1:1080";
+            string canonical="socks5://"+address;
+            var proxy=ShowFixture(panel.MakeBotProxyDialog());
+            Press(proxy,"SOCKS5");
+            Field<TextBox>(proxy,label).Text=address;
+            const string password="fixture-only-password";
+            if (socks)
+            {
+                Press(proxy,"Cloudflare One Client");
+                Verify(Field<TextBox>(proxy,label).Text=="127.0.0.1:40000" &&
+                    Field<PasswordBox>(proxy,"Пароль SOCKS5").Password=="");
+                CaptureWindow(proxy,"coordination-cloudflare");
+                Field<TextBox>(proxy,label).Text=address;
+                Field<TextBox>(proxy,"Логин SOCKS5").Text="demo";
+                Field<PasswordBox>(proxy,"Пароль SOCKS5").Password=password;
+                Verify(!Shows(proxy,password));
+            }
+            Verify(Action(proxy,"Проверить")!=null);
+            if (socks) CaptureWindow(proxy,"coordination-socks5");
+            await Finish(proxy,"Сохранить");
+            var stored=control.Proxy;
+            Verify(!control.Connected && !control.Enabled && stored.Mode==kind && stored.Address==canonical);
+            Verify(socks ? stored.User=="demo" && stored.Password==password : stored.User=="" && stored.Password=="");
+            Verify(!stored.ToString().Contains(password));
+            string folder=Path.Combine(Catalog.Data,socks ? "dialog-host" : "dialog-guest");
+            Verify(CoordinationProfile.Read(folder).Proxy==stored);
+            var reopened=ShowFixture(panel.MakeBotProxyDialog());
+            Verify(Field<TextBox>(reopened,label).Text==address);
+            Press(reopened,"Напрямую");
+            await Finish(reopened,"Отмена");
+            Verify(control.Proxy==stored);
+            var reset=ShowFixture(panel.MakeBotProxyDialog());
+            Press(reset,"Система");
+            await Finish(reset,"Сохранить");
+            Verify(!control.Connected && control.Proxy is { Mode:"system",Address:"",User:"",Password:"" });
+            Verify(CoordinationProfile.Read(folder).Proxy==control.Proxy);
+        }
+        static async Task<Window> Setup(GroupNetworkWindow panel,NetworkCoordination control,SetupBot bot,bool capture)
+        {
+            var dialog=ShowFixture(panel.MakeCoordinationDialog());
             var field=FindCenter<PasswordBox>(dialog,p=>p.IsVisible && p.IsEnabled);
             Verify(!dialog.IsActive && field!=null && field.Password.Length==0);
             Verify(Action(dialog,"Открыть BotFather") is {IsEnabled:true} && Action(dialog,"Подключить") is {IsEnabled:false});
             Verify(Shows(dialog,"/newbot") && Shows(dialog,"Bot-to-Bot Communication Mode"));
             if (capture) CaptureWindow(dialog,"coordination-setup");
+            Verify(Action(dialog,"Прокси Telegram") is {IsEnabled:true});
+            await ProxyFixture(panel,control,capture);
             field!.Password=bot.Token;
             Press(dialog,"Подключить");
             await Until(()=>Task.FromResult(control.Connected));
@@ -361,6 +442,7 @@ sealed partial class TransportWindow
         var (right,restoreGuest)=guest.InstallBotFixture("guest",token=>new NetworkBotClient(token,b));
         try
         {
+            Step("Telegram proxy editor before connecting: SOCKS5, Cloudflare One Client, cancel and reset with no external requests");
             var sender=await Setup(host,left,a,true);
             var receiver=await Setup(guest,right,b,false);
             Step("Request and accept a binding through two real coordination dialogs, VPN stays off");
@@ -380,6 +462,11 @@ sealed partial class TransportWindow
             Verify(Shows(receiver,"Привязки сохранены") && Shows(receiver,"@MiraOrbitBot · автосвязь включена"));
             Verify(Shows(sender,"Привязки сохранены") && Shows(sender,"@LevOrbitBot · автосвязь включена"));
             CaptureWindow(receiver,"coordination-ready");
+            var edit=ShowFixture(host.MakeBotProxyDialog());
+            Press(edit,"Напрямую");
+            Press(edit,"Отмена");
+            await Until(()=>Task.FromResult(!edit.IsVisible));
+            Verify(left.Proxy.Mode=="system" && left.Connected && left.Peer(target)!=null && right.Peer(source)!=null);
         }
         finally {restoreGuest();restoreHost();}
     }
@@ -939,6 +1026,7 @@ internal sealed partial class GroupNetworkWindow
         });
     }
 
+    internal void RouteSample(bool open=true) => MeshPage(open?"settings":"home");
     internal bool SampleIdle => mesh.Pending==null && !mesh.Starting && !mesh.Active;
     internal string? CheckWord => mesh.Pending is {Stage:"verify",Local:false,Remote:false} p &&
         !mesh.Active && !mesh.Starting ? p.Verify : null;

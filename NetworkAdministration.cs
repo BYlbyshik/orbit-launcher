@@ -113,7 +113,10 @@ internal sealed partial class GroupNetworkWindow
                     !coordinator.Connected ? "   ·   Бот отключён" :
                     item.Linked ? "   ·   Автосвязь" : "   ·   Восстанавливаем связь";
             else if (coordinator?.Waiting(item.ID)==true) note += "   ·   Ждём согласия";
-            else if (!forgotten && item.Approved) note += "   ·   Без автосвязи";
+            else if (!forgotten && item.Approved)
+                note += LocalPause(item.ID) ? "   ·   Автосвязь на паузе" :
+                    item.Linked ? "   ·   Запомнен" :
+                    ReturnContact(item.ID,false)!=null ? "   ·   Ждём локальный чат" : "";
             var actions = MeshRow();
             if (!forgotten && item.Approved)
             {
@@ -131,13 +134,15 @@ internal sealed partial class GroupNetworkWindow
             {
                 if (item.Approved && coordinator?.Peer(item.ID) is { } paired && coordinator.Connected)
                 {
-                    if (paired.Paused) actions.Children.Add(MeshButton("Возобновить",()=>Coordinator.Resume(item.ID)));
+                    if (paired.Paused) actions.Children.Add(MeshButton("Возобновить",()=>{PauseLocal(item.ID,false);Coordinator.Resume(item.ID);}));
                     else actions.Children.Add(MeshButton("Повторить",()=>
                     {
                         if (Coordinator.Peer(item.ID) is {Paused:false} current && current==paired)
                             Coordinator.Resume(item.ID);
                     }));
                 }
+                else if (item.Approved && LocalPause(item.ID))
+                    actions.Children.Add(MeshButton("Возобновить",()=>{PauseLocal(item.ID,false);Coordinator.Resume(item.ID);}));
                 else actions.Children.Add(MeshButton("Связаться", () => ManualMesh("offer",peer:item.ID)));
             }
             var details = new ContextMenu();
@@ -148,7 +153,13 @@ internal sealed partial class GroupNetworkWindow
                 else if (item.Linked) OrbitSession.AddMenu(details,"Возобновить автосвязь",()=>Coordinator.Resume(item.ID));
             }
             if (!forgotten && item.Approved && coordinator?.Peer(item.ID)==null)
+            {
+                if (!item.Linked && LocalPause(item.ID))
+                    OrbitSession.AddMenu(details,"Подключиться по коду",()=>ManualMesh("offer",peer:item.ID));
+                OrbitSession.AddMenu(details,LocalPause(item.ID)?"Возобновить автосвязь":"Приостановить автосвязь",
+                    ()=>PauseLocal(item.ID,!LocalPause(item.ID)));
                 OrbitSession.AddMenu(details,"Настроить автосвязь…",OpenNetworkCoordination);
+            }
             if (item.Active) OrbitSession.AddMenu(details,"Копировать IP",()=>CopyMesh(item.Address));
             if (item.Linked) OrbitSession.AddMenu(details,"Разорвать моё соединение",()=>
                 ManualMesh("disconnect",peer:item.ID,ticket:item.Ticket));

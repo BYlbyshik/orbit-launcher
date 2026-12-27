@@ -161,6 +161,9 @@ func directRead(ctx context.Context, s *net.UDPConn, events chan<- udpEvent) {
 }
 
 func (w *wire) directUDP(localExtra string, exchange func(string) (string, error)) error {
+	if w.c.route != nil {
+		return w.directUDPOn(localExtra, exchange, w.c.route.addresses)
+	}
 	return w.directUDPOn(localExtra, exchange, directLocalIPs())
 }
 
@@ -198,7 +201,11 @@ func (w *wire) directUDPOn(localExtra string, exchange func(string) (string, err
 		if manual {
 			port = int(extra.Port())
 		}
-		conn, e := net.ListenUDP(family, &net.UDPAddr{Port: port})
+		addr := &net.UDPAddr{Port: port}
+		if w.c.route != nil && manual && w.c.route.owns(extra.Addr().AsSlice()) {
+			addr.IP = extra.Addr().AsSlice()
+		}
+		conn, e := w.c.route.listenUDP(ctx, family, addr)
 		if e != nil {
 			if manual {
 				return fmt.Errorf("привязка %s: %w", family, e)
@@ -218,6 +225,9 @@ func (w *wire) directUDPOn(localExtra string, exchange func(string) (string, err
 			ip := p.Addr()
 			conn := sockets[ip.Is4()]
 			if len(advertised) >= maxDirectUDP || conn == nil || ip.IsPrivate() != priv || !directUnicast(ip, local) {
+				continue
+			}
+			if w.c.route != nil && !conn.LocalAddr().(*net.UDPAddr).IP.Equal(ip.AsSlice()) {
 				continue
 			}
 			ep := netip.AddrPortFrom(ip, conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()).String()

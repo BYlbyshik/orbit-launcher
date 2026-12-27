@@ -269,6 +269,7 @@ static partial class CoordinationChecks
     static async Task Run(string image,string path)
     {
         CheckLastText(path);
+        await LanResumeCheck(image,Path.Combine(path,"lan-resume"));
         await VerifyOfflineStartup(Path.Combine(path,"startup"));
         await VisitCheck(image,Path.Combine(path,"visit"));
         await OfflineOwnerCheck(image,Path.Combine(path,"offline-owner"));
@@ -322,6 +323,26 @@ static partial class CoordinationChecks
         Check(b.Coordinator.Peer(sa)==null && wire.IsEmpty);
         await b.Coordinator.Bind(sa);
         await Until(()=>a.Coordinator.Peer(sb)!=null&&b.Coordinator.Peer(sa)!=null);
+        Stage("Switch Telegram transport while connected, keep pairing, direct ticket and VPN preferences");
+        var prior=a.Coordinator.Peer(sb)!;
+        string sameTicket=a.Status.Members.Single().Ticket;
+        var viaSocks=new NetworkBotProxy {Mode="socks5",Address="socks5://127.0.0.1:1080",User="demo",Password="fixture-pass-socks5"};
+        Check(a.Coordinator.SetProxy(viaSocks)=="");
+        await Until(()=>a.Coordinator.Connected && !a.Coordinator.Busy);
+        string location=Path.Combine(path,"0");
+        var saved=CoordinationProfile.Read(location);
+        Check(saved.Proxy==viaSocks && saved.Own!.Id==Bot(0) && prior==a.Coordinator.Peer(sb));
+        Check(saved.Peers.Single().Remote==prior.Remote && a.Status.Members.Single().Ticket==sameTicket);
+        Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(location,"coordination.dat"))).Contains(viaSocks.Password));
+        Check(a.Coordinator.SetProxy(new(){Mode="socks5",Address="https://invalid.example/"})!="");
+        Check(a.Coordinator.Proxy==viaSocks && a.Coordinator.Connected);
+        Check(a.Coordinator.SetProxy(new(){Mode="direct"})=="");
+        await Until(()=>a.Coordinator.Connected && !a.Coordinator.Busy);
+        Check(a.Coordinator.Proxy is {Mode:"direct",User:"",Password:""} && prior==a.Coordinator.Peer(sb));
+        Check(a.Coordinator.SetProxy(new())=="");
+        await Until(()=>a.Coordinator.Connected && !a.Coordinator.Busy);
+        Check(CoordinationProfile.Read(location).Proxy==new NetworkBotProxy() && prior==a.Coordinator.Peer(sb));
+        Check(a.Status.Members.Single() is {Allowed:true,Linked:true} && a.Status.Members.Single().Ticket==sameTicket);
         Stage("Pairing again on the same direct link needs a fresh matching response");
         var oldBinding=a.Coordinator.Peer(sb)!.Local;
         a.Coordinator.Forget(sb);

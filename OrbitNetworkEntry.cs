@@ -17,10 +17,14 @@ sealed partial class OrbitSession
         if (preview || networkPreview || !TransportWindow.Available) return;
         try
         {
-            var folder=NetworkSlot.Folder(settings.ActiveNetwork);
-            bool start=await System.Threading.Tasks.Task.Run(() =>
-                CoordinationProfile.Read(folder) is {Enabled:true, Startup:true, Own:not null});
-            if ((start || settings.Networks?.GetValueOrDefault(settings.ActiveNetwork)?.Publish==true) && !exiting)
+            var active=settings.ActiveNetwork;
+            var folder=NetworkSlot.Folder(active);
+            var profile=await System.Threading.Tasks.Task.Run(()=>CoordinationProfile.Read(folder));
+            if (exiting || settings.ActiveNetwork!=active) return;
+            var slot=settings.Networks?.GetValueOrDefault(active);
+            bool start=slot?.ShouldStart(profile) ??
+                profile is {Enabled:true, Startup:true, Own:not null};
+            if (start)
                 ConnectionCenter().EnsureNetwork().StartHidden();
         }
         catch (System.Exception ex) when (ex is System.Security.Cryptography.CryptographicException or
@@ -103,6 +107,7 @@ sealed partial class TransportWindow
         stage.Visibility = group ? Visibility.Collapsed : Visibility.Visible;
         if (group)
         {
+            UpdateSlot(slot=>slot with {Offline=false});
             var panel = EnsureNetwork();
             panel.ShowNetworkMain();
             panel.Visibility = Visibility.Visible;

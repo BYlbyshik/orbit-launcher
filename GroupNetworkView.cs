@@ -196,7 +196,10 @@ internal sealed partial class GroupNetworkWindow
         {
             if (!mesh.Members.Any(m => m.Linked) ||
                 MeshAsk("Отключиться от всех участников этой сети? Чтобы продолжить общение без VPN, выберите «Только Orbit»."))
+            {
+                Host.UpdateSlot(slot=>slot with {Offline=true});
                 Close();
+            }
         }, danger: true);
         stop.ToolTip = "Завершить все соединения этой сети. Профиль сохранится.";
         meshStop=stop;
@@ -304,7 +307,7 @@ internal sealed partial class GroupNetworkWindow
         if (answer)
         {
             if (mesh.Pending is not { Stage: "offer" } offer || drawn?.Pending?.Ticket != offer.Ticket ||
-                offer.Bridged || coordinator?.AutoTicket(offer.Ticket) == true || coordinator?.VisitTicket(offer.Ticket) == true)
+                offer.Bridged || IsReturning(offer.Ticket) || coordinator?.VisitTicket(offer.Ticket) == true)
                 return "Ответ можно ввести, пока открыто ваше приглашение для ручного обмена.";
         }
         else
@@ -624,6 +627,24 @@ internal sealed partial class GroupNetworkWindow
         form.Children.Add(stunBox);
         var localHint = MeshText("Для одного Wi-Fi, локальной сети или VPN. Адреса подключения получит только друг.",14,Muted);
         form.Children.Add(localHint);
+        if (settings)
+        {
+            form.Children.Add(ReturnSettings());
+            form.Children.Add(RoutePicker());
+        }
+        else
+        {
+            var extra=MeshStack();
+            extra.Visibility=Visibility.Collapsed;
+            var choose=MeshButton("Выбрать сетевой адаптер…",()=>
+            {
+                if (extra.Children.Count==0) extra.Children.Add(RoutePicker());
+                extra.Visibility=extra.Visibility==Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+            });
+            choose.HorizontalAlignment=HorizontalAlignment.Left;
+            form.Children.Add(choose);
+            form.Children.Add(extra);
+        }
         var invite = create || settings || offer ? null : MeshField(form, "Приглашение в сеть Orbit", "Вставьте код OG3.…", code: true);
         if (invite != null)
         {
@@ -720,7 +741,7 @@ internal sealed partial class GroupNetworkWindow
         void Act(string action, string code = "") =>
             ManualMesh(action, code, peer: p.Peer, ticket: p.Ticket, session: p.Session);
         if (p.Name.Length != 0) card.Children.Add(MeshText(p.Name, 16, OrbitPalette.Accent, true));
-        if (coordinator?.AutoTicket(p.Ticket)==true)
+        if (IsReturning(p.Ticket))
         {
             card.Children.Add(MeshText("Восстанавливаем связь",22,Text,true));
             card.Children.Add(MeshText("Обмениваемся зашифрованными данными и проверяем ранее привязанный ПК. Остановить попытки можно в любой момент.",14,Muted));

@@ -8,10 +8,11 @@ if ($TransportImage) { $hostImage=(Resolve-Path -LiteralPath $TransportImage).Pa
 if (!(Test-Path -LiteralPath $hostImage)) {throw 'Build local transport first.'}
 $work=Join-Path ([IO.Path]::GetTempPath()) ('orbit-coordination-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
-foreach ($file in 'NetworkCoordination.cs','NetworkCoordinationProfile.cs','NetworkBotClient.cs','NetworkVisit.cs','NetworkText.cs'){
+foreach ($file in 'NetworkCoordination.cs','NetworkCoordinationProfile.cs','NetworkLanResume.cs','NetworkBotClient.cs','NetworkBotProxy.cs','NetworkVisit.cs','NetworkText.cs'){
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination $work
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CoordinationChecks.cs') -Destination $work
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LanResumeChecks.cs') -Destination $work
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CoordinationVisit.cs') -Destination $work
 $window=Get-Content -Raw -LiteralPath (Join-Path $root 'GroupNetworkWindow.cs')
 $end=$window.IndexOf('internal sealed partial class GroupNetworkWindow')

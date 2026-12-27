@@ -89,10 +89,36 @@ sealed partial class NetworkCoordination : IDisposable
     }
     internal void SetStartup(bool run)
     {
-        if (!Connected) return;
+        if (!profile.Enabled) return;
         profile.Startup=run;
         if (Save()) Changed?.Invoke();
     }
+    internal NetworkBotProxy Proxy => profile.Proxy;
+
+    // Change only this room's Bot API transport. Existing Orbit peers, grants
+    // and pairings remain intact. Auto-retries use the same selected route.
+    internal string SetProxy(NetworkBotProxy proxy)
+    {
+        if (closed || state.Revoked || !loaded || state.Joining || Visiting || Busy && !profile.Enabled)
+            return "Завершите текущее подключение или приглашение и повторите.";
+        if (!proxy.TryNormalize(out var choice,out var problem)) return problem;
+        var previous=profile.Proxy;
+        if (choice==previous) return "";
+        profile.Proxy=choice;
+        if (!Save())
+        {
+            profile.Proxy=previous;
+            return "Не удалось сохранить настройки. Проверьте доступ к профилю Windows.";
+        }
+        if (profile.Enabled && profile.Fits(state))
+        {
+            Halt();
+            _=Enable("");
+        }
+        else Changed?.Invoke();
+        return "";
+    }
+
     internal bool Connected => bot != null;
     internal NetworkBot? Own => profile.Own;
     internal bool Busy { get; private set; }
@@ -102,7 +128,7 @@ sealed partial class NetworkCoordination : IDisposable
     {
         command=send;
         this.folder=folder;
-        this.factory=factory ?? (token=>new NetworkBotClient(token));
+        this.factory=factory ?? (token=>new NetworkBotClient(token,profile.Proxy.CreateHandler()));
     }
     void Show(string status)
     {
@@ -114,6 +140,7 @@ sealed partial class NetworkCoordination : IDisposable
     internal bool Waiting(string member) => waiting.ContainsKey(member);
     static string Explain(Exception e) => e is NetworkBotException problem ? problem.Code switch
     {
+        "proxy" => "Проверьте адрес и параметры прокси Telegram.",
         "token" or "unverified" => "Токен не принят. Проверьте его в BotFather.",
         "conflict" or "webhook" => "Бот уже используется. Подключите отдельного бота.",
         "rate" => "Telegram просит подождать. Повторим позже.",

@@ -30,13 +30,21 @@ internal sealed partial class GroupNetworkWindow
     {
         coordinationGroup=status;
         Coordinator.Update(status);
+        UpdateReturn(status);
         refreshCoordination?.Invoke();
     }
 
-    partial void MeshManual(string action,string peer) => coordinator?.Manual(action,peer??"");
+    partial void MeshManual(string action,string peer)
+    {
+        ManualReturn(action,peer??"");
+        coordinator?.Manual(action,peer??"");
+    }
 
     partial void MeshStopped()
     {
+        Host.WatchReturnContacts?.Invoke(false);
+        lanResume?.Dispose();
+        lanResume=null;
         coordinator?.Dispose();
         coordinator=null;
         coordinationDialog?.Close();
@@ -87,6 +95,11 @@ internal sealed partial class GroupNetworkWindow
             return item;
         }
         var heading=new DockPanel { Margin=new Thickness(1,0,0,13) };
+        var proxyButton=MeshButton("Прокси",()=>MakeBotProxyDialog().ShowDialog());
+        AutomationProperties.SetName(proxyButton,"Прокси Telegram");
+        proxyButton.VerticalAlignment=VerticalAlignment.Center;
+        DockPanel.SetDock(proxyButton,Dock.Right);
+        heading.Children.Add(proxyButton);
         heading.Children.Add(MeshEmblem("\uE72E",49));
         heading.Children.Add(MeshStack(Label("Координация",23,Text,true),Label("Сеть Orbit  ·  Telegram",13,Muted)));
         body.Children.Add(heading);
@@ -185,7 +198,7 @@ internal sealed partial class GroupNetworkWindow
         autoTitle.Margin=default;
         var auto=new CheckBox{Content=autoTitle,Foreground=Text,Margin=new Thickness(0,13,0,4)};
         AutomationProperties.SetName(auto,autoTitle.Text);
-        auto.Click+=(_,_)=>control.SetStartup(auto.IsChecked==true);
+        auto.Click+=(_,_)=>SetNetworkStartup(auto.IsChecked==true);
         switches.Children.Add(auto);
         var bindTitle=MeshText("Автопривязка подтверждённых устройств",14);
         bindTitle.Margin=default;
@@ -211,6 +224,9 @@ internal sealed partial class GroupNetworkWindow
         void Render()
         {
             var current=coordinationGroup;
+            proxyButton.IsEnabled=!current.Revoked && !current.Joining && !control.Visiting && (!control.Busy || control.Enabled);
+            ((TextBlock)proxyButton.Content).Text="Прокси  ·  "+control.Proxy.Title;
+            proxyButton.ToolTip="Подключение Telegram через SOCKS5";
             bool joined=!string.IsNullOrEmpty(current.Room)&&!string.IsNullOrEmpty(current.Self)&&!current.Joining;
             status.Text=!control.Connected && !control.Busy && control.Own==null && control.Status=="Выключено"
                 ? "Подключите Telegram на этом ПК" : control.Status;
