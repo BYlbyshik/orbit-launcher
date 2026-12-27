@@ -1,6 +1,6 @@
 # Orbit 3.0.4 Preview 2 for Windows
 
-[Download the Windows x64 preview](https://github.com/BYlbyshik/orbit-launcher/releases/tag/windows-3.0.4-preview.2) · [Stable installer and Android app](https://github.com/BYlbyshik/orbit-launcher/releases/latest)
+[Download the Windows x64 preview](https://github.com/BYlbyshik/orbit-launcher/releases/tag/windows-3.0.4-preview.2) · [Windows 3.0.4 installer](windows-3.0.4.md) · [Android Preview 2](orbit-mobile-3.0.4-preview.md)
 
 Run `Orbit-3.0.4-Preview.2-x64.exe` directly. Exit any previous desktop preview first. This build shares the desktop preview profile with Preview 1 and keeps the installed app’s settings separate. Exit the installed app to test the preview dock. The interface is in Russian. The screenshots use fictional games and contacts.
 

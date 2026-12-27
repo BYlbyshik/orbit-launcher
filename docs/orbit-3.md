@@ -3,8 +3,10 @@
 ## Update or install
 
 - On Windows x64, choose **Настройки → Обновления → Проверить сейчас** in Orbit or run [Orbit-Setup-x64.exe](https://github.com/BYlbyshik/orbit-launcher/releases/latest/download/Orbit-Setup-x64.exe). Keep the existing installation folder. Game Mode is optional and marked **Бета**.
-- On Android 8 or later, open [Orbit-Mobile.apk](https://github.com/BYlbyshik/orbit-launcher/releases/latest/download/Orbit-Mobile.apk) and confirm installation. Update over the previous official APK to keep local chats. If Android rejects a different signing identity, keep the old installation and report the issue before removing anything.
+- On Android 8 or later, open [Orbit-Mobile.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.3/Orbit-Mobile.apk) and confirm installation. Update over the previous official APK to keep local chats. If Android rejects a different signing identity, keep the old installation and report the issue before removing anything.
 - Local chats and the assistant need a reachable LAN or VPN route. For a direct session the devices need a working peer-to-peer route. Windows calls use WebView2. Keep Android System WebView current.
+
+For the current Windows controls, see [Connections in Orbit 3.0.4](windows-3.0.4.md#choose-a-connection).
 
 ## Connect directly in 3.0.3
 

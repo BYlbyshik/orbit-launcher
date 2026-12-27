@@ -4,7 +4,7 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.4 Preview 2** — [Download the standalone x64 build](https://github.com/BYlbyshik/orbit-launcher/releases/tag/windows-3.0.4-preview.2) or [see the new Game Mode, chats and network controls](docs/preview-3.0.4.md). The preview uses a separate profile from the stable installation.
+**Windows · 3.0.4** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.4/Orbit-Setup-x64.exe) or [explore Game Mode, chats and networks](docs/windows-3.0.4.md). Installed users can check for updates in **Настройки → Обновления**.
 
 **Android · 3.0.4 Preview 2** — [Download the separate Android app](https://github.com/BYlbyshik/orbit-launcher/releases/tag/android-3.0.4-preview.2) or [see how to connect to a friend](docs/orbit-mobile-3.0.4-preview.md). You can keep the stable app installed.
 
@@ -38,13 +38,13 @@ The screenshots use fictional shortcuts, original artwork, and synthetic perform
 
 ## Direct chat and Orbit Network
 
-Official 3.0.3 packages include **Прямая связь**. Pair two Windows or Android devices using a private invitation and response. Compare the three code groups before approving. Send messages, make voice and video calls, offer files and optionally share a two-device IP link. Keep using **Локальные чаты** for existing LAN or VPN conversations and groups.
+On Windows 3.0.4, open **Чаты** to talk over an existing LAN or VPN. Choose **Прямая связь** for a private invitation and response. Compare the three verification groups with your friend before you confirm. Messaging, voice and video calls, and file transfers work without enabling a virtual adapter.
 
-Windows also includes **Сеть Orbit** for multiple PCs. Approve each direct connection, then enable the virtual adapter only if you need IP access. Optional Telegram bots can coordinate invitations and reconnection. Backup text needs separate approval from each participant. Android currently supports the two-device link. [Read the connection and privacy guide](Transport/README.md).
+Open **Сети** to create a network, join by invitation or request access to a network shared by a connected friend. Choose chat or VPN access for each participant. Optional Telegram bots on Windows can coordinate invitations and reconnection. Backup text needs separate approval from each participant. Android 3.0.3 supports two-device connections. Group networks are available in [Android Preview 2](docs/orbit-mobile-3.0.4-preview.md). [Read the connection and privacy guide](Transport/README.md).
 
 ## Orbit Mobile
 
-[Download the Android APK](https://github.com/BYlbyshik/orbit-launcher/releases/latest/download/Orbit-Mobile.apk) for Android 8 or later. Pair it with Windows to use the phone as a remote, or choose **Local chats** for a separate identity. No Orbit account is required.
+[Download the stable Android 3.0.3 APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.3/Orbit-Mobile.apk) for Android 8 or later. Pair it with Windows to use the phone as a remote, or choose **Local chats** for a separate identity. No Orbit account is required.
 
 - **Assistant** lets you launch published shortcuts, control music and view PC information. Configure portrait and landscape layouts independently. In a call, move audio to the phone and choose a shared screen or camera.
 - **Standalone** connects directly to other phones and Windows clients. Send text, voice, photos and files, join a group call or share your screen. File transfers require consent.
