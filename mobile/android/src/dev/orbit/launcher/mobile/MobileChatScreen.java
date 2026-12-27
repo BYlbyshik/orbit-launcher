@@ -23,6 +23,7 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
@@ -259,21 +260,37 @@ final class MobileChatScreen {
 
         if (standalone != null && conversation == null) {
             if (activity.directAvailable)
-                activity.add(root, activity.button("Прямая связь", true, view -> activity.openDirect()), 8);
+                activity.add(root, MobileConnections.lanes(activity, true, true, null), 6);
             var actions = new LinearLayout(activity);
-            for (TextView button : new TextView[] {activity.button("Добавить", true, view -> localOptions.add()),
-                    activity.button("Мой код", false, view -> localOptions.code()),
-                    activity.button("Группа", false, view -> localOptions.createGroup()),
-                    activity.button("Настройки", false, view -> localOptions.settings())}) {
-                var position = new LinearLayout.LayoutParams(0, dp(44), 1);
-                button.setTextSize(12);
-                if (actions.getChildCount() != 0) position.leftMargin = dp(6);
-                actions.addView(button, position);
-            }
+            actions.setBaselineAligned(false);
+            var add = activity.button("＋ Контакт", true, view -> localOptions.add());
+            add.setContentDescription("Добавить");
+            actions.addView(add, new LinearLayout.LayoutParams(0, dp(44), 1.15f));
+            var code = activity.button("Мой код", false, view -> localOptions.code());
+            var middle = new LinearLayout.LayoutParams(0, dp(44), 1);
+            middle.setMargins(dp(7), 0, dp(7), 0);
+            actions.addView(code, middle);
+            var options = activity.button("•••", false, view -> {
+                var menu = new PopupMenu(activity, view);
+                menu.getMenu().add("Создать группу").setOnMenuItemClickListener(item -> {
+                    localOptions.createGroup(); return true;
+                });
+                menu.getMenu().add("Настройки чатов").setOnMenuItemClickListener(item -> {
+                    localOptions.settings(); return true;
+                });
+                menu.show();
+            });
+            options.setContentDescription("Группа и настройки чатов");
+            actions.addView(options, new LinearLayout.LayoutParams(dp(47), dp(44)));
             activity.add(root, actions, 8);
             networkState = activity.label(networkText(), 12, MainActivity.MINT, false);
             activity.paintHeader(networkState, MainActivity.MINT);
-            activity.add(root, networkState, 6);
+            networkState.setContentDescription("Настройки локальной сети");
+            networkState.setOnClickListener(v -> localOptions.settings());
+            networkState.setGravity(Gravity.CENTER_VERTICAL);
+            networkState.setMinHeight(dp(33));
+            networkState.setPadding(dp(6),0,dp(6),0);
+            activity.add(root, networkState, 3);
         } else networkState = null;
         groupInvite = null;
         if (standalone != null && conversation != null && conversation.optBoolean("group")) {
@@ -670,8 +687,8 @@ final class MobileChatScreen {
     }
 
     private String networkText() {
-        return standalone.listening() ? "Сеть включена · «" + standalone.title() + "»" :
-                standalone.enabled() ? "Ждём Wi-Fi или VPN" : "Сеть выключена · сообщения остаются в очереди";
+        return standalone.listening() ? "●  В сети  ·  " + standalone.title() :
+                standalone.enabled() ? "○  Ждём Wi-Fi или VPN" : "○  Локальные чаты выключены  ·  Настроить  ›";
     }
 
     private boolean photoAvailable() { return standalone != null || activity.canUseChatPhotos(); }
@@ -706,7 +723,7 @@ final class MobileChatScreen {
                     if (at > 0) list.setSelection(at);
                 }
                 setNotice(conversations.isEmpty() ? standalone == null ? "Добавьте контакт или группу в Orbit на ПК." :
-                        "Обменяйтесь кодами с другим устройством Orbit, чтобы открыть чат." : "");
+                        "В одной сети обменяйтесь кодами контактов. Для разных сетей выберите «Прямая связь»." : "");
             }
             schedule(view == viewGeneration ? 3000 : 0);
         }, error -> readFailed(error, view));
@@ -1332,9 +1349,17 @@ final class MobileChatScreen {
         var bar = new LinearLayout(activity);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(12), dp(9), dp(12), dp(9));
-        bar.setBackground(activity.shape(0xFF19343B, 13, MainActivity.STROKE));
-        bar.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        var look = activity.connectionTheme();
         int unread = row.optInt("unread");
+        bar.setBackground(MobileConnections.glass(activity, look, 18, unread > 0));
+        var avatar = activity.label(initial(row.optString("name")), 16, MainActivity.PAPER, true);
+        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setBackground(MobileConnections.glass(activity, look, row.optBoolean("group") ? 13 : 24, true));
+        var place = new LinearLayout.LayoutParams(dp(40), dp(40));
+        place.rightMargin = dp(11);
+        bar.addView(avatar, place);
+        bar.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
         if (unread > 0) {
             var badge = activity.label(unread > 99 ? "99+" : Integer.toString(unread), 12, MainActivity.MINT, true);
             badge.setContentDescription(unread + " непрочитанных");
@@ -1344,6 +1369,12 @@ final class MobileChatScreen {
         }
         frame.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         return frame;
+    }
+
+    private static String initial(String name) {
+        String text = name.trim();
+        if (text.isEmpty()) return "•";
+        return new String(Character.toChars(Character.toUpperCase(text.codePointAt(0))));
     }
 
     private void bindAttachment(LinearLayout card, JSONObject attachment, boolean outgoing, Kind kind) {

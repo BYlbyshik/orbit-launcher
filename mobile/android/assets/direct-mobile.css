@@ -1,0 +1,65 @@
+/* Android reuses the same controls as the Windows direct page. The native
+   navigation remains visible when the page scrolls or the keyboard opens. */
+html[data-orbit] {
+  font-family:Roboto,system-ui,sans-serif;
+  -webkit-text-size-adjust:100%;
+}
+html[data-orbit] body { min-height:100vh; background-color:var(--bg) }
+@supports not (background:color-mix(in srgb,red,blue)) {
+  :root[data-orbit] { --line:var(--edge); --focus:var(--accent); --tint:var(--control); --light:var(--accent) }
+  #home>.card { background:var(--surface) }
+}
+main { padding:8px 14px max(16px,env(safe-area-inset-bottom)) }
+main:has(#home:not(.hide)) { padding-top:10px }
+header { min-height:30px; margin-bottom:9px }
+header .pill { font-size:12px }
+#home .hero { display:flex; flex-direction:row-reverse; justify-content:space-between; align-items:center; gap:4px }
+#home .heroCopy { flex:1 }
+#home .art { width:27%; max-width:110px; height:auto; transform:none; margin:0 }
+#home .heroCopy h1 { font-size:clamp(23px,6.6vw,32px); line-height:1.16 }
+#home .heroCopy p { margin-top:5px; font-size:13px; line-height:1.4 }
+#home { gap:16px }
+#home .card { border-radius:23px; padding:16px; gap:13px }
+#directOptions summary { min-height:36px }
+#internetSwitch { min-height:35px }
+#internetSwitch input { margin-left:auto }
+#routeHint { line-height:1.45 }
+#begin,#finish,#trustPair { min-height:48px }
+#rolePicker button { min-height:42px }
+#rolePicker button[aria-pressed=true] { color:var(--accent) }
+#rolePicker { border-radius:17px }
+#invite,#back,#outCode { font-size:14px; max-height:112px; overscroll-behavior:contain }
+#invite { min-height:76px }
+#inviteBox .row { margin-bottom:7px }
+#exchange,#verifyCard { border-radius:22px }
+#groups { min-width:0; max-width:100% }
+#acceptedMedia img {
+  display:block; align-self:center;
+  width:auto; height:auto; max-width:100%; max-height:56vh; max-height:56dvh;
+  scroll-margin-block:14px;
+}
+summary { user-select:none }
+@media(max-width:365px) {
+  main { padding-inline:10px }
+  #home .card { padding:13px; gap:11px }
+  #home .art { width:19% }
+  #rolePicker button { font-size:13px; padding-inline:4px }
+  #groups { gap:4px }
+}
+@media(min-width:620px) {
+  main { width:min(940px,100%); padding-inline:20px }
+  #home { grid-template-columns:minmax(0,.84fr) minmax(0,1.16fr); align-items:center; gap:22px }
+  #home .hero { flex-direction:column; gap:7px; align-items:flex-start }
+  #home .art { width:87%; height:clamp(90px,31vh,200px); max-width:300px }
+  #home .heroCopy p { font-size:14px }
+}
+@media(max-height:460px) {
+  #home>.card { gap:8px; padding:13px }
+  #routeChoice { padding-block-start:5px; gap:4px!important }
+  #directOptions { padding-top:5px }
+  #home .art { max-height:105px }
+  main:has(#home:not(.hide)) { padding-top:4px }
+}
+@media(prefers-reduced-motion:reduce) {
+  *,*::before,*::after { animation:none!important; transition:none!important }
+}

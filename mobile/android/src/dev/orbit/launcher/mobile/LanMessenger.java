@@ -91,6 +91,55 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private final Map<String, Long> attachmentDue = new HashMap<>();
     private ScheduledFuture<?> work, attachmentWork;
     private volatile boolean active, enabled, closed;
+    private static final String ROOM_SIGNAL = "network-signal-v1";
+    private final Map<String, ArrayDeque<Long>> roomBudget = new HashMap<>();
+    private final LinkedHashSet<String> roomReceipts = new LinkedHashSet<>();
+    private final ThreadPoolExecutor roomWorkers = new ThreadPoolExecutor(2, 2, 15, TimeUnit.SECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(20));
+
+    List<String> friendsForNetworks() {
+        var peers = new ArrayList<String>();
+        if (listening()) for (var c : contacts.values()) if (!c.blocked) peers.add(c.id);
+        return peers;
+    }
+
+    // These are short-lived requests between authenticated contacts. Keep them out of
+    // history, retries for ordinary messages and the workers carrying calls or files.
+    void sendRoomSignal(String peer, String data, java.util.function.Consumer<Boolean> sent) {
+        long until = SystemClock.elapsedRealtime() + 8500;
+        try {
+            roomWorkers.execute(() -> {
+                boolean ok = false;
+                try {
+                    var c = permitted(peer);
+                    if (listening() && c != null && until > SystemClock.elapsedRealtime()) {
+                        var request = frame(ROOM_SIGNAL, UUID.randomUUID().toString(), data);
+                        var reply = exchangeFrame(c, request, null, until, c.routes);
+                        ok = reply != null && "ack".equals(reply.optString("Kind"));
+                    }
+                } catch (Exception ignored) { }
+                sent.accept(ok);
+            });
+        } catch (java.util.concurrent.RejectedExecutionException busy) { sent.accept(false); }
+    }
+
+    private JSONObject receiveRoomSignal(String peer, String source, JSONObject message, String id) throws Exception {
+        if (!listening() || !(message.opt("Text") instanceof String)) return null;
+        for (String field : new String[]{"GroupId","Members","CallId","CallAction","File"})
+            if (!message.isNull(field)) return null;
+        String data = message.getString("Text");
+        if (!NetworkSignal.validWire(data)) return null;
+        String key = peer + "/" + id;
+        if (roomReceipts.contains(key)) return frame("ack", id, null);
+        if (!admit(roomBudget, peer, 16, 10000) || !admit(roomBudget, "global", 128, 10000))
+            return frame("rate-limited", id, null);
+        if (!NetworkDiscovery.lanReceive(this, peer, data)) return null;
+        roomReceipts.add(key);
+        if (roomReceipts.size()>512) roomReceipts.remove(roomReceipts.iterator().next());
+        remember(peer, source, message);
+        return frame("ack", id, null);
+    }
+
     private boolean backgroundWork;
     private volatile String title;
     private volatile long revision;
@@ -114,6 +163,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         deliveries.setKeepAliveTime(20, TimeUnit.SECONDS);
         deliveries.setRemoveOnCancelPolicy(true);
         deliveries.allowCoreThreadTimeOut(true);
+        roomWorkers.allowCoreThreadTimeOut(true);
         routeWorker.setRemoveOnCancelPolicy(true);
         attachmentWorker.setKeepAliveTime(20, TimeUnit.SECONDS);
         attachmentWorker.allowCoreThreadTimeOut(true);
@@ -314,6 +364,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     }
 
     private void reschedule(boolean opening) {
+        NetworkDiscovery.lanActive(this,networkOn());
         if (work != null) { work.cancel(false); work = null; }
         if (attachmentWork != null) { attachmentWork.cancel(false); attachmentWork = null; }
         if (enabled && active) {
@@ -867,6 +918,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         String id = uuid(frame.optString("Id"));
         if (id == null) return null;
         String kind = frame.optString("Kind");
+        if (ROOM_SIGNAL.equals(kind)) return receiveRoomSignal(peer,source,frame,id);
         if ("file-offer".equals(kind) || "file-cancel".equals(kind)) {
             var reply = receiveAttachmentControl(peer, frame, "file-cancel".equals(kind));
             if (reply != null) remember(peer, source, frame);
@@ -1334,7 +1386,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         // Some Android TLS providers omit the local certificate on a resumed session.
         String target = "file-offer".equals(kind) || "file-upload".equals(kind)
                 ? request.getJSONObject("File").getString("Id") : null;
-        boolean freshHandshake = kind.startsWith("file-") || "call-v2".equals(kind) || "group-call-state".equals(kind)
+        boolean freshHandshake = ROOM_SIGNAL.equals(kind) || kind.startsWith("file-") || "call-v2".equals(kind) || "group-call-state".equals(kind)
                 || "text".equals(kind) || "group-text".equals(kind) || "group-invite".equals(kind);
         for (var route : candidates) {
             long remaining = until - SystemClock.elapsedRealtime();
@@ -1485,6 +1537,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (attachmentWork != null) attachmentWork.cancel(true);
         stopNetwork();
         onMessages = null;
+        NetworkDiscovery.lanActive(this,false);
+        roomWorkers.shutdownNow();
         deliveries.shutdownNow();
         routeWorker.shutdownNow();
         attachmentWorker.shutdownNow();

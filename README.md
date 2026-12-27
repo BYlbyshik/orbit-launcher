@@ -6,6 +6,8 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 **Windows · 3.0.4 Preview 2** — [Download the standalone x64 build](https://github.com/BYlbyshik/orbit-launcher/releases/tag/windows-3.0.4-preview.2) or [see the new Game Mode, chats and network controls](docs/preview-3.0.4.md). The preview uses a separate profile from the stable installation.
 
+**Android · 3.0.4 Preview 2** — [Download the separate Android app](https://github.com/BYlbyshik/orbit-launcher/releases/tag/android-3.0.4-preview.2) or [see how to connect to a friend](docs/orbit-mobile-3.0.4-preview.md). You can keep the stable app installed.
+
 ## Install
 
 Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlbyshik/orbit-launcher/releases/latest) and run it on Windows 10 version 2004 or later, or Windows 11 x64. The installer includes the .NET Desktop Runtime and installs for the current user. Choose an installation folder and optional desktop shortcut on the setup screen. You can enable launch at sign-in during setup or through **Settings → System → Launch with Windows**. Running setup again upgrades Orbit in the registered folder and keeps your settings. Starting with 1.5.2, **Settings → Updates** checks versioned GitHub Releases, including previews and offers manual installation or optional automatic installation. Orbit verifies the downloaded installer against the SHA-256 digest published by GitHub before launching it.

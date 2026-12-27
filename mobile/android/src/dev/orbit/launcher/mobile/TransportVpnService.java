@@ -72,7 +72,13 @@ public final class TransportVpnService extends VpnService {
     private String attachedSession;
     private int ticket;
 
+    static boolean inUse() { return approved != null || running != null; }
+
     static void start(TransportActivity owner, Peer peer) {
+        if (NetworkVpnService.inUse()) {
+            owner.notice("Сначала отключите VPN во вкладке «Сети».");
+            return;
+        }
         if (approved != null || running != null || !owner.visible() || !peer.matches()) return;
         approved = peer;
         try {

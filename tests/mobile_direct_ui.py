@@ -1,0 +1,173 @@
+"""Verify the Android Direct page in isolated Chromium, without a network or device.
+
+Run python -B tests/mobile_direct_ui.py [--screenshots OUTPUT_DIRECTORY].
+The optional screenshots show the WebView content, excluding the native toolbar.
+"""
+import argparse
+from pathlib import Path
+import sys
+import tempfile
+
+from playwright.sync_api import sync_playwright
+
+root = Path(__file__).resolve().parents[1]
+src = root / "Transport"
+mobile = root / "mobile" / "android" / "assets"
+sys.path.insert(0, str(src))
+from prepare import prepare  # noqa: E402
+
+
+def read(file):
+    return file.read_text(encoding="utf-8")
+
+
+def assemble():
+    with tempfile.TemporaryDirectory() as work:
+        core = Path(work) / "core"
+        prepare(core)
+        html = read(core / "index.html")
+        for stem in ["call", "files", "bridge"]:
+            for extension in ["js", "css"]:
+                name = stem + "." + extension
+                html = html.replace("/*inline:" + name + "*/", read(core / name))
+        return html
+
+
+# Mirror the defaults in MobileAppearance. No user preferences are read.
+palette = """
+:root[data-orbit] {
+  --bg:#102127; --surface:#172B34; --inset:#12242A; --text:#E5F4F4; --muted:#96B2B9;
+  --control:#243E43; --accent:#99EBCB; --ink:#0E1E24; --edge:#96B2B9; --danger:#FFA0AA;
+}
+"""
+stub = """
+window.OrbitExport = {};
+window.eventsForTest = [];
+window.OrbitMobileDirectory = {
+  session: id => eventsForTest.push(['session',id]),
+  receive: (id,data) => eventsForTest.push(['receive',id,data])
+};
+window.fetch=async (path,options) => {
+  if (path === 'state') return new Response('{}');
+  if (path === 'extensions') {
+    if (options.method === 'POST') {
+      eventsForTest.push(['send', JSON.parse(options.body).Data.payload]);
+      return new Response('{}');
+    }
+    return new Promise(()=>{});
+  }
+  throw Error('Unexpected request');
+};
+void 0;
+"""
+
+
+def check(directory):
+    if directory:
+        directory.mkdir(parents=True, exist_ok=True)
+    html = assemble()
+    styles = read(src / "desktop-theme.css") + read(mobile / "direct-mobile.css") + palette
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, args=["--disable-background-networking"])
+        page = browser.new_page(is_mobile=True, has_touch=True, viewport={"width": 360, "height": 574})
+        page.set_default_timeout(5000)
+        page.route("**/*", lambda route: route.abort())
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.evaluate(stub)
+        page.set_content(html)
+        page.evaluate("document.documentElement.dataset.orbit = 'dark'")
+        page.add_style_tag(content=styles)
+        for script in ["direct-mobile.js", "direct-photo.js"]:
+            page.evaluate(read(mobile / script))
+        assert not errors, errors
+        page.locator("#invite").wait_for()
+        assert page.locator("#beginText").inner_text() == "Подготовить ответ"
+        assert not page.locator("#routeButtons").is_visible()
+        assert not page.locator("#connectionModes").is_visible()
+        for width, height in [(320, 480), (360, 574), (420, 810), (740, 300), (940, 490)]:
+            page.set_viewport_size({"width": width, "height": height})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+            if directory:
+                page.screenshot(path=directory / f"mobile-direct-{width}.png", full_page=True)
+        page.locator("#invite").fill("OG3.testOnly")
+        assert page.evaluate("OrbitMobilePanel.route()") == "OG3.testOnly"
+        page.locator("#create").click()
+        assert page.locator("#beginText").inner_text() == "Получить код"
+        assert not page.locator("#useStun").is_checked()
+        page.locator("#internetSwitch").click()
+        assert page.locator("#useStun").is_checked()
+        assert "STUN" in page.locator("#routeHint").inner_text()
+        assert page.locator("#stun").input_value().startswith("stun:")
+        page.locator("#directOptions summary").click()
+        assert page.locator("#connectionModes").is_visible()
+        # The real extension bridge still enforces peer checks on native sends.
+        observed = page.evaluate("""
+        () => {
+          const session='a'.repeat(24), stale='b'.repeat(24);
+          function bind(confirmed, paused=false) {
+            orbitBridge({Online:true,Verify:'test',Paused:paused},{Ext:{
+              Session:session,Verify:'test',Capable:true,LocalOK:true,RemoteOK:confirmed
+            }});
+          }
+          bind(false);
+          orbitNetworkReceive(session,'ignored');
+          bind(true);
+          orbitNetworkReceive(stale,'ignored');
+          orbitNetworkReceive(session,'bad value');
+          orbitNetworkReceive(session,'x'.repeat(43001));
+          orbitNetworkReceive(session,'ok');
+          OrbitMobilePanel.send(stale,'ignored');
+          OrbitMobilePanel.send(session,'ok');
+          bind(true,true);
+          orbitNetworkReceive(session,'ignored');
+          bind(true);
+          orbitBridge({},{});
+          return eventsForTest;
+        }
+        """)
+        token = "a" * 24
+        assert observed == [["session", token], ["receive", token, "ok"], ["send", "ok"],
+                            ["session", ""], ["session", token], ["session", ""]]
+        assert not errors, errors
+        # Simulate the layout change after explicit acceptance and opening.
+        # The former button sits at the viewport edge. The replacement photo
+        # must retain its own aspect ratio and be fully visible after decode.
+        page.evaluate("""
+        () => {
+          window.fetch=()=>new Promise(()=>{});
+          const panel=document.querySelector('#acceptedMedia');
+          document.body.replaceChildren(panel);
+          panel.hidden=false;
+          panel.style.marginTop='94vh';
+          panel.style.marginBottom='120vh';
+        }
+        """)
+        for width, height in [(480, 724), (740, 300)]:
+            page.set_viewport_size({"width":width,"height":height})
+            bounds = page.evaluate("""
+            async () => {
+              const panel=document.querySelector('#acceptedMedia');
+              window.scrollTo(0,0);
+              const img=new Image();
+              const data=document.createElement('canvas');
+              data.width=192; data.height=96;
+              img.src=data.toDataURL();
+              panel.replaceChildren(img);
+              await img.decode();
+              await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+              const {left,top,right,bottom}=img.getBoundingClientRect();
+              return [left,top,right,bottom];
+            }
+            """)
+            left, top, right, bottom = bounds
+            assert 0 <= top < bottom <= height and 0 <= left < right <= width, bounds
+            assert bottom - top >= 80 and abs((right-left) - 2*(bottom-top)) <= 1, bounds
+        browser.close()
+        print("Android Direct UI: five widths, explicit route, group code, sender, verification, pause and image preview passed.")
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--screenshots", type=Path)
+    check(cli.parse_args().screenshots)

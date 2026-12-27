@@ -11,6 +11,9 @@ type groupDevice struct {
 	stop   context.CancelFunc
 	dev    io.ReadWriteCloser
 	output chan deviceWrite
+	// Android establishes a fixed list of /32 routes in VpnService. The
+	// Windows adapter instead receives incremental route updates in output.
+	fixed map[string]string // member ID -> verified edge ticket
 }
 
 // Route commands always go through, but packets expire with this particular
@@ -43,6 +46,12 @@ func (p *groupPeer) setRoute(on bool) {
 // Propagate only this computer's permission. A remote "up" can never grant
 // a local route or open an adapter. Both sides must be online and opt in.
 func (g *groupService) publishVPN(p *groupPeer) {
+	if d := g.device; d != nil && d.fixed != nil && (d.fixed[p.remote.ID] == p.id) != g.profile.vpnAllowed(p.remote.ID) {
+		// Consent changed while Android was showing or using this interface.
+		// Require a fresh VpnService descriptor before publishing new routes.
+		g.stopDevice()
+		return
+	}
 	live := g.device != nil && g.device.dev != nil && g.profile.vpnAllowed(p.remote.ID) && p.checks("", true)
 	if !live {
 		g.route(p, false)
@@ -65,11 +74,12 @@ func (g *groupService) route(p *groupPeer, on bool) {
 		return
 	}
 	if on && (g.device == nil || g.device.dev == nil || g.peers[p.id] != p || !p.connected() ||
+		g.device.fixed != nil && g.device.fixed[p.remote.ID] != p.id ||
 		!p.up || !g.profile.vpnAllowed(p.remote.ID) || !p.checks("", true)) {
 		return
 	}
 	p.setRoute(on)
-	if d := g.device; d != nil && d.dev != nil {
+	if d := g.device; d != nil && d.dev != nil && d.fixed == nil {
 		command := make([]byte, 20)
 		if on {
 			command[1] = 1
@@ -85,7 +95,11 @@ func (g *groupService) route(p *groupPeer, on bool) {
 }
 
 func (g *groupService) startDevice() bool {
-	if g.device != nil || g.open == nil {
+	return g.startWithRoutes(g.open, nil)
+}
+
+func (g *groupService) startWithRoutes(open deviceFactory, fixed map[string]string) bool {
+	if g.device != nil || open == nil {
 		return false
 	}
 	ready := false
@@ -99,10 +113,10 @@ func (g *groupService) startDevice() bool {
 		return false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &groupDevice{ctx: ctx, stop: cancel, output: make(chan deviceWrite, groupMax+32)}
+	d := &groupDevice{ctx: ctx, stop: cancel, output: make(chan deviceWrite, groupMax+32), fixed: fixed}
 	g.device = d
 	local := groupIP(g.profile.Subnet, g.profile.Self.Slot).String()
-	go g.attachDevice(d, local, g.open)
+	go g.attachDevice(d, local, open)
 	return true
 }
 func (g *groupService) stopDevice() {

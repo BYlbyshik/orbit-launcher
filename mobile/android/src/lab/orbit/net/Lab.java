@@ -22,4 +22,15 @@ public final class Lab {
     /** Ownership of the detached descriptor transfers to the core on entry, even on failure. */
     public static native boolean vpnStart(int fd, String session);
     public static native void vpnStop();
+
+    /** Group operations run on a worker thread. Use a private, absolute directory per profile.
+     *  groupOpen selects one profile and closes any other group. An empty command reads state.
+     *  JSON uses the desktop group schema plus Session, Routes and MTU for Android VpnService.
+     *  An empty result means no matching profile or a failed native call. */
+    public static native String groupOpen(String directory);
+    public static native String groupCommand(String directory, String json);
+    public static native void groupClose(String directory);
+    /** Always takes ownership of the detached fd. The ticket is for this exact route snapshot. */
+    public static native boolean groupVpnStart(int fd, String session);
+    public static native void groupVpnStop(String session);
 }

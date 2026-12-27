@@ -77,6 +77,9 @@ func (g *groupService) unbind(p *groupPeer) {
 	if p.pipe == nil {
 		return
 	}
+	if d := g.device; d != nil && d.fixed != nil && d.fixed[p.remote.ID] == p.id {
+		g.stopDevice()
+	}
 	g.route(p, false)
 	p.link.mu.Lock()
 	if p.link.group == p.pipe {

@@ -540,12 +540,13 @@ let net=null, nextNetwork=0, lost=true, busy='', shownChat=[], readTicket=0, mis
 let suggestedRoute=null, routeRevision=0;
 const defaultStun='stun:stun.l.google.com:19302';
 let desktopHome=false;
-// The Windows host injects its palette before this listener runs. Share the
-// actual controls (including their handlers) with the standalone UI.
+// Windows installs its palette before DOMContentLoaded. Android supplies the
+// directory bridge before navigation. Both hosts use the same pairing form.
 document.addEventListener?.('DOMContentLoaded',()=>{
-  if(!document.documentElement.dataset.orbit || window.OrbitExport) return;
+  const mobile = !!(window.OrbitExport && window.OrbitMobileDirectory);
+  if(!mobile && (!document.documentElement.dataset.orbit || window.OrbitExport)) return;
   desktopHome=true;
-  document.querySelector('.directGuide').hidden=false;
+  document.querySelector('.directGuide').hidden=mobile;
   put('create','Пригласить');
   put('accept','У меня есть код');
   byId('directStep').hidden=false;

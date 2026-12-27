@@ -126,6 +126,7 @@ public final class MainActivity extends Activity {
     private Uri captureUri;
     private MobileUpdates updates;
     boolean directAvailable;
+    private boolean loadingLocalProfile;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -136,6 +137,7 @@ public final class MainActivity extends Activity {
         assistantCalls = new AssistantCalls(this);
         assistantIncoming = new AssistantIncoming(this);
         musicRemote = new MobileMusicRemote(this);
+        NetworkDiscovery.onLanVisibility(this::onNetworkDirectoryChanged);
         device = store.device();
         nameDraft = Build.MODEL == null ? "Телефон" : Build.MODEL.substring(0, Math.min(48, Build.MODEL.length()));
         busy = true;
@@ -194,6 +196,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         closing = true;
+        NetworkDiscovery.onLanVisibility(null);
         contactScan = null;
         generation++;
         ui.removeCallbacksAndMessages(null);
@@ -363,7 +366,16 @@ public final class MainActivity extends Activity {
         boolean inUse = localVisible && foreground;
         boolean liveCall = localCalls.holdsNetwork();
         boolean listeningInBackground = localVisible && localCalls.availableInBackground();
-        localMessenger.setActive(inUse || liveCall || listeningInBackground, !inUse && !liveCall);
+        localMessenger.setActive(inUse || liveCall || listeningInBackground || NetworkDiscovery.lanVisible(),
+                !inUse && !liveCall);
+    }
+
+    private void onNetworkDirectoryChanged() {
+        if (closing) return;
+        if (localMessenger == null && NetworkDiscovery.lanVisible()
+                && getSharedPreferences("standalone-chat", MODE_PRIVATE).getBoolean("network", false)) {
+            loadLocalProfile();
+        } else refreshLocalNetwork();
     }
 
     boolean localBackgroundCallsEnabled() {
@@ -539,7 +551,7 @@ public final class MainActivity extends Activity {
             title.setText(compact ? computer : "Orbit Mobile");
             String status = pcOnline == null ? "Подключение…" : !pcOnline ? "Нет связи" :
                     !busy ? "На связи" : pendingLaunch == null ? "Обновляем…" : "Ждём ПК…";
-            String full = linked ? computer + " · " + status : "Ассистент";
+            String full = linked ? computer + " · " + status : directAvailable ? "Связь и пульт ПК" : "Ассистент";
             state.setText(compact ? status : full);
             state.setContentDescription(full);
             paintHeader(state, Boolean.TRUE.equals(pcOnline) && linked ? MINT : MUTED);
@@ -621,10 +633,19 @@ public final class MainActivity extends Activity {
     }
 
     private void drawPairForm(ScrollView scroll) {
+        var sections = column();
+        scroll.addView(sections);
+        if (directAvailable) {
+            add(sections, MobileConnections.lanes(this, false, !busy && !localOpening, this::openLocalChats), 6);
+            var hint = label("Для чатов, звонков и сетей подключать ПК не нужно.", 12, MUTED, false);
+            paintHeader(hint, MUTED);
+            hint.setGravity(Gravity.CENTER);
+            add(sections, hint, 7);
+        }
         var card = card();
-        scroll.addView(card);
-        if (directAvailable) add(card, button("Прямая связь", true, view -> openDirect()), 0);
-        add(card, label("Подключить телефон к ПК", 22, PAPER, true), directAvailable ? 16 : 0);
+        card.setBackground(MobileConnections.glass(this, appearance.style(), 22, false));
+        add(sections, card, directAvailable ? 16 : 0);
+        add(card, label("Подключить телефон к ПК", 21, PAPER, true), 0);
         add(card, label("В меню Orbit на ПК нажмите «Телефон» и создайте код. После подключения сверьте цифры на двух экранах.", 14, MUTED, false), 7);
         var name = field("Имя этого телефона", nameDraft, 48, false);
         add(card, name, 15);
@@ -654,10 +675,12 @@ public final class MainActivity extends Activity {
         actions.addView(paste, first);
         actions.addView(connect, new LinearLayout.LayoutParams(0, dp(48), 1.3f));
         add(card, actions, 12);
-        var local = button(localOpening ? "Открываем локальные чаты…" : "Локальные чаты", false, view -> openLocalChats());
-        local.setEnabled(!busy && !localOpening);
-        add(card, local, 12);
-        add(card, button("Обновления", false, view -> showUpdates()), 8);
+        if (!directAvailable) {
+            var local = button(localOpening ? "Открываем локальные чаты…" : "Локальные чаты", false, view -> openLocalChats());
+            local.setEnabled(!busy && !localOpening);
+            add(sections, local, 12);
+        }
+        add(sections, button("Обновления", false, view -> showUpdates()), 10);
     }
 
     @SuppressWarnings("deprecation")
@@ -1365,19 +1388,32 @@ public final class MainActivity extends Activity {
         localOpening = true;
         update("Открываем локальные чаты…");
         draw();
+        loadLocalProfile();
+    }
+
+    // A visible network directory may need contacts before the user visits
+    // Chats. Share one load with a simultaneous request to open the list.
+    private void loadLocalProfile() {
+        if (loadingLocalProfile || closing || localMessenger != null) return;
+        loadingLocalProfile = true;
         io.execute(() -> {
             try {
                 var prepared = new LanMessenger(this);
                 ui.post(() -> {
                     if (closing) { prepared.close(); return; }
-                    localOpening = false;
+                    loadingLocalProfile = false;
+                    if (!localOpening && !NetworkDiscovery.lanVisible()) { prepared.close(); return; }
                     localMessenger = prepared;
                     localCalls = new LanCalls(this, localMessenger);
-                    showLocalChats();
+                    if (localOpening) {
+                        localOpening = false;
+                        showLocalChats();
+                    } else refreshLocalNetwork();
                 });
             } catch (Exception error) {
                 ui.post(() -> {
-                    if (closing) return;
+                    loadingLocalProfile = false;
+                    if (closing || !localOpening) return;
                     localOpening = false;
                     update("Не удалось открыть хранилище локальных чатов.");
                     draw();
@@ -1642,6 +1678,7 @@ public final class MainActivity extends Activity {
         menu.getMenu().add(0, 3, 2, "Забыть ПК на телефоне");
         menu.getMenu().add(0, 4, 3, "Локальные чаты").setEnabled(!busy);
         if (directAvailable) menu.getMenu().add(0, 10, 4, "Прямая связь");
+        if (directAvailable) menu.getMenu().add(0, 11, 4, "Сети");
         menu.getMenu().add(0, 6, 4, "Оформление");
         menu.getMenu().add(0, 9, 8, "Обновления");
         if (canControlMusic()) menu.getMenu().add(0, 7, 6, "Музыка на ПК");
@@ -1655,6 +1692,7 @@ public final class MainActivity extends Activity {
             else if (item.getItemId() == 3) forget();
             else if (item.getItemId() == 4) openLocalChats();
             else if (item.getItemId() == 10) openDirect();
+            else if (item.getItemId() == 11) openNetworks();
             else if (item.getItemId() == 6) showAppearance();
             else if (item.getItemId() == 9) showUpdates();
             else if (item.getItemId() == 7) openMusicRemote();
@@ -1670,9 +1708,15 @@ public final class MainActivity extends Activity {
 
     void openDirect() {
         if (closing || !foreground || !directAvailable) return;
-        try { startActivity(new Intent(this, TransportActivity.class)); }
-        catch (RuntimeException unavailable) { localCallNotice("Не удалось открыть прямую связь."); }
+        MobileConnections.open(this, false, null);
     }
+
+    void openNetworks() {
+        if (closing || !foreground || !directAvailable) return;
+        MobileConnections.open(this, true, null);
+    }
+
+    MobileAppearance connectionTheme() { return appearance.style(); }
 
     void showUpdates() { updates.show(); }
 

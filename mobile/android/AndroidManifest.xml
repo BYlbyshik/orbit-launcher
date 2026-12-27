@@ -23,6 +23,17 @@
         <activity android:name=".TransportActivity" android:exported="false"
             android:launchMode="singleTop" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name=".NetworkActivity" android:exported="false"
+            android:launchMode="singleTop" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <service android:name=".NetworkVpnService" android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE" android:stopWithTask="true"
+            android:foregroundServiceType="specialUse">
+            <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Temporary private routes to verified Orbit members, with per-peer permission and a persistent stop control." />
+        </service>
         <service android:name=".TransportVpnService" android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE" android:stopWithTask="true"
             android:foregroundServiceType="specialUse">

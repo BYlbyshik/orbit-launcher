@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 if ($WithTransport -and !($Isolated -or $Release)) { throw 'Use -Isolated or -Release with -WithTransport.' }
 if ($Isolated -and $Release) { throw 'Isolated previews cannot be published as release updates.' }
 if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
-    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.3-Preview.35.apk'
+    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.4-Preview.2.apk'
 }
 if ($WithTransport) {
     $transportRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\artifacts\transport'))
@@ -100,7 +100,7 @@ if (!$WithTransport) {
     $appNode = $appXml.SelectSingleNode('/manifest/application')
     $appNode.RemoveAttribute('networkSecurityConfig', $androidNs)
     foreach ($node in @($appNode.SelectNodes('activity|service'))) {
-        if ($node.GetAttribute('name', $androidNs) -in '.TransportActivity','.TransportVpnService') {
+        if ($node.GetAttribute('name', $androidNs) -in '.TransportActivity','.TransportVpnService','.NetworkActivity','.NetworkVpnService') {
             $null = $appNode.RemoveChild($node)
         }
     }
@@ -131,7 +131,8 @@ Invoke-BuildTool (Join-Path $androidTools.FullName 'd8.bat') @('--min-api', '26'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'res') -Destination $resourceInput -Recurse
 New-Item -ItemType Directory -Path $voiceAssets -Force | Out-Null
 if ($WithTransport) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/direct-photo.js') -Destination $voiceAssets
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../Transport/desktop-theme.css') -Destination (Join-Path $voiceAssets 'direct-theme.css')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/direct-photo.js'),(Join-Path $PSScriptRoot 'assets/direct-mobile.js'),(Join-Path $PSScriptRoot 'assets/direct-mobile.css') -Destination $voiceAssets
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join-Path $PSScriptRoot 'assets/orbit-voice.js'),
     (Join-Path $PSScriptRoot 'assets/orbit-voice.css'),
@@ -142,8 +143,8 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
-$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30057' } else { '30037' }
-$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.3-preview.35' } else { '3.0-mobile-preview.37' }
+$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30059' } else { '30037' }
+$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.4-preview.2' } else { '3.0-mobile-preview.37' }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, '-R', $resources,
     '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)

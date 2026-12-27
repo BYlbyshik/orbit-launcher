@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.net.VpnService;
 import android.os.Bundle;
@@ -16,6 +15,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JsResult;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
@@ -39,13 +39,16 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
+
+import org.json.JSONObject;
 
 import lab.orbit.net.Lab;
 
 /** Separate from the paired PC, LAN messenger and their persistent identities. */
 public final class TransportActivity extends Activity {
     private static final int MEDIA = 611, VPN = 612;
-    private static final int BACKGROUND = 0xff101822;
+    private MobileAppearance look;
     private static final ExecutorService core = Executors.newSingleThreadExecutor();
     private LinearLayout surface;
     private TextView status;
@@ -75,36 +78,30 @@ public final class TransportActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        getWindow().setStatusBarColor(BACKGROUND);
-        getWindow().setNavigationBarColor(BACKGROUND);
+        look = MobileConnections.theme(this);
+        getWindow().setStatusBarColor(look.background);
+        getWindow().setNavigationBarColor(look.background);
+        if (look.headerText() != MainActivity.PAPER && look.headerText() != android.graphics.Color.WHITE)
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         surface = new LinearLayout(this);
-        surface.setBackgroundColor(BACKGROUND);
+        surface.setBackgroundColor(look.background);
         surface.setOrientation(LinearLayout.VERTICAL);
-        var top = new LinearLayout(this);
-        var back = label("‹  Orbit", MainActivity.MINT, 16);
-        back.setContentDescription("Вернуться в Orbit");
-        back.setFocusable(true);
-        back.setOnClickListener(v -> leave());
-        var heading = label("Прямая связь", MainActivity.PAPER, 16);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        heading.setSingleLine(true);
-        heading.setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
-        top.addView(back, new LinearLayout.LayoutParams(dp(85), -1));
-        top.addView(heading, new LinearLayout.LayoutParams(0, -1, 1));
-        top.addView(new View(this), new LinearLayout.LayoutParams(dp(85), -1));
-        surface.addView(top, new LinearLayout.LayoutParams(-1, dp(46)));
-        status = label("Открываем прямую связь…", MainActivity.MUTED, 15);
+        surface.addView(MobileConnections.header(this, "Прямая связь", this::leave), -1, -2);
+        status = label("Открываем прямую связь…", look.headerMuted(), 15);
         surface.addView(status, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(surface);
         if (!available(this)) { fail(); return; }
         String directory = getDir("transport", MODE_PRIVATE).getAbsolutePath();
         core.execute(() -> {
             try {
-                try (var asset = new DataInputStream(getAssets().open("direct-photo.js"))) {
-                    var bytes = new byte[asset.available()];
-                    asset.readFully(bytes);
-                    photoBridge = new String(bytes, StandardCharsets.UTF_8);
-                }
+                String styles = asset("direct-theme.css") + "\n" + asset("direct-mobile.css") + palette();
+                scripts = "(()=>{const root=document.documentElement;root.dataset.orbit='" +
+                        (MobileAppearance.textOn(look.surface)==MainActivity.PAPER ||
+                        MobileAppearance.textOn(look.surface)==android.graphics.Color.WHITE ? "dark" : "light") +
+                        "';root.style.colorScheme=root.dataset.orbit;const style=document.createElement('style');" +
+                        "style.textContent=" + JSONObject.quote(styles) + "; document.head.append(style)})();\n" +
+                        asset("direct-mobile.js") + "\n" + asset("direct-photo.js");
                 String location = Lab.start(directory);
                 runOnUiThread(() -> attach(location));
             } catch (LinkageError | RuntimeException | IOException unavailable) { runOnUiThread(this::fail); }
@@ -118,7 +115,8 @@ public final class TransportActivity extends Activity {
         root = location;
         try {
             page = new WebView(this);
-            page.setBackgroundColor(BACKGROUND);
+            page.setBackgroundColor(look.background);
+            page.setAlpha(0f);
             page.setSaveEnabled(false);
             page.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
             var settings = page.getSettings();
@@ -136,13 +134,84 @@ public final class TransportActivity extends Activity {
             page.setWebChromeClient(new Controls());
             files = new TransportExport(this);
             page.addJavascriptInterface(files, "OrbitExport");
+            page.addJavascriptInterface(new DirectDirectory(page), "OrbitMobileDirectory");
             surface.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
             status.setVisibility(View.GONE);
             page.loadUrl(root);
         } catch (RuntimeException | LinkageError unavailable) { fail(); }
     }
 
-    private String photoBridge;
+    private String scripts;
+    private String directSession = "";
+    private static final Pattern SESSION = Pattern.compile("[0-9a-f]{24}");
+    private static final Pattern PAYLOAD = Pattern.compile("[0-9a-zA-Z_-]{1,43000}");
+
+    private String asset(String name) throws IOException {
+        try (var input = new DataInputStream(getAssets().open(name))) {
+            var bytes = new byte[input.available()];
+            input.readFully(bytes);
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    private String palette() {
+        int accent = look.accentOn(look.surface);
+        return "\n:root[data-orbit]{--bg:" + MobileAppearance.hex(look.background) +
+                ";--surface:" + MobileAppearance.hex(look.surface) +
+                ";--inset:" + MobileAppearance.hex(MobileAppearance.blend(look.background, look.surface, .3)) +
+                ";--text:" + MobileAppearance.hex(look.panelText()) +
+                ";--muted:" + MobileAppearance.hex(look.panelMuted()) +
+                ";--control:" + MobileAppearance.hex(MobileAppearance.blend(look.surface, accent, .10)) +
+                ";--accent:" + MobileAppearance.hex(accent) +
+                ";--ink:" + MobileAppearance.hex(MobileAppearance.textOn(accent)) +
+                ";--edge:" + MobileAppearance.hex(look.panelMuted()) +
+                ";--danger:" + (look.panelText()==MainActivity.PAPER || look.panelText()==android.graphics.Color.WHITE ?
+                "#ffa0aa" : "#8a1530") + "}";
+    }
+
+    private void detachDirectory() {
+        if (directSession.isEmpty()) return;
+        directSession = "";
+        NetworkDiscovery.directClosed(this);
+    }
+
+    private static boolean payload(String value) {
+        return value != null && value.length() <= 43000 && PAYLOAD.matcher(value).matches();
+    }
+
+    // Keep an authenticated session available while the user is in Networks.
+    // Network announcements never grant microphone, camera, or VPN permissions.
+    private final class DirectDirectory {
+        private final WebView owner;
+        DirectDirectory(WebView owner) { this.owner = owner; }
+
+        private boolean current() {
+            return !destroyed && !isFinishing() && owner == page && root.equals(owner.getUrl());
+        }
+
+        @JavascriptInterface public void session(String id) {
+            if (id == null || !id.isEmpty() && !SESSION.matcher(id).matches()) return;
+            runOnUiThread(() -> {
+                if (!current() || directSession.equals(id)) return;
+                detachDirectory();
+                if (id.isEmpty()) return;
+                directSession = id;
+                NetworkDiscovery.directReady(TransportActivity.this, id, data -> {
+                    if (!current() || !directSession.equals(id) || !payload(data)) return false;
+                    owner.evaluateJavascript("window.OrbitMobilePanel?.send('" + id + "','" + data + "')", null);
+                    return true;
+                });
+            });
+        }
+
+        @JavascriptInterface public void receive(String id, String data) {
+            if (id == null || !SESSION.matcher(id).matches() || !payload(data)) return;
+            runOnUiThread(() -> {
+                if (current() && directSession.equals(id))
+                    NetworkDiscovery.directReceive(TransportActivity.this, id, data);
+            });
+        }
+    }
 
     void photoScript(String call, ValueCallback<String> result) {
         if (visible()) page.evaluateJavascript("window.OrbitDirectPhoto?." + call, result);
@@ -153,9 +222,15 @@ public final class TransportActivity extends Activity {
         private final String base;
         LocalPage(String base) { this.base = base; }
 
+        @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+            if (page == view) detachDirectory();
+        }
+
         @Override public void onPageFinished(WebView view, String url) {
             if (page == view && base.equals(url) && base.equals(view.getUrl()))
-                view.evaluateJavascript(photoBridge, null);
+                view.evaluateJavascript(scripts, result -> {
+                    if (page == view) view.setAlpha(1f);
+                });
         }
 
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -306,10 +381,31 @@ public final class TransportActivity extends Activity {
         } else if (files != null) files.result(request, result, data);
     }
 
+    void showNetworks() {
+        if (asking || waiting != null || prompt != null) return;
+        if (!visible()) { MobileConnections.open(this, true, null); return; }
+        page.evaluateJavascript("window.OrbitMobilePanel?.route()", result -> {
+            if (!visible()) return;
+            if ("\"call\"".equals(result)) {
+                confirm("При переходе к сетям звонок завершится. Перейти?", "Перейти",
+                        () -> MobileConnections.open(this, true, null), () -> {});
+            } else if (result != null && result.length() <= 28002 && result.matches("\"(?:OG3|GA3)\\.[0-9a-zA-Z_-]+\"")) {
+                MobileConnections.open(this, true, result.substring(1, result.length() - 1));
+            } else MobileConnections.open(this, true, null);
+        });
+    }
+
     private void leave() {
         if (!visible()) { finish(); return; }
-        confirm("Вернуться в Orbit? Звонок и игровая сеть завершатся. Локальные чаты останутся на телефоне.",
-                "Вернуться", this::finish, () -> {});
+        page.evaluateJavascript("window.OrbitMobilePanel?.route()", result -> {
+            if (!visible()) return;
+            if ("\"home\"".equals(result)) { finish(); return; }
+            String message = "\"draft\"".equals(result) || result != null &&
+                    (result.startsWith("\"OG3.") || result.startsWith("\"GA3."))
+                    ? "Закрыть ввод приглашения? Вставленный код не сохранится."
+                    : "Завершить прямую связь? Текущий звонок и временный VPN с другом будут отключены.";
+            confirm(message, "Закрыть", this::finish, () -> {});
+        });
     }
     @Override public void onBackPressed() { leave(); }
 
@@ -347,6 +443,7 @@ public final class TransportActivity extends Activity {
 
     private void disposePage() {
         if (page == null) return;
+        detachDirectory();
         if (prompt != null) prompt.cancel();
         finishMedia(false);
         if (files != null) files.close();
@@ -355,6 +452,7 @@ public final class TransportActivity extends Activity {
         page = null;
         surface.removeView(old);
         old.removeJavascriptInterface("OrbitExport");
+        old.removeJavascriptInterface("OrbitMobileDirectory");
         old.destroy();
     }
 
