@@ -419,7 +419,7 @@ sealed partial class TransportWindow
 
     // No HTTP transport: the only messages needed for a binding go over the
     // local authenticated edge. The fake bots can verify and idle, never send.
-    sealed class SetupBot(long id,string alias,string? failAt=null) : HttpMessageHandler
+    sealed class SetupBot(long id,string alias,string? failAt=null,bool pauseGetMe=false) : HttpMessageHandler
     {
         internal string Token => id+":"+new string('_',36);
         internal bool Unexpected;
@@ -430,11 +430,11 @@ sealed partial class TransportWindow
             cancel.ThrowIfCancellationRequested();
             object result;
             string method=request.RequestUri!.Segments[^1];
-            if (method==failAt)
+            if (method==failAt || (pauseGetMe && method=="getMe"))
             {
                 Paused.TrySetResult();
                 await Release.Task.WaitAsync(cancel);
-                if (method=="getMe") return new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)
+                if (method==failAt && method=="getMe") return new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)
                 {
                     Content=new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(
                         new {ok=false,error_code=401,description="fixture-only-"+Token}))
@@ -549,24 +549,42 @@ sealed partial class TransportWindow
         {
             Step("Bot setup failure at "+method+" is visible without exposing response data");
             using var bot=new SetupBot(9100000013,"DemoOrbitBot",method);
-            using var retry=new SetupBot(9100000013,"DemoOrbitBot");
+            bool socks=method=="getMe";
+            using var retry=new SetupBot(9100000013,"DemoOrbitBot",pauseGetMe:socks);
             int attempt=0;
             var (control,restore)=panel.InstallBotFixture("failure-"+method,token=>new NetworkBotClient(token,++attempt==1?bot:retry));
             try
             {
+                Verify(panel.ChatOnlySample && !control.Enabled && !control.Connected && control.Own==null);
+                // Only the route label and saved settings are real. Both requests
+                // always terminate in SetupBot, never at the proxy or Telegram.
+                if (socks) Verify(control.SetProxy(new NetworkBotProxy {Mode="socks5",Address="127.0.0.1:1080"})=="");
                 var dialog=ShowFixture(panel.MakeCoordinationDialog());
                 var field=Field<PasswordBox>(dialog,"Токен бота из BotFather");
                 field.Password=bot.Token;
                 Press(dialog,"Подключить");
                 await bot.Paused.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                dialog.UpdateLayout();
+                var pending=control.Check;
                 var phase=method=="getMe" ? NetworkCoordination.CheckPhase.Telegram : NetworkCoordination.CheckPhase.Webhook;
-                Verify(control.Busy && !control.Connected && control.Check.Phase==phase && !control.Check.Failed);
+                Verify(control.Busy && pending.Phase==phase && !pending.Failed);
+                await panel.PollBotFixture();
+                await panel.PollBotFixture();
+                dialog.UpdateLayout();
+                Verify(control.Busy && !control.Connected && control.Check==pending && attempt==1);
+                Verify(dialog.IsVisible && field.IsVisible && field.Password==bot.Token);
                 Verify(Shows(dialog,method) && Action(dialog,"Подключение…") is {IsEnabled:false});
                 Verify(Action(dialog,"Отменить проверку") is {IsEnabled:true});
+                if (socks)
+                {
+                    Verify(control.Check.Route=="SOCKS5" && Shows(dialog,"Маршрут · SOCKS5"));
+                    CaptureWindow(dialog,"coordination-pending-socks5");
+                }
                 bot.Release.TrySetResult();
                 await Until(()=>Task.FromResult(!control.Busy));
+                var failure=control.Check;
+                await panel.PollBotFixture();
                 dialog.UpdateLayout();
+                Verify(dialog.IsVisible && field.IsVisible && control.Check==failure);
                 Verify(!control.Connected && !control.Enabled && !bot.Unexpected);
                 Verify(control.Check.Phase==phase && control.Check.Failed && control.Check.Detail.Contains(reason));
                 bool Sensitive(string text)=>text.Contains(bot.Token) || text.Contains("fixture-only");
@@ -583,11 +601,20 @@ sealed partial class TransportWindow
                 }
                 CaptureWindow(dialog,"coordination-error-"+method);
                 Press(dialog,"Повторить");
+                if (socks)
+                {
+                    await retry.Paused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await panel.PollBotFixture();
+                    Verify(control.Busy && !control.Check.Failed && control.Check.Route=="SOCKS5" && Shows(dialog,"getMe"));
+                    retry.Release.TrySetResult();
+                }
                 await Until(()=>Task.FromResult(control.Connected && !control.Busy));
+                await panel.PollBotFixture();
+                Verify(control.Connected && control.Enabled && dialog.IsVisible);
                 Verify(attempt==2 && !retry.Unexpected && !control.Check.Failed && field.Password.Length==0);
                 Verify(!Shows(dialog,reason) && Action(dialog,"Повторить")==null);
             }
-            finally { bot.Release.TrySetResult(); restore(); }
+            finally { bot.Release.TrySetResult(); retry.Release.TrySetResult(); restore(); }
         }
         await RejectedSetup(host,"getMe","HTTP 401");
         await RejectedSetup(host,"getWebhookInfo","включён webhook");
@@ -1167,6 +1194,15 @@ sealed partial class LocalCall
 
 internal sealed partial class GroupNetworkWindow
 {
+    internal async Task PollBotFixture()
+    {
+        // Use the ordinary room status request, including MeshUpdated and WPF refresh.
+        var before=mesh;
+        Verify(before.Established && before.Room!="" && before.Self!="");
+        Verify(await MeshCommand("") is {Error:"",Established:true} status &&
+            status.Room==before.Room && status.Self==before.Self && coordinationGroup==status);
+    }
+
     internal (NetworkCoordination,Action) InstallBotFixture(string name,Func<string,NetworkBotClient> factory)
     {
         var original=Coordinator;

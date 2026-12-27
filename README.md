@@ -4,7 +4,7 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.11** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.11/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
+**Windows · 3.0.12** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.12/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
 
 **Android · 3.0.11 Preview 1** — [Get the APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.11-preview.1/Orbit-Mobile-3.0.11-Preview.1.apk) or [set up reconnection and SOCKS5](docs/mobile-3.0.8.md). Install over the previous Preview to keep its profile. Stable Android has a separate app and update channel.
 

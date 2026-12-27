@@ -279,6 +279,45 @@ static partial class CoordinationChecks
         Check(!bad.Connected && bad.Check is {Phase:NetworkCoordination.CheckPhase.Profile,Failed:true});
     }
 
+    static async Task CheckFirstBotInRoom(string folder)
+    {
+        Stage("First bot in an existing network: status updates while Telegram verification is pending");
+        var state=new GroupStatus {Room=new string('a',24),Self=new string('b',24),Managed=true};
+        string fault="getMe";
+        using var c=new NetworkCoordination((_,_,_,_,_)=>throw new InvalidOperationException(),folder,
+            token=>new NetworkBotClient(token,new VerifyFixture(()=>fault)));
+        c.Update(state);
+        Check(c.SetProxy(new NetworkBotProxy {Mode="socks5",Address="127.0.0.1:1080"})=="");
+        var checking=c.Enable(Token(0));
+        Check(c.Busy && c.Check.Phase==NetworkCoordination.CheckPhase.Telegram);
+        var initial=c.Check;
+        for(int i=0;i<5;i++) c.Update(state with {Name="Fixture"+i,Active=i%2==0});
+        Check(c.Busy && !checking.IsCompleted && c.Check==initial);
+        Check(CoordinationProfile.Read(folder) is {Token:"",Own:null});
+        c.Update(state with {Room=new string('c',24)});
+        await checking.WaitAsync(TimeSpan.FromSeconds(2));
+        Check(!c.Busy && !c.Connected && c.Check.Failed && !c.BotHealth.Contains(Token(0)));
+        Check(CoordinationProfile.Read(folder) is {Token:"",Own:null});
+        c.Update(state);
+        fault="getWebhookInfo";
+        checking=c.Enable(Token(0));
+        c.Update(state);
+        Check(c.Busy && c.Check.Phase==NetworkCoordination.CheckPhase.Webhook);
+        c.Update(state with {Self=new string('d',24)});
+        await checking.WaitAsync(TimeSpan.FromSeconds(2));
+        Check(!c.Busy && c.Check.Failed && !c.Connected);
+        c.Update(state);
+        checking=c.Enable(Token(0));
+        c.Update(state with {Revoked=true});
+        await checking.WaitAsync(TimeSpan.FromSeconds(2));
+        Check(!c.Busy && !c.Connected && c.Check.Failed && !c.Enabled);
+        c.Update(state);
+        fault="";
+        await c.Enable(Token(0));
+        c.Update(state);
+        Check(c.Connected && c.Enabled && CoordinationProfile.Read(folder).Fits(state));
+    }
+
     static async Task VerifyOfflineStartup(string folder)
     {
         Stage("Retain the protected bot through repeated failed startup verification and honour Telegram retry_after");
@@ -326,6 +365,7 @@ static partial class CoordinationChecks
     static async Task Run(string image,string path)
     {
         CheckLastText(path);
+        await CheckFirstBotInRoom(Path.Combine(path,"first-room-bot"));
         await CheckBotSteps(Path.Combine(path,"connection-steps"));
         await LanResumeCheck(image,Path.Combine(path,"lan-resume"));
         await VerifyOfflineStartup(Path.Combine(path,"startup"));

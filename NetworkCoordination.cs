@@ -489,9 +489,20 @@ sealed partial class NetworkCoordination : IDisposable
     internal void Update(GroupStatus group)
     {
         if (closed) return;
+        var previous=state;
         state=group;
         UpdateText(group);
-        if (group.Joining && visit==null) return;
+        // A first verification has no saved room or member ID until Telegram
+        // replies. Compare the live identities before consulting the profile.
+        if (Busy && bot is null && (group.Revoked || group.Joining ||
+            group.Room!=previous.Room || group.Self!=previous.Self))
+        {
+            var phase=Check.Phase;
+            Halt();
+            Failure(phase,group.Revoked ? "Доступ к сети отозван. Проверка бота остановлена." :
+                "Сеть или профиль Orbit изменились. Повторите подключение бота в нужной сети.");
+        }
+        if (group.Joining && visit==null && !group.Revoked) return;
         if (!loaded)
         {
             loaded=true;
@@ -521,7 +532,7 @@ sealed partial class NetworkCoordination : IDisposable
         }
         if (!profile.Fits(group) && !(group.Joining && visit!=null))
         {
-            if (bot!=null||Busy) Halt();
+            if (bot!=null) Halt();
             return;
         }
         if (group.Established && profile.Peers.RemoveAll(p=>
