@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -150,6 +151,8 @@ sealed partial class TransportWindow
             await host.network.SampleAction("allow-vpn");
             await client.network.SampleAction("allow-chat");
             await Until(()=>Task.FromResult(host.network.LinkedSample && client.network.LinkedSample));
+            Verify(host.CurrentSlot!.ReturnPeers.GetValueOrDefault(host.network.RemoteMembers.Single(m=>m.Linked).ID)==right.Id);
+            Verify(client.CurrentSlot!.ReturnPeers.GetValueOrDefault(client.network.RemoteMembers.Single(m=>m.Linked).ID)==left.Id);
             await host.network.RevokeSample();
             Verify(client.network.ChatOnlySample);
             host.CaptureCenter("network-permissions");

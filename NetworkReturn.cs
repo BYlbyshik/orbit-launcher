@@ -51,8 +51,9 @@ internal sealed partial class GroupNetworkWindow
         return MeshStack(toggle,MeshText("Orbit найдёт подтверждённых друзей через доступный локальный чат или привязанных ботов. Повторно вводить коды не нужно. VPN включается вручную.",13,Muted));
     }
 
-    // Both endpoints must have already matched the chat certificate to the
-    // approved member over a verified Orbit link. Never accept names or IPs.
+    // Only a proven chat identity or the TLS contact that exchanged the
+    // confirmed membership ticket can deliver a resume signal. The core
+    // authenticates the member again. Never match a nickname or IP.
     string? ReturnContact(string member,bool online)
     {
         if (meshClosed || !meshLoaded || !mesh.Established || mesh.NeedsApproval || mesh.Revoked || !mesh.Managed ||
@@ -63,7 +64,7 @@ internal sealed partial class GroupNetworkWindow
         // A paired bot already owns reconnection for this peer. In particular
         // a bot pause must not be bypassed by a second, concurrent initiator.
         if (coordinator?.Peer(member) is {} binding && (binding.Paused || coordinator.Enabled)) return null;
-        string? id=chat.SavedOrbitContact(mesh.Room,member);
+        string? id=chat.SavedOrbitContact(mesh.Room,member) ?? slot.ReturnPeers?.GetValueOrDefault(member);
         return id!=null && chat.KnowsOrbitContact(id) && (!online || chat.Online(id)) ? id : null;
     }
 

@@ -126,8 +126,15 @@ internal sealed partial class GroupNetworkWindow
         }
         if (s.Pending is not {} p || p.Ticket!=flow.Ticket)
         {
-            if (flow.Member is {} id && s.Members.Any(m=>m.ID==id && m.Linked))
+            if (flow.Member is {} id && s.Room==flow.Request.Room &&
+                s.Members.Any(m=>m.ID==id && m.Linked && m.Ticket==flow.Ticket))
+            {
                 connectedNames[flow.Peer]=id;
+                if (flow.Sent && s.Managed && !s.Revoked && s.Members.Any(m=>m.ID==id && m.Approved) &&
+                    Host.LocalService?.Invoke() is {Listening:true} chat && chat.KnowsOrbitContact(flow.Peer))
+                    Host.UpdateSlot(slot=>slot.Room!=s.Room || slot.Self!=s.Self ? slot :
+                        slot with {ReturnPeers=new(slot.ReturnPeers??new()) { [id]=flow.Peer }});
+            }
             EndRequest(flow,"");
             return;
         }

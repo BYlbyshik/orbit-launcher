@@ -22,6 +22,10 @@ sealed record NetworkSlot(string Room,string Name,bool Publish)
     public bool Offline { get; init; }
     public bool? HasPeers { get; init; }
     public string[] Paused { get; init; } = [];
+    // A verified directory exchange can supply a rendezvous route even when
+    // the peer is a phone without a native desktop chat pipe. This hint never
+    // links chat histories and cannot grant network or VPN permissions.
+    public Dictionary<string,string> ReturnPeers { get; init; } = new();
     internal bool Restorable => !Missing && !Revoked && !Offline &&
         CoordinationPeer.ValidId(Room,24) && CoordinationPeer.ValidId(Self,24);
     internal bool ShouldStart(CoordinationProfile profile)
@@ -58,8 +62,12 @@ sealed partial class TransportWindow
             var paused=source.Paused??[];
             if (paused.Length>0 && paused.Any(id=>!status.Members.Any(m=>m.ID==id && m.Approved)))
                 paused=paused.Where(id=>status.Members.Any(m=>m.ID==id && m.Approved)).ToArray();
+            var routes=source.ReturnPeers??new();
+            if (routes.Count>0 && (status.Revoked || routes.Keys.Any(id=>!status.Members.Any(m=>m.ID==id && m.Approved))))
+                routes=status.Revoked ? new() : routes.Where(x=>status.Members.Any(m=>m.ID==x.Key && m.Approved))
+                    .ToDictionary(x=>x.Key,x=>x.Value);
             next=source with { Name=status.Name, Self=status.Self, Revoked=status.Revoked, Missing=false,
-                Publish=status.Admin && (publish??ShouldPublish(status.Room)), Paused=paused,
+                Publish=status.Admin && (publish??ShouldPublish(status.Room)), Paused=paused, ReturnPeers=routes,
                 HasPeers=status.Managed && !status.NeedsApproval && status.Members.Any(m=>m.Approved) };
         }
         else if (previous!=null && !status.Joining && status.Room=="" && status.Error=="")
