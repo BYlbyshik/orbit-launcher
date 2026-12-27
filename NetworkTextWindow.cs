@@ -201,6 +201,7 @@ internal sealed partial class GroupNetworkWindow
                 control.Peer(member) is null ? "Нет прямой связи. Для резерва привяжите участника в настройках координации." :
                 !control.Connected ? "Нет прямой связи. Координация через Telegram отключена." :
                 control.Peer(member)?.Paused == true ? "Координация с участником на паузе." :
+                !control.CanBackup(member) ? "Подтвердите участие в сети и сверьте код с собеседником." :
                 "Нет прямой связи. Можно разрешить резервный чат.";
             hint.Text = message;
             hint.Foreground = error.Length == 0 ? Muted : Chrome(ThemeTone.Danger, "#FFFFACA8");
@@ -220,7 +221,7 @@ internal sealed partial class GroupNetworkWindow
             options.Visibility = peer == null ? Visibility.Collapsed : Visibility.Visible;
             consent.IsChecked = peer?.Backup == true;
             consent.IsEnabled = peer is { Backup: true } ||
-                (control.Connected && control.Enabled && peer is { Paused: false });
+                control.CanBackup(member);
             Buttons();
             Messages();
             ReadVisible();

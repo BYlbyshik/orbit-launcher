@@ -46,6 +46,23 @@ foreach ($pair in @(
     $text = $text.Replace($pair[0],$pair[1])
 }
 [IO.File]::WriteAllText($source,$text)
+# Exercise the real call WebViews with an oscillator. Deny hardware access in
+# the native host as well, even if a future JS change bypasses the fixture.
+$script = Join-Path $code 'Assets/LocalCall/call.js'
+$media = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GameChatMedia.js'))
+[IO.File]::WriteAllText($script, $media + [Environment]::NewLine + [IO.File]::ReadAllText($script))
+$call = Join-Path $code 'LocalCallBrowser.cs'
+$test = [IO.File]::ReadAllText($call)
+foreach ($change in @(
+    @('args.State = allowed ?', 'args.State = allowed && args.PermissionKind == CoreWebView2PermissionKind.Autoplay ?'),
+    @('browser.ScreenCaptureStarting += (_, args) => args.Cancel = !ready || settingsOnly || args.OriginalSourceFrameInfo.Source != Page;',
+      'browser.IsMuted = true; browser.ScreenCaptureStarting += (_, args) => args.Cancel = true;'),
+    @('window.Opacity = options.Opacity / 100d;', 'window.Opacity = 0;')
+)) {
+    if (!$test.Contains($change[0])) { throw 'Call fixture needs updated device guards.' }
+    $test = $test.Replace($change[0],$change[1])
+}
+[IO.File]::WriteAllText($call, $test)
 $project = Join-Path $code 'Orbit.csproj'
 $packages = Join-Path $root 'artifacts/packages'
 $properties = @('-r','win-x64',"-p:OrbitRuntimeVersion=$RuntimeVersion",'-p:TargetLatestRuntimePatch=true',
@@ -56,7 +73,7 @@ if ($LASTEXITCODE) { throw 'Local .NET packages for the desktop preview are requ
 dotnet build $project @properties --output $out --no-restore --nologo -v:q
 if ($LASTEXITCODE) { throw 'Transport harness build failed.' }
 $proc = Start-Process -FilePath (Join-Path $out 'Orbit.exe') -ArgumentList '--transport-check' -WorkingDirectory $work -PassThru -WindowStyle Hidden
-if (!$proc.WaitForExit(110000)) {
+if (!$proc.WaitForExit(145000)) {
     if (!$proc.HasExited) { $proc.Kill() }
     throw "Transport checks timed out in $work"
 }

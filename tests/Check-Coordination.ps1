@@ -1,7 +1,10 @@
-# Two local group hosts, no VPN adapters or real Telegram credentials.
+# Isolated local group hosts, no VPN adapters or real Telegram credentials.
+[CmdletBinding()]
+param([string]$TransportImage)
 $ErrorActionPreference = 'Stop'
 $root=Split-Path $PSScriptRoot
 $hostImage=Join-Path $root 'artifacts/transport/OrbitTransport.exe'
+if ($TransportImage) { $hostImage=(Resolve-Path -LiteralPath $TransportImage).Path }
 if (!(Test-Path -LiteralPath $hostImage)) {throw 'Build local transport first.'}
 $work=Join-Path ([IO.Path]::GetTempPath()) ('orbit-coordination-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null

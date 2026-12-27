@@ -39,6 +39,7 @@ internal sealed partial class GroupNetworkWindow
 
     void PublishDirectory(bool publish)
     {
+        if (publish && !mesh.Admin) return;
         Host.RememberNetwork(mesh,publish);
         RefreshDirectoryStatus(mesh);
         RefreshDirectory();
@@ -83,7 +84,7 @@ internal sealed partial class GroupNetworkWindow
     void RefreshDirectoryStatus(GroupStatus s)
     {
         if (meshClosed) return;
-        var current = s.Established && Host.ShouldPublish(s.Room)
+        var current = s.Admin && Host.ShouldPublish(s.Room)
             ? new RoomSignal("show",s.Room,s.Name,s.Stun!="") : null;
         bool changed=advertising!=current;
         if (changed)
@@ -167,7 +168,7 @@ internal sealed partial class GroupNetworkWindow
             }
             return;
         }
-        if (msg.Type=="ask")
+        if (mesh.Admin && msg.Type=="ask")
         {
             if (advertising==null || advertising!=(msg with {Type="show",Run=""}) ||
                 handled.TryGetValue(peer,out var last) && last.Until>now && last.Run==msg.Run ||
@@ -198,7 +199,7 @@ internal sealed partial class GroupNetworkWindow
 
     async Task StartExchange(Joining flow,string action,string code="")
     {
-        if (flow!=joining || flow.Busy || meshClosed) return;
+        if (flow!=joining || flow.Busy || meshClosed || (flow.Owner && !mesh.Admin)) return;
         flow.Busy=true;
         RefreshDirectory();
         MeshManual(action,"");
@@ -229,7 +230,7 @@ internal sealed partial class GroupNetworkWindow
     void AnswerRequest(string peer,RoomSignal msg,bool accept)
     {
         if (!applications.TryGetValue(peer,out var app) || app.Request!=msg ||
-            accept && (!CanJoin || app.Expires<=Environment.TickCount64 || Host.NetworkPeerName(peer)==null ||
+            accept && (!mesh.Admin || !CanJoin || app.Expires<=Environment.TickCount64 || Host.NetworkPeerName(peer)==null ||
                 advertising!=(msg with {Type="show",Run=""}))) return;
         applications.Remove(peer);
         handled[peer]=(msg.Run,Environment.TickCount64+180000);

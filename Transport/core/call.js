@@ -382,7 +382,9 @@ if(c.orbitNoCamera && c.caller) pc.addTransceiver('video',{direction:'sendrecv'}
       if (!['audio','video'].includes(obj.media) || seen.has(obj.id) || (c && c.id === obj.id)) return;
       if (!supported) {
         remember(obj.id);
-        signal(obj.id, 'decline').catch(() => {});
+        // A missing media engine is not an explicit decline. Older clients
+        // understand "end" even when they cannot display the reason.
+        signal(obj.id, 'end', {reason: 'unsupported'}).catch(() => {});
         return;
       }
       // Glare: keep the lower ID. Yielding never accepts the peer's invitation.
@@ -400,7 +402,9 @@ if(c.orbitNoCamera && c.caller) pc.addTransceiver('video',{direction:'sendrecv'}
     }
     if (!c || !current(c) || c.id !== obj.id) return;
     if (obj.type === 'end') {
-      finish(c, 'Собеседник завершил звонок.', false);
+      finish(c, c.caller && c.state === 'calling' && obj.reason === 'unsupported'
+        ? 'У собеседника недоступен WebRTC. Проверьте поддержку звонков на его устройстве.'
+        : 'Собеседник завершил звонок.', false);
     } else if (c.state === 'calling' && c.caller) {
       if (obj.type === 'accept') prepare(c).catch(e => fail(c, e));
       if (obj.type === 'busy') finish(c, 'Собеседник занят.', false);

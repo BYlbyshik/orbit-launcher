@@ -16,7 +16,7 @@ using System.Windows;
 
 namespace Orbit;
 
-// Two real peer processes, two isolated profiles, no external Bot API traffic,
+// Real local peer processes, isolated profiles, no external Bot API traffic,
 // no physical adapter. The test broker transports opaque messages only.
 static partial class CoordinationChecks
 {
@@ -28,7 +28,7 @@ static partial class CoordinationChecks
         throw new InvalidOperationException();
     }
     static void Stage(string name) {step=name;Console.WriteLine(name);}
-    static readonly ConcurrentQueue<object>[] inbox = [new(),new()];
+    static readonly ConcurrentQueue<object>[] inbox = [new(),new(),new()];
     static readonly ConcurrentQueue<string> wire=new();
     static int sequence, requests, outage;
     static string Name(int i) => "SyntheticOrbit"+i+"Bot";
@@ -39,7 +39,6 @@ static partial class CoordinationChecks
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken cancel)
         {
             Interlocked.Increment(ref requests);
-            int other=1-i;
             object result;
             var sender=new { id=Bot(i),is_bot=true,username=Name(i) };
             switch(req.RequestUri!.Segments.Last())
@@ -57,7 +56,9 @@ static partial class CoordinationChecks
                 case "sendMessage":
                     var body=await req.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken:cancel);
                     var destination=body.GetProperty("chat_id").ToString();
-                    Check(destination=="@"+Name(other)||destination==Bot(other).ToString());
+                    int other=Enumerable.Range(0,inbox.Length).Single(j=>
+                        destination=="@"+Name(j)||destination==Bot(j).ToString());
+                    Check(other!=i);
                     var text=body.GetProperty("text").GetString()!;
                     // Includes both complete ORBIT1. envelopes and ORBIT1.F. fragments.
                     Check(text.Length<=4096&&text.StartsWith("ORBIT1.",StringComparison.Ordinal)&&!text.Contains(Token(i)));
@@ -81,6 +82,7 @@ static partial class CoordinationChecks
         readonly SemaphoreSlim mutex=new(1,1);
         internal GroupStatus Status=new();
         internal bool HoldRecovery;
+        internal string? OfflineOwner;
         internal NetworkCoordination Coordinator=null!;
         Process? child;
         string endpoint="";
@@ -118,8 +120,9 @@ static partial class CoordinationChecks
                 Status=v with {Members=v.Members??[],Hints=v.Hints??[],Messages=v.Messages??[]};
                 Check(!Status.Active&&!Status.Starting);
                 // The remote service reports the deliberate edge loss on GET until the next command.
-                bool dropped=HoldRecovery&&index==1&&action==""&&!Status.Ready&&
-                    Status.Members is [{Linked:false}]&&Status.Pending==null&&
+                bool dropped=action==""&&!Status.Ready&&
+                    (HoldRecovery&&index==1&&Status.Members is [{Linked:false}]&&Status.Pending==null ||
+                     OfflineOwner!=null&&Status.Members.Any(m=>m.ID==OfflineOwner&&!m.Linked))&&
                     Status.Error=="Прямая связь прервана. Обменяйтесь новыми кодами с этим участником.";
                 Check(Status.Error==""||dropped);
                 // An unrelated invitation blocks automatic reconnect attempts. Keep the
@@ -201,6 +204,7 @@ static partial class CoordinationChecks
     {
         CheckLastText(path);
         await VisitCheck(image,Path.Combine(path,"visit"));
+        await OfflineOwnerCheck(image,Path.Combine(path,"offline-owner"));
         wire.Clear();
         foreach(var queue in inbox) queue.Clear();
         sequence=requests=outage=0;
@@ -236,7 +240,9 @@ static partial class CoordinationChecks
         Check(a.Status.Pending!.Verify==b.Status.Pending!.Verify);
         await a.Progress("confirm");await b.Progress("confirm");
         await Until(()=>a.Status.Pending?.Stage=="allow"&&b.Status.Pending?.Stage=="allow");
-        await a.Progress("allow");await b.Progress("allow");
+        // This two-peer fixture intentionally checks that a manually approved
+        // VPN permission survives recovery, without starting either adapter.
+        await a.Progress("allow-vpn");await b.Progress("allow-vpn");
         await Until(()=>a.Status.Ready&&b.Status.Ready);
         string sa=a.Status.Self,sb=b.Status.Self,room=a.Status.Room;
         string left=a.Status.Address,right=b.Status.Address;

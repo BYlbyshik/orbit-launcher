@@ -39,7 +39,7 @@ internal sealed partial class GroupNetworkWindow
         }
         foreach (var (peer,(request,_)) in applications)
         {
-            if (Host.NetworkPeerName(peer) is not {} contact) continue;
+            if (!mesh.Admin || Host.NetworkPeerName(peer) is not {} contact) continue;
             var yes=MeshButton("Пригласить",()=>AnswerRequest(peer,request,true),true);
             yes.IsEnabled=CanJoin;
             directory.Children.Add(MeshTile(true,MeshActionLine(MeshStack(
@@ -48,7 +48,7 @@ internal sealed partial class GroupNetworkWindow
                 MeshRow(yes,MeshButton("Отклонить",()=>AnswerRequest(peer,request,false))),710)));
         }
 
-        if (mesh.Established)
+        if (mesh.Admin)
         {
             var visibility=MeshButton(advertising==null ? "Показывать друзьям" : "Скрыть сеть",
                 ()=>PublishDirectory(advertising==null));
@@ -131,7 +131,7 @@ internal sealed partial class GroupNetworkWindow
         var visible = mesh.Hints.Where(h => h.Share && !mesh.Offers.Any(o => o.Peer == h.ID)).ToArray();
         if (visible.Length == 0 && !mesh.Members.Any(m => m.Linked)) return;
         var list = MeshStack(MeshText("Через общих друзей", 18, Text, true),
-            MeshText("Свяжитесь с другими участниками. После сверки вы сможете общаться и играть, даже если общий друг выйдет из сети.", 14, Muted));
+            MeshText("Подключитесь к другу и сверьте код. Для восстановления связи без администратора привяжите оба ПК в «Координации».", 14, Muted));
         if (!mesh.Share)
         {
             var enable = MeshButton("Разрешить знакомства", () =>

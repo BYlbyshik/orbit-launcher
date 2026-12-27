@@ -147,6 +147,20 @@ sealed partial class TransportWindow
             await host.network.RevokeSample();
             Verify(client.network.ChatOnlySample);
             host.CaptureCenter("network-permissions");
+            Step("Owner-only membership, personal VPN consent and separate member reconnection");
+            await host.network.CheckMembership(true);
+            await client.network.CheckMembership(false);
+            foreach (var panel in new[]{host.network,client.network})
+            {
+                bool owner = panel == host.network;
+                bool Has(string name) => FindCenter<Button>(panel,b=>AutomationProperties.GetName(b)==name) is {IsVisible:true};
+                Verify(Has("Добавить участника")==owner && Has("Код для участника")!=owner);
+                Verify(Has("Разрешить VPN"));
+                var more=FindCenter<Button>(panel,b=>b.ContextMenu?.Items.OfType<MenuItem>().Any(i=>i.Header as string=="Забыть на этом ПК…")==true);
+                Verify(more!=null && more.ContextMenu.Items.OfType<MenuItem>().Any(i=>i.Header as string=="Исключить из сети…")==owner);
+            }
+            host.CaptureCenter("network-admin");
+            client.CaptureCenter("network-member");
             Step("Network members in Chats: open the shared channel, exchange text, retain a draft and keep VPN off");
             using var primary=new OrbitSession(Application.Current,preview:false,networkPreview:true);
             using var secondary=new OrbitSession(Application.Current,preview:false,networkPreview:true);
@@ -197,6 +211,25 @@ sealed partial class TransportWindow
             await Task.Delay(300);
             host.CaptureCenter("one-person-compact");
             host.Width=1140;
+            primary.BindCallFixture(host,left);
+            secondary.BindCallFixture(client,right);
+            try
+            {
+                Step("Orbit only: leave a personal call ringing across two timer ticks, answer and verify voice");
+                await CheckDelayedAnswer(primary,secondary,right.Id);
+                Step("Orbit only: leave group invitation ringing, answer, verify voice with third member offline");
+                using var absent=NetworkSignalChecks.Client("Absent");
+                left.AddContact(absent.ContactCode());
+                right.AddContact(absent.ContactCode());
+                absent.Enable(false);
+                var room=left.CreateGroup("Вечерний чат",[right.Id,absent.Id]);
+                using var inviteTime=new CancellationTokenSource(10000);
+                Verify(await left.InviteGroup(room.Id,inviteTime.Token)==1);
+                right.DecideGroup(room.Id,true);
+                await CheckDelayedAnswer(primary,secondary,room.Conversation);
+                Verify(!left.LanListening && !right.LanListening && !host.network.SampleVpnOn && !client.network.SampleVpnOn);
+            }
+            finally { primary.EndCallFixture(); secondary.EndCallFixture(); }
             Step("Read archived history after changing networks");
             Verify(left.SavedOrbitContact(host.network.RoomId,leftMember.ID)==right.Id);
             host.SelectPage(true);
@@ -214,6 +247,29 @@ sealed partial class TransportWindow
             Verify(host.network!.SlotIdentity==original && host.network.StoredRestriction);
         }
         finally { host.Close();client.Close(); }
+    }
+
+    static async Task CheckDelayedAnswer(OrbitSession sender,OrbitSession recipient,string conversation)
+    {
+        await sender.DialFixture(conversation);
+        var outgoing=sender.TrackedFixture;
+        Verify(outgoing is { InCenter:true });
+        await Until(()=>Task.FromResult(recipient.TrackedFixture is { Ringing:true }));
+        var incoming=recipient.TrackedFixture!;
+        Verify(incoming.SessionId==outgoing!.SessionId && outgoing.Conversation==conversation);
+        // A signaling ACK alone passed on 3.0.6. Let both real DispatcherTimers
+        // fire before touching the answer control to catch its one-second reset.
+        await Task.Delay(2450);
+        Verify(recipient.TrackedFixture==incoming && incoming.Ringing && sender.TrackedFixture==outgoing);
+        await incoming.Answer();
+        Verify(!incoming.Ringing && incoming.InCenter);
+        await Until(async()=>await incoming.ReceivingFixture() && await outgoing.ReceivingFixture());
+        await Task.Delay(1250);
+        Verify(sender.TrackedFixture==outgoing && recipient.TrackedFixture==incoming &&
+            await incoming.ReceivingFixture() && await outgoing.ReceivingFixture());
+        outgoing.Shutdown();
+        incoming.Shutdown();
+        Verify(sender.TrackedFixture==null && recipient.TrackedFixture==null);
     }
 
     static T? FindCenter<T>(DependencyObject root, Func<T,bool> match) where T:FrameworkElement
@@ -718,6 +774,22 @@ sealed partial class TransportWindow
 
 sealed partial class OrbitSession
 {
+    internal LocalCall? TrackedFixture => localCall;
+    internal Task DialFixture(string peer) => CallContactAsync(peer);
+    internal void BindCallFixture(TransportWindow center, LocalMessenger service)
+    {
+        BindCenterFixture(center);
+        localChat=service;
+        service.CallSignalReceived+=OnCallSignal;
+    }
+
+    internal void EndCallFixture()
+    {
+        localCall?.Shutdown();
+        localChat!.CallSignalReceived-=OnCallSignal;
+        localChat=null;
+    }
+
     internal void BindCenterFixture(TransportWindow center)
     {
         transportWindow=center;
@@ -741,6 +813,20 @@ sealed partial class OrbitSession
 
 sealed partial class LocalCall
 {
+    internal async Task<bool> ReceivingFixture()
+    {
+        if (ended || browser is not { IsReady:true } || links.Values.Count(x=>x.Phase==Phase.Connected)!=1)
+            return false;
+        var core=browser.View.CoreWebView2;
+        await core.ExecuteScriptAsync("window.checkOrbitPackets()");
+        for (int attempt=0;attempt<30 && !ended;attempt++)
+        {
+            await Task.Delay(25);
+            if (!ended && int.TryParse(await core.ExecuteScriptAsync("window.orbitPackets"),out int n)) return n>2;
+        }
+        return false;
+    }
+
     internal void DisableFixtureSignal() => sendEnd=false;
 }
 
@@ -760,6 +846,24 @@ internal sealed partial class GroupNetworkWindow
     {
         Verify(await MeshCommand("create",alias:"Мира",name:name) is { Established:true,Active:false });
         Verify(advertising==null);
+    }
+    internal async Task CheckMembership(bool owner)
+    {
+        Verify(mesh.Managed && mesh.Admin==owner && mesh.CanInvite==owner && !mesh.Revoked && !mesh.NeedsApproval);
+        var other = mesh.Members.Single();
+        Verify(other.Approved && other.CanRevoke==owner && other.Founder!=owner);
+        Verify(mesh.OwnerID==(owner ? mesh.Self : other.ID));
+        Verify(!MayCommand("revoke-member",mesh.Self,""));
+        Verify(!MayCommand("revoke-member",other.ID,"outdated-ticket"));
+        Verify(MayCommand("revoke-member",other.ID,other.Ticket)==owner);
+        if (!owner)
+        {
+            PublishDirectory(true);
+            Verify(advertising==null && !Host.ShouldPublish(mesh.Room));
+            Verify(await MeshCommand("offer")==null);
+            Verify(await MeshCommand("revoke-member",peer:other.ID,ticket:other.Ticket)==null);
+        }
+        Verify(LinkedSample);
     }
     internal void PublishSample()=>PublishDirectory(true);
     internal Task RequestSample(string peer,RoomSignal ad)=>RequestAccess(peer,ad,"Лев","");

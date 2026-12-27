@@ -54,6 +54,14 @@ func newMockGroup(t *testing.T, first *groupService, name string, slot byte) (*g
 		p := first.profile
 		p.Self = groupIdentity{unique(12), name, slot, true}
 		p.Members = nil
+		if !g.newKey() {
+			t.Fatal("fixture key")
+		}
+		p.Auth = g.authority(first.profile.Auth.Owner)
+		if p.Auth == nil {
+			t.Fatal("fixture protection")
+		}
+		p.Auth.Mine = first.profile.issueGrant(first.key, p.Self, g.public())
 		if !g.save(p) {
 			t.Fatal("join fixture")
 		}
@@ -78,6 +86,12 @@ func mockMeshPair(t *testing.T, a, b *groupService) (*groupPeer, *groupPeer) {
 	left, right := a.profile.Self, b.profile.Self
 	p, x := mockEdge(a, right)
 	q, y := mockEdge(b, left)
+	a.mu.Lock()
+	p.public, p.owner, p.permit = b.public(), a.profile.Auth.Owner, b.profile.Auth.Mine
+	a.mu.Unlock()
+	b.mu.Lock()
+	q.public, q.owner, q.permit = a.public(), b.profile.Auth.Owner, a.profile.Auth.Mine
+	b.mu.Unlock()
 	relay := func(from, to *ipLink, pipe *groupPipe) {
 		for {
 			select {
@@ -104,7 +118,11 @@ func mockMeshPair(t *testing.T, a, b *groupService) (*groupPeer, *groupPeer) {
 		g, peer := entry.g, entry.p
 		eventually(t, "mesh greeting", func() bool { g.mu.Lock(); defer g.mu.Unlock(); return peer.hello })
 		g.mu.Lock()
-		ok := g.action(groupRequest{Action: "allow", Room: g.profile.Room, Ticket: peer.id, Session: peer.token})
+		access := "allow"
+		if !g.profile.knownMember(peer.remote.ID) {
+			access = "allow-vpn"
+		}
+		ok := g.action(groupRequest{Action: access, Room: g.profile.Room, Ticket: peer.id, Session: peer.token})
 		g.mu.Unlock()
 		if !ok {
 			t.Fatal("allow")

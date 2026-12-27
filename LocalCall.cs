@@ -251,7 +251,7 @@ sealed partial class LocalCall
     Rect? windowedBounds;
     WindowState windowedState;
     bool sendEnd = true;
-    bool ringing, joined, ended, wasConnected;
+    bool ringing, joined, ended, wasConnected, lanEnabled;
 
     string Title => room?.Name ?? caller!.DisplayName;
 
@@ -267,6 +267,7 @@ sealed partial class LocalCall
         this.rejoiningDirect = rejoiningDirect;
         this.closed = closed;
         token = lifetime.Token;
+        lanEnabled = messenger.Profile.Enabled;
         ringing = incoming;
         joined = !incoming && room is not null;
         idleDeadline = DateTime.UtcNow.AddSeconds(43);
@@ -764,7 +765,13 @@ sealed partial class LocalCall
         if (ended) return;
         CheckMobileVoice();
         var profile = messenger.Profile;
-        if (!profile.Enabled || (room is null && (messenger.IsBlocked(caller!.Id) ||
+        // Enabled controls LAN listeners only. An Orbit call can start with LAN
+        // off and must keep its normal reconnect deadline across route changes.
+        // Preserve the explicit LAN switch-off action for LAN-only calls.
+        bool disabledLan = lanEnabled && !profile.Enabled;
+        lanEnabled = profile.Enabled;
+        if ((disabledLan && !Targets().Any(messenger.HasOrbitRoute)) ||
+            (room is null && (messenger.IsBlocked(caller!.Id) ||
             profile.Contacts.All(contact => contact.Id != caller!.Id))) ||
             (room is not null && !profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)))
         {

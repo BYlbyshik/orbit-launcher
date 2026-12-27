@@ -31,7 +31,7 @@ sealed partial class TransportWindow
         var storage=NetworkPreferences;
         var slot=storage.ActiveNetwork;
         var previous=storage.Networks.GetValueOrDefault(slot);
-        var next=new NetworkSlot(status.Room,status.Name,publish??ShouldPublish(status.Room));
+        var next=new NetworkSlot(status.Room,status.Name,status.Admin && (publish??ShouldPublish(status.Room)));
         if (previous==next) return;
         storage.Networks[slot]=next;
         SaveNetworks?.Invoke();

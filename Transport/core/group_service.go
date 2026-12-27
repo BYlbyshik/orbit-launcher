@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -22,21 +23,26 @@ type groupIdentity struct {
 	Share bool
 }
 type groupProfile struct {
-	NoVPN               []string `json:",omitempty"`
-	Stun                string   `json:",omitempty"`
+	Auth                *groupAuthority `json:",omitempty"`
+	NoVPN               []string        `json:",omitempty"`
+	Stun                string          `json:",omitempty"`
 	Room, Name, Founder string
 	Subnet              byte
 	Self                groupIdentity
 	Members             []groupIdentity
 }
 type groupCard struct {
-	Target              string `json:",omitempty"`
-	Extended            bool   `json:",omitempty"`
-	Room, Name, Founder string
-	Subnet              byte
-	Sender              groupIdentity
-	Used                []byte
-	Code                string
+	Owner, Public, Signature []byte
+	Epochs                   *groupEpochs `json:",omitempty"`
+	Permit                   *groupPermit `json:",omitempty"`
+	MembersOnly              bool         `json:",omitempty"`
+	Target                   string       `json:",omitempty"`
+	Extended                 bool         `json:",omitempty"`
+	Room, Name, Founder      string
+	Subnet                   byte
+	Sender                   groupIdentity
+	Used                     []byte
+	Code                     string
 }
 type groupRequest struct {
 	Stun                                                   string
@@ -44,6 +50,7 @@ type groupRequest struct {
 	Share                                                  bool
 }
 type groupMemberView struct {
+	Approved, CanRevoke                       bool
 	ID, Ticket, Name, Address, Phase, Binding string
 	Founder, Allowed, Remote, Linked, Active  bool
 	MediaReady, IncomingCall, IncomingFile    bool
@@ -58,6 +65,9 @@ type groupPending struct {
 	Local, Remote, Capable                           bool
 }
 type groupView struct {
+	Managed, NeedsApproval, Revoked, CanInvite       bool
+	OwnerID                                          string
+	Forgotten                                        []groupMemberView
 	Messages, SentMessages                           []groupText
 	Stun                                             string
 	Room, Self, Name, Alias, Address, Error          string
@@ -68,6 +78,7 @@ type groupView struct {
 	Pending                                          *groupPending
 }
 type groupService struct {
+	key                             ed25519.PrivateKey
 	messages, sentMessages          []groupText
 	mu                              sync.Mutex
 	closed, loaded, joining, broken bool
@@ -83,6 +94,10 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	owner, public                   []byte
+	permit, issued                  *groupPermit
+	epochs                          groupEpochs
+	admitted, membersOnly           bool
 	expectedSlot                    byte
 	bridgeCapable                   bool
 	bridge                          *bridgeProgress
@@ -165,7 +180,7 @@ func (p groupProfile) valid() bool {
 		}
 		delete(ids, id)
 	}
-	return true
+	return p.authValid()
 }
 func (p groupProfile) knownMember(id string) bool {
 	for _, m := range p.Members {
@@ -212,7 +227,7 @@ func (g *groupService) load() {
 	if os.IsNotExist(err) {
 		return
 	}
-	read := err == nil && len(b) <= 131072 && json.Unmarshal(b, &g.profile) == nil
+	read := err == nil && g.readProfile(b)
 	if read && !validGroupStun(g.profile.Stun) {
 		// Older group settings accepted endpoints the transport could not use.
 		// Keep the room, identities and address assignments recoverable.
@@ -222,14 +237,30 @@ func (g *groupService) load() {
 	if !read || !g.profile.valid() {
 		g.profile = groupProfile{}
 		g.broken = true
-		g.issue = "Не удалось прочитать профиль сети. Файл сохранён без изменений."
+		g.issue = "Не удалось прочитать профиль сети или открыть ключ текущего пользователя. Файл сохранён без изменений."
+		return
+	}
+	if g.profile.Auth == nil && g.profile.Self.ID == g.profile.Founder {
+		if g.profile.Self.Slot != 1 || !g.initOwner(g.profile) {
+			g.broken = true
+			g.issue = "Не удалось защитить ключ создателя. Старый профиль сохранён."
+		}
+	} else if g.profile.Auth == nil {
+		g.issue = groupRenew
 	}
 }
 func (g *groupService) save(profile groupProfile) bool {
 	if g.broken || !profile.valid() {
 		return false
 	}
-	data, err := json.Marshal(profile)
+	var record any = profile
+	if profile.Auth != nil {
+		if !ed25519.PublicKey(profile.localPublic()).Equal(ed25519.PublicKey(g.public())) {
+			return false
+		}
+		record = groupStore{Version: 2, Profile: profile}
+	}
+	data, err := json.Marshal(record)
 	if err != nil {
 		return false
 	}
@@ -286,11 +317,11 @@ func (g *groupService) memberAllowed(i groupIdentity) bool {
 	}
 	return true
 }
-func (g *groupService) remember(p *groupPeer) bool {
+func (g *groupService) remember(p *groupPeer) bool { return g.rememberWith(p, g.profile) }
+func (g *groupService) rememberWith(p *groupPeer, next groupProfile) bool {
 	if !g.memberAllowed(p.remote) {
 		return false
 	}
-	next := g.profile
 	next.Members = nil
 	for _, m := range g.profile.Members {
 		if m.ID != p.remote.ID {
@@ -300,8 +331,13 @@ func (g *groupService) remember(p *groupPeer) bool {
 	next.Members = append(next.Members, p.remote)
 	// A user's explicit choice only applies to this handshake. Automatic
 	// reconnects and later alias updates always preserve existing restrictions.
-	if g.pending == p && (p.access == "allow-chat" || p.access == "allow-vpn") {
-		next = next.withVPN(p.remote.ID, p.access == "allow-vpn")
+	if g.pending == p {
+		// Plain allow may restore an existing, signed relationship, never
+		// silently enable a new IP route after enrollment, migration or forget.
+		keep := p.access == "allow" && g.profile.approved(p.remote.ID)
+		if !keep {
+			next = next.withVPN(p.remote.ID, p.access == "allow-vpn")
+		}
 	}
 	if !g.save(next) {
 		return false
@@ -326,8 +362,15 @@ func (g *groupService) card(raw string) string {
 	c := groupCard{Room: p.Room, Name: p.Name, Founder: p.Founder, Subnet: p.Subnet, Sender: p.Self, Code: raw, Extended: p.Stun != ""}
 	if g.pending != nil {
 		c.Target = g.pending.expected
+		c.MembersOnly = g.pending.membersOnly
 	}
 	var used [256]bool
+	used[1] = true
+	if p.Auth != nil {
+		for _, m := range p.Auth.Grants {
+			used[m.Slot] = true
+		}
+	}
 	for _, m := range p.Members {
 		used[m.Slot] = true
 	}
@@ -335,10 +378,11 @@ func (g *groupService) card(raw string) string {
 		used[m.Slot] = true
 	}
 	for slot := byte(1); slot <= groupMax; slot++ {
-		if used[slot] {
+		if used[slot] || p.Auth != nil && p.Auth.Epochs.at(slot) == 65535 {
 			c.Used = append(c.Used, slot)
 		}
 	}
+	g.signCard(&c)
 	b, _ := json.Marshal(c)
 	prefix := "OG3."
 	if strings.HasPrefix(raw, "ANS3.") {
@@ -376,6 +420,26 @@ func (g *groupService) startPeer(r groupRequest) bool {
 	if g.pending != nil {
 		return false
 	}
+	membersOnly := r.Action == "offer-member"
+	if membersOnly {
+		r.Action = "offer"
+	}
+	if g.profile.revoked() {
+		g.issue = groupDenied
+		return false
+	}
+	if r.Action == "offer" {
+		if g.profile.Auth == nil {
+			if g.profile.Room == "" || membersOnly || r.Peer != g.profile.Founder {
+				g.issue = groupRenew
+				return false
+			}
+		} else if !g.profile.owner() && r.Peer == "" && !membersOnly {
+			g.issue = "Приглашать новых участников может только создатель сети."
+			return false
+		}
+	}
+	var card groupCard
 	var id groupIdentity
 	var msg string
 	var slot byte
@@ -383,7 +447,7 @@ func (g *groupService) startPeer(r groupRequest) bool {
 		if g.member(r.Peer) != nil {
 			return false
 		}
-		if !g.profile.knownMember(r.Peer) {
+		if !g.profile.knownMember(r.Peer) && r.Peer != g.profile.Founder && !(g.profile.owner() && g.profile.Auth.grant(r.Peer) != nil) && !(membersOnly && validGroupID(r.Peer)) {
 			hint, ok := g.hints[r.Peer]
 			if !ok || !hint.Share || !g.memberAllowed(hint.groupIdentity) {
 				return false
@@ -397,6 +461,14 @@ func (g *groupService) startPeer(r groupRequest) bool {
 			g.issue = errInvalidCard.Error()
 			return false
 		}
+		if !g.verifyCard(c, true) {
+			return false
+		}
+		if c.MembersOnly && g.profile.Auth == nil {
+			g.issue = groupRenew
+			return false
+		}
+		card = c
 		local := g.profile.Stun
 		if g.profile.Room == "" {
 			local = r.Stun
@@ -428,6 +500,10 @@ func (g *groupService) startPeer(r groupRequest) bool {
 			g.joining = true
 		}
 		if !g.compatible(c) {
+			if g.joining {
+				g.profile = groupProfile{}
+				g.joining = false
+			}
 			return false
 		}
 		id = c.Sender
@@ -436,6 +512,19 @@ func (g *groupService) startPeer(r groupRequest) bool {
 		return false
 	}
 	p := &groupPeer{id: unique(12), expected: r.Peer, expectedSlot: slot, engine: newEngine(unique(8)), born: time.Now(), remote: id}
+	if g.profile.Auth == nil && !g.newKey() {
+		if g.joining {
+			g.profile = groupProfile{}
+			g.joining = false
+		}
+		return false
+	}
+	p.owner = card.Owner
+	if g.profile.Auth != nil {
+		p.owner = g.profile.Auth.Owner
+	}
+	p.public, p.permit = card.Public, card.Permit
+	p.membersOnly = membersOnly || card.MembersOnly
 	cfg := g.profile.config(r.Action == "answer")
 	if err := p.engine.command(r.Action, cfg, msg); err != nil {
 		g.issue = commandIssue(r.Action, err)
@@ -478,8 +567,10 @@ func (g *groupService) action(r groupRequest) bool {
 		id := groupIdentity{unique(12), r.Alias, 1, r.Share}
 		room := unique(12)
 		a, _ := hex.DecodeString(room)
-		return g.save(groupProfile{Stun: r.Stun, Room: room, Name: r.Name, Founder: id.ID, Subnet: 1 + a[0]%254, Self: id})
-	case "offer", "answer":
+		return g.initOwner(groupProfile{Stun: r.Stun, Room: room, Name: r.Name, Founder: id.ID, Subnet: 1 + a[0]%254, Self: id})
+	case "revoke-member":
+		return g.revokeMember(r)
+	case "offer", "offer-member", "answer":
 		return g.startPeer(r)
 	case "finish":
 		p := g.pending
@@ -496,6 +587,13 @@ func (g *groupService) action(r groupRequest) bool {
 			g.issue = errWrongOffer.Error()
 			return false
 		}
+		if !g.verifyCard(c, false) {
+			return false
+		}
+		if p.membersOnly && c.Sender.ID != g.profile.Founder && c.Permit == nil {
+			g.issue = groupRenew
+			return false
+		}
 		if !g.modeMatches(c, g.profile.Stun) || !g.compatible(c) {
 			return false
 		}
@@ -504,6 +602,10 @@ func (g *groupService) action(r groupRequest) bool {
 			return false
 		}
 		p.remote = c.Sender
+		p.public, p.permit = c.Public, c.Permit
+		if g.profile.Auth == nil {
+			p.owner = c.Owner
+		}
 		return true
 	case "confirm":
 		p := g.pending
@@ -555,7 +657,7 @@ func (g *groupService) action(r groupRequest) bool {
 		}
 		if r.Action == "vpn-on" || r.Action == "vpn-off" {
 			on := r.Action == "vpn-on"
-			if on && p != nil && !p.checks("", true) {
+			if on && (!g.profile.approved(r.Peer) || p != nil && !p.checks("", true)) {
 				return false
 			}
 			if g.profile.vpnAllowed(r.Peer) == on {
@@ -614,6 +716,7 @@ func (g *groupService) action(r groupRequest) bool {
 		}
 		g.profile = groupProfile{}
 		g.hints = make(map[string]groupHint)
+		g.key = nil
 		return true
 	}
 	return false

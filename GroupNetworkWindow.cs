@@ -21,6 +21,13 @@ internal sealed record GroupStatus
     public string Stun { get; init; } = "";
     public bool Share { get; init; }
     public bool Founder { get; init; }
+    public bool Managed { get; init; }
+    public bool NeedsApproval { get; init; }
+    public bool Revoked { get; init; }
+    public bool CanInvite { get; init; }
+    public string OwnerID { get; init; } = "";
+    public GroupMember[] Forgotten { get; init; } = [];
+    internal bool Admin => Established && Managed && Founder && CanInvite && !Revoked && !NeedsApproval;
     public bool Starting { get; init; }
     public bool Active { get; init; }
     public bool Ready { get; init; }
@@ -53,6 +60,8 @@ internal sealed record GroupMember
     public string Ticket { get; init; } = "";
     public string Binding { get; init; } = "";
     public bool Founder { get; init; }
+    public bool Approved { get; init; }
+    public bool CanRevoke { get; init; }
     public bool Allowed { get; init; }
     public bool Remote { get; init; }
     public bool Linked { get; init; }
@@ -201,6 +210,17 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         meshPoll.Start();
     }
 
+    bool MayCommand(string action, string peer, string ticket)
+    {
+        if (mesh.Revoked) return action is "" or "leave" or "stop" or "cancel";
+        if (action == "offer-member") return mesh.Established && mesh.Managed && !mesh.NeedsApproval;
+        if (action == "offer" && peer.Length == 0) return mesh.Admin;
+        if (action != "revoke-member") return true;
+        bool Match(GroupMember m) => m.CanRevoke && !m.Founder && m.ID == peer && m.Ticket == ticket;
+        return mesh.Admin && mesh.Pending == null && peer.Length != 0 && peer != mesh.Self &&
+            (Array.Exists(mesh.Members, Match) || Array.Exists(mesh.Forgotten, Match));
+    }
+
     // Commands share a single ordered queue. Preserve the room and ticket seen by
     // the originating control, even if an earlier response changes the screen.
     async Task<GroupStatus?> MeshCommand(string action, string code = "", string peer = "",
@@ -212,7 +232,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         await meshGate.WaitAsync();
         try
         {
-            if (meshClosed || meshEndpoint == null || mesh.Room != room) return null;
+            if (meshClosed || meshEndpoint == null || mesh.Room != room || !MayCommand(action, peer, ticket)) return null;
             using var request = new HttpRequestMessage(action == "" ? HttpMethod.Get : HttpMethod.Post, meshEndpoint);
             if (action != "")
             {
@@ -227,7 +247,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
             response.EnsureSuccessStatusCode();
             var state = JsonSerializer.Deserialize<GroupStatus>(await response.Content.ReadAsByteArrayAsync());
             if (meshClosed || meshEndpoint == null || state == null) return null;
-            mesh = state with { Members = state.Members ?? [], Hints = state.Hints ?? [], Offers = state.Offers ?? [], Messages = state.Messages ?? [] };
+            mesh = state with { Members = state.Members ?? [], Forgotten = state.Forgotten ?? [], Hints = state.Hints ?? [], Offers = state.Offers ?? [], Messages = state.Messages ?? [] };
             meshLoaded = true;
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException or ObjectDisposedException)
@@ -253,7 +273,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     async void ManualMesh(string action, string code = "", string peer = "", string ticket = "",
         string session = "", string alias = "", string name = "", bool share = false, string stun = "",bool publish = false)
     {
-        if (!meshLoaded || meshClosed || manualBusy) return;
+        if (!meshLoaded || meshClosed || manualBusy || !MayCommand(action, peer, ticket)) return;
         if (action is "answer" or "finish")
         {
             if (OrbitJoinCode.Parse(code) is not { Network:true } parsed || parsed.Answer != (action == "finish"))
@@ -264,8 +284,9 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         meshBody.IsEnabled = false;
         try
         {
-            MeshManual(action, peer);
+            if (action != "revoke-member") MeshManual(action, peer);
             var result = await MeshCommand(action, code.Trim(), peer, ticket, session, alias.Trim(), name.Trim(), share, stun.Trim());
+            if (!meshClosed && result is { Error.Length:0 } && action=="revoke-member") MeshManual(action, peer);
             if (!meshClosed && result is { Error.Length:0 } && action=="create" && result.Established)
                 PublishDirectory(publish);
             if (!meshClosed && result is { Error.Length:0 } && action=="leave") Host.ForgetCurrentSlot();

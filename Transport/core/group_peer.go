@@ -11,7 +11,10 @@ import (
 // Each pair is established and approved separately. Its member ID is a
 // routing hint, never a credential. A confirmed call/chat cannot join here.
 type groupNotice struct {
-	Bridge               bool `json:",omitempty"`
+	Proof                []byte       `json:",omitempty"`
+	Permit               *groupPermit `json:",omitempty"`
+	Epochs               *groupEpochs `json:",omitempty"`
+	Bridge               bool         `json:",omitempty"`
 	Kind, Room, From, To string
 	Who                  *groupIdentity
 	Binding              string
@@ -30,7 +33,7 @@ func validGroupBinding(s string) bool {
 }
 
 func (p *groupPeer) connected() bool {
-	return p != nil && p.pipe != nil && p.pipe.ctx.Err() == nil && p.hello && p.mine && p.theirs
+	return p != nil && p.pipe != nil && p.pipe.ctx.Err() == nil && p.hello && p.mine && p.theirs && p.admitted
 }
 
 // Caller holds e.mu. The welcome snapshot and current display must agree,
@@ -169,28 +172,22 @@ func (p *groupPeer) enqueue(n groupNotice) bool {
 func (p *groupPeer) send(kind string, id *groupIdentity) bool {
 	return p.enqueue(groupNotice{Kind: kind, Who: id})
 }
-func (g *groupService) greet(p *groupPeer, kind string) {
-	p.enqueue(groupNotice{Kind: kind, Room: g.profile.Room, Who: &g.profile.Self, Bridge: true})
-}
+
+// Authenticated greetings and membership are handled in group_membership.go.
 func (g *groupService) notice(p *groupPeer, n groupNotice) {
 	if !validGroupID(n.From) || p.other != "" && p.other != n.From {
 		return
 	}
 	if n.Kind == "hello" || n.Kind == "welcome" {
-		if n.Room != g.profile.Room || n.Who == nil || *n.Who != p.remote || n.Kind == "welcome" && n.To != p.token {
-			g.issue = "Сведения в приглашении не совпадают. Создайте новое приглашение."
-			g.drop(p)
-			return
-		}
-		p.other = n.From
-		p.bridgeCapable = n.Bridge
-		p.hello = true
-		if n.Kind == "hello" {
-			g.greet(p, "welcome")
-		}
+		g.greeting(p, n)
 		return
 	}
 	if !p.hello || n.From != p.other || n.To != p.token {
+		return
+	}
+	if n.Kind == "permit" && g.pending == p && p.mine && p.theirs && p.remote.ID == g.profile.Founder && g.profile.Auth == nil && n.Permit != nil {
+		p.issued = n.Permit
+		g.consent(p)
 		return
 	}
 	if n.Kind == "allow" {
@@ -202,6 +199,10 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 		return
 	}
 	switch n.Kind {
+	case "epochs":
+		if n.Epochs != nil {
+			g.mergeEpochs(*n.Epochs)
+		}
 	case "text-ack":
 		p.media.ack(n.Binding)
 	case "coord1":
@@ -238,15 +239,22 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 	}
 }
 func (g *groupService) consent(p *groupPeer) {
-	if g.pending != p || !p.connected() {
+	if g.pending != p || !p.hello || !p.mine || !p.theirs || p.admitted {
 		return
 	}
-	if !p.checks("", true) || !g.remember(p) {
+	if g.profile.Auth == nil && p.issued == nil {
+		return
+	}
+	if !p.checks("", true) || !g.admission(p) {
 		g.drop(p)
 		return
 	}
+	p.admitted = true
 	g.pending = nil
 	p.media.start(p)
+	if len(g.profile.Auth.Epochs.Values) > 0 {
+		p.enqueue(groupNotice{Kind: "epochs", Epochs: &g.profile.Auth.Epochs})
+	}
 	g.publishVPN(p)
 	for _, other := range g.peers {
 		if other == p || !other.connected() {
@@ -334,10 +342,11 @@ func (g *groupService) view() groupView {
 	}
 	profile := g.profile
 	v := groupView{Messages: append([]groupText{}, g.messages...), SentMessages: append([]groupText{}, g.sentMessages...), Stun: profile.Stun, Room: profile.Room, Self: profile.Self.ID, Name: profile.Name, Alias: profile.Self.Alias, Share: profile.Self.Share, Error: g.issue,
-		Founder: profile.Room != "" && profile.Self.ID == profile.Founder, Joining: g.joining, Pending: pending}
+		Founder: profile.owner(), Joining: g.joining, Pending: pending}
 	if profile.Room == "" {
 		return v
 	}
+	g.memberStatus(&v)
 	if g.device != nil {
 		v.Active = g.device.dev != nil
 		v.Starting = !v.Active
@@ -348,7 +357,9 @@ func (g *groupService) view() groupView {
 	v.Address = groupIP(profile.Subnet, profile.Self.Slot).String()
 	for _, m := range profile.Members {
 		row := groupMemberView{ID: m.ID, Name: m.Alias, Address: groupIP(profile.Subnet, m.Slot).String(), Phase: "offline", Founder: m.ID == profile.Founder}
-		row.Allowed = profile.vpnAllowed(m.ID)
+		row.Approved = profile.approved(m.ID)
+		row.CanRevoke = profile.owner() && row.Approved && !row.Founder
+		row.Allowed = row.Approved && profile.vpnAllowed(m.ID)
 		if p := g.member(m.ID); p != nil && p.connected() {
 			row.Ticket = p.id
 			row.Binding = p.binding

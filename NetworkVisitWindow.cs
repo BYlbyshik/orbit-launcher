@@ -112,7 +112,7 @@ internal sealed partial class GroupNetworkWindow
             card.Visibility=control.Connected&&!show?Visibility.Visible:Visibility.Collapsed;
             id.Text="ID моего бота   "+control.Own?.Id;
             form.Visibility=control.Visiting?Visibility.Collapsed:Visibility.Visible;
-            inviteBox.Visibility=coordinationGroup.Established?Visibility.Visible:Visibility.Collapsed;
+            inviteBox.Visibility=coordinationGroup.Admin?Visibility.Visible:Visibility.Collapsed;
             cancel.Visibility=control.Visiting?Visibility.Visible:Visibility.Collapsed;
             if (show&&!shown) scroll.Dispatcher.InvokeAsync(()=>prompt.BringIntoView());
             shown=show;

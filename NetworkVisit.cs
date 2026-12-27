@@ -73,10 +73,10 @@ sealed partial class NetworkCoordination
 
     internal async Task InviteContact(string raw)
     {
-        if (!state.Established||ReadContact(raw.Trim()) is not { } card ||
+        if (!state.Admin||ReadContact(raw.Trim()) is not { } card ||
             card.Inviter!=Own?.Id || !CanVisit(card.Recipient.Bot))
         {
-            Show("Проверьте код контакта, срок и ID приглашающего бота. Для приглашения нужна созданная сеть.");
+            Show("Проверьте код контакта, срок и ID приглашающего бота. Приглашать может администратор сети.");
             return;
         }
         var channel=new CoordinationPeer{Member="guest",Remote=card.Recipient,
@@ -103,7 +103,7 @@ sealed partial class NetworkCoordination
         GroupStatus? result=null;
         try
         {
-            if (v.Inviting) result=await command("offer","","","","");
+            if (v.Inviting) result=state.Admin ? await command("offer","","","","") : null;
             else if (JoinVisit!=null) result=await JoinVisit(v.Offer!,alias,stun);
             else result=await command("answer",v.Offer!,"","","");
         }

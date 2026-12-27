@@ -24,11 +24,17 @@ sealed partial class NetworkCoordination : IDisposable
         internal readonly CoordinationBinding Key=key;
         internal readonly long Expiry=Now+180;
         internal string Acknowledged="";
-        internal bool Sending;
+        internal bool Sending, Automatic;
     }
     readonly Dictionary<string,PendingBinding> waiting = new();
     readonly Dictionary<string,long> nextTry = new();
     readonly Dictionary<string,int> attempts = new();
+    // The group engine has one pending ticket. Presence probes never reserve
+    // it. Keep at most one authenticated request per binding while it is busy.
+    readonly Dictionary<string,(string Run,long Until)> probes = new();
+    readonly Dictionary<string,(CoordinationSignal Signal,long Order)> queued = new();
+    readonly Dictionary<string,long> lastReply = new();
+    long order;
     readonly Queue<NetworkBotMessage> received = new();
     readonly HashSet<string> linked = new();
     GroupStatus state = new();
@@ -44,6 +50,7 @@ sealed partial class NetworkCoordination : IDisposable
         internal readonly CoordinationPeer Peer = peer;
         internal readonly string Run = run, Ticket = ticket;
         internal readonly long Expiry = expiry;
+        internal long ProgressUntil = Now+30;
         internal string? Answer, Proof;
         internal bool CardSent, Finished, ProofSent, Compared;
     }
@@ -51,6 +58,34 @@ sealed partial class NetworkCoordination : IDisposable
     internal string Status { get; private set; } = "Выключено";
     internal bool Enabled => profile.Enabled;
     internal bool Startup => profile.Startup;
+    internal bool AutoBind => profile.AutoBind;
+    readonly Dictionary<string,string> offeredBinding = new();
+
+    internal void SetAutoBind(bool enabled)
+    {
+        if (closed || !Connected || state.Revoked || !profile.Fits(state)) return;
+        profile.AutoBind=enabled;
+        offeredBinding.Clear();
+        if (!enabled)
+            foreach (var id in waiting.Where(e=>e.Value.Automatic).Select(e=>e.Key).ToArray())
+                waiting.Remove(id);
+        if (!Save()) return;
+        Changed?.Invoke();
+        OfferBindings();
+    }
+
+    void OfferBindings()
+    {
+        if (!Connected || !profile.AutoBind || !CanCoordinate || visit!=null) return;
+        foreach (var member in state.Members)
+        {
+            if (!member.Linked || !member.Approved || member.Ticket.Length==0 ||
+                profile.ManualOnly.Contains(member.ID) || Waiting(member.ID) || Peer(member.ID)!=null ||
+                offeredBinding.GetValueOrDefault(member.ID)==member.Ticket) continue;
+            offeredBinding[member.ID]=member.Ticket;
+            _=Bind(member.ID,automatic:true);
+        }
+    }
     internal void SetStartup(bool run)
     {
         if (!Connected) return;
@@ -94,9 +129,13 @@ sealed partial class NetworkCoordination : IDisposable
         bot?.Dispose();
         bot=null;
         waiting.Clear();
+        offeredBinding.Clear();
         received.Clear();
         nextTry.Clear();
         attempts.Clear();
+        probes.Clear();
+        queued.Clear();
+        lastReply.Clear();
         linked.Clear();
         DropAttempt();
         Busy=false;
@@ -116,7 +155,7 @@ sealed partial class NetworkCoordination : IDisposable
     // Connecting a different bot invalidates all prior device bindings.
     internal async Task Enable(string token)
     {
-        if (closed||Busy||state.Joining) return;
+        if (closed||Busy||state.Joining||state.Revoked) return;
         token=token.Trim();
         bool restoring=token.Length==0 && profile.Enabled && profile.Fits(state);
         if (token.Length==0) token=profile.Token;
@@ -146,7 +185,12 @@ sealed partial class NetworkCoordination : IDisposable
                 }
             }
             if (cancel.IsCancellationRequested||state.Room!=room||state.Self!=self) return;
-            if (profile.Own?.Id!=who.Id || !profile.Fits(state)) profile.Peers.Clear();
+            if (profile.Own?.Id!=who.Id || !profile.Fits(state))
+            {
+                profile.Peers.Clear();
+                profile.ManualOnly.Clear();
+                profile.AutoBind=false;
+            }
             profile.Own=who; profile.Token=token;
             profile.Room=room; profile.Self=self; profile.Enabled=true;
             if (!Save()) return;
@@ -199,18 +243,21 @@ sealed partial class NetworkCoordination : IDisposable
     }
     internal void Forget(string member)
     {
+        if (CoordinationPeer.ValidId(member,24) && member!=profile.Self) profile.ManualOnly.Add(member);
         if (current?.Peer.Member==member) DropAttempt();
         waiting.Remove(member);
         profile.Peers.RemoveAll(p=>p.Member==member);
+        ResetPeer(member);
+        wakePoll?.Cancel();
         if (Save()) Show("Автосвязь с участником отключена.");
     }
     internal void Manual(string action, string member)
     {
         if (action=="leave") { ClearText(""); Disable(true);return; }
-        if (action=="forget") ClearText(member);
+        if (action is "forget" or "revoke-member") ClearText(member);
         if (action=="cancel" && visit?.Ticket==state.Pending?.Ticket) StopVisit(false);
-        if (visit!=null && action is "offer" or "answer" or "finish" or "create") StopVisit(false);
-        if (action=="forget" && Peer(member)!=null) { Forget(member);return; }
+        if (visit!=null && action is "offer" or "offer-member" or "answer" or "finish" or "create") StopVisit(false);
+        if ((action is "forget" or "revoke-member") && Peer(member)!=null) { Forget(member);return; }
         if (action is "cancel" or "disconnect")
         {
             if (member.Length==0 && current!=null) member=current.Peer.Member;
@@ -218,6 +265,8 @@ sealed partial class NetworkCoordination : IDisposable
             {
                 p.Paused=true;
                 waiting.Remove(member);
+                ResetPeer(member);
+                wakePoll?.Cancel();
                 if (current?.Peer==p)
                 {
                     if (action=="disconnect") DropAttempt();
@@ -226,22 +275,22 @@ sealed partial class NetworkCoordination : IDisposable
                 if (Save()) Show("Автосвязь приостановлена для этого участника.");
             }
         }
-        if (action is "offer" or "answer" or "confirm" or "allow" or "allow-chat" or "allow-vpn") current=null;
+        if (action is "offer" or "offer-member" or "answer" or "confirm" or "allow" or "allow-chat" or "allow-vpn") current=null;
     }
     internal void Resume(string member)
     {
         if (Peer(member) is not { } p) return;
         p.Paused=false;
-        nextTry.Remove(member);
-        attempts.Remove(member);
+        ResetPeer(member);
+        wakePoll?.Cancel();
         if (Save()) Show("Автосвязь разрешена.");
     }
-    internal async Task Bind(string member)
+    internal async Task Bind(string member,bool automatic=false)
     {
         var peer=state.Members.FirstOrDefault(p=>p.ID==member&&p.Linked);
-        if (bot is null||peer is null||Own is not { } own||!profile.Fits(state)||
+        if (bot is null||peer is null||!peer.Approved||!CanCoordinate||Own is not { } own||
             !CoordinationPeer.ValidId(member,24)||peer.Ticket.Length==0||Peer(member)!=null||Waiting(member)) return;
-        var entry=new PendingBinding(peer.Ticket,CoordinationBinding.Create(own));
+        var entry=new PendingBinding(peer.Ticket,CoordinationBinding.Create(own)){Automatic=automatic};
         waiting.Add(member,entry);
         await ExchangeBinding(member,entry,CoordinationBinding.Parse(peer.Binding)?.Nonce??"");
     }
@@ -266,9 +315,10 @@ sealed partial class NetworkCoordination : IDisposable
     }
     void CompleteBindings()
     {
+        if (!CanCoordinate) return;
         foreach (var (member,entry) in waiting.ToArray())
         {
-            var match=state.Members.FirstOrDefault(m=>m.ID==member&&m.Linked&&m.Ticket==entry.Ticket);
+            var match=state.Members.FirstOrDefault(m=>m.ID==member&&m.Approved&&m.Linked&&m.Ticket==entry.Ticket);
             if (match is null||entry.Expiry<Now) {waiting.Remove(member);continue;}
             if (entry.Sending||CoordinationBinding.Parse(match.Binding) is not { } other) continue;
             if (other.Bot==Own?.Id||profile.Peers.Any(p=>p.Remote.Bot==other.Bot)||other.Key==entry.Key.Key)
@@ -285,7 +335,9 @@ sealed partial class NetworkCoordination : IDisposable
             }
             if (other.Ack!=entry.Key.Nonce) continue;
             waiting.Remove(member);
+            profile.ManualOnly.Remove(member);
             profile.Peers.Add(new CoordinationPeer{Member=member,Local=entry.Key,Remote=other with {Ack=""}});
+            wakePoll?.Cancel();
             if (!Save()) return;
             Show("Привязка готова · @"+other.Username);
         }
@@ -304,7 +356,18 @@ sealed partial class NetworkCoordination : IDisposable
             {
                 Show("Не удалось прочитать профиль Windows. Переподключите бота."); return;
             }
-            if (profile.Enabled&&profile.Fits(group)) _=Enable("");
+            if (!group.Revoked && profile.Enabled && profile.Fits(group)) _=Enable("");
+        }
+        if (group.Revoked)
+        {
+            if (bot!=null || Busy) Halt();
+            if (profile.Enabled || profile.Peers.Count>0)
+            {
+                profile.Enabled=false;
+                profile.Peers.Clear();
+                Save();
+            }
+            return;
         }
         if (bot!=null && group.Established && profile.Room=="" && profile.Self=="" && profile.Peers.Count==0)
         {
@@ -317,16 +380,28 @@ sealed partial class NetworkCoordination : IDisposable
             if (bot!=null||Busy) Halt();
             return;
         }
+        if (group.Established && profile.Peers.RemoveAll(p=>
+            {
+                if (group.Members.Any(m=>m.ID==p.Member)) return false;
+                ResetPeer(p.Member);
+                linked.Remove(p.Member);
+                return true;
+            })>0)
+        {
+            if (current!=null && !profile.Peers.Contains(current.Peer)) DropAttempt();
+            wakePoll?.Cancel();
+            if (!Save()) return;
+        }
         if (bot is null||lifetime is null) return;
-        if (profile.Peers.RemoveAll(p=>!group.Members.Any(m=>m.ID==p.Member))>0&&!Save()) return;
         CompleteBindings();
+        OfferBindings();
         if (bot is null||lifetime is null) return;
         foreach (var p in group.Members)
         {
             if (p.Linked)
             {
                 if (current?.Peer.Member==p.ID) {current=null;Show("Прямая связь восстановлена.");}
-                linked.Add(p.ID);nextTry.Remove(p.ID);attempts.Remove(p.ID);
+                if (linked.Add(p.ID)) ResetPeer(p.ID);
             }
             else if (linked.Remove(p.ID)) nextTry[p.ID]=Now+3;
         }
@@ -338,7 +413,7 @@ sealed partial class NetworkCoordination : IDisposable
         {
             try
             {
-                var ids=profile.Peers.Where(p=>!p.Paused).Select(p=>p.Remote.Bot).ToList();
+                var ids=profile.Peers.Where(Authorized).Select(p=>p.Remote.Bot).ToList();
                 if (visit is { } v) ids.Add(v.Channel.Remote.Bot);
                 if (ids.Count==0) {await Task.Delay(600,cancel); continue;}
                 if (received.Count!=0) {await Task.Delay(250,cancel); continue;}
@@ -360,12 +435,28 @@ sealed partial class NetworkCoordination : IDisposable
                 {
                     Halt();profile.Enabled=false;Save();return;
                 }
-                var wait=e is NetworkBotException x ? Math.Clamp(x.RetryAfter,8,900) : 15;
+                var wait=e is NetworkBotException x ? Math.Clamp(x.RetryAfter,8,86400) : 15;
                 try {await Task.Delay(TimeSpan.FromSeconds(wait),cancel);}
                 catch(OperationCanceledException) {return;}
             }
         }
     }
+    void ResetPeer(string member)
+    {
+        probes.Remove(member);
+        queued.Remove(member);
+        lastReply.Remove(member);
+        nextTry.Remove(member);
+        attempts.Remove(member);
+    }
+
+    // Allowed describes the local VPN grant. It is not a requirement for an
+    // Orbit-only conversation. Membership and per-device approval are separate.
+    bool CanCoordinate => profile.Enabled && profile.Fits(state) && state.Established &&
+        state.Managed && !state.Revoked && !state.NeedsApproval;
+    bool Authorized(CoordinationPeer peer) => !peer.Paused && CanCoordinate &&
+        state.Members.Any(m=>m.ID==peer.Member && m.Approved);
+
     void RetryLater(string member)
     {
         int n=attempts.GetValueOrDefault(member);
@@ -374,7 +465,7 @@ sealed partial class NetworkCoordination : IDisposable
     }
     async Task Send(NetworkBotClient client,CoordinationPeer p,string kind,string run,string payload,CancellationToken cancel)
     {
-        if (cancel.IsCancellationRequested||p.Paused||!profile.Peers.Contains(p)||!profile.Fits(state)) return;
+        if (cancel.IsCancellationRequested || !profile.Peers.Contains(p) || !Authorized(p)) return;
         var signal=new CoordinationSignal(kind,run,payload,Now,checked(++p.Sent));
         if (!Save()) return;
         var text=p.Seal(profile.Room,profile.Self,signal);
@@ -383,11 +474,12 @@ sealed partial class NetworkCoordination : IDisposable
     }
     async Task Begin(CoordinationPeer p,string run,string? offer,CancellationToken cancel)
     {
-        if (state.Pending!=null || current!=null || linked.Contains(p.Member) || p.Paused) return;
+        if (cancel.IsCancellationRequested || state.Pending!=null || current!=null || linked.Contains(p.Member) ||
+            visit!=null || !profile.Peers.Contains(p) || !Authorized(p)) return;
         RetryLater(p.Member);
         var result=await command(offer==null?"offer":"answer",offer??"",p.Member,"","");
         if (result?.Pending is not { } pending || pending.Peer!=p.Member || pending.Ticket.Length==0) return;
-        if (cancel.IsCancellationRequested||p.Paused||!profile.Peers.Contains(p))
+        if (cancel.IsCancellationRequested || !Authorized(p) || !profile.Peers.Contains(p))
         {
             await DropTicket(p.Member,pending.Ticket);
             return;
@@ -403,7 +495,7 @@ sealed partial class NetworkCoordination : IDisposable
             return;
         }
         var p=profile.Peers.FirstOrDefault(b=>b.Remote.Bot==msg.Sender.Id);
-        if (p==null||p.Paused) return;
+        if (p==null || !Authorized(p)) return;
         var signal=p.Open(profile.Room,profile.Self,msg,Now);
         if (signal is null) return;
         p.Received=signal.Sequence;
@@ -411,10 +503,16 @@ sealed partial class NetworkCoordination : IDisposable
         if (signal.Kind=="text") {ReceiveText(p,signal);return;}
         if (linked.Contains(p.Member)||visit!=null) return;
         bool lead=p.IsLeader(profile.Self);
-        if (signal.Kind=="knock" && lead && current==null && state.Pending==null &&
-            nextTry.GetValueOrDefault(p.Member)-Now<1700)
+        if (signal.Kind=="knock")
         {
-            nextTry[p.Member]=Now;
+            if (current?.Peer==p) return;
+            var probe=probes.GetValueOrDefault(p.Member);
+            bool waiting=queued.TryGetValue(p.Member,out var older);
+            // Keep a valid response or offer ahead of a crossed notification.
+            // Otherwise a restarted peer needs the newest challenge echoed.
+            if (waiting && (older.Signal.Kind=="offer" ||
+                lead && older.Signal.Attempt==probe.Run && probe.Until>=Now)) return;
+            queued[p.Member]=(signal,waiting ? older.Order : ++order);
             return;
         }
         if (signal.Kind=="offer" && !lead)
@@ -429,7 +527,7 @@ sealed partial class NetworkCoordination : IDisposable
                 await CancelAttempt(prior);
                 if (cancel.IsCancellationRequested || !profile.Peers.Contains(p) || !profile.Fits(state)) return;
             }
-            await Begin(p,signal.Attempt,signal.Data,cancel);
+            if (current?.Peer!=p) queued[p.Member]=(signal,++order);
             return;
         }
         if (current is not { } a || a.Peer!=p || a.Run!=signal.Attempt) return;
@@ -443,13 +541,67 @@ sealed partial class NetworkCoordination : IDisposable
         if (state.Pending?.Ticket==a.Ticket)
             await command("cancel","",a.Peer.Member,a.Ticket,"");
     }
+    async Task Knock(NetworkBotClient client,CoordinationPeer p,string? echo,CancellationToken cancel)
+    {
+        string run=echo??Guid.NewGuid().ToString("N");
+        RetryLater(p.Member);
+        if (p.IsLeader(profile.Self)) probes[p.Member]=(run,Now+30);
+        // A follower's initial notification need not delay its first echo.
+        if (echo!=null || p.IsLeader(profile.Self)) lastReply[p.Member]=Now+8;
+        await Send(client,p,"knock",run,"",cancel);
+    }
+
+    async Task Reconnect(NetworkBotClient client,CancellationToken cancel)
+    {
+        if (state.Pending!=null || Now<nextSend || !CanCoordinate) return;
+        // A live request takes precedence over probing the next offline peer.
+        // Keep requests from other members while a different pair confirms.
+        foreach (var (member,entry) in queued.OrderBy(pair=>pair.Value.Order).ToArray())
+        {
+            var p=Peer(member);
+            var signal=entry.Signal;
+            if (p==null || !Authorized(p) || linked.Contains(member) || signal.Time<Now-180)
+            {
+                queued.Remove(member);
+                continue;
+            }
+            // A notification may be stale. With multiple bindings the leader
+            // allocates the only ticket after a fresh echo. If both sides
+            // knocked at once, retry without waiting for the offline backoff.
+            bool lead=p.IsLeader(profile.Self);
+            var probe=probes.GetValueOrDefault(member);
+            bool echo=lead && probe.Run==signal.Attempt && probe.Until>=Now;
+            if (signal.Kind=="knock" && !echo && lastReply.GetValueOrDefault(member)>Now) continue;
+            queued.Remove(member);
+            if (signal.Kind=="offer" || lead && (echo || profile.Peers.Count==1))
+            {
+                probes.Remove(member);
+                attempts.Remove(member);
+                lastReply[member]=Now+8;
+                await Begin(p,signal.Attempt,signal.Kind=="offer" ? signal.Data : null,cancel);
+            }
+            else await Knock(client,p,lead ? null : signal.Attempt,cancel);
+            return;
+        }
+
+        var peer=profile.Peers.Where(p=>!linked.Contains(p.Member) && nextTry.GetValueOrDefault(p.Member)<=Now &&
+            Authorized(p)).OrderBy(p=>nextTry.GetValueOrDefault(p.Member)).FirstOrDefault();
+        if (peer==null) return;
+        // Keep the immediate one-to-one flow. With multiple bindings an absent
+        // member (including the founder) cannot occupy the group's only ticket.
+        if (profile.Peers.Count==1 && peer.IsLeader(profile.Self))
+            await Begin(peer,Guid.NewGuid().ToString("N"),null,cancel);
+        else await Knock(client,peer,null,cancel);
+    }
+
     async Task Drive(NetworkBotClient client,CancellationToken cancel)
     {
         running=true;
         try
         {
-            if (current is { } expiring && (expiring.Expiry<Now || expiring.Peer.Paused ||
-                !profile.Peers.Contains(expiring.Peer)))
+            if (current is { } expiring && (expiring.Expiry<Now ||
+                profile.Peers.Count>1 && expiring.ProgressUntil<Now ||
+                !Authorized(expiring.Peer) || !profile.Peers.Contains(expiring.Peer)))
             {
                 await CancelAttempt(expiring);
                 Show("Прямой путь не найден. Доступно ручное приглашение.");
@@ -464,7 +616,9 @@ sealed partial class NetworkCoordination : IDisposable
                 while (count-->0 && received.TryDequeue(out var msg))
                 {
                     var n=seen.GetValueOrDefault(msg.Sender.Id);
-                    if (n>=6) continue;
+                    // Keep the remaining part of this bounded batch for the next
+                    // tick. In particular, do not discard consented backup texts.
+                    if (n>=6) { received.Enqueue(msg); continue; }
                     seen[msg.Sender.Id]=n+1;
                     await Receive(msg,cancel);
                     if (cancel.IsCancellationRequested) return;
@@ -473,17 +627,7 @@ sealed partial class NetworkCoordination : IDisposable
             if (visit is { } next) {await VisitStep(next);return;}
             if (current is null)
             {
-                if (state.Pending!=null || Now<nextSend) return;
-                var peer=profile.Peers.Where(p=>!p.Paused && !linked.Contains(p.Member) &&
-                    nextTry.GetValueOrDefault(p.Member)<=Now).OrderBy(p=>nextTry.GetValueOrDefault(p.Member)).FirstOrDefault();
-                if (peer==null) return;
-                string run=Guid.NewGuid().ToString("N");
-                if (peer.IsLeader(profile.Self)) await Begin(peer,run,null,cancel);
-                else
-                {
-                    RetryLater(peer.Member);
-                    await Send(client,peer,"knock",run,"",cancel);
-                }
+                await Reconnect(client,cancel);
                 return;
             }
             var a=current;
@@ -499,12 +643,14 @@ sealed partial class NetworkCoordination : IDisposable
             {
                 a.CardSent=true;
                 await Send(client,a.Peer,stage.Stage,a.Run,stage.Code,cancel);
+                a.ProgressUntil=Now+30;
                 return;
             }
             if (lead && a.Answer!=null && !a.Finished && stage.Stage=="offer")
             {
                 a.Finished=true;
                 await command("finish",a.Answer,id,a.Ticket,"");
+                a.ProgressUntil=Now+30;
                 return;
             }
             if (stage.Stage=="verify"&&stage.Capable&&stage.Verify.Length>0&&stage.Session.Length>0&&a.CardSent)
@@ -513,6 +659,7 @@ sealed partial class NetworkCoordination : IDisposable
                 {
                     a.ProofSent=true;
                     await Send(client,a.Peer,"compare",a.Run,stage.Verify,cancel);
+                    a.ProgressUntil=Now+30;
                     return;
                 }
                 if (!a.ProofSent || a.Proof==null) return;
@@ -528,17 +675,21 @@ sealed partial class NetworkCoordination : IDisposable
                 {
                     a.Compared=true;
                     await command("confirm","",id,a.Ticket,stage.Session);
+                    a.ProgressUntil=Now+30;
                 }
             }
             else if (stage.Stage=="allow" && a.Compared && !stage.Local && stage.Session.Length>0)
             {
+                // The engine retains the existing per-pair VPN grant on "allow".
+                // Never promote a chat-only contact or start the adapter here.
                 await command("allow","",id,a.Ticket,stage.Session);
             }
         }
         catch (Exception ex)
         {
             if (cancel.IsCancellationRequested) return;
-            if (ex is NetworkBotException issue) nextSend=Now+Math.Clamp(issue.RetryAfter,8,900);
+            if (ex is NetworkBotException issue && issue.Code is not ("blocked" or "recipient"))
+                nextSend=Math.Max(nextSend,Now+Math.Clamp(issue.RetryAfter,8,86400));
             if (current!=null)
             {
                 try {await CancelAttempt(current);} catch { current=null; }

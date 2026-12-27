@@ -136,7 +136,7 @@ internal sealed partial class GroupNetworkWindow
 
     static Border MeshMember(GroupMember item, string status, WrapPanel actions)
     {
-        var name = MeshText(item.Name + (item.Founder ? "   ·   Создатель" : ""), 16, Text, true);
+        var name = MeshText(item.Name + (item.Founder ? "   ·   Администратор" : ""), 16, Text, true);
         name.Margin = new Thickness(0, 0, 0, 2);
         var details = MeshText(item.Active ? $"{item.Address}   ·   {status}" : status, 13, Muted);
         details.Margin = default;
@@ -255,6 +255,12 @@ internal sealed partial class GroupNetworkWindow
             MeshNotice("Сохраните изменения или вернитесь назад перед созданием приглашения.");
             return;
         }
+        if (mesh.Established && !mesh.Admin)
+        {
+            MeshPage("home");
+            MeshNotice("Добавлять участников может только администратор сети.");
+            return;
+        }
         MeshPage(mesh.Established ? "invite" : "create");
     }
 
@@ -315,6 +321,8 @@ internal sealed partial class GroupNetworkWindow
     static bool SameMeshPage(GroupStatus a, GroupStatus b, string page)
     {
         if (a.Room != b.Room || a.Stun != b.Stun || a.Self != b.Self || a.Alias != b.Alias || a.Share != b.Share ||
+            a.OwnerID != b.OwnerID || a.Managed != b.Managed || a.NeedsApproval != b.NeedsApproval ||
+            a.Revoked != b.Revoked || a.CanInvite != b.CanInvite || !a.Forgotten.SequenceEqual(b.Forgotten) ||
             a.Name != b.Name || a.Joining != b.Joining || a.Founder != b.Founder || a.Address != b.Address) return false;
         var p = a.Pending;
         var q = b.Pending;
@@ -327,13 +335,14 @@ internal sealed partial class GroupNetworkWindow
         {
             var m = a.Members[i];
             var n = b.Members[i];
-            if (m.ID != n.ID || m.Name != n.Name || m.Founder != n.Founder || m.Ticket != n.Ticket ||
+            if (m.ID != n.ID || m.CanRevoke != n.CanRevoke || m.Approved != n.Approved || m.Name != n.Name || m.Founder != n.Founder || m.Ticket != n.Ticket ||
                 m.Linked != n.Linked || m.Remote != n.Remote || m.Allowed!=n.Allowed || m.Address != n.Address || m.Active != n.Active) return false;
         }
         return true;
     }
 
     Button meshStop=null!;
+    string drawnCoordination="";
     void DrawMesh()
     {
         var s = mesh;
@@ -342,17 +351,22 @@ internal sealed partial class GroupNetworkWindow
         var pending = s.Pending;
         meshStop.Visibility = s.Established || Failed ? Visibility.Visible : Visibility.Collapsed;
         profilePicker.Visibility = s.Established || Host.NetworkPreferences.Networks.Count>0 ? Visibility.Visible : Visibility.Collapsed;
-        meshCoordination.IsEnabled = joining==null && (!s.Joining || coordinator?.Visiting==true);
+        meshCoordination.IsEnabled = !s.Revoked && joining==null && (!s.Joining || coordinator?.Visiting==true);
         int linked = s.Members.Count(m => m.Linked);
         meshLight.Background = linked > 0 ? OrbitPalette.Accent : Muted;
-        meshSubhead.Text = s.Starting ? "Включаем VPN…" :
-            s.Established ? $"На связи   ·   {linked} из {s.Members.Length}" : "Сети Orbit";
+        meshSubhead.Text = s.Revoked ? "Доступ отозван" : s.NeedsApproval ? "Ожидает подтверждения" : s.Starting ? "Включаем VPN…" :
+            s.Established ? $"На связи со мной   ·   {linked}" : "Сети Orbit";
         if (pending != null) meshTime.Text = pending.Seconds > 0 ?
             $"Код действует ещё {pending.Seconds / 60}:{pending.Seconds % 60:00}" : "Ожидаем соединения…";
         ulong tx = 0, rx = 0;
         foreach (var m in s.Members) { tx += m.Tx; rx += m.Rx; }
         meshMeter.Text = $"Передано {MeshBytes(tx)}   ·   Получено {MeshBytes(rx)}";
-        if (drawn != null && drawnPage == meshPage && SameMeshPage(drawn, s, meshPage)) return;
+        string coordination = meshPage=="home" && coordinator!=null && s.Established ?
+            (coordinator.Connected ? "on" : "off") + string.Concat(s.Members.Select(m=>
+                coordinator.Peer(m.ID) is {} peer ? peer.Paused ? 'p' : 'a' : coordinator.Waiting(m.ID) ? 'w' : '-')) : "";
+        if (drawn != null && drawnPage == meshPage && SameMeshPage(drawn, s, meshPage) &&
+            (pending!=null || drawnCoordination==coordination)) return;
+        drawnCoordination=coordination;
 
         if (drawn?.Pending?.Ticket != pending?.Ticket || drawn?.Pending?.Stage != pending?.Stage ||
             drawn?.Room != s.Room)
@@ -370,6 +384,11 @@ internal sealed partial class GroupNetworkWindow
         foreach (var field in new[] { meshTime, meshMeter })
             if (field.Parent is StackPanel old) old.Children.Remove(field);
         meshBody.Children.Clear();
+        if (s.Revoked)
+        {
+            ShowRevocation(s);
+            return;
+        }
         if (coordinator?.Invitation is { } invite)
             meshBody.Children.Add(MeshTile(true,MeshText(invite,18,Text,true),MeshRow(
                 MeshButton("Посмотреть",OpenNetworkCoordination,true),
@@ -519,16 +538,13 @@ internal sealed partial class GroupNetworkWindow
     void MeshDashboard()
     {
         var s = mesh;
-        var route = s.Stun != "" ? "Через интернет" : "Локальная сеть";
-        var overview = MeshStack(MeshText(s.Name, 23, Text, true),
-            MeshText($"{s.Alias}   ·   {(s.Founder ? "Создатель" : "Участник")}   ·   {route}", 14, Muted));
-        var info = new DockPanel { Children = { MeshEmblem("\uE968", 48), overview } };
+        var info = NetworkHeading(s);
         var settings = MeshButton("Настройки сети", () => MeshPage("settings"));
         var hint = s.Starting ? "Ожидаем разрешения Windows. Выберите «Только Orbit», чтобы отменить включение VPN." :
             s.Active ? $"Участников с доступом по IP   ·   {s.Members.Count(m => m.Active)}. Переход на «Только Orbit» сохранит разговоры." :
             s.Ready ? "Для игр и других программ включите VPN на обоих устройствах. Windows может запросить разрешение." :
             s.Members.Any(m => m.Linked) ? "Для VPN разрешите сетевой доступ нужному участнику ниже. Каждый включает VPN у себя." :
-            "Добавьте участника. Для общения в Orbit VPN не нужен.";
+            "Чаты и звонки работают без VPN. Для игр разрешите доступ на обоих ПК.";
         var modes = MeshModes(
             () => { if (s.Active || s.Starting) ManualMesh("stop"); },
             () => { if (!s.Active && !s.Starting && s.Ready) ManualMesh("start"); },
@@ -544,51 +560,7 @@ internal sealed partial class GroupNetworkWindow
             summary.Children.Add(meshMeter);
         }
         meshBody.Children.Add(MeshTile(true, summary));
-        if (s.Pending==null)
-        {
-            ShowIntroductions();
-            ShowDirectory();
-        }
-        if (joining is {Ticket:null}) return;
-        var manual=new ContextMenu();
-        var invite=MeshButton("Добавить участника",()=>manual.IsOpen=true,true);
-        manual.PlacementTarget=invite;
-        OrbitSession.AddMenu(manual,"Создать приглашение",PrepareInvitation);
-        OrbitSession.AddMenu(manual,"Ввести код сети",()=>MeshPage("join"));
-        OrbitSession.AddMenu(manual,"Через бота…",OpenNetworkCoordination);
-        var title=MeshActionLine(MeshStack(MeshText($"Участники   ·   {s.Members.Length}", 19, Text, true),
-            MeshText("VPN открывает доступ к сетевым службам ПК. Выбирайте участников отдельно.", 13, Muted)),MeshRow(invite),600);
-        title.Margin=new Thickness(6,5,0,8);
-        meshBody.Children.Add(title);
-        foreach (var item in s.Members.OrderByDescending(m => m.Active).ThenByDescending(m => m.Linked).ThenBy(m => m.Name))
-        {
-            string note = !item.Linked ? item.Allowed ? "Не в сети   ·   VPN разрешён" : "Не в сети   ·   Только Orbit" :
-                item.Active ? "Полноценный VPN" : !item.Allowed ? "Только Orbit" :
-                !s.Active ? "Только Orbit   ·   VPN разрешён" :
-                !item.Remote ? "Только Orbit   ·   Ждём VPN друга" : "Только Orbit   ·   Подключаем VPN…";
-            var access=MeshButton(item.Allowed?"Запретить VPN":"Разрешить VPN",()=>
-            {
-                if (!item.Allowed && !MeshAsk($"Разрешить «{item.Name}» доступ к сетевым службам этого ПК, когда оба VPN включены?")) return;
-                ManualMesh(item.Allowed?"vpn-off":"vpn-on",peer:item.ID,ticket:item.Ticket);
-            });
-            var details = new ContextMenu();
-            var more=MeshButton("•••",()=>details.IsOpen=true);
-            more.ToolTip="Действия с участником";
-            details.PlacementTarget=more;
-            if (item.Active) OrbitSession.AddMenu(details,"Копировать IP",()=>CopyMesh(item.Address));
-            if (item.Linked) OrbitSession.AddMenu(details,"Отключить участника",()=>
-                ManualMesh("disconnect", peer: item.ID, ticket: item.Ticket));
-            OrbitSession.AddMenu(details,"Забыть участника…",()=>
-            {
-                if (MeshAsk($"Удалить участника «{item.Name}» и завершить прямое соединение?"))
-                    ManualMesh("forget",peer:item.ID,ticket:item.Ticket);
-            });
-            var actions = MeshRow(MeshChatButton(item.ID), access);
-            if (!item.Linked) actions.Children.Add(MeshButton("Пригласить", () => ManualMesh("offer", peer: item.ID)));
-            actions.Children.Add(more);
-            meshBody.Children.Add(MeshMember(item, note, actions));
-        }
-        if (s.Pending == null && joining == null) ShowNetworkNeighbours();
+        MembershipPanel(s);
     }
 
     bool MeshAsk(string text) => MessageBox.Show(Host, text, "Сеть Orbit",
@@ -623,7 +595,7 @@ internal sealed partial class GroupNetworkWindow
         if (create)
         {
             form.Children.Add(publish);
-            form.Children.Add(MeshText("Друзья из «Чатов» смогут запросить вход. Каждую заявку нужно подтвердить.",13,Muted));
+            form.Children.Add(MeshText("Вы станете администратором. Только вы сможете приглашать и исключать участников. Друзья смогут общаться без вас.",13,Muted));
         }
         bool internet = s.Stun != "";
         var lan = MeshButton("Локальная сеть", null);
@@ -692,11 +664,9 @@ internal sealed partial class GroupNetworkWindow
         meshBody.Children.Add(settings ? formCard : NetworkIntro(formCard));
         if (settings)
             meshBody.Children.Add(MeshTile(false, MeshText("Профиль на этом ПК", 18, Text, true),
-                MeshText("После выхода удалятся ваш постоянный адрес и список участников. Прямые соединения остальных компьютеров сохранятся.", 14, Muted),
-                MeshRow(MeshButton("Выйти из сети", () =>
-                {
-                    if (MeshAsk($"Выйти из сети «{s.Name}» и удалить локальный профиль?")) ManualMesh("leave");
-                }, danger: true))));
+                MeshText(s.Admin ? "При удалении профиля вы потеряете права администратора. Для временного выхода выберите «Отключиться»." :
+                    "При удалении профиля будут удалены ваш адрес и локальные подключения. Остальные участники сохранят связь.", 14, Muted),
+                MeshRow(MeshButton("Удалить профиль сети", () => LeaveProfile(s), danger: true))));
     }
 
     async void SaveRouteAndContinue(GroupStatus previous, string route, bool offer, string code)
@@ -758,8 +728,9 @@ internal sealed partial class GroupNetworkWindow
             case "offer":
             case "answer":
                 bool offer = p.Stage == "offer";
-                card.Children.Add(MeshText(offer ? "Передайте приглашение" : "Передайте ответ", 22, Text, true));
-                card.Children.Add(MeshText(offer ?
+                bool reconnect = offer && mesh.Established && !mesh.Admin;
+                card.Children.Add(MeshText(reconnect ? "Код для подключения" : offer ? "Передайте приглашение" : "Передайте ответ", 22, Text, true));
+                card.Children.Add(MeshText(reconnect ? "Передайте код участнику этой сети. После подключения включите координацию на обоих ПК для автоматического восстановления связи." : offer ?
                     "Отправьте код одному человеку в личной переписке. Попросите его принять приглашение и прислать ответ." :
                     "Отправьте этот код тому, кто пригласил вас. Дождитесь, пока собеседник введёт ответ.", 15, Muted));
                 card.Children.Add(meshTime);

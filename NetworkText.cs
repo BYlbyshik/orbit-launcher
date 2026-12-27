@@ -67,14 +67,16 @@ sealed partial class NetworkCoordination
         !closed && state.Established && state.Room == textRoom && state.Self == textSelf && member != textSelf
             ? state.Members?.FirstOrDefault(row => row.ID == member) : null;
 
-    internal bool BackupReady(string member) =>
-        Enabled && Connected && lifetime is { IsCancellationRequested: false } && profile.Fits(state) &&
-        Peer(member) is { Backup: true, Paused: false } && TextMember(member) != null;
+    internal bool CanBackup(string member) =>
+        Connected && lifetime is { IsCancellationRequested: false } && TextMember(member)!=null &&
+        Peer(member) is {} p && Authorized(p);
+
+    internal bool BackupReady(string member) => CanBackup(member) && Peer(member)?.Backup == true;
 
     internal void SetBackup(string member, bool allowed)
     {
         if (closed || Peer(member) is not { } p || p.Backup == allowed) return;
-        if (allowed && (TextMember(member) == null || !profile.Fits(state) || p.Paused || !Connected || !Enabled))
+        if (allowed && !CanBackup(member))
             return;
         p.Backup = allowed;
         if (!Save()) p.Backup = false;
