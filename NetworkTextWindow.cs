@@ -175,6 +175,7 @@ internal sealed partial class GroupNetworkWindow
                 var stamp = Label($"{channel}  ·  {line.At:HH:mm}", 11.5, Muted, line.ViaBot);
                 stamp.HorizontalAlignment = line.Mine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
                 bubble.Child = MeshStack(body, stamp);
+                bubble.ContextMenu = LocalChatAppearance.MessageMenu(line.Body, reason => { error = reason; Buttons(); });
                 messages.Children.Add(bubble);
             }
             if (follow) scroll.ScrollToEnd();

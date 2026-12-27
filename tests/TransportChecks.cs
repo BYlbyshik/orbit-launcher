@@ -23,6 +23,7 @@ namespace Orbit;
 // Entry point for the isolated build in Check-Transport.ps1 only.
 static class TransportChecks
 {
+    internal static string? Copied { get; set; }
     internal static bool Guest;
     static string step = "initialization";
     static int children;
@@ -193,7 +194,7 @@ sealed partial class TransportWindow
                 FindCenter<Button>(host,b=>b.Tag as string==leftKey)==null));
             host.SelectThread(leftKey);
             Verify(host.SelectedThread==null && host.localVisible);
-            var lanText = left.QueueMessage(right.Id,"Собираемся сегодня?");
+            var lanText = left.QueueMessage(right.Id,"Собираемся сегодня?\nВ 20:00 · 👋");
             await Until(()=>Task.FromResult(left.Profile.Messages.Any(m=>m.Id==lanText.Id && m.Delivered)));
             left.Enable(false);
             right.Enable(false);
@@ -201,6 +202,23 @@ sealed partial class TransportWindow
             var orbitText = right.QueueMessage(left.Id,"Да, буду в восемь.");
             await Until(()=>Task.FromResult(right.Profile.Messages.Any(m=>m.Id==orbitText.Id && m.Delivered)));
             Verify(left.Profile.Messages.Count(m=>m.Peer==right.Id)==2 && right.Profile.Messages.Count(m=>m.Peer==left.Id)==2);
+            Step("Copy incoming, outgoing and group message text without timestamps or sender");
+            foreach (var line in left.Profile.Messages.Where(m=>m.Peer==right.Id))
+            {
+                Border? Bubble() => FindCenter<Border>(host,b=>b.Tag is ValueTuple<bool,Guid> tag &&
+                    !tag.Item1 && tag.Item2==line.Id && b.ContextMenu!=null);
+                await Until(()=>Task.FromResult(Bubble()!=null));
+                var menu=Bubble()!.ContextMenu!;
+                var copy=menu.Items.OfType<MenuItem>().Single(i=>i.Header as string=="Копировать текст");
+                Verify(menu.Items.OfType<MenuItem>().Count()>=2);
+                Copied=null;
+                copy.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Verify(Copied==line.Text);
+            }
+            var sample=new Border {ContextMenu=LocalChatAppearance.MessageMenu(lanText.Text,_=>Verify(false))};
+            var groupRow=LocalChatAppearance.WithSender(sample,"Group sender");
+            ((MenuItem)groupRow.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Verify(Copied==lanText.Text);
             Step("Real native voice signaling and private media routes, no VPN or LAN");
             var call = Guid.NewGuid();
             var invitation=new TaskCompletionSource<ChatCallSignal>();

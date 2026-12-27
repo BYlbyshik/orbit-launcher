@@ -404,7 +404,11 @@ sealed partial class GameConsoleWindow
         }
         var media = row.Photo ?? row.Voice ?? row.Audio ?? row.File;
         if (media is not null) AddThreadMedia(stack, row, media);
-        if (row.Text.Length > 0) Line(row.Text, 15, "ConsoleText");
+        if (row.Text.Length > 0)
+        {
+            Line(row.Text, 15, "ConsoleText");
+            bubble.ContextMenu = LocalChatAppearance.MessageMenu(row.Text, ShowThreadStatus);
+        }
         var stamp = DateTimeOffset.FromUnixTimeMilliseconds(row.Time).LocalDateTime;
         string time = stamp.ToString(stamp.Date == DateTime.Today ? "HH:mm" : "dd.MM  HH:mm", CultureInfo.InvariantCulture);
         string state = row.Delivery switch

@@ -1,5 +1,5 @@
 // Orbit desktop. Only an explicit paste into the composer can supply a file.
-// No Clipboard API, no filesystem paths, no automatic send or incoming previews.
+// Clipboard writes require a click on the message menu. No clipboard reads.
 (() => {
   'use strict';
   if (window !== window.top || !/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\/(?:peer\/[0-9a-f]{24}\/)?$/i.test(location.href)) return;
@@ -15,6 +15,10 @@
       '#directHint{font-size:13px;color:var(--amber);line-height:1.55}',
       '#directPreview{display:block;max-height:180px;max-width:100%;object-fit:contain;border-radius:12px}',
       '#directPreview[hidden],#directAttach[hidden],#directHint[hidden]{display:none}',
+      '#copyMessage{position:fixed;z-index:10000;width:max-content;max-width:calc(100vw - 16px);min-height:40px;padding:10px 16px;',
+      'background:var(--surface,#18232c);color:var(--text,#fff);border:1px solid var(--line,#ffffff30);border-radius:13px;',
+      'box-shadow:0 10px 30px #0004;transform:none;font-size:14px;cursor:pointer}',
+      '#copyMessage:hover,#copyMessage:focus-visible{background:var(--tint,#2b4149);color:var(--accent,#acf8dc)}',
       '#msg{min-width:0;flex:1}'
     ].join('\n');
     document.head.append(style);
@@ -43,6 +47,52 @@
     composer.after(hint);
     const note = text => { hint.hidden = !text; hint.textContent = text; };
     message.addEventListener('input', () => note(''));
+    const messages = get('messages');
+    let copyButton;
+    function dismissCopy() {
+      const current = copyButton;
+      copyButton = null;
+      current?.remove(); // Removing a focused button also fires blur.
+    }
+    messages?.addEventListener('contextmenu', event => {
+      const bubble = event.target.closest('.message');
+      const body = bubble?.querySelector('bdi');
+      if (!event.isTrusted || !body?.textContent || bubble.parentNode !== messages) return;
+      event.preventDefault();
+      dismissCopy();
+      const text = body.textContent;
+      const copy = document.createElement('button');
+      copyButton = copy;
+      copy.id = 'copyMessage';
+      copy.type = 'button';
+      copy.textContent = 'Копировать текст';
+      document.body.append(copy);
+      copy.style.left = Math.max(8, Math.min(event.clientX, innerWidth - copy.offsetWidth - 8)) + 'px';
+      copy.style.top = Math.max(8, Math.min(event.clientY, innerHeight - copy.offsetHeight - 8)) + 'px';
+      copy.addEventListener('click', async e => {
+        if (!e.isTrusted || copy !== copyButton) return;
+        dismissCopy();
+        if (!body.isConnected || !body.getClientRects().length || body.textContent !== text) return;
+        try { await navigator.clipboard.writeText(text); }
+        catch { note('Буфер обмена недоступен. Попробуйте ещё раз.'); }
+      });
+      copy.addEventListener('blur', dismissCopy);
+      copy.focus({preventScroll:true});
+    });
+    document.addEventListener('pointerdown', e => {
+      if (copyButton && e.target !== copyButton) dismissCopy();
+    }, true);
+    document.addEventListener('keydown', e => {
+      if (copyButton && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        dismissCopy();
+      }
+    }, true);
+    document.addEventListener('scroll', dismissCopy, true);
+    window.addEventListener('blur', dismissCopy);
+    window.addEventListener('resize', dismissCopy);
+    document.addEventListener('visibilitychange', dismissCopy);
     let preview, previous;
     function clear() {
       if (preview) {

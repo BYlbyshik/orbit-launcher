@@ -75,6 +75,23 @@ def test(binary, screenshot=None, max_file=False, evidence=None):
             expect_js(pg, "document.querySelector('#messages .mine small')?.textContent.includes('Доставлено')")
             assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth")
         print("PASS matching code, two approvals and ACK", flush=True)
+        for pg in pages:
+            pg.evaluate("""() => {
+                window.testCopies=[];
+                Object.defineProperty(navigator,'clipboard',{value:{
+                    writeText: async text => window.testCopies.push(text)
+                }});
+            }""")
+            for selector in ('.mine', ':not(.mine)'):
+                bubble = pg.locator('#messages .message' + selector).first
+                bubble.locator('small').click(button='right')
+                pg.keyboard.press('Escape')
+                assert not pg.locator('#copyMessage').count()
+                bubble.locator('bdi').click(button='right')
+                pg.locator('#copyMessage').click()
+            copied = pg.evaluate("window.testCopies")
+            assert copied == ["Orbit • Тест <img onerror=alert()>"] * 2, repr(copied)
+        print("PASS message context menu, Escape and text-only copying in both directions", flush=True)
         if evidence:
             evidence.stage = "text"
             for n in range(7):

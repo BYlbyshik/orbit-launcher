@@ -1044,7 +1044,9 @@ sealed partial class OrbitSession
                 foreach (var transfer in transfers) AddTransferStatus(contents, transfer);
             else AddTransferStatus(details, first);
             card.Child = contents;
-            var actions = new ContextMenu();
+            var actions = first.Caption is { Length: > 0 } caption
+                ? LocalChatAppearance.MessageMenu(caption, reason => status.Text = reason) : new ContextMenu();
+            if (actions.Items.Count != 0) actions.Items.Add(new Separator());
             actions.Items.Add(DeleteHistoryItem(() => service.DeleteAttachment(first),
                 first.Outgoing && transfers.Any(file => file.Pending)));
             card.ContextMenu = actions;
@@ -1543,7 +1545,7 @@ sealed partial class OrbitSession
                     var time = Label(message.Stamp.ToLocalTime().ToString("HH:mm"), 11, Muted);
                     deliveryRow.Children.Add(time);
                     lines.Children.Add(deliveryRow);
-                    var actions = new ContextMenu();
+                    var actions = LocalChatAppearance.MessageMenu(message.Text, reason => status.Text = reason);
                     if (message.Outgoing)
                     {
                         string delivery = message switch
@@ -1577,7 +1579,7 @@ sealed partial class OrbitSession
                             actions.Items.Add(cancelItem);
                         }
                     }
-                    if (actions.Items.Count != 0) actions.Items.Add(new Separator());
+                    actions.Items.Add(new Separator());
                     actions.Items.Add(DeleteHistoryItem(() => service.DeleteMessage(message), message.Waiting));
                     bubble.ContextMenu = actions;
                     bubble.Tag = (false, message.Id);

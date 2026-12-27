@@ -78,6 +78,22 @@ static class LocalChatAppearance
         return badge;
     }
 
+    // Use the original text so the clipboard never includes wrapping, sender,
+    // timestamps, delivery state or the local path of an attachment.
+    internal static ContextMenu MessageMenu(string text, Action<string> onError)
+    {
+        var menu = new ContextMenu();
+        OrbitSession.AddMenu(menu, "Копировать текст", () =>
+        {
+            try { Clipboard.SetText(text); }
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException)
+            {
+                onError("Буфер обмена недоступен. Попробуйте ещё раз.");
+            }
+        });
+        return menu;
+    }
+
     internal static Border Bubble(bool outgoing, bool attachment = false)
     {
         var fill = outgoing ? OrbitGlass.Surface(true) : Chrome(ThemeTone.Inset, "#BB1B2740");

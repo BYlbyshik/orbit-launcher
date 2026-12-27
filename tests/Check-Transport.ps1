@@ -65,6 +65,11 @@ foreach ($change in @(
 }
 [IO.File]::WriteAllText($call, $test)
 $project = Join-Path $code 'Orbit.csproj'
+# Exercise the real message actions without reading or changing the user's clipboard.
+$chat = Join-Path $code 'LocalChatAppearance.cs'
+$source = [IO.File]::ReadAllText($chat)
+if (!$source.Contains('Clipboard.SetText(text);')) {throw 'Update chat clipboard fixture'}
+[IO.File]::WriteAllText($chat,$source.Replace('Clipboard.SetText(text);','TransportChecks.Copied = text;'))
 # Use fictitious adapter labels for the network settings screenshot.
 $picker = Join-Path $code 'NetworkRouteWindow.cs'
 $source = [IO.File]::ReadAllText($picker)
