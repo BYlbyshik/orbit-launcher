@@ -22,27 +22,33 @@ sealed partial class OrbitSession
     async void CallContact(string? conversation) => await CallContactAsync(conversation);
 
     async Task CallContactAsync(string? conversation, Func<bool>? allowed = null, bool background = false,
-        CancellationToken searchToken = default, Action? searchComplete = null, Guid? joinSession = null)
+        CancellationToken searchToken = default, Action? searchComplete = null, Guid? joinSession = null,
+        Action<string>? joinError = null)
     {
         if (exiting || preview || conversation is null || allowed?.Invoke() == false) return;
         try
         {
             var service = await GetLocalChat();
-            if (!service.Listening || allowed?.Invoke() == false) return;
+            if (allowed?.Invoke() == false) return;
+            if (!service.Listening) { joinError?.Invoke("Нет соединения. Проверьте «Сети» или включите LAN."); return; }
             var target = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == conversation);
             var room = service.Profile.Groups.FirstOrDefault(group => group.Conversation == conversation &&
                 group.State == ChatGroupState.Joined);
-            if (joinSession.HasValue && room is null) return;
+            if (joinSession.HasValue && room is null)
+            { joinError?.Invoke("Вы больше не состоите в этой группе."); return; }
             if (target is null && room is null || target is not null && service.IsBlocked(target.Id)) return;
             if (localCall is { } current)
             {
-                if (allowed is not null) return;
-                if (target is not null && current.Ringing && current.Conversation == target.Id) await current.Answer();
+                if (joinSession.HasValue && (current.Conversation!=conversation || current.SessionId!=joinSession))
+                { joinError?.Invoke("Уже идёт другой звонок. Сначала завершите его."); return; }
+                if (allowed is not null && !joinSession.HasValue) return;
+                if (current.Ringing && current.Conversation == conversation) await current.Answer();
                 else if (!background) OpenTrackedCall(current);
                 return;
             }
             if (DirectState.HasCall)
             {
+                joinError?.Invoke("Сначала завершите текущий звонок.");
                 if (!background && allowed is null) Report("Сначала завершите звонок в прямой связи.");
                 return;
             }
@@ -69,21 +75,29 @@ sealed partial class OrbitSession
                     rejoiningDirect: previous, background: background);
                 return;
             }
-            if (findingGroupCall) return;
+            if (findingGroupCall) { joinError?.Invoke("Ещё проверяем предыдущий групповой звонок. Повторите через несколько секунд."); return; }
             findingGroupCall = true;
             Task started;
             try
             {
                 // A stale "Join" button must never place a fresh call or join
                 // a different one if the displayed session ended mid-click.
-                var active = joinSession.HasValue ? await service.FindGroupCall(room, searchToken) :
-                    await service.CoordinateGroupCall(room, proposed, searchToken);
-                if (joinSession.HasValue && active != joinSession) return;
-                if (exiting || allowed?.Invoke() == false || !service.Listening ||
-                    !service.Profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)) return;
+                Guid? active=joinSession;
+                if (joinSession is Guid expected)
+                {
+                    var issue=await service.CheckGroupJoin(room,expected,searchToken);
+                    if (issue!=null) {joinError?.Invoke(issue);return;}
+                }
+                else active=await service.CoordinateGroupCall(room, proposed, searchToken);
+                if (exiting || allowed?.Invoke() == false || searchToken.IsCancellationRequested) return;
+                if (!service.Listening || !service.Profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined))
+                { joinError?.Invoke("Во время входа пропала связь с группой. Проверьте «Сети»."); return; }
+                if (DirectState.HasCall) { joinError?.Invoke("Уже открыт другой звонок."); return; }
                 if (localCall is { } arrived)
                 {
-                    if (allowed is not null) return;
+                    if (joinSession.HasValue && (arrived.SessionId!=joinSession || arrived.Conversation!=conversation))
+                    { joinError?.Invoke("Во время входа поступил другой звонок. Завершите его и повторите вход."); return; }
+                    if (allowed is not null && !joinSession.HasValue) return;
                     if (!arrived.Ringing || arrived.Conversation != conversation)
                     {
                         if (!background) OpenTrackedCall(arrived);
@@ -111,7 +125,12 @@ sealed partial class OrbitSession
             await started;
         }
         catch (OperationCanceledException) when (searchToken.IsCancellationRequested) { }
-        catch (Exception ex) when (ChatError(ex)) { if (!exiting) Report(ex.Message); }
+        catch (Exception ex) when (ChatError(ex))
+        {
+            if (exiting) return;
+            if (joinError!=null) joinError("Сбой при входе в звонок. Проверьте связь с группой и повторите.");
+            else Report(ex.Message);
+        }
     }
 
     async Task StartOutgoingCall(LocalMessenger service, ChatContact? target, ChatGroup? room, Guid session,
@@ -124,7 +143,7 @@ sealed partial class OrbitSession
         call.Show(showWindow: !background, keepInBackground: background);
         if (!await call.Start() && ReferenceEquals(localCall, call) && call.SessionId == session &&
             (room is not null || !call.HasMedia))
-            call.Fail(rejoiningDirect.HasValue ? "Не удалось восстановить звонок." : "Не удалось связаться с участниками.");
+            call.Fail(room!=null ? call.GroupFailure : rejoiningDirect.HasValue ? "Не удалось восстановить звонок." : "Не удалось связаться с участниками.");
     }
 
     void OnCallSignal(ChatCallSignal signal)
@@ -245,6 +264,11 @@ sealed partial class LocalCall
     readonly HashSet<(string Peer, Guid Member)> retiredMembers = new();
     readonly Guid memberInstance = Guid.NewGuid();
     Dictionary<string, PendingJoin>? pendingJoins;
+    string? groupIssue;
+    bool joinDelivered;
+    internal string GroupFailure => groupIssue ?? (joinDelivered ?
+        "Запрос входа доставлен, но никто не подтвердил подключение. Проверьте, что участники ещё в звонке." :
+        "Запрос не доставлен участникам группы. Проверьте связь с ними в «Сетях» и подтвердите контакты.");
     long joinDeadline;
     readonly bool incoming;
     readonly bool joiningGroup;
@@ -416,7 +440,7 @@ sealed partial class LocalCall
         if (room is not null)
         {
             messenger.AdvertiseGroupCall(room.Id, session);
-            if (!await JoinGroup() && !ended) Fail("Не удалось присоединиться к звонку.");
+            if (!await JoinGroup() && !ended) Fail(GroupFailure);
             return;
         }
         links.Add(caller!.Id, new Link(caller, Phase.WaitingOffer));
@@ -489,7 +513,7 @@ sealed partial class LocalCall
             if (!Current()) return;
             if (answering && relay && ice == null)
             {
-                if (!link.Established) LinkFailed(link);
+                if (!link.Established) LinkFailed(link,"Не открылся голосовой канал Orbit. Проверьте соединение с участником в «Сетях».");
                 return;
             }
             var addresses = offering || relay ? Array.Empty<string>() : await messenger.CallAddresses(link.Peer.Id, token);
@@ -536,7 +560,7 @@ sealed partial class LocalCall
         if (signal.Action == ChatCallAction.Join && !await Send(contact.Id, ChatCallAction.Ready))
         {
             if (links.TryGetValue(contact.Id, out var current) && current == link && !link.Established)
-                Drop(contact.Id);
+                LinkFailed(link,"Не удалось передать подтверждение входа в группу.");
             return;
         }
         if (!ended && offerer && links.TryGetValue(contact.Id, out var live) && live == link && link.Phase == Phase.Offering)
@@ -688,12 +712,27 @@ sealed partial class LocalCall
         }
     }
 
-    void LinkFailed(Link link)
+    void LinkFailed(Link link,string? reason=null)
     {
         if (ended || !links.TryGetValue(link.Peer.Id, out var current) || current != link) return;
         if (room is null) Fail(wasConnected || rejoiningDirect.HasValue
             ? "Не удалось восстановить связь." : "Не удалось установить прямую связь.");
-        else Drop(link.Peer.Id);
+        else
+        {
+            if (!link.Established) groupIssue=link.Peer.DisplayName+" · "+(reason??(link.Phase switch
+            {
+                Phase.WaitingOffer or Phase.WaitingAnswer => "Не завершён обмен параметрами звонка. Проверьте прямую связь с участником.",
+                _ => "Участник ответил, но звук не подключился. Проверьте соединение в «Сетях» и войдите повторно."
+            }));
+            Drop(link.Peer.Id);
+            if (!wasConnected && links.Count==0 && groupIssue!=null)
+            {
+                // Other contacts may still join. Bound the empty room wait
+                // after a failed handshake and preserve the original cause.
+                idleDeadline=DateTime.UtcNow.AddSeconds(8);
+                embedded?.ShowCallResult(groupIssue);
+            }
+        }
     }
 
     void Drop(string peer)
@@ -727,7 +766,11 @@ sealed partial class LocalCall
         var profile = messenger.Profile;
         var pending = Targets().Where(peer => profile.Contacts.Any(c => c.Id == peer) && !messenger.IsBlocked(peer))
             .ToDictionary(peer => peer, _ => new PendingJoin(), StringComparer.Ordinal);
-        if (pending.Count == 0) return false;
+        if (pending.Count == 0)
+        {
+            groupIssue="Нет подтверждённых контактов. Добавьте участника звонка через «Сети» и повторите.";
+            return false;
+        }
         pendingJoins = pending;
         joinDeadline = Environment.TickCount64 + 35000;
         await Task.WhenAll(pending.Select(row => SendJoin(row.Key, row.Value)));
@@ -739,6 +782,7 @@ sealed partial class LocalCall
         pending.RetryAt = long.MaxValue;
         pending.Attempts++;
         bool delivered = await Send(peer, ChatCallAction.Join);
+        joinDelivered |= delivered;
         // Never add a removed entry back after an asynchronous send.
         pending.RetryAt = Environment.TickCount64 + ((delivered ? 3000L : 1500L) << (pending.Attempts - 1));
     }
@@ -793,7 +837,9 @@ sealed partial class LocalCall
         }
         if (!ended && now < idleDeadline) RetryGroupJoin(profile);
         if (!ended && links.Count == 0 && now >= idleDeadline)
-            Fail(wasConnected ? "В звонке больше нет участников." : "Никто не ответил или прямой маршрут недоступен.");
+            Fail(wasConnected ? "В звонке больше нет участников." :
+                room!=null && (joiningGroup || incoming && joined || groupIssue!=null) ? GroupFailure :
+                "Никто не ответил или прямой маршрут недоступен.");
     }
 
     internal void Fail(string message)

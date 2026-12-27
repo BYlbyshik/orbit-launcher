@@ -188,11 +188,36 @@ static class BotProxyChecks
         catch (NetworkBotException e)
         {
             NoSecrets(e.ToString());
+            string diagnostic=e.Explain(config.Mode);
+            NoSecrets(diagnostic);
+            Check(diagnostic.Contains(failure==Failure.Certificate?"TLS":"SOCKS5") &&
+                !diagnostic.Contains(config.Address) && !diagnostic.Contains(Host),"Unexpected proxy diagnostic");
             Check(e.Code=="network" && e.InnerException==null,"Invalid error code");
             Console.WriteLine("PASS SOCKS5 rejected failure · "+failure);
             return;
         }
         throw new InvalidOperationException("Failed to reject invalid proxy or certificate");
+    }
+
+    static async Task CheckProbe()
+    {
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using var proxy=Listen();
+        var config=new NetworkBotProxy {Mode="socks5",Address=proxy.LocalEndpoint.ToString()!,
+            User="orbit-test",Password=Password};
+        var task=config.ProbeAsync(limit.Token);
+        using var connection=await proxy.AcceptTcpClientAsync(limit.Token);
+        await Socks(connection.GetStream(),true,limit.Token,Failure.Credentials);
+        try { await task; }
+        catch (NetworkBotException e)
+        {
+            string message=e.Explain(config.Mode);
+            NoSecrets(message);
+            Check(message.Contains("SOCKS5") && !message.Contains(config.Address),"Missing SOCKS5 hint");
+            Console.WriteLine("PASS Probe reports a safe SOCKS5 error");
+            return;
+        }
+        throw new InvalidOperationException("Failed to report proxy probe error");
     }
 
     static async Task CheckCancellation(bool tls)
@@ -257,6 +282,7 @@ static class BotProxyChecks
     static async Task Main()
     {
         CheckOptions();
+        await CheckProbe();
         using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request=new CertificateRequest("CN="+Host,key,HashAlgorithmName.SHA256);
         var names=new SubjectAlternativeNameBuilder();

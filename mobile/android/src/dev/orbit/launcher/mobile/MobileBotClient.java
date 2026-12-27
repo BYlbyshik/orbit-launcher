@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 /** Synchronous on dedicated workers. Poll and send may run concurrently.
  * The caller authenticates each reassembled ORBIT1 envelope independently.
@@ -43,6 +44,19 @@ final class MobileBotClient implements AutoCloseable {
         Message(Bot sender, String text) { this.sender = sender; this.text = text; }
     }
 
+    // Keep diagnostics independent of exceptions, HTTP response text and
+    // request URLs (the latter contain the bot token).
+    enum Stage {
+        INPUT("Проверка настроек"), IDENTITY("1 из 3 · Проверка токена"),
+        WEBHOOK("2 из 3 · Проверка webhook"), STORE("3 из 3 · Сохранение на телефоне"),
+        INBOX("Приём из Telegram");
+        final String title;
+        Stage(String title) { this.title=title; }
+        String failure(Failure error) {
+            return title+" · "+Failure.explain(error.code);
+        }
+    }
+
     static final class Failure extends IOException {
         final String code;
         final int retryAfter;
@@ -54,18 +68,20 @@ final class MobileBotClient implements AutoCloseable {
         }
         private static String explain(String code) {
             switch (code) {
-                case "token": return "Проверьте токен бота из @BotFather.";
+                case "token": return "Токен не принят. Скопируйте его целиком из @BotFather.";
                 case "webhook": return "У бота настроен webhook. Для Orbit нужен отдельный бот.";
-                case "conflict": return "Другой клиент уже получает сообщения этого бота.";
-                case "rate": return "Telegram просит подождать. Повторим позже.";
+                case "conflict": return "Бот уже используется. Отключите второй клиент или создайте отдельного бота.";
+                case "rate": return "Telegram ограничил запросы. Подождите перед повторной попыткой.";
                 case "recipient": return "Проверьте бота друга и разрешение Bot-to-Bot у обоих ботов.";
-                case "proxy": return "Укажите адрес и порт SOCKS5, например 127.0.0.1:1080.";
+                case "proxy": return "Укажите адрес и порт SOCKS5 в настройках прокси.";
                 case "proxyFields": return "Укажите логин и пароль вместе или оставьте оба поля пустыми. До 255 байт на поле.";
                 case "proxyAuth": return "Прокси отклонил вход. Проверьте логин и пароль SOCKS5.";
                 case "cancel": return "Подключение отменено.";
                 case "busy": return "Бот занят. Повторите позже.";
-                case "network": return "Telegram недоступен. Проверьте интернет и настройки прокси.";
-                default: return "Не удалось обменяться данными с Telegram.";
+                case "denied": return "Telegram отклонил запрос. Проверьте бота в @BotFather.";
+                case "timeout": return "Нет ответа в отведённое время. Проверьте интернет и прокси.";
+                case "network": return "Сбой запроса к Telegram. Проверьте интернет и настройки прокси.";
+                default: return "Неожиданный ответ Telegram. Проверьте прокси и повторите попытку.";
             }
         }
     }
@@ -124,6 +140,7 @@ final class MobileBotClient implements AutoCloseable {
             int status = http.request("/", null).status;
             if (status < 200 || status >= 400) throw new Failure("network");
         } catch (Failure e) { throw e; }
+        catch (java.net.SocketTimeoutException e) { throw new Failure("timeout"); }
         catch (Exception e) { throw new Failure(Thread.currentThread().isInterrupted() ? "cancel" : "network"); }
     }
 
@@ -141,8 +158,12 @@ final class MobileBotClient implements AutoCloseable {
     private volatile boolean closed;
     private long offset, nextPoll, nextSend;
 
+    static boolean validToken(String token) {
+        return token != null && token.matches("[0-9]{1,16}:[A-Za-z0-9_-]{20,128}");
+    }
+
     MobileBotClient(String token, Route route) throws Failure {
-        if (token == null || !token.matches("[0-9]{1,16}:[A-Za-z0-9_-]{20,128}")) throw new Failure("token");
+        if (!validToken(token)) throw new Failure("token");
         if (route == null) throw new Failure("proxy");
         base = "/bot" + token + "/";
         http = new MobileBotHttp(route);
@@ -200,7 +221,7 @@ final class MobileBotClient implements AutoCloseable {
                 ? new Bot(id, user) : null;
     }
 
-    private Failure failure(long code, long wait) {
+    private Failure failure(String method, long code, long wait) {
         if (code == 409) return new Failure(blocked = "conflict");
         if (code == 401) return new Failure(blocked = "token");
         if (code == 429 || wait > 0) {
@@ -208,7 +229,8 @@ final class MobileBotClient implements AutoCloseable {
             retry.accumulateAndGet(now() + seconds * 1000L, Math::max);
             return new Failure("rate", seconds);
         }
-        return new Failure(code == 400 || code == 403 ? "recipient" : code >= 500 ? "network" : "protocol");
+        if (code == 400 || code == 403) return new Failure("sendMessage".equals(method) ? "recipient" : "denied");
+        return new Failure(code >= 500 ? "network" : "protocol");
     }
 
     // Only return a safe error code. Paths contain tokens and Telegram may
@@ -222,11 +244,11 @@ final class MobileBotClient implements AutoCloseable {
             check(false);
             JSONObject root;
             try { root = new JSONObject(new String(reply.body, StandardCharsets.UTF_8)); }
-            catch (JSONException e) { throw failure(reply.status, -1); }
+            catch (JSONException e) { throw failure(method, reply.status, -1); }
             if (reply.status / 100 != 2 || !Boolean.TRUE.equals(root.opt("ok"))) {
                 long code = number(root, "error_code");
                 if (reply.status / 100 != 2 || code <= 0) code = reply.status;
-                throw failure(code, number(root.optJSONObject("parameters"), "retry_after"));
+                throw failure(method, code, number(root.optJSONObject("parameters"), "retry_after"));
             }
             Object result = root.opt("result");
             if (!(result instanceof JSONObject || result instanceof JSONArray)) throw new Failure("protocol");
@@ -234,18 +256,24 @@ final class MobileBotClient implements AutoCloseable {
         } catch (Failure e) { throw e; }
         catch (Exception e) {
             check(false);
-            throw new Failure("network");
+            throw new Failure(e instanceof java.net.SocketTimeoutException ? "timeout" : "network");
         }
     }
 
     Bot verify() throws Failure {
+        return verify(stage -> {});
+    }
+
+    Bot verify(Consumer<Stage> progress) throws Failure {
         check(false);
         if (!verifying.compareAndSet(false, true)) throw new Failure("busy");
         try {
             if (identity != null) return identity;
+            progress.accept(Stage.IDENTITY);
             Object me = request("getMe", object());
             Bot current = me instanceof JSONObject ? bot((JSONObject)me) : null;
-            if (current == null || current.username.isEmpty()) throw new Failure("token");
+            if (current == null || current.username.isEmpty()) throw new Failure("protocol");
+            progress.accept(Stage.WEBHOOK);
             Object info = request("getWebhookInfo", object());
             if (!(info instanceof JSONObject) || !(((JSONObject)info).opt("url") instanceof String))
                 throw new Failure("protocol");

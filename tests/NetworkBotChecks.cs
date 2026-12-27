@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,6 +27,7 @@ static class NetworkBotChecks
         internal int Calls, Polls, Status;
         internal string Hook = "";
         internal bool Throw;
+        internal Exception? Fault;
         internal Action? OnPoll;
         internal TaskCompletionSource? Hold, Started;
         internal NetworkBotClient Client() => new(Fake, this, () => Time, (ms, token) =>
@@ -44,6 +46,7 @@ static class NetworkBotChecks
             Verify(req.Method == HttpMethod.Post && req.RequestUri is
                 { Scheme: "https", Host: "api.telegram.org", Query: "", Fragment: "" });
             if (Throw) throw new HttpRequestException("private-test-value " + Fake);
+            if (Fault != null) throw Fault;
             if (Status != 0)
             {
                 int code = Status;
@@ -90,13 +93,18 @@ static class NetworkBotChecks
         }
     }
 
-    static async Task Expect(string code, Func<Task> command, int seconds = 0)
+    static async Task Expect(string code, Func<Task> command, int seconds = 0, string contains = "")
     {
         try { await command(); }
         catch (NetworkBotException ex)
         {
             Verify(ex.Code == code && ex.RetryAfter == seconds && !ex.ToString().Contains(Fake) &&
                 !ex.ToString().Contains("private-test-value") && ex.InnerException == null);
+            foreach (var mode in new[]{"direct","system","socks5","private-test-value"})
+            {
+                string hint = ex.Explain(mode);
+                Verify(hint.Length > 0 && hint.Contains(contains) && !hint.Contains(Fake) && !hint.Contains("private-test-value"));
+            }
             return;
         }
         throw new InvalidOperationException();
@@ -124,6 +132,39 @@ static class NetworkBotChecks
         }
         var throwing = new Fixture { Throw = true };
         using (var bot = throwing.Client()) await Expect("network", () => bot.VerifyAsync(None));
+        Step("Safe bot diagnostics and verification stage order");
+        await Expect("token", () => new NetworkBotClient("private-test-value", new Fixture()).VerifyAsync(None),
+            contains: "Неверный формат");
+        foreach (var (status,code) in new[]{(401,"token"), (403,"recipient"), (407,"protocol"), (502,"network")})
+        {
+            using var bot = new Fixture { Status=status }.Client();
+            await Expect(code, () => bot.VerifyAsync(None), contains: $"HTTP {status}");
+        }
+        var limited = new Fixture {Status=429};
+        using (var bot = limited.Client()) await Expect("rate", () => bot.VerifyAsync(None), 7, "7 с");
+        foreach (var (failure,hint) in new (Exception,string)[] {
+            (new TaskCanceledException("private-test-value"),"Время ожидания"),
+            (new HttpRequestException(HttpRequestError.NameResolutionError, Fake),"DNS"),
+            (new HttpRequestException(Fake,new SocketException((int)SocketError.ConnectionRefused)),"отклонено"),
+            (new HttpRequestException(HttpRequestError.InvalidResponse, Fake),"некорректный"),
+            (new HttpRequestException(HttpRequestError.SecureConnectionError, Fake),"TLS")
+        })
+        {
+            using var bot = new Fixture { Fault=failure }.Client();
+            await Expect("network", () => bot.VerifyAsync(None), contains: hint);
+        }
+        var stage = new Fixture();
+        using (var bot = stage.Client())
+        {
+            int callbacks = 0;
+            var context = SynchronizationContext.Current;
+            await bot.VerifyAsync(None, () => {
+                Verify(stage.Calls == 1 && SynchronizationContext.Current == context);
+                callbacks++;
+            });
+            await bot.VerifyAsync(None, () => callbacks++);
+            Verify(stage.Calls == 2 && callbacks == 1);
+        }
 
         Step("Private verified peers only, update IDs and removal during long poll");
         var f = new Fixture();

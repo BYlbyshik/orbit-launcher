@@ -224,6 +224,61 @@ static partial class CoordinationChecks
         Check(control.TextCount(member.ID) == 0);
     }
 
+    sealed class VerifyFixture(Func<string> fault) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken cancel)
+        {
+            string method=req.RequestUri!.Segments.Last();
+            if (method==fault()) await Task.Delay(-1,cancel);
+            if (method=="getMe" && fault()=="unauthorized")
+                return new(HttpStatusCode.Unauthorized){Content=JsonContent.Create(new {ok=false,description=Token(0)})};
+            object result=method switch
+            {
+                "getMe"=>new {id=Bot(0),username=Name(0),is_bot=true},
+                "getWebhookInfo"=>new {url=fault()=="webhook"?"https://hidden.invalid/"+Token(0):""},
+                _=>throw new InvalidOperationException()
+            };
+            return new(HttpStatusCode.OK){Content=JsonContent.Create(new {ok=true,result})};
+        }
+    }
+
+    static async Task CheckBotSteps(string folder)
+    {
+        Stage("Connection diagnostics survive refresh and distinguish input, getMe, webhook and local storage");
+        string fault="";
+        var state=new GroupStatus();
+        using var c=new NetworkCoordination((_,_,_,_,_)=>throw new InvalidOperationException(),folder,
+            token=>new NetworkBotClient(token,new VerifyFixture(()=>fault)));
+        c.Update(state);
+        await c.Enable("malformed");
+        Check(c.Check is {Phase:NetworkCoordination.CheckPhase.Token,Failed:true});
+        fault="unauthorized";
+        await c.Enable(Token(0));
+        Check(c.Check is {Phase:NetworkCoordination.CheckPhase.Telegram,Failed:true} &&
+            c.BotHealth.Contains("401") && !c.BotHealth.Contains(Token(0)));
+        fault="getWebhookInfo";
+        var task=c.Enable(Token(0));
+        Check(c.Busy && !c.Connected && c.Check.Phase==NetworkCoordination.CheckPhase.Webhook);
+        c.Disable(false);
+        await task.WaitAsync(TimeSpan.FromSeconds(2));
+        Check(!c.Check.Failed && !c.Busy && !c.Connected);
+        fault="webhook";
+        await c.Enable(Token(0));
+        c.Update(state);
+        Check(c.Check is {Phase:NetworkCoordination.CheckPhase.Webhook,Failed:true} &&
+            c.BotHealth.Contains("getWebhookInfo") && !c.BotHealth.Contains("hidden.invalid") && !c.BotHealth.Contains(Token(0)));
+        fault="";
+        await c.Enable(Token(0));
+        Check(c.Connected && c.Check is {Phase:NetworkCoordination.CheckPhase.Inbox,Failed:false});
+        var badPath=Path.Combine(folder,"not-a-folder");
+        File.WriteAllText(badPath,"test");
+        using var bad=new NetworkCoordination((_,_,_,_,_)=>throw new InvalidOperationException(),badPath,
+            token=>new NetworkBotClient(token,new VerifyFixture(()=>fault)));
+        bad.Update(state);
+        await bad.Enable(Token(0));
+        Check(!bad.Connected && bad.Check is {Phase:NetworkCoordination.CheckPhase.Profile,Failed:true});
+    }
+
     static async Task VerifyOfflineStartup(string folder)
     {
         Stage("Retain the protected bot through repeated failed startup verification and honour Telegram retry_after");
@@ -271,6 +326,7 @@ static partial class CoordinationChecks
     static async Task Run(string image,string path)
     {
         CheckLastText(path);
+        await CheckBotSteps(Path.Combine(path,"connection-steps"));
         await LanResumeCheck(image,Path.Combine(path,"lan-resume"));
         await VerifyOfflineStartup(Path.Combine(path,"startup"));
         await VisitCheck(image,Path.Combine(path,"visit"));

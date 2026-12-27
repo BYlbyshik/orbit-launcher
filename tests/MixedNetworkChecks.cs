@@ -207,6 +207,15 @@ static class MixedNetworkChecks
                 roster.Members.ToHashSet().SetEquals(participants.Select(p => p.Id)), "Only confirmed participants in the group call");
         }
         await CheckRoster(c, a);
+        // A competing session must neither replace the selected call nor
+        // prevent a delayed answer from its actual participants.
+        var separate=Guid.NewGuid();
+        b.AdvertiseGroupCall(room.Id,separate);
+        Require(await c.CheckGroupJoin(room,session,token)==null,"Join session A in a split call");
+        Require(await c.CheckGroupJoin(room,separate,token)==null,"Join session B in a split call");
+        Require(await c.CheckGroupJoin(room,Guid.NewGuid(),token)!=null,"Reject an expired Join click");
+        b.RetireGroupCall(separate);
+        Pass("Join checks the displayed session even with a competing active call");
         foreach (var peer in new[]{ b, c })
         {
             await Signal(a, peer, ChatCallAction.Invite);

@@ -47,4 +47,4 @@ if __name__ == '__main__':
     parser.add_argument('--port', required=True, type=int)
     parser.add_argument('--serial', required=True)
     args = parser.parse_args()
-    check(Mobile(args.adb, args.port, args.serial, True, '3.0.10-preview.1'))
+    check(Mobile(args.adb, args.port, args.serial, True, '3.0.11-preview.1'))

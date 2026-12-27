@@ -121,6 +121,7 @@ sealed partial class NetworkCoordination : IDisposable
 
     internal bool Connected => bot != null;
     internal NetworkBot? Own => profile.Own;
+    internal bool SameToken(string value) => value.Trim()==profile.Token;
     internal bool Busy { get; private set; }
     internal event Action? Changed;
     internal event Action? RecoveryChanged;
@@ -128,15 +129,38 @@ sealed partial class NetworkCoordination : IDisposable
     internal Func<bool>? ManualFlow { get; set; }
     internal bool AutoBusy => startingPeer!="" || current!=null;
     string startingPeer="";
-    internal string BotHealth { get; private set; }="Ваш бот выключен.";
+    internal enum CheckPhase { Off, Token, Telegram, Webhook, Profile, Inbox }
+    internal sealed record BotCheck(CheckPhase Phase, string Title, string Detail, string Route,
+        long Started, bool Failed=false, long RetryAt=0);
+    internal BotCheck Check { get; private set; }=new(CheckPhase.Off,"","","",0);
+    internal string BotHealth => Check.Phase==CheckPhase.Off ? "Ваш бот выключен." :
+        "Ваш бот · "+(Check.Failed?"проверка не удалась · ":"")+Check.Title+" · "+Check.Detail;
+    internal string BotSummary => Check.Failed ? Check.RetryAt>0 ? "Повтор подключения в "+Clock(Check.RetryAt) :
+        "Ошибка подключения бота" : Busy ? "Подключаем бота…" : "Бот отключён";
     readonly Dictionary<string,string> recoverySteps=new();
     readonly Dictionary<string,long> lastSignal=new();
     static string Clock(long seconds)=>DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime().ToString("HH:mm:ss");
-    void Health(string message)
+    // Keep connection diagnostics independent of peer, invitation and retry
+    // messages. Nothing here is persisted or derived from untrusted API text.
+    void Report(CheckPhase phase,string title,string detail,bool failed=false,long retryAt=0)
     {
-        if (closed || BotHealth==message) return;
-        BotHealth=message;
+        if (closed || (Check.Phase==phase && Check.Title==title && Check.Detail==detail &&
+            Check.Failed==failed && Check.RetryAt==retryAt && Check.Route==Proxy.Title)) return;
+        Check=new(phase,title,detail,Proxy.Title,Now,failed,retryAt);
         RecoveryChanged?.Invoke();
+    }
+    void Failure(CheckPhase phase,string reason,int delay=0)
+    {
+        string title=phase switch
+        {
+            CheckPhase.Token=>"Проверка токена и настроек",
+            CheckPhase.Telegram=>"Запрос к Telegram · getMe",
+            CheckPhase.Webhook=>"Проверка webhook · getWebhookInfo",
+            CheckPhase.Profile=>"Сохранение на этом ПК",
+            _=>"Приём сигналов · getUpdates"
+        };
+        Report(phase,title,reason,true,delay>0 ? Now+delay : 0);
+        Show(phase==CheckPhase.Inbox ? "Ошибка приёма сигналов" : "Не удалось подключить бота");
     }
     // Keep only the latest local observation per binding. No codes, addresses,
     // exception strings or Telegram payloads belong in the diagnostics.
@@ -152,7 +176,7 @@ sealed partial class NetworkCoordination : IDisposable
         if (p.Paused) return "Автосвязь на паузе. Нажмите «Возобновить» для повторной попытки.";
         if (state.Members.Any(m=>m.ID==member&&m.Linked))
             return recoverySteps.GetValueOrDefault(member,"Прямая связь работает. Восстановление не требуется.");
-        if (!Connected) return Busy ? "Проверяем вашего бота…" : "Нет связи с вашим ботом. Проверьте настройки выше.";
+        if (!Connected) return BotSummary+"  ·  Подробности вверху окна";
         if (!Authorized(p)) return "Для возврата нужно подтверждённое участие в сети.";
         var line=recoverySteps.GetValueOrDefault(member,"Ожидаем попытки восстановления.");
         if (lastSignal.TryGetValue(member,out var stamp))
@@ -176,15 +200,8 @@ sealed partial class NetworkCoordination : IDisposable
     }
     internal CoordinationPeer? Peer(string id) => profile.Peers.FirstOrDefault(p=>p.Member==id);
     internal bool Waiting(string member) => waiting.ContainsKey(member);
-    static string Explain(Exception e) => e is NetworkBotException problem ? problem.Code switch
-    {
-        "proxy" => "Проверьте адрес и параметры прокси Telegram.",
-        "token" or "unverified" => "Токен не принят. Проверьте его в BotFather.",
-        "conflict" or "webhook" => "Бот уже используется. Подключите отдельного бота.",
-        "rate" => "Telegram просит подождать. Повторим позже.",
-        "blocked" or "recipient" => "Проверьте режим Bot-to-Bot у обоих участников.",
-        _ => "Нет ответа от Telegram. Ручные приглашения доступны."
-    } : "Не удалось выполнить действие. Проверьте настройки бота.";
+    string Explain(Exception e) => e is NetworkBotException problem ? problem.Explain(Proxy.Mode) :
+        "Не удалось выполнить действие. Проверьте настройки бота.";
     // Called on the dispatcher after the OS reports a stable interface.
     // Avoid waiting out an offline peer's backoff or an old long poll.
     // Paused bindings, manual invitations and a live edge are never reset.
@@ -232,7 +249,7 @@ sealed partial class NetworkCoordination : IDisposable
         linked.Clear();
         recoverySteps.Clear();
         lastSignal.Clear();
-        Health("Ваш бот выключен.");
+        Report(CheckPhase.Off,"","");
         DropAttempt();
         Busy=false;
     }
@@ -243,7 +260,7 @@ sealed partial class NetworkCoordination : IDisposable
         {
             Halt();
             profile.Enabled=false;
-            Show("Не удалось защитить настройки в Windows. Координация остановлена.");
+            Failure(CheckPhase.Profile,"Не удалось сохранить защищённые настройки. Проверьте доступ к профилю Windows и свободное место.");
             return false;
         }
     }
@@ -261,8 +278,8 @@ sealed partial class NetworkCoordination : IDisposable
         var cancel=lifetime.Token;
         string room=state.Room,self=state.Self;
         Busy=true;
-        Health("Ваш бот · проверяем подключение к Telegram…");
-        Show("Проверяем бота…");
+        Report(CheckPhase.Token,"Проверяем формат токена","Проверяем настройки на этом ПК. Запрос ещё не отправлен.");
+        Show("Подключаем бота…");
         NetworkBotClient? next=null;
         try
         {
@@ -275,13 +292,23 @@ sealed partial class NetworkCoordination : IDisposable
                 wakeVerify=wake;
                 try
                 {
-                    try {who=await next.VerifyAsync(wake.Token);break;}
+                    try
+                    {
+                        Report(CheckPhase.Telegram,"Запрос к Telegram · getMe","Формат токена верный. Ждём данные бота.");
+                        Show("Подключаем бота…");
+                        who=await next.VerifyAsync(wake.Token,()=>
+                        {
+                            if (!wake.IsCancellationRequested)
+                                Report(CheckPhase.Webhook,"Проверяем webhook · getWebhookInfo",
+                                    "Telegram принял токен. Проверяем, свободен ли бот для приёма сообщений.");
+                        });
+                        break;
+                    }
                     catch (NetworkBotException ex) when (restoring && ex.Code is "network" or "protocol" or "rate")
                     {
                         if (cancel.IsCancellationRequested) return;
                         var seconds=Math.Max(retry,Math.Clamp(ex.RetryAfter,0,86400));
-                        Health("Ваш бот · проверка не удалась. "+Explain(ex)+" Повтор в "+Clock(Now+seconds)+".");
-                        Show($"Связь с Telegram недоступна. Повторим через {seconds} с. Ручные приглашения доступны.");
+                        Failure(Check.Phase,Explain(ex),seconds);
                         await Task.Delay(TimeSpan.FromSeconds(seconds),ex.Code=="rate" ? cancel : wake.Token);
                         retry=Math.Min(300,retry*2);
                     }
@@ -292,7 +319,13 @@ sealed partial class NetworkCoordination : IDisposable
                 }
                 finally {if (wakeVerify==wake) wakeVerify=null;}
             }
-            if (cancel.IsCancellationRequested||state.Room!=room||state.Self!=self) return;
+            if (cancel.IsCancellationRequested) return;
+            if (state.Room!=room||state.Self!=self)
+            {
+                Failure(CheckPhase.Profile,"Во время проверки сменилась сеть Orbit. Повторите подключение в нужной сети.");
+                return;
+            }
+            Report(CheckPhase.Profile,"Сохраняем настройки","Telegram принял токен. Webhook свободен.");
             if (profile.Own?.Id!=who.Id || !profile.Fits(state))
             {
                 profile.Peers.Clear();
@@ -304,7 +337,7 @@ sealed partial class NetworkCoordination : IDisposable
             if (!Save()) return;
             bot=next;
             next=null;
-            Health("Ваш бот проверен. Приём сигналов проверим при активной привязке.");
+            Report(CheckPhase.Inbox,"Бот подключён","Токен и webhook проверены. Для проверки приёма нужна активная привязка или приглашение.");
             Show("Подключён @"+who.Username);
             _=Poll(bot,cancel);
         }
@@ -313,8 +346,7 @@ sealed partial class NetworkCoordination : IDisposable
             if (!cancel.IsCancellationRequested)
             {
                 profile.Enabled=false;
-                Health("Ваш бот · ошибка проверки. "+Explain(e));
-                if (Save()) Show(Explain(e));
+                if (Save()) Failure(Check.Phase,Explain(e));
             }
         }
         finally
@@ -528,7 +560,7 @@ sealed partial class NetworkCoordination : IDisposable
     }
     async Task Poll(NetworkBotClient client,CancellationToken cancel)
     {
-        bool interrupted=false;
+        bool interrupted=false,checkingInbox=false;
         while (!cancel.IsCancellationRequested)
         {
             using var wake=CancellationTokenSource.CreateLinkedTokenSource(cancel);
@@ -537,17 +569,28 @@ sealed partial class NetworkCoordination : IDisposable
             {
                 var ids=profile.Peers.Where(Authorized).Select(p=>p.Remote.Bot).ToList();
                 if (visit is { } v) ids.Add(v.Channel.Remote.Bot);
-                if (ids.Count==0) {await Task.Delay(600,cancel); continue;}
+                if (ids.Count==0)
+                {
+                    if (checkingInbox && !Check.Failed)
+                        Report(CheckPhase.Inbox,"Бот подключён","Нет активных привязок или приглашений. Приём сигналов приостановлен.");
+                    checkingInbox=false;
+                    await Task.Delay(600,cancel); continue;
+                }
                 if (received.Count!=0) {await Task.Delay(250,cancel); continue;}
+                if (!checkingInbox && !Check.Failed)
+                    Report(CheckPhase.Inbox,"Приём сигналов · getUpdates","Токен и webhook проверены. Ждём первый ответ Telegram.");
+                checkingInbox=true;
                 var messages=await client.PollAsync(ids,wake.Token);
                 if (cancel.IsCancellationRequested) return;
-                Health("Ваш бот · Telegram отвечает на запросы входящих сигналов.");
+                bool recovered=Check.Failed;
+                Report(CheckPhase.Inbox,"Приём сигналов работает","Telegram отвечает на запросы входящих сигналов.");
                 if (interrupted)
                 {
                     interrupted=false;
                     RetryOfflinePeers();
                     Show("Связь с Telegram восстановлена.");
                 }
+                else if (recovered) Show("Приём сигналов восстановлен.");
                 foreach(var msg in messages) received.Enqueue(msg);
                 await Task.Delay(250,cancel);
             }
@@ -555,15 +598,13 @@ sealed partial class NetworkCoordination : IDisposable
             catch (Exception e)
             {
                 if (cancel.IsCancellationRequested) return;
-                Health("Ваш бот · ошибка получения сигналов. "+Explain(e));
-                Show(Explain(e));
                 if (e is NetworkBotException {Code:"conflict"} && recentOutage>=Now && lastConflictRetry+120<=Now)
                 {
                     // After a Wi-Fi handover the old getUpdates request can still
                     // exist server-side for 25 s. Allow one clean restart, never
                     // fight a second application repeatedly polling this bot.
                     lastConflictRetry=Now;
-                    Show("После смены сети ждём завершения прежнего подключения к Telegram…");
+                    Failure(CheckPhase.Inbox,"Конфликт запросов после смены сети. Ждём завершения прежнего подключения к Telegram.",27);
                     try {await Task.Delay(TimeSpan.FromSeconds(27),cancel);}
                     catch(OperationCanceledException) {return;}
                     if (!cancel.IsCancellationRequested && client==bot && profile.Enabled) _=Enable("");
@@ -571,11 +612,14 @@ sealed partial class NetworkCoordination : IDisposable
                 }
                 if (e is NetworkBotException {Code:"token" or "webhook" or "conflict"})
                 {
-                    Halt();profile.Enabled=false;Save();Health("Ваш бот остановлен. "+Explain(e));return;
+                    Halt();profile.Enabled=false;
+                    if (Save()) Failure(CheckPhase.Inbox,Explain(e));
+                    return;
                 }
                 bool limited=e is NetworkBotException {Code:"rate"};
                 if (!limited) {interrupted=true; recentOutage=Now+60;}
                 var wait=e is NetworkBotException x ? Math.Clamp(x.RetryAfter,8,86400) : 15;
+                Failure(CheckPhase.Inbox,Explain(e),wait);
                 try {await Task.Delay(TimeSpan.FromSeconds(wait),limited ? cancel : wake.Token);}
                 catch(OperationCanceledException) {if (cancel.IsCancellationRequested) return;}
             }

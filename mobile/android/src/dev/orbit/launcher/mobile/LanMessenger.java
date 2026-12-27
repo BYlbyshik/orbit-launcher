@@ -224,21 +224,21 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         }
     }
 
-    boolean sendCall(String peer, String session, int action, String sdp, int revision,
+    LanGroupJoinRetry.Receipt sendCall(String peer, String session, int action, String sdp, int revision,
                      String group, String member, String target) throws Exception {
         var contact = permitted(peer);
         if (contact == null || uuid(session) == null || !LanCallSignal.valid(action, sdp, revision, group) ||
                 !LanCallSignal.validMembers(action, session, group, member, target) ||
-                (group != null && !canCall(peer, group, action == LanCallSignal.END))) return false;
+                (group != null && !canCall(peer, group, action == LanCallSignal.END))) return LanGroupJoinRetry.Receipt.CONTACT;
         var request = frame("call-v2", UUID.randomUUID().toString(), sdp)
                 .put("CallId", session).put("CallAction", action).put("CallRevision", revision).put("CallScreenAudio", true)
                 .put("GroupId", group).put("CallMember", member).put("CallTarget", target);
         if (action >= LanCallSignal.REPAIR_REQUEST) {
             // A retry must not queue behind a full socket timeout for every old VPN route.
             var reply = exchangeCallFrame(contact, request, 4200, 1300);
-            return reply != null && "ack".equals(reply.optString("Kind"));
+            return LanGroupJoinRetry.Receipt.from(reply == null ? null : reply.optString("Kind"));
         }
-        return "ack".equals(exchange(contact, request));
+        return LanGroupJoinRetry.Receipt.from(exchange(contact, request));
     }
 
     private static final class GroupCallPresence {

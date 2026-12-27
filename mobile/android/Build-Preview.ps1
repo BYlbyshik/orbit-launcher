@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 if ($WithTransport -and !($Isolated -or $Release)) { throw 'Use -Isolated or -Release with -WithTransport.' }
 if ($Isolated -and $Release) { throw 'Isolated previews cannot be published as release updates.' }
 if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
-    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.10-Preview.1.apk'
+    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.11-Preview.1.apk'
 }
 if ($WithTransport) {
     $transportRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\artifacts\transport'))
@@ -148,8 +148,8 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
-$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30100' } else { '30037' }
-$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.10-preview.1' } else { '3.0-mobile-preview.37' }
+$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30110' } else { '30037' }
+$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.11-preview.1' } else { '3.0-mobile-preview.37' }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, '-R', $resources,
     '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)

@@ -127,7 +127,63 @@ internal sealed partial class GroupNetworkWindow
         var status=Line(settings,control.Status,16,true,Text);
         var identity=Line(settings,"");
         identity.Margin=new Thickness(0,0,0,6);
-        var health=Diagnostic(settings,"Состояние бота на этом ПК");
+        var health=MeshStack();
+        var banner=Visuals.Panel(Chrome(ThemeTone.Inset,"#7012202B"),14,new Thickness(14,11,14,10),MeshRule);
+        banner.Child=health;
+        banner.Margin=new Thickness(0,4,3,10);
+        AutomationProperties.SetName(banner,"Состояние бота на этом ПК");
+        settings.Children.Add(banner);
+        var detailHead=Line(health,"",15,true,Text);
+        var steps=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=4,Margin=new Thickness(-3,4,-3,6)};
+        var track=new (Border Bar,TextBlock Caption)[4];
+        string[] labels={"Токен","Telegram","Webhook","Профиль"};
+        for(int i=0;i<track.Length;i++)
+        {
+            var bar=Visuals.Panel(MeshRule,2);
+            bar.Height=4;
+            var label=MeshText(labels[i],12,Muted,true);
+            label.Margin=new Thickness(0,4,0,0);
+            track[i]=(bar,label);
+            var segment=MeshStack(bar,label);
+            segment.Margin=new Thickness(3,0,3,0);
+            steps.Children.Add(segment);
+        }
+        health.Children.Add(steps);
+        var detailBody=Line(health,"",14,false,Text);
+        var detailTime=Line(health,"",12.5);
+        detailTime.Margin=default;
+        var warning=Chrome(ThemeTone.Danger,"#FFFFA5A9");
+        var elapsed=new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromSeconds(1) };
+        void ShowTime()
+        {
+            var check=control.Check;
+            var stamp=DateTimeOffset.FromUnixTimeSeconds(check.Started).ToLocalTime().ToString("HH:mm:ss");
+            long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            string timing=check.RetryAt>0 ? (check.RetryAt>now ? "Повтор через "+(check.RetryAt-now)+" с" : "Повторяем…") :
+                control.Busy && !check.Failed ? "Прошло "+Math.Max(0,now-check.Started)+" с" : stamp;
+            detailTime.Text="Маршрут · "+check.Route+"     /     "+timing;
+        }
+        elapsed.Tick+=(_,_)=>ShowTime();
+        void RenderCheck()
+        {
+            var check=control.Check;
+            int stage=(int)check.Phase;
+            elapsed.Stop();
+            banner.Visibility=stage==0?Visibility.Collapsed:Visibility.Visible;
+            if (stage==0) return;
+            detailHead.Text=(stage<=4 ? "Шаг "+stage+" из 4  ·  ":"")+check.Title;
+            detailHead.Foreground=check.Failed?warning:Text;
+            detailBody.Text=check.Detail;
+            for(int i=0;i<track.Length;i++)
+            {
+                var (bar,caption)=track[i];
+                bool selected=i+1==stage;
+                bar.Background=selected && check.Failed ? warning : i<stage ? coordinationAccent : MeshRule;
+                caption.Foreground=selected && check.Failed ? warning : selected ? Text : Muted;
+            }
+            ShowTime();
+            if (check.RetryAt>0 || control.Busy && !check.Failed) elapsed.Start();
+        }
         var tokenEdge=Chrome(ThemeTone.Edge,"#617D96BC");
         var tokenPanel=Panel(Chrome(ThemeTone.Inset,"#CD11182B"),14,new Thickness(1),tokenEdge);
         tokenPanel.Margin=new Thickness(0,0,3,7);
@@ -141,6 +197,8 @@ internal sealed partial class GroupNetworkWindow
         AutomationProperties.SetName(token,"Токен бота из BotFather");
         var account=MeshStack();
         settings.Children.Add(account);
+        var hints=MeshStack();
+        account.Children.Add(hints);
         void Step(string number,string title,string hint)
         {
             var badge=Panel(MeshControl,11);
@@ -151,7 +209,7 @@ internal sealed partial class GroupNetworkWindow
             numeral.HorizontalAlignment=HorizontalAlignment.Center;
             numeral.VerticalAlignment=VerticalAlignment.Center;
             badge.Child=numeral;
-            account.Children.Add(new DockPanel {Margin=new Thickness(0,8,0,0),Children={
+            hints.Children.Add(new DockPanel {Margin=new Thickness(0,8,0,0),Children={
                 badge,MeshStack(MeshText(title,15,Text,true),MeshText(hint,13.5,Muted))}});
         }
         Step("1","Создайте своего бота","Откройте @BotFather в Telegram. Отправьте /newbot, задайте имя и уникальное имя пользователя с окончанием bot.");
@@ -165,9 +223,14 @@ internal sealed partial class GroupNetworkWindow
             catch(System.Runtime.InteropServices.ExternalException){status.Text="Введите /newbot в чате @BotFather.";}
         }));
         help.Margin=new Thickness(44,0,0,6);
-        account.Children.Add(help);
+        hints.Children.Add(help);
         Step("2","Разрешите связь между ботами","В @BotFather откройте настройки своего бота и включите Bot-to-Bot Communication Mode. Друг делает то же самое у себя.");
         Step("3","Вставьте свой токен","Скопируйте токен из @BotFather и вставьте сюда. Он хранится на этом ПК. Отправлять его другу не нужно.");
+        var instructions=MeshButton("Как получить токен",()=>hints.Visibility=
+            hints.Visibility==Visibility.Visible ? Visibility.Collapsed : Visibility.Visible);
+        instructions.HorizontalAlignment=HorizontalAlignment.Left;
+        instructions.Visibility=Visibility.Collapsed;
+        account.Children.Add(instructions);
         tokenPanel.Child=token;
         token.GotKeyboardFocus+=(_,_)=>tokenPanel.BorderBrush=coordinationAccent;
         token.LostKeyboardFocus+=(_,_)=>tokenPanel.BorderBrush=tokenEdge;
@@ -186,12 +249,14 @@ internal sealed partial class GroupNetworkWindow
         {
             if (control.Busy) return;
             string secret=token.Password;
-            token.Clear();
-            if (control.Own!=null && secret.Length>0 &&
+            if (control.Own!=null && secret.Length>0 && !control.SameToken(secret) &&
                 MessageBox.Show(dialog,"При смене бота потребуется заново привязать участников. Продолжить?",
                     dialog.Title,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+            ((ScrollViewer)dialog.Content).ScrollToTop();
             await control.Enable(secret);
-            if (control.Connected) { editing=false; refreshCoordination?.Invoke(); }
+            if (coordinationDialog!=dialog) return;
+            if (control.Connected) { token.Clear();editing=false; refreshCoordination?.Invoke(); }
+            else if (control.Check.Failed) ((ScrollViewer)dialog.Content).ScrollToTop();
         },true);
         bool HasToken()
         {
@@ -245,7 +310,7 @@ internal sealed partial class GroupNetworkWindow
         bool? showingSetup=null;
         void RenderRecovery()
         {
-            health(control.BotHealth);
+            RenderCheck();
             if (peerCard.Visibility!=Visibility.Visible) return;
             foreach (var (member,update) in progress)
                 update(control.RecoveryStatus(member));
@@ -253,6 +318,7 @@ internal sealed partial class GroupNetworkWindow
         void Render()
         {
             var current=coordinationGroup;
+            RenderCheck();
             proxyButton.IsEnabled=!current.Revoked && !current.Joining && !control.Visiting && (!control.Busy || control.Enabled);
             ((TextBlock)proxyButton.Content).Text="Прокси  ·  "+control.Proxy.Title;
             proxyButton.ToolTip="Подключение Telegram через SOCKS5";
@@ -272,9 +338,29 @@ internal sealed partial class GroupNetworkWindow
                 AutomationProperties.SetName(manage,text);
             }
             account.Visibility=editing || !saved ? Visibility.Visible : Visibility.Collapsed;
+            bool failed=control.Check.Failed;
+            bool compact=control.Busy || failed;
+            if (instructions.Visibility!=(compact?Visibility.Visible:Visibility.Collapsed))
+            {
+                instructions.Visibility=compact?Visibility.Visible:Visibility.Collapsed;
+                hints.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+            }
+            string button=control.Busy ? "Подключение…" : failed ? "Повторить" : "Подключить";
+            if (AutomationProperties.GetName(enable)!=button)
+            {
+                enable.Content=Label(button,13.5,Dark,true);
+                AutomationProperties.SetName(enable,button);
+            }
+            string stop=control.Busy ? "Отменить проверку" : "Отключить";
+            if (AutomationProperties.GetName(off)!=stop)
+            {
+                off.Content=Label(stop,13.5,Text,true);
+                AutomationProperties.SetName(off,stop);
+            }
+            manage.IsEnabled=!control.Busy;
             enable.Visibility=editing || !control.Connected ? Visibility.Visible : Visibility.Collapsed;
             switches.Visibility=control.Connected && !editing ? Visibility.Visible : Visibility.Collapsed;
-            off.Visibility=saved && (editing || !control.Connected && control.Enabled) ? Visibility.Visible : Visibility.Collapsed;
+            off.Visibility=control.Busy || saved && (editing || !control.Connected && control.Enabled) ? Visibility.Visible : Visibility.Collapsed;
             erase.Visibility=saved && editing ? Visibility.Visible : Visibility.Collapsed;
             bool wasVisible=peerCard.Visibility==Visibility.Visible;
             peerCard.Visibility=(control.Connected || saved && joined) && !editing && !current.Revoked &&
@@ -303,7 +389,7 @@ internal sealed partial class GroupNetworkWindow
             bindAuto.IsChecked=control.AutoBind;
             var signature=string.Join("|",current.Members.Select(m=>m.ID+"/"+m.Ticket+"/"+m.Name+"/"+m.Linked+"/"+m.Approved+"/"+m.Founder+
                 "/"+(string.IsNullOrEmpty(m.Binding) ? "" : CoordinationBinding.Parse(m.Binding)?.Nonce)+"/"+control.Peer(m.ID)?.Remote.Bot+"/"+control.Peer(m.ID)?.Paused+"/"+control.Waiting(m.ID)))
-                +"/"+control.Connected+"/"+joined;
+                +"/"+control.Connected+"/"+joined+"/"+(control.Connected ? "" : control.BotSummary);
             if (signature==last)
             {
                 if (!wasVisible && peerCard.Visibility==Visibility.Visible) RenderRecovery();
@@ -312,7 +398,6 @@ internal sealed partial class GroupNetworkWindow
             last=signature;
             list.Children.Clear();
             progress.Clear();
-            health(control.BotHealth);
             if (!joined || current.Members.Length==0) return;
             var duplicates=current.Members.GroupBy(m=>m.Name.Trim(),StringComparer.OrdinalIgnoreCase)
                 .Where(g=>g.Count()>1).Select(g=>g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -331,7 +416,7 @@ internal sealed partial class GroupNetworkWindow
                 Line(section,member.Name + (duplicate ? "  ·  ID "+DeviceTag(member.ID) : "") + (member.Founder ? "  ·  Администратор" : ""),15,true,Text);
                 string info=!member.Approved ? "Нужно подтвердить участие и повторно сверить код" :
                     incoming && peer!=null ? "Новый запрос от @"+binding!.Username+". Заменить прежнюю привязку?" :
-                    peer!=null ? "@"+peer.Remote.Username+(peer.Paused ? " · на паузе" : !control.Connected ? " · ваш бот отключён" : member.Linked ? " · автосвязь включена" : " · нет прямой связи") :
+                    peer!=null ? "@"+peer.Remote.Username+(peer.Paused ? " · на паузе" : !control.Connected ? " · "+control.BotSummary : member.Linked ? " · автосвязь включена" : " · нет прямой связи") :
                     !member.Linked?"Нужно прямое соединение":
                     control.Waiting(member.ID)?"Ожидание согласия на втором ПК":
                     incoming?"Входящий запрос от @"+binding!.Username+" · разрешить автоматическое восстановление?":"На связи · можно привязать ботов";
@@ -389,6 +474,7 @@ internal sealed partial class GroupNetworkWindow
         refreshCoordination=Render;
         dialog.Closed+=(_,_)=>
         {
+            elapsed.Stop();
             token.Clear();
             control.Changed-=Render;
             control.RecoveryChanged-=RenderRecovery;

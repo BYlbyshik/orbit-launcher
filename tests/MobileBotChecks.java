@@ -15,6 +15,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import dev.orbit.launcher.mobile.MobileBotClient.Stage;
+import dev.orbit.launcher.mobile.MobileBotClient.Failure;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -25,6 +27,7 @@ public final class MobileBotChecks {
     private static final String USER = "orbit-test", PASSWORD = "fixture-secret";
     private static final String DATA = "ORBIT1." + "ABCD".repeat(2050);
     private final List<String> pieces = new ArrayList<>();
+    private boolean webhook;
 
     private static void check(boolean ok) {
         if (!ok) throw new AssertionError();
@@ -61,7 +64,7 @@ public final class MobileBotChecks {
         switch (method) {
             case "probe": return null;
             case "getMe": return new JSONObject().put("id", 91).put("username", "TestBot").put("is_bot", true);
-            case "getWebhookInfo": return new JSONObject().put("url", "");
+            case "getWebhookInfo": return new JSONObject().put("url", webhook ? "https://example.invalid/"+TOKEN : "");
             case "sendMessage":
                 int index = pieces.size();
                 check(index == 0 ? json.getString("chat_id").equals("@PeerTestBot") : json.getLong("chat_id") == 92);
@@ -137,15 +140,18 @@ public final class MobileBotChecks {
             });
             worker.shutdown();
             try (var client = new MobileBotClient(TOKEN, new MobileBotClient.Route(route.json()))) {
+                var phases=new ArrayList<Stage>();
                 if (reject) {
-                    try { client.verify(); throw new AssertionError(); }
+                    try { client.verify(phases::add); throw new AssertionError(); }
                     catch (MobileBotClient.Failure e) {
+                        check(phases.equals(List.of(Stage.IDENTITY)));
                         check(e.code.equals("proxyAuth") && e.getCause() == null &&
                                 !e.toString().contains(TOKEN) && !e.toString().contains(PASSWORD));
                     }
                 } else {
                     MobileBotClient.probe(route);
-                    check(client.verify().id == 91);
+                    check(client.verify(phases::add).id == 91);
+                    check(phases.equals(List.of(Stage.IDENTITY,Stage.WEBHOOK)));
                     client.send(92, "PeerTestBot", DATA);
                     var messages = client.poll(List.of(92L));
                     check(messages.size() == 1 && messages.get(0).sender.id == 92 && messages.get(0).text.equals(DATA));
@@ -156,9 +162,47 @@ public final class MobileBotChecks {
         System.out.println("PASS Mobile SOCKS5 auth=" + auth + ", refused=" + reject);
     }
 
+    private void diagnostics() throws Exception {
+        check(MobileBotClient.validToken(TOKEN) && !MobileBotClient.validToken("invalid"));
+        check(Stage.INBOX.failure(new Failure("timeout")).contains("Нет ответа"));
+        check(Stage.INBOX.failure(new Failure("network")).contains("Сбой запроса"));
+        check(!Stage.INBOX.failure(new Failure("denied")).contains("друга"));
+        for (var stage:Stage.values()) {
+            String safe=stage.failure(new Failure(TOKEN+PASSWORD));
+            check(safe.startsWith(stage.title) && !safe.contains(TOKEN) && !safe.contains(PASSWORD));
+        }
+        webhook=true;
+        try (var server=new ServerSocket(0,2,InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(6000);
+            var worker=Executors.newSingleThreadExecutor();
+            var exchange=worker.submit(()->{
+                for (String method:List.of("getMe","getWebhookInfo")) {
+                    try (var socket=server.accept()) {
+                        negotiate(socket,false,false);
+                        serve(socket,method,false);
+                    }
+                }
+                return true;
+            });
+            worker.shutdown();
+            var route = new MobileBotClient.Route("socks5", "127.0.0.1:" + server.getLocalPort(), "", "");
+            try (var client=new MobileBotClient(TOKEN,route)) {
+                var phases=new ArrayList<Stage>();
+                try { client.verify(phases::add); throw new AssertionError(); }
+                catch (Failure error) {
+                    check(phases.equals(List.of(Stage.IDENTITY,Stage.WEBHOOK)) && "webhook".equals(error.code));
+                    String text=Stage.WEBHOOK.failure(error);
+                    check(text.contains("webhook") && !text.contains(TOKEN) && !text.contains("example.invalid"));
+                }
+            } finally { check(exchange.get(12,TimeUnit.SECONDS)); }
+        }
+        System.out.println("PASS bot verification steps and private error messages");
+    }
+
     public static void main(String[] args) throws Exception {
         new MobileBotChecks().run(false, false);
         new MobileBotChecks().run(true, true);
         new MobileBotChecks().run(true, false);
+        new MobileBotChecks().diagnostics();
     }
 }

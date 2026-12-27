@@ -21,6 +21,7 @@ import java.util.function.Consumer;
 import static dev.orbit.launcher.mobile.MobileCoordinationWire.*;
 import dev.orbit.launcher.mobile.MobileResume.Delivery;
 import dev.orbit.launcher.mobile.MobileResume.Progress;
+import dev.orbit.launcher.mobile.MobileBotClient.Stage;
 
 /** Each selected room has one coordinator. All state changes are serialized by
  * the main looper. Disk, Telegram send and long polling have separate workers. */
@@ -43,6 +44,8 @@ final class MobileCoordination extends MobileResume.Host {
     private String token="", username="", status="Открываем настройки…";
     private long bot, nextSend;
     private String botIssue="";
+    private Stage botStage=Stage.INPUT;
+    private boolean manualOff, inboxChecked;
     private long botRetry;
     private JSONObject proxy = new JSONObject();
     private boolean loaded, closed, corrupt, enabled, autoBind, verified, polling, transmitting;
@@ -138,6 +141,20 @@ final class MobileCoordination extends MobileResume.Host {
     boolean loading() { return !loaded && !corrupt; }
     boolean enabled() { return enabled; }
     boolean connected() { return client!=null && verified; }
+    boolean checking() { return client!=null && !verified && botIssue.isEmpty(); }
+    boolean botFailed() { return !botIssue.isEmpty(); }
+    String botHealth() {
+        if (corrupt) return status;
+        if (botFailed()) return botIssue;
+        if (checking()) return botStage.title+"…";
+        if (!connected()) return manualOff ? "Вы отключили своего бота. Токен и привязки сохранены." :
+                hasToken() ? "Бот отключён. Нажмите «Подключить»." : "Бот ещё не настроен.";
+        if (!automatic()) return "Токен проверен. Приём на паузе, автосвязь выключена.";
+        if (peers.values().stream().noneMatch(p->p.remote!=null && !p.paused))
+            return "Токен проверен. Приём пока не проверен. Свяжите ботов или возобновите автосвязь с другом.";
+        return inboxChecked ? "Telegram отвечает на запросы вашего бота." :
+                "Токен проверен. Ждём первого ответа Telegram на запрос входящих сообщений…";
+    }
     boolean autoBind() { return autoBind; }
     String status() { return status; }
     String username() { return username; }
@@ -175,7 +192,7 @@ final class MobileCoordination extends MobileResume.Host {
         if (!automatic()) return "Автосвязь выключена в настройках сети.";
         boolean telegram=bound(id);
         if (resume.usingLan(id)) return last!=null && !last.bot ? last.message : "Проверяем локальный чат…";
-        if (telegram && !botIssue.isEmpty() && (enabled || !savedContact(id))) return botIssue;
+        if (telegram && !botIssue.isEmpty()) return botIssue;
         if (telegram && client!=null && !verified) return "Проверяем вашего бота в Telegram…";
         if (telegram && !connected() && !savedContact(id)) return "Ваш бот выключен. Подключите его выше.";
         boolean viaBot=telegram && connected();
@@ -322,24 +339,32 @@ final class MobileCoordination extends MobileResume.Host {
             var route=new MobileBotClient.Route(settings);
             var active=new MobileBotClient(value,route);
             stop();
+            manualOff=false;
+            botStage=Stage.IDENTITY;
             client=active;
             proxy=route.json();
             enabled=restoring;
             if (!restoring) save(null);
-            show("Проверяем бота…");
+            show(botStage.title+"…");
             verify(active,value,restoring);
         } catch (MobileBotClient.Failure error) {
-            show(error.getMessage());
-            if (!restoring) host.notice(status);
+            botIssue=Stage.INPUT.failure(error);
+            show(botIssue);
         }
     }
     private void verify(MobileBotClient active,String value,boolean restoring) {
         if (closed || active!=client) return;
         online.execute(()->{
             try {
-                var own=active.verify();
+                var own=active.verify(step->ui.post(()->{
+                    if (closed || client!=active || botStage==step) return;
+                    botStage=step;
+                    show(botStage.title+"…");
+                }));
                 ui.post(()->{
                     if (closed || active!=client || !valid()) return;
+                    botStage=Stage.STORE;
+                    show(botStage.title+"…");
                     if (bot!=0 && bot!=own.id) {
                         for (var p:peers.values()) p.unlink();
                         for (var id:peers.keySet()) resume.forget(id);
@@ -362,28 +387,30 @@ final class MobileCoordination extends MobileResume.Host {
                 ui.post(()->{
                     if (closed || active!=client) return;
                     if (restoring && temporary(e)) {
-                        botIssue="Не удалось проверить вашего бота. "+e.getMessage();
+                        botIssue=botStage.failure(e)+" Повторим через "+(waitFor(e)/1000)+" с.";
                         botRetry=now()+waitFor(e);
-                        show(e.getMessage()+" Повторим подключение.");
+                        show(botIssue);
                         ui.postDelayed(()->{
                             if (closed || active!=client) return;
                             botIssue="";
                             botRetry=0;
+                            botStage=Stage.IDENTITY;
+                            show(botStage.title+"…");
                             verify(active,value,true);
                         },waitFor(e));
                     } else {
                         enabled=false;
                         stop();
-                        botIssue="Ваш бот не прошёл проверку. "+e.getMessage();
+                        botIssue=botStage.failure(e);
                         save(null);
-                        show(e.getMessage());
+                        show(botIssue);
                     }
                 });
             }
         });
     }
     private static boolean temporary(MobileBotClient.Failure e) {
-        return "network".equals(e.code) || "rate".equals(e.code) || "protocol".equals(e.code);
+        return "network".equals(e.code) || "rate".equals(e.code) || "timeout".equals(e.code) || "protocol".equals(e.code);
     }
     private static long waitFor(MobileBotClient.Failure e) { return Math.min(86400,Math.max(10,e.retryAfter))*1000L; }
     private void stop() {
@@ -393,7 +420,7 @@ final class MobileCoordination extends MobileResume.Host {
         if (previous!=null) previous.close();
         waiting.clear();
         offered.clear();
-        transmitting=polling=verified=false;
+        transmitting=polling=verified=inboxChecked=false;
         botIssue="";
         botRetry=0;
         nextSend=0;
@@ -404,6 +431,7 @@ final class MobileCoordination extends MobileResume.Host {
         if (closed || !loaded && !corrupt) return;
         stop();
         enabled=false;
+        manualOff=!erase && hasToken();
         if (erase) {
             token=username="";
             proxy=new JSONObject();
@@ -709,7 +737,8 @@ final class MobileCoordination extends MobileResume.Host {
                 var result=active.poll(allowed);
                 ui.post(()->{
                     if (closed || client!=active) return;
-                    if (!botIssue.isEmpty()) {
+                    if (!inboxChecked || !botIssue.isEmpty()) {
+                        inboxChecked=true;
                         botIssue="";
                         botRetry=0;
                         show("Подключён @"+username);
@@ -728,8 +757,8 @@ final class MobileCoordination extends MobileResume.Host {
                         botRetry=now()+waitFor(e);
                         schedulePoll(active,waitFor(e));
                     }
-                    botIssue="Телефон не смог получить ответы из Telegram. "+e.getMessage();
-                    show(e.getMessage());
+                    botIssue=Stage.INBOX.failure(e)+(temporary(e) ? " Повторим через "+(waitFor(e)/1000)+" с." : "");
+                    show(botIssue);
                 });
             }
         });

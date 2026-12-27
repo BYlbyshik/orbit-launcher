@@ -5,6 +5,8 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -30,11 +32,87 @@ internal sealed class NetworkBotException : Exception
 {
     internal string Code { get; }
     internal int RetryAfter { get; }
+    internal enum Failure { None, TokenFormat, Timeout, Dns, Refused, Offline, Proxy, Tls, Response, Rejected }
+    readonly Failure cause;
+    readonly int http;
 
-    internal NetworkBotException(string code, int retryAfter = 0) : base(code)
+    internal NetworkBotException(string code, int retryAfter = 0, int status = 0, Failure cause = Failure.None) : base(code)
     {
         Code = code;
         RetryAfter = retryAfter;
+        http = status is >= 300 and <= 599 ? status : 0;
+        this.cause = cause;
+    }
+
+    // Keep only typed categories. Even inner exception messages can contain
+    // the full request URL, proxy username or a server-controlled string.
+    internal static NetworkBotException Transport(Exception error)
+    {
+        int status = error is HttpRequestException { StatusCode: { } code } ? (int)code : 0;
+        for (Exception? e = error; e != null; e = e.InnerException)
+        {
+            Failure cause = e switch
+            {
+                TimeoutException or OperationCanceledException or SocketException { SocketErrorCode: SocketError.TimedOut }
+                    => Failure.Timeout,
+                HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError } or
+                SocketException { SocketErrorCode: SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain }
+                    => Failure.Dns,
+                SocketException { SocketErrorCode: SocketError.ConnectionRefused } => Failure.Refused,
+                SocketException { SocketErrorCode: SocketError.NetworkDown or SocketError.NetworkUnreachable or SocketError.HostUnreachable }
+                    => Failure.Offline,
+                AuthenticationException or HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
+                    => Failure.Tls,
+                HttpRequestException { HttpRequestError: HttpRequestError.ProxyTunnelError } => Failure.Proxy,
+                HttpRequestException { HttpRequestError: HttpRequestError.InvalidResponse or HttpRequestError.ConfigurationLimitExceeded }
+                    => Failure.Response,
+                _ => Failure.None
+            };
+            if (cause != Failure.None) return new("network", status: status, cause: cause);
+        }
+        return new("network", status: status);
+    }
+
+    internal string Explain(string mode)
+    {
+        string prefix = http == 0 ? "" : $"HTTP {http}. ";
+        string route = mode switch
+        {
+            "socks5" => "Проверьте адрес, порт и данные для входа в SOCKS5.",
+            "system" => "Проверьте подключение и системный прокси Windows.",
+            _ => "Проверьте доступ к Telegram или выберите прокси."
+        };
+        if (http == 407) return prefix + "Прокси требует авторизации. Проверьте логин и пароль.";
+        if (cause != Failure.None) return prefix + (cause switch
+        {
+            Failure.TokenFormat => "Неверный формат токена. Скопируйте его целиком из BotFather.",
+            Failure.Timeout => "Время ожидания истекло. " + route,
+            Failure.Dns => "DNS не смог определить адрес. " + route,
+            Failure.Refused => "Соединение отклонено. " + route,
+            Failure.Offline => "Сеть недоступна. Проверьте подключение к интернету.",
+            Failure.Tls => "Не удалось установить защищённое соединение TLS. Проверьте дату, время и сертификаты Windows.",
+            Failure.Proxy => "Прокси не установил соединение с Telegram. " + route,
+            Failure.Rejected => "Запрос отклонён. " + route,
+            _ => "Получен некорректный ответ. " + route
+        });
+        return prefix + (Code switch
+        {
+            "token" => "Telegram отклонил токен. Проверьте его в BotFather.",
+            "unverified" => "Бот ещё не проверен. Сначала подключите его.",
+            "webhook" => "У бота включён webhook. Создайте отдельного бота для Orbit.",
+            "conflict" => "Другой клиент уже получает сообщения бота. Закройте его или подключите отдельного бота.",
+            "rate" when RetryAfter > 0 => $"Telegram ограничил запросы. Повторите через {RetryAfter} с.",
+            "rate" => "Слишком много запросов. Повторите позже.",
+            "proxy" => "Проверьте адрес, порт и параметры прокси Telegram.",
+            "blocked" or "recipient" => "Проверьте имя бота друга и режим Bot-to-Bot у обоих участников.",
+            "busy" => "Бот занят. Подождите несколько секунд и повторите.",
+            "size" => "Слишком большой пакет. Используйте код восстановления.",
+            "invalid" => "Некорректный пакет координации. Повторите подключение.",
+            _ when http >= 500 => "Сервис временно недоступен. Повторите позже.",
+            _ when http >= 400 => "Запрос отклонён. " + route,
+            "protocol" => "Получен некорректный ответ от Telegram. " + route,
+            _ => "Нет ответа от Telegram. " + route
+        });
     }
 }
 
@@ -87,7 +165,7 @@ internal sealed class NetworkBotClient : IDisposable
             !token[(split + 1)..].All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
         {
             handler.Dispose();
-            throw new NetworkBotException("token");
+            throw new NetworkBotException("token", cause: NetworkBotException.Failure.TokenFormat);
         }
         endpoint = "https://api.telegram.org/bot" + token + "/";
         now = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -129,10 +207,10 @@ internal sealed class NetworkBotClient : IDisposable
         if (verified && identity == null) throw new NetworkBotException("unverified");
     }
 
-    NetworkBotException Error(long code, long retry)
+    NetworkBotException Error(long code, long retry, int status, string method)
     {
-        if (code == 409) return new NetworkBotException(blocked = "conflict");
-        if (code == 401) return new NetworkBotException(blocked = "token");
+        if (code == 409) return new NetworkBotException(blocked = "conflict", status: status);
+        if (code == 401) return new NetworkBotException(blocked = "token", status: status);
         if (code == 429 || retry > 0)
         {
             int seconds = (int)Math.Clamp(retry > 0 ? retry : 5, 1, int.MaxValue);
@@ -140,9 +218,11 @@ internal sealed class NetworkBotClient : IDisposable
             long previous;
             do { previous = Interlocked.Read(ref after); }
             while (end > previous && Interlocked.CompareExchange(ref after, end, previous) != previous);
-            return new NetworkBotException("rate", seconds);
+            return new NetworkBotException("rate", seconds, status);
         }
-        return new NetworkBotException(code is 400 or 403 ? "recipient" : code >= 500 ? "network" : "protocol");
+        if (code is 400 or 403) return new NetworkBotException("recipient", status: status,
+            cause: method == "sendMessage" ? NetworkBotException.Failure.None : NetworkBotException.Failure.Rejected);
+        return new NetworkBotException(code >= 500 ? "network" : "protocol", status: status);
     }
 
     async Task<JsonElement> Request(string method, object payload, CancellationToken token)
@@ -155,11 +235,15 @@ internal sealed class NetworkBotClient : IDisposable
         {
             using var body = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload));
             body.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-            using var response = await http.PostAsync(endpoint + method, body, token).ConfigureAwait(false);
-            byte[] bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+            using var check = method is "getMe" or "getWebhookInfo" ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+            check?.CancelAfter(TimeSpan.FromSeconds(15));
+            var requestToken = check?.Token ?? token;
+            using var response = await http.PostAsync(endpoint + method, body, requestToken).ConfigureAwait(false);
+            byte[] bytes = await response.Content.ReadAsByteArrayAsync(requestToken).ConfigureAwait(false);
+            int status = (int)response.StatusCode;
             JsonDocument json;
             try { json = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 32 }); }
-            catch (JsonException) { throw Error((int)response.StatusCode, -1); }
+            catch (JsonException) { throw Error(status, -1, status, method); }
             using (json)
             {
                 JsonElement root = json.RootElement;
@@ -167,7 +251,7 @@ internal sealed class NetworkBotClient : IDisposable
                 {
                     long code = Num(root, "error_code");
                     if (!response.IsSuccessStatusCode || code <= 0) code = (int)response.StatusCode;
-                    throw Error(code, Num(Child(root, "parameters"), "retry_after"));
+                    throw Error(code, Num(Child(root, "parameters"), "retry_after"), status, method);
                 }
                 var result = Child(root, "result");
                 if (result.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
@@ -180,18 +264,21 @@ internal sealed class NetworkBotClient : IDisposable
         {
             throw new OperationCanceledException(token);
         }
-        catch (Exception) { throw new NetworkBotException("network"); }
+        catch (Exception error) { throw NetworkBotException.Transport(error); }
     }
 
-    internal async Task<NetworkBot> VerifyAsync(CancellationToken token)
+    internal async Task<NetworkBot> VerifyAsync(CancellationToken token, Action? checkingWebhook = null)
     {
         Available(false);
         if (Interlocked.Exchange(ref verifying, 1) != 0) throw new NetworkBotException("busy");
         try
         {
             if (identity is { } known) return known;
-            var bot = Bot(await Request("getMe", new { }, token).ConfigureAwait(false));
-            if (bot is null || bot.Username.Length == 0) throw new NetworkBotException("token");
+            var bot = Bot(await Request("getMe", new { }, token));
+            if (bot is null || bot.Username.Length == 0)
+                throw new NetworkBotException("token", cause: NetworkBotException.Failure.Response);
+            token.ThrowIfCancellationRequested();
+            checkingWebhook?.Invoke();
             var hook = await Request("getWebhookInfo", new { }, token).ConfigureAwait(false);
             if (Child(hook, "url").ValueKind != JsonValueKind.String) throw new NetworkBotException("protocol");
             if (Str(hook, "url").Length != 0) throw new NetworkBotException(blocked = "webhook");

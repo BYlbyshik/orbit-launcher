@@ -1,5 +1,7 @@
 package dev.orbit.launcher.mobile;
 
+import dev.orbit.launcher.mobile.LanGroupJoinRetry.Receipt;
+
 public final class LanGroupJoinRetryChecks {
     private static void check(boolean passed, String caseName) {
         if (!passed) throw new AssertionError(caseName);
@@ -51,6 +53,24 @@ public final class LanGroupJoinRetryChecks {
         check(!offline.begin("peer", start + 40000, false, false), "offline time does not extend timeout");
         var next = new LanGroupJoinRetry(false, start + 41000);
         check(next.begin("peer", start + 41000, false, false), "manual re-entry uses fresh state");
+        check(Receipt.from("ack") == Receipt.DELIVERED && Receipt.from(null) == Receipt.UNREACHABLE &&
+                Receipt.from("rate-limited") == Receipt.LIMITED && Receipt.from("group-declined") == Receipt.ENDED,
+                "delivery categories");
+        next.report("peer", Receipt.from("ack"));
+        check(next.detail(true, id -> "Друг").contains("вход не подтверждён"), "ack is not a join");
+        next.report("peer", Receipt.ANSWERED);
+        next.report("peer", Receipt.UNREACHABLE);
+        check(next.detail(false, id -> "Друг").isEmpty(), "late transport result masked successful join");
+        next.report("peer", Receipt.MEDIA);
+        check(next.detail(true, id -> "Друг").contains("звуком"), "media failure not shown");
+        next.report("peer", Receipt.ENDED);
+        next.report("peer", Receipt.DELIVERED);
+        check(next.detail(true, id -> "Друг").contains("завершило"), "late ACK masked END");
+        host.report("caller", Receipt.from("private data"));
+        host.report("guest", Receipt.LIMITED);
+        String text = host.detail(true, id -> "Друг");
+        check(text.contains("Доставка не подтверждена") && text.contains("Слишком много вызовов") &&
+                !text.contains("private data") && !text.contains("caller"), "private call diagnostics");
         System.out.println("Group JOIN retries passed: lost initial packets, in-flight limit, declines, re-entry and expiry.");
     }
 }

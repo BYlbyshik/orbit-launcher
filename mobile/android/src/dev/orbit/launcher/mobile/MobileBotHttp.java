@@ -66,7 +66,10 @@ final class MobileBotHttp implements AutoCloseable {
             active.add(call);
         }
         Thread caller = Thread.currentThread();
-        var deadline = TIMER.schedule(call::abort, probe ? 13 : 40, TimeUnit.SECONDS);
+        var deadline = TIMER.schedule(() -> {
+            call.timedOut = true;
+            call.abort();
+        }, probe ? 13 : 40, TimeUnit.SECONDS);
         var stop = probe ? TIMER.scheduleWithFixedDelay(() -> {
             if (caller.isInterrupted()) call.abort();
         }, 200, 200, TimeUnit.MILLISECONDS) : null;
@@ -78,6 +81,9 @@ final class MobileBotHttp implements AutoCloseable {
                 if (closed || call.cancelled || caller.isInterrupted()) throw new IOException();
             }
             return result;
+        } catch (IOException error) {
+            if (call.timedOut) throw new java.net.SocketTimeoutException();
+            throw error;
         } finally {
             deadline.cancel(false);
             if (stop != null) stop.cancel(false);
@@ -89,7 +95,7 @@ final class MobileBotHttp implements AutoCloseable {
     private final class Exchange {
         volatile Socket socket;
         volatile HttpsURLConnection connection;
-        volatile boolean cancelled;
+        volatile boolean cancelled, timedOut;
 
         void abort() {
             cancelled = true;

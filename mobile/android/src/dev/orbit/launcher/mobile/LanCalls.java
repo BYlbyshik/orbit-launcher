@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import dev.orbit.launcher.mobile.LanGroupJoinRetry.Receipt;
 
 final class LanCalls implements AutoCloseable {
     private enum State { DIALING, RINGING, ACTIVE }
@@ -230,10 +231,10 @@ final class LanCalls implements AutoCloseable {
         LanGroup room;
         try { room = network.group(conversation); }
         catch (Exception failure) { room = null; }
-        boolean canCall = room != null ? room.state == LanGroup.JOINED && network.canWrite(room) :
-                network.callContact(conversation) != null;
-        if (!network.listening() || !canCall) {
-            feedback = "Для звонка включите локальную сеть и проверьте участников.";
+        String problem = conversation.startsWith(LanGroup.PREFIX) ? groupProblem(room) :
+                network.callContact(conversation) == null ? "Проверьте, что участник есть в контактах и не заблокирован." : "";
+        if (!network.listening() || !problem.isEmpty()) {
+            feedback = !problem.isEmpty() ? problem : "Нет локального подключения. Проверьте Wi-Fi или VPN на телефоне.";
             show();
             return;
         }
@@ -247,6 +248,17 @@ final class LanCalls implements AutoCloseable {
             else if (session.room != null) coordinate(session);
             else send(session, session.caller, null, LanCallSignal.INVITE, null, 0, true);
         });
+    }
+
+    private String groupProblem(LanGroup room) {
+        if (room == null) return "Не удалось открыть группу. Вернитесь к списку чатов и откройте её снова.";
+        if (room.state == LanGroup.INVITED) return "Сначала примите приглашение в группу в этом чате.";
+        if (room.state != LanGroup.JOINED || !room.members.contains(network.id()))
+            return "Вы не состоите в группе. Попросите новое приглашение.";
+        if (!network.enabled()) return "На телефоне отключён локальный чат. Включите его в настройках чатов.";
+        if (!network.canWrite(room))
+            return "Нет доступных контактов группы. Добавьте друг друга в локальном чате и проверьте блокировки.";
+        return "";
     }
 
     private void coordinate(Session session) {
@@ -315,7 +327,7 @@ final class LanCalls implements AutoCloseable {
         network.advertiseGroupCall(session.group(), session.id);
         if (invite) {
             for (String peer : session.peers(network.id()))
-                send(session, peer, null, LanCallSignal.INVITE, null, 0, false);
+                groupRequest(session, peer, LanCallSignal.INVITE);
         } else joinMissing(session, time);
         paint();
     }
@@ -326,9 +338,16 @@ final class LanCalls implements AutoCloseable {
         for (String peer : session.room.members) {
             if (peer.equals(network.id()) || network.callContact(peer) == null ||
                     !joins.begin(peer, time, session.links.containsKey(peer), session.declined.contains(peer))) continue;
-            transmit(peer, session.id, session.group(), session.member, null,
-                    LanCallSignal.JOIN, null, 0, accepted -> joins.finished(peer));
+            groupRequest(session, peer, LanCallSignal.JOIN);
         }
+    }
+
+    private void groupRequest(Session session, String peer, int action) {
+        dispatch(peer, session.id, session.group(), session.member, null, action, null, 0, result -> {
+            if (session != current) return;
+            if (action == LanCallSignal.JOIN) session.joins.finished(peer);
+            session.joins.report(peer, result);
+        });
     }
 
     private void accept(Session session) {
@@ -391,10 +410,11 @@ final class LanCalls implements AutoCloseable {
                 if (signal.member != null) remember(session.retired, signal.peer + "/" + signal.member);
                 if (link != null && !Objects.equals(link.member, signal.member)) return;
                 session.declined.add(signal.peer);
+                session.joins.report(signal.peer, Receipt.ENDED);
                 if (link != null) drop(session, link);
                 if (session.links.isEmpty() && session.peers(network.id()).stream()
                         .noneMatch(peer -> !session.declined.contains(peer) && network.callContact(peer) != null))
-                    finish("Звонок завершён.", false);
+                    finish(session.everConnected ? "Звонок завершён." : session.joins.detail(true, this::name), false);
             }
             paint();
             return;
@@ -456,6 +476,7 @@ final class LanCalls implements AutoCloseable {
             link = null;
         }
         session.declined.remove(signal.peer);
+        session.joins.report(signal.peer, Receipt.ANSWERED);
         if (link == null) link = session.addLink(signal.peer, signal.member,
                 offersRepair(signal.peer) ? Phase.OFFERING : Phase.WAIT_OFFER);
         link.screenAudio = signal.screenAudio;
@@ -643,12 +664,18 @@ final class LanCalls implements AutoCloseable {
 
     private void transmit(String peer, String id, String group, String member, String target,
                           int action, String sdp, int revision, Consumer<Boolean> complete) {
+        dispatch(peer, id, group, member, target, action, sdp, revision,
+                complete == null ? null : result -> complete.accept(result == Receipt.DELIVERED));
+    }
+
+    private void dispatch(String peer, String id, String group, String member, String target,
+                          int action, String sdp, int revision, Consumer<Receipt> complete) {
         if (closed) return;
         signaling.execute(() -> {
-            boolean sent;
+            Receipt sent;
             try { sent = network.sendCall(peer, id, action, sdp, revision, group, member, target); }
-            catch (Exception failure) { sent = false; }
-            boolean result = sent;
+            catch (Exception failure) { sent = Receipt.UNREACHABLE; }
+            Receipt result = sent;
             if (complete != null) ui.post(() -> { if (!closed) complete.accept(result); });
         });
     }
@@ -725,20 +752,21 @@ final class LanCalls implements AutoCloseable {
     private void checkCall() {
         var session = current;
         if (session == null) return;
-        boolean valid = network.enabled();
+        String problem = network.enabled() ? "" : "На телефоне отключён локальный чат. Включите его в настройках чатов.";
         try {
-            if (valid && session.room != null) {
-                var room = network.group(session.room.conversation());
-                valid = room != null && room.state == LanGroup.JOINED && network.canWrite(room);
-            }
-        } catch (Exception failure) { valid = false; }
-        if (!valid || session.room == null && network.callContact(session.caller) == null) {
-            finish("Локальная сеть или участники недоступны.", true);
+            if (problem.isEmpty() && session.room != null)
+                problem = groupProblem(network.group(session.room.conversation()));
+        } catch (Exception failure) { problem = "Не удалось проверить состав группы. Откройте чат заново."; }
+        if (!problem.isEmpty() || session.room == null && network.callContact(session.caller) == null) {
+            finish(problem.isEmpty() ? "Контакт больше недоступен. Проверьте список контактов." : problem, true);
             return;
         }
         long time = now();
         if (session.links.isEmpty() && time >= session.deadline) {
-            finish("Время ожидания звонка истекло.", true);
+            String reason = session.joins == null ? "Время ожидания звонка истекло." :
+                    !network.listening() ? "Пропало локальное подключение. Проверьте Wi-Fi или VPN на телефоне." :
+                    session.joins.detail(true, this::name);
+            finish(reason.isEmpty() ? "Никто не подключился. Откройте чат и повторите вызов." : reason, true);
             return;
         }
         if (session.room == null && session.state == State.DIALING && session.resumingFrom != null &&
@@ -783,6 +811,7 @@ final class LanCalls implements AutoCloseable {
             finish(link.established ? "Не удалось восстановить звонок." : "Не удалось связаться с собеседником.", true);
         else {
             if (link.established) session.joins.lost(link.peer, now());
+            session.joins.report(link.peer, Receipt.MEDIA);
             drop(session, link);
         }
     }
@@ -1067,6 +1096,8 @@ final class LanCalls implements AutoCloseable {
         if (call != null && call.media != null) call.media.monitor(foreground && online > 0);
         paintSpeakers(call);
         String note = feedback;
+        if (note.isEmpty() && group && !media && call.joins != null)
+            note = call.joins.detail(false, this::name);
         if (media && call.micUnavailable) {
             String mic = call.permissionPending ? "Подключаем микрофон…" :
                     "Вы только слушаете. Проверьте микрофон и доступ к нему в Android.";

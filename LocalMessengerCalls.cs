@@ -141,6 +141,41 @@ sealed partial class LocalMessenger
 
     internal Task<Guid?> FindGroupCall(ChatGroup room, CancellationToken token) => FindGroupCall(room, token, null);
 
+    // A Join click refers to one advertised session. In a split group the
+    // fastest contact may be in a different call. Only a fresh match counts.
+    internal async Task<string?> CheckGroupJoin(ChatGroup room, Guid expected, CancellationToken token)
+    {
+        if (Group(room.Id) is not { State: ChatGroupState.Joined } current)
+            return "Группа недоступна. Проверьте, что вы приняли приглашение.";
+        var contacts=Profile.Contacts.Where(c=>current.Members.Contains(c.Id) && !IsBlocked(c.Id)).ToArray();
+        if (contacts.Length==0)
+            return "Нет доступных контактов в группе. Подтвердите связь хотя бы с одним участником звонка в «Сетях».";
+        using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(4200);
+        var request=new Frame(1,"group-call-state",Guid.NewGuid(),GroupId:current.Id);
+        var pending=contacts.Select(c=>ExchangeReply(c,request,budget.Token)).ToList();
+        bool different=false, responded=false;
+        while (pending.Count>0)
+        {
+            var next=await Task.WhenAny(pending).ConfigureAwait(false);
+            pending.Remove(next);
+            var reply=await next.ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (reply==null) continue;
+            responded=true;
+            if (reply.CallId is not Guid session) continue;
+            if (session==expected)
+            {
+                budget.Cancel();
+                return null;
+            }
+            different=true;
+        }
+        return different ? "Участники ответили из другого звонка. Обновляем состав группы. Нажмите «Войти» ещё раз." :
+            responded ? "Ответившие участники уже не в этом звонке. Обновляем состав группы." :
+            "Не получили подтверждение звонка. В «Сетях» проверьте связь с участниками, которые сейчас в звонке.";
+    }
+
     async Task<Guid?> FindGroupCall(ChatGroup room, CancellationToken token, GroupCallProposal? proposal)
     {
         if (Group(room.Id)?.State != ChatGroupState.Joined) return null;

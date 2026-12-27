@@ -82,16 +82,18 @@ internal sealed record NetworkBotProxy
 
     // Exercise the same transport and HTTPS certificate as the bot, without
     // sending credentials, consuming updates or following external redirects.
-    internal async Task<bool> ProbeAsync(CancellationToken cancel)
+    internal async Task ProbeAsync(CancellationToken cancel)
     {
         try
         {
             using var client=new HttpClient(CreateHandler()){Timeout=TimeSpan.FromSeconds(13)};
             using var response=await client.GetAsync("https://api.telegram.org/",HttpCompletionOption.ResponseHeadersRead,cancel)
                 .ConfigureAwait(false);
-            return (int)response.StatusCode is >=200 and <400;
+            if ((int)response.StatusCode is <200 or >=400)
+                throw new NetworkBotException("network", status: (int)response.StatusCode);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { throw; }
-        catch (Exception) { return false; }
+        catch (NetworkBotException) { throw; }
+        catch (Exception error) { throw NetworkBotException.Transport(error); }
     }
 }

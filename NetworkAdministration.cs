@@ -159,7 +159,7 @@ internal sealed partial class GroupNetworkWindow
             if (HasBindingRequest(item)) note += "   ·   Запрос привязки";
             else if (item.Approved && coordinator?.Peer(item.ID) is { } binding)
                 note += binding.Paused ? "   ·   Автосвязь на паузе" :
-                    !coordinator.Connected ? "   ·   Бот отключён" :
+                    !coordinator.Connected ? "   ·   "+coordinator.BotSummary :
                     item.Linked ? "   ·   Автосвязь" : "   ·   Восстанавливаем связь";
             else if (coordinator?.Waiting(item.ID)==true) note += "   ·   Ждём согласия";
             else if (!forgotten && item.Approved)

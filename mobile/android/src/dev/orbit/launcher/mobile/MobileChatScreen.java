@@ -278,7 +278,9 @@ final class MobileChatScreen {
         else {
             localCallButton = activity.addLanCallButton(header, conversation == null ? null : conversation.optString("id"),
                     conversation == null ? null : conversation.optString("name"));
-            if (localCallButton != null) localCallButton.setEnabled(conversation == null || callable);
+            // A group without a trusted local contact can explain the issue
+            // when tapped. The call controller still verifies eligibility.
+            if (localCallButton != null) localCallButton.setEnabled(conversation == null || callable || conversation.optBoolean("group"));
             if (conversation != null) header.addView(activity.button("⋯", false, view -> {
                 String id = conversation.optString("id");
                 if (conversation.optBoolean("group")) localOptions.group(id, this::back);
@@ -728,7 +730,7 @@ final class MobileChatScreen {
                 if (!peer.displayName().contentEquals(chatTitle.getText())) chatTitle.setText(peer.displayName());
                 conversation.put("canSend", !peer.blocked);
             }
-            if (localCallButton != null) localCallButton.setEnabled(conversation.optBoolean("canSend"));
+            if (localCallButton != null) localCallButton.setEnabled(conversation.optBoolean("canSend") || conversation.optBoolean("group"));
             updateComposer();
             return true;
         } catch (Exception error) {

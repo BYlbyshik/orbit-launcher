@@ -381,7 +381,7 @@ internal sealed partial class GroupNetworkWindow
         foreach (var m in s.Members) { tx += m.Tx; rx += m.Rx; }
         meshMeter.Text = $"Передано {MeshBytes(tx)}   ·   Получено {MeshBytes(rx)}";
         string coordination = meshPage=="home" && coordinator!=null && s.Established ?
-            (coordinator.Connected ? "on" : "off") + string.Concat(s.Members.Select(m=>
+            (coordinator.Connected ? "on" : coordinator.BotSummary) + string.Concat(s.Members.Select(m=>
                 HasBindingRequest(m) ? 'r' : coordinator.Peer(m.ID) is {} peer ? peer.Paused ? 'p' : 'a' : coordinator.Waiting(m.ID) ? 'w' : '-')) : "";
         if (drawn != null && drawnPage == meshPage && SameMeshPage(drawn, s, meshPage) &&
             (pending!=null || drawnCoordination==coordination)) return;

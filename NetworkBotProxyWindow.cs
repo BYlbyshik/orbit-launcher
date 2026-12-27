@@ -213,16 +213,18 @@ internal sealed partial class GroupNetworkWindow
             using var request=new CancellationTokenSource();
             active=request;
             test.IsEnabled=false;
-            Status("Проверяем соединение с Telegram…");
+            Status($"Проверяем HTTPS без токена бота · {choice.Title}…");
             try
             {
-                bool ok=await choice.ProbeAsync(request.Token);
+                await choice.ProbeAsync(request.Token);
                 if (closed || active!=request) return;
-                Status(ok ? "Telegram доступен. Нажмите «Сохранить», чтобы применить настройки." :
-                    choice.Mode=="socks5" ? "Нет ответа. Проверьте адрес, порт и данные для входа в SOCKS5." :
-                    "Нет ответа от Telegram. Проверьте доступ к сети.",ok);
+                Status($"Telegram доступен · {choice.Title}. Нажмите «Сохранить». Токен проверяется при подключении бота.",true);
             }
             catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+            catch (NetworkBotException error)
+            {
+                if (!closed && active==request) Status(choice.Title+" · "+error.Explain(choice.Mode),false);
+            }
             finally
             {
                 if (!closed && active==request) { active=null;test.IsEnabled=true; }

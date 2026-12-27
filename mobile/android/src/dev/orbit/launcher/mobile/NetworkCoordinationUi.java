@@ -27,6 +27,7 @@ import static dev.orbit.launcher.mobile.NetworkActivity.*;
 final class NetworkCoordinationUi {
     private final NetworkActivity a;
     private final NetworkSession session;
+    private Runnable updateSetup;
     private final HashMap<String,RecoveryRow> recoveryRows=new HashMap<>();
     private static final DateTimeFormatter CLOCK=DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
     private static final DateTimeFormatter DATED=DateTimeFormatter.ofPattern("dd.MM HH:mm:ss", Locale.ROOT);
@@ -99,11 +100,13 @@ final class NetworkCoordinationUi {
     }
 
     void signature(StringBuilder signature) {
+        if (updateSetup!=null) updateSetup.run();
         if (!a.coordinationVisible()) recoveryRows.clear();
         var c = session.coordination;
         if (c == null) return;
         signature.append("/bot/").append(c.connected()).append(c.enabled()).append(c.hasToken())
                 .append(c.autoBind()).append(c.automatic()).append(c.username()).append(c.status());
+        if (a.coordinationVisible()) signature.append('/').append(c.botHealth());
         var pending = session.state().optJSONObject("Pending");
         if (automaticTicket(pending)) signature.append("/retry/").append(pending.optString("Ticket"));
     }
@@ -140,7 +143,8 @@ final class NetworkCoordinationUi {
             if (m != null && c.requested(m.optString("ID"))) requests++;
         }
         if (requests > 0) card.addView(a.label("Запросы на привязку   ·   " + requests, 14, MINT, true));
-        else if (c.enabled()) card.addView(a.label(c.status(), 13, c.connected() ? MINT : MUTED, false));
+        else if (c.enabled() || c.botFailed()) card.addView(a.label(c.botFailed() ? c.botHealth() : c.status(),
+                13, c.connected() && !c.botFailed() ? MINT : MUTED, false));
     }
 
     void startup(LinearLayout card) {
@@ -163,7 +167,7 @@ final class NetworkCoordinationUi {
         if (c.requested(id)) card.addView(a.button("Запрос на привязку", false, () -> a.navigate("coordination")));
         else if (c.waiting(id)) card.addView(a.hint("Ждём подтверждения привязки"));
         else if (c.paused(id)) card.addView(a.hint("Автосвязь на паузе"));
-        else if (c.bound(id)) card.addView(a.hint(c.connected() ? "Боты привязаны" : "Бот отключён"));
+        else if (c.bound(id)) card.addView(a.hint(c.botFailed() || !c.connected() ? c.botHealth() : "Боты привязаны"));
         else if (c.savedContact(id)) card.addView(a.hint("Сохранён локальный контакт"));
     }
 
@@ -204,10 +208,12 @@ final class NetworkCoordinationUi {
         a.heading(card, session.state().optString("Name"), "Координация");
         boolean saved = c.hasToken();
         if (saved && !c.username().isEmpty()) {
-            a.person(card, "@" + c.username(), c.status(), c.connected());
+            a.person(card, "@" + c.username(), c.botHealth(), c.connected() && !c.botFailed());
+            if (!c.botFailed() && !c.checking() && c.connected() && !c.status().startsWith("Подключён @"))
+                card.addView(a.hint(c.status()));
         } else {
             card.addView(a.hint("Свяжите своих ботов один раз. После смены Wi-Fi Orbit сможет снова соединить вас без обмена кодами."));
-            if (c.enabled() || !c.status().isEmpty()) card.addView(a.label(c.status(), 14, MUTED, true));
+            card.addView(a.label(c.botHealth(), 14, MUTED, true));
         }
         if (!saved) card.addView(a.button("Настроить бота", true, () -> setup(c)));
         else {
@@ -335,23 +341,49 @@ final class NetworkCoordinationUi {
         card.addView(a.hint("Токен хранится на этом телефоне. Никому его не отправляйте."));
         var token = a.field(card, "Токен бота", "Из @BotFather", "", 160);
         mask(token);
-        var enable = a.button("Подключить", true, () -> {
-            if (!current(c)) return;
-            String value = token.getText().toString().trim();
-            if (value.isEmpty()) return;
+        var feedback = a.label("", 14, PAPER, true);
+        feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        card.addView(feedback);
+        var enable = a.button("Подключить", true, () -> {});
+        var hide = a.button("Отмена", false, a::dismiss);
+        card.addView(a.row(enable, hide));
+        var sheet=a.present(card);
+        class Check implements Runnable {
+            boolean submitted, invalid;
+            @Override public void run() {
+                if (!sheet.isShowing() || !current(c)) return;
+                if (submitted && c.connected() && !c.botFailed()) { sheet.dismiss(); return; }
+                boolean busy=c.checking();
+                boolean ready=!busy && token.length()>0;
+                String text=invalid ? "Проверьте формат токена. Скопируйте его целиком из @BotFather." :
+                        busy || c.botFailed() || c.storageFailed() ? c.botHealth() : "";
+                if (!text.contentEquals(feedback.getText())) feedback.setText(text);
+                feedback.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+                token.setEnabled(!busy);
+                enable.setEnabled(ready);
+                enable.setAlpha(ready ? 1f : .5f);
+                enable.setText(busy ? "Проверяем…" : submitted ? "Повторить" : "Подключить");
+                hide.setText(busy ? "Скрыть" : "Отмена");
+            }
+        }
+        var check=new Check();
+        updateSetup=check;
+        enable.setOnClickListener(v -> {
+            if (!current(c) || c.checking()) return;
+            String value=token.getText().toString().trim();
+            check.invalid=!MobileBotClient.validToken(value);
+            if (!check.invalid) {
+                check.submitted=true;
+                c.enable(value,c.proxy());
+            }
+            check.run();
+        });
+        watch(token, () -> { check.invalid=false; check.run(); });
+        sheet.setOnDismissListener(dialog -> {
+            if (updateSetup==check) updateSetup=null;
             token.getText().clear();
-            a.dismiss();
-            c.enable(value, c.proxy());
         });
-        enable.setEnabled(false);
-        enable.setAlpha(.5f);
-        watch(token, () -> {
-            boolean ready = token.length() > 0;
-            enable.setEnabled(ready);
-            enable.setAlpha(ready ? 1f : .5f);
-        });
-        card.addView(a.row(enable, a.button("Отмена", false, a::dismiss)));
-        a.present(card).setOnDismissListener(dialog -> token.getText().clear());
+        check.run();
     }
 
     static void mask(EditText input) {

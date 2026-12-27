@@ -255,6 +255,7 @@ sealed partial class TransportWindow
                 Verify(await left.InviteGroup(room.Id,inviteTime.Token)==1);
                 right.DecideGroup(room.Id,true);
                 await CheckDelayedAnswer(primary,secondary,room.Conversation);
+                await CheckLateGroupJoin(primary,secondary,left,right,room);
                 Verify(!left.LanListening && !right.LanListening && !host.network.SampleVpnOn && !client.network.SampleVpnOn);
             }
             finally { primary.EndCallFixture(); secondary.EndCallFixture(); }
@@ -335,6 +336,61 @@ sealed partial class TransportWindow
         Verify(sender.TrackedFixture==null && recipient.TrackedFixture==null);
     }
 
+    static async Task CheckLateGroupJoin(OrbitSession host, OrbitSession guest, LocalMessenger left,
+        LocalMessenger right, ChatGroup room)
+    {
+        Step("Orbit only: decline a group invite, then enter the existing session from its live roster");
+        Verify(!left.LanListening && !right.LanListening && left.HasOrbitRoute(right.Id) && right.HasOrbitRoute(left.Id));
+        await host.DialFixture(room.Conversation);
+        var caller=host.TrackedFixture!;
+        Verify(caller is { InCenter:true });
+        var session=caller.SessionId;
+        await Until(()=>Task.FromResult(guest.TrackedFixture is { Ringing:true }));
+        var declined=guest.TrackedFixture!;
+        Verify(declined.SessionId==session);
+        var ended=new TaskCompletionSource<ChatCallSignal>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var joined=new TaskCompletionSource<ChatCallSignal>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Observe(ChatCallSignal signal)
+        {
+            if (signal.Group!=room.Id || signal.Session!=session || signal.Peer!=right.Id) return;
+            if (signal.Action==ChatCallAction.End) ended.TrySetResult(signal);
+            if (signal.Action==ChatCallAction.Join) joined.TrySetResult(signal);
+        }
+        left.CallSignalReceived+=Observe;
+        try
+        {
+            declined.Shutdown();
+            var old=await ended.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            await Task.Delay(1200);
+            Verify(old.Member!=null && guest.TrackedFixture==null && host.TrackedFixture==caller);
+            using var timeout=new CancellationTokenSource(30000);
+            var roster=await right.GroupCallMembers(room.Id,timeout.Token);
+            Verify(roster?.Session==session && roster.Members.SequenceEqual(new[]{left.Id}));
+            string? error=null;
+            await guest.JoinFixture(room.Conversation,roster!.Session,text=>error=text);
+            var active=guest.TrackedFixture!;
+            Verify(error==null && active is { InCenter:true, Ringing:false } && active.SessionId==session && active!=declined);
+            var fresh=await joined.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            Verify(fresh.Member!=null && fresh.Member!=old.Member);
+            await Until(async()=>await active.ReceivingFixture() && await caller.ReceivingFixture());
+            Step("Orbit only: a delayed End from the declined invitation does not interrupt fresh RTP on either side");
+            int beforeHost=await caller.AudioPacketsFixture(), beforeGuest=await active.AudioPacketsFixture();
+            Verify(beforeHost>2 && beforeGuest>2);
+            Verify(await right.SendCall(left.Id,session,ChatCallAction.End,null,timeout.Token,room.Id,
+                member:old.Member,target:old.Target));
+            await Task.Delay(1250);
+            Verify(host.TrackedFixture==caller && guest.TrackedFixture==active);
+            Verify(await caller.AudioPacketsFixture()>beforeHost && await active.AudioPacketsFixture()>beforeGuest);
+            caller.Shutdown();
+            active.Shutdown();
+            Step("Orbit only: stale Join reports an error and does not place another call");
+            await guest.JoinFixture(room.Conversation,session,text=>error=text);
+            Verify(!string.IsNullOrWhiteSpace(error) && guest.TrackedFixture==null && host.TrackedFixture==null);
+            Verify(await right.GroupCallMembers(room.Id,timeout.Token)==null);
+        }
+        finally { left.CallSignalReceived-=Observe; }
+    }
+
     static T? FindCenter<T>(DependencyObject root, Func<T,bool> match) where T:FrameworkElement
     {
         if (root is T part && match(part)) return part;
@@ -363,23 +419,36 @@ sealed partial class TransportWindow
 
     // No HTTP transport: the only messages needed for a binding go over the
     // local authenticated edge. The fake bots can verify and idle, never send.
-    sealed class SetupBot(long id,string alias) : HttpMessageHandler
+    sealed class SetupBot(long id,string alias,string? failAt=null) : HttpMessageHandler
     {
         internal string Token => id+":"+new string('_',36);
         internal bool Unexpected;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancel)
+        internal readonly TaskCompletionSource Paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancel)
         {
             cancel.ThrowIfCancellationRequested();
             object result;
-            switch(request.RequestUri!.Segments[^1])
+            string method=request.RequestUri!.Segments[^1];
+            if (method==failAt)
+            {
+                Paused.TrySetResult();
+                await Release.Task.WaitAsync(cancel);
+                if (method=="getMe") return new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)
+                {
+                    Content=new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(
+                        new {ok=false,error_code=401,description="fixture-only-"+Token}))
+                };
+            }
+            switch(method)
             {
                 case "getMe": result=new {id,is_bot=true,username=alias};break;
-                case "getWebhookInfo": result=new {url=""};break;
+                case "getWebhookInfo": result=new {url=failAt==method ? "https://fixture-only.invalid/"+Token : ""};break;
                 case "getUpdates": result=Array.Empty<object>();break;
                 default: Unexpected=true;throw new InvalidOperationException();
             }
-            return Task.FromResult(new HttpResponseMessage {
-                Content=new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new {ok=true,result})) });
+            return new HttpResponseMessage {
+                Content=new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new {ok=true,result})) };
         }
     }
 
@@ -476,6 +545,52 @@ sealed partial class TransportWindow
             Verify(field.Password.Length==0 && !dialog.IsActive);
             return dialog;
         }
+        static async Task RejectedSetup(GroupNetworkWindow panel,string method,string reason)
+        {
+            Step("Bot setup failure at "+method+" is visible without exposing response data");
+            using var bot=new SetupBot(9100000013,"DemoOrbitBot",method);
+            using var retry=new SetupBot(9100000013,"DemoOrbitBot");
+            int attempt=0;
+            var (control,restore)=panel.InstallBotFixture("failure-"+method,token=>new NetworkBotClient(token,++attempt==1?bot:retry));
+            try
+            {
+                var dialog=ShowFixture(panel.MakeCoordinationDialog());
+                var field=Field<PasswordBox>(dialog,"Токен бота из BotFather");
+                field.Password=bot.Token;
+                Press(dialog,"Подключить");
+                await bot.Paused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                dialog.UpdateLayout();
+                var phase=method=="getMe" ? NetworkCoordination.CheckPhase.Telegram : NetworkCoordination.CheckPhase.Webhook;
+                Verify(control.Busy && !control.Connected && control.Check.Phase==phase && !control.Check.Failed);
+                Verify(Shows(dialog,method) && Action(dialog,"Подключение…") is {IsEnabled:false});
+                Verify(Action(dialog,"Отменить проверку") is {IsEnabled:true});
+                bot.Release.TrySetResult();
+                await Until(()=>Task.FromResult(!control.Busy));
+                dialog.UpdateLayout();
+                Verify(!control.Connected && !control.Enabled && !bot.Unexpected);
+                Verify(control.Check.Phase==phase && control.Check.Failed && control.Check.Detail.Contains(reason));
+                bool Sensitive(string text)=>text.Contains(bot.Token) || text.Contains("fixture-only");
+                Verify(field.Password==bot.Token && field.PasswordChar=='●' && !Sensitive(control.Status) && !Sensitive(control.BotHealth) &&
+                    FindCenter<TextBlock>(dialog,t=>Sensitive(t.Text))==null);
+                Verify(Action(dialog,"Повторить") is {IsEnabled:true});
+                foreach(string part in new[]{method,reason})
+                {
+                    var message=FindCenter<TextBlock>(dialog,t=>t.IsVisible && t.Text.Contains(part));
+                    Verify(message!=null && message.ActualHeight>0);
+                    var root=(FrameworkElement)dialog.Content;
+                    double y=message!.TranslatePoint(new Point(),root).Y;
+                    Verify(y>=0 && y+message.ActualHeight<=root.ActualHeight);
+                }
+                CaptureWindow(dialog,"coordination-error-"+method);
+                Press(dialog,"Повторить");
+                await Until(()=>Task.FromResult(control.Connected && !control.Busy));
+                Verify(attempt==2 && !retry.Unexpected && !control.Check.Failed && field.Password.Length==0);
+                Verify(!Shows(dialog,reason) && Action(dialog,"Повторить")==null);
+            }
+            finally { bot.Release.TrySetResult(); restore(); }
+        }
+        await RejectedSetup(host,"getMe","HTTP 401");
+        await RejectedSetup(host,"getWebhookInfo","включён webhook");
         using var a=new SetupBot(9100000011,"MiraOrbitBot");
         using var b=new SetupBot(9100000012,"LevOrbitBot");
         var (left,restoreHost)=host.InstallBotFixture("host",token=>new NetworkBotClient(token,a));
@@ -992,6 +1107,8 @@ sealed partial class OrbitSession
 {
     internal LocalCall? TrackedFixture => localCall;
     internal Task DialFixture(string peer) => CallContactAsync(peer);
+    internal Task JoinFixture(string conversation,Guid session,Action<string> failed) =>
+        CallContactAsync(conversation,joinSession:session,joinError:failed);
     internal void BindCallFixture(TransportWindow center, LocalMessenger service)
     {
         BindCenterFixture(center);
@@ -1029,18 +1146,20 @@ sealed partial class OrbitSession
 
 sealed partial class LocalCall
 {
-    internal async Task<bool> ReceivingFixture()
+    internal async Task<bool> ReceivingFixture() => await AudioPacketsFixture()>2;
+
+    internal async Task<int> AudioPacketsFixture()
     {
         if (ended || browser is not { IsReady:true } || links.Values.Count(x=>x.Phase==Phase.Connected)!=1)
-            return false;
+            return 0;
         var core=browser.View.CoreWebView2;
         await core.ExecuteScriptAsync("window.checkOrbitPackets()");
         for (int attempt=0;attempt<30 && !ended;attempt++)
         {
             await Task.Delay(25);
-            if (!ended && int.TryParse(await core.ExecuteScriptAsync("window.orbitPackets"),out int n)) return n>2;
+            if (!ended && int.TryParse(await core.ExecuteScriptAsync("window.orbitPackets"),out int n)) return n;
         }
-        return false;
+        return 0;
     }
 
     internal void DisableFixtureSignal() => sendEnd=false;

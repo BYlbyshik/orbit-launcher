@@ -4,9 +4,9 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.10** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.10/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
+**Windows · 3.0.11** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.11/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
 
-**Android · 3.0.10 Preview 1** — [Get the APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.10-preview.1/Orbit-Mobile-3.0.10-Preview.1.apk) or [set up reconnection and SOCKS5](docs/mobile-3.0.8.md). Install over the previous Preview to keep its profile. Stable Android has a separate app and update channel.
+**Android · 3.0.11 Preview 1** — [Get the APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.11-preview.1/Orbit-Mobile-3.0.11-Preview.1.apk) or [set up reconnection and SOCKS5](docs/mobile-3.0.8.md). Install over the previous Preview to keep its profile. Stable Android has a separate app and update channel.
 
 See who's in a group call before joining. When a connection drops, Orbit tries a trusted local contact first, then uses paired Telegram bots if needed. [Reconnect an existing device or check the last signal from a friend](docs/bots-ru.md).
 

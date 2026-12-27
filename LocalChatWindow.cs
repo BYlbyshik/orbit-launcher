@@ -435,6 +435,7 @@ sealed partial class OrbitSession
 
         DockPanel.SetDock(call, Dock.Right);
         top.Children.Add(call);
+        string? joiningConversation=null;
         var callWatch = new ChatGroupCallWatch(service, window.Dispatcher);
         var callStrip = Panel(Chrome(ThemeTone.Selected, "#8A344D61"), 15,
             new Thickness(12, 8, 8, 8), OrbitGlass.Rim());
@@ -1305,17 +1306,42 @@ sealed partial class OrbitSession
 
         joinCall.Click += async (_, _) =>
         {
-            if (active is not { } conversationId || callWatch.Roster is not { } displayed ||
-                !CanCallFromWidget(conversationId)) return;
-            if (ChatWidgetCall(conversationId) is { } current)
+            if (active is not { } conversationId || joiningConversation!=null) return;
+            bool Current()=>!token.IsCancellationRequested && active==conversationId;
+            void Problem(string reason)
             {
-                if (current.SessionId == displayed.Session) await CallFromWidget(conversationId, current.Buttons);
+                if (!Current()) return;
+                status.Text=reason;
+                callWatch.RefreshSoon();
             }
-            else
+            if (callWatch.Roster is not { } displayed) { Problem("Обновляем список участников звонка. Повторите вход.");return; }
+            if (!CanCallFromWidget(conversationId))
             {
-                bool Current() => active == conversationId && callWatch.Roster?.Session == displayed.Session &&
-                    CanCallFromWidget(conversationId) && localCall is null;
-                await CallContactAsync(conversationId, Current, searchToken: token, joinSession: displayed.Session);
+                Problem(!service.Listening ? "Нет соединения. Проверьте связь с группой в «Сетях»." : "Сначала завершите другой звонок.");
+                return;
+            }
+            joiningConversation=conversationId;
+            const string waiting="Проверяем, кто сейчас в этом звонке…";
+            status.Text=waiting;
+            Render();
+            try
+            {
+                if (ChatWidgetCall(conversationId) is { } current)
+                {
+                    if (current.SessionId == displayed.Session) await CallFromWidget(conversationId, current.Buttons);
+                    else Problem("Звонок изменился. Обновляем состав группы.");
+                }
+                else await CallContactAsync(conversationId, Current, searchToken:token,
+                    joinSession:displayed.Session,joinError:Problem);
+            }
+            finally
+            {
+                joiningConversation=null;
+                if (!token.IsCancellationRequested)
+                {
+                    if (status.Text==waiting) status.Text="";
+                    Render();
+                }
             }
         };
         void Render()
@@ -1352,7 +1378,7 @@ sealed partial class OrbitSession
             blockedNotice.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
             call.Visibility = contact is not null || group is { State: ChatGroupState.Joined }
                 ? Visibility.Visible : Visibility.Collapsed;
-            call.IsEnabled = service.Listening && !blocked;
+            call.IsEnabled = service.Listening && !blocked && joiningConversation==null;
             string callLabel = group is null ? "Начать голосовой звонок" : "Начать групповой звонок или присоединиться";
             call.ToolTip = callLabel;
             System.Windows.Automation.AutomationProperties.SetName(call, callLabel);
@@ -1404,9 +1430,10 @@ sealed partial class OrbitSession
                     attendeeNames.Text = string.Join(", ", inRoom.Select(person => person.Id == service.Id ? "Вы" : person.Name));
                     callLine.ToolTip = callHeading.Text + Environment.NewLine + attendeeNames.Text;
                     System.Windows.Automation.AutomationProperties.SetName(callStrip, callLine.ToolTip.ToString());
-                    joinLabel.Text = talk == null ? "Войти" : ChatWidgetCallLabel(talk);
-                    joinCall.IsEnabled = CanCallFromWidget(group.Conversation) && (talk == null || talk.SessionId == live.Session);
-                    Describe(joinCall, joinCall.IsEnabled ? joinLabel.Text + " · " + group.Name : "Сначала завершите другой звонок");
+                    joinLabel.Text = joiningConversation==group.Conversation ? "Входим…" :
+                        talk == null ? "Войти" : ChatWidgetCallLabel(talk);
+                    joinCall.IsEnabled = joiningConversation==null;
+                    Describe(joinCall,joinLabel.Text + " · " + group.Name);
                     if (attendees.Tag is not string[] last || !last.SequenceEqual(inRoom.Select(person => person.Name)))
                     {
                         attendees.Tag = inRoom.Select(person => person.Name).ToArray();

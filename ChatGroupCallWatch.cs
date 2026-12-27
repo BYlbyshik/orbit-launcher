@@ -50,6 +50,11 @@ sealed class ChatGroupCallWatch : IDisposable
         Schedule(180);
     }
 
+    internal void RefreshSoon()
+    {
+        if (!disposed && room!=null) Schedule(180);
+    }
+
     void Signal(Guid id)
     {
         if (dispatcher.HasShutdownStarted) return;
