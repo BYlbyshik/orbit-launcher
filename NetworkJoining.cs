@@ -31,7 +31,7 @@ internal sealed partial class GroupNetworkWindow
     RoomSignal? advertising;
     Joining? joining;
     bool watchDirectory;
-    internal bool HasRequests => applications.Count>0 || meshLoaded && mesh.Offers.Length>0;
+    internal bool HasRequests => applications.Count>0 || meshLoaded && (mesh.Offers.Length>0 || mesh.Members.Any(HasBindingRequest));
     bool CanJoin => !manualBusy && meshLoaded && mesh.Pending==null && !mesh.Joining &&
         coordinator?.Visiting!=true && joining==null && !meshClosed;
     bool ViaDirectory(GroupPending p) => joining is {} flow &&

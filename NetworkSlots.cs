@@ -11,6 +11,11 @@ namespace Orbit;
 // The original profile stays in its existing folder. Other profiles are isolated.
 sealed record NetworkSlot(string Room,string Name,bool Publish)
 {
+    // Older preferences only contain Room, Name and Publish. The core confirms
+    // the local identity and membership state on the first successful load.
+    public string Self { get; init; } = "";
+    public bool Revoked { get; init; }
+    public bool Missing { get; init; }
     internal static string Folder(Guid slot) => slot==Guid.Empty
         ? Path.Combine(Catalog.Data,"group-network")
         : Path.Combine(Catalog.Data,"group-network","profiles",slot.ToString("N"));
@@ -27,11 +32,17 @@ sealed partial class TransportWindow
 
     internal void RememberNetwork(GroupStatus status,bool? publish=null)
     {
-        if (!status.Established || closed) return;
+        if (closed) return;
         var storage=NetworkPreferences;
         var slot=storage.ActiveNetwork;
         var previous=storage.Networks.GetValueOrDefault(slot);
-        var next=new NetworkSlot(status.Room,status.Name,status.Admin && (publish??ShouldPublish(status.Room)));
+        NetworkSlot next;
+        if (status.Established)
+            next=new NetworkSlot(status.Room,status.Name,status.Admin && (publish??ShouldPublish(status.Room)))
+                { Self=status.Self, Revoked=status.Revoked };
+        else if (previous!=null && !status.Joining && status.Room=="" && status.Error=="")
+            next=previous with { Missing=true, Publish=false };
+        else return;
         if (previous==next) return;
         storage.Networks[slot]=next;
         SaveNetworks?.Invoke();
@@ -42,7 +53,7 @@ sealed partial class TransportWindow
         if (NetworkPreferences.Networks.Remove(NetworkPreferences.ActiveNetwork)) SaveNetworks?.Invoke();
     }
 
-    internal void SwitchNetwork(Guid slot)
+    internal void SwitchNetwork(Guid slot,OrbitJoinCode? invitation=null)
     {
         if (closed || changingNetworkSlot || slot==NetworkPreferences.ActiveNetwork) return;
         changingNetworkSlot=true;
@@ -53,7 +64,15 @@ sealed partial class TransportWindow
             network?.Close();
             NetworkPreferences.ActiveNetwork=slot;
             SaveNetworks?.Invoke();
-            SelectPage(true);
+            if (invitation==null) SelectPage(true);
+            else
+            {
+                // Reuse the normal code picker. Loading the saved profile never
+                // submits an answer or confirms a connection on the user's behalf.
+                entry.Text=invitation.Value;
+                entryBar.Visibility=Visibility.Visible;
+                SubmitDraft();
+            }
         }
         finally { changingNetworkSlot=false; }
     }
@@ -62,11 +81,37 @@ sealed partial class TransportWindow
 internal sealed partial class GroupNetworkWindow
 {
     Button profilePicker=null!;
+    (Guid Id,NetworkSlot Profile)? SavedNetwork(string room,string target="")
+    {
+        var storage=Host.NetworkPreferences;
+        if (room.Length!=24 || room==mesh.Room) return null;
+        (Guid Id,NetworkSlot Profile)? fallback=null;
+        foreach (var (id,profile) in storage.Networks)
+        {
+            if (id==storage.ActiveNetwork || profile is not {Revoked:false,Missing:false} || profile.Room!=room) continue;
+            if (target.Length>0 && profile.Self==target) return (id,profile);
+            fallback??=(id,profile);
+        }
+        return fallback;
+    }
+
+    bool OpenSavedInvitation(string raw)
+    {
+        if (ReadInvite(raw) is not {} card || SavedNetwork(card.Room,card.Target) is not {} match ||
+            OrbitJoinCode.Parse(raw) is not {} invitation) return false;
+        if (manualBusy || mesh.Pending!=null || joining!=null || coordinator?.Visiting==true)
+        { MeshNotice("Сначала завершите обмен приглашениями."); return true; }
+        string warning=mesh.Established ? " Текущие соединения этой сети закроются." : "";
+        if (MeshAsk($"Сеть «{match.Profile.Name}» уже сохранена. Открыть её с вашим прежним адресом и перенести код?{warning}\n\nПодключение нужно будет подтвердить отдельно.") &&
+            !meshClosed && !manualBusy && mesh.Pending==null && joining==null &&
+            SavedNetwork(card.Room,card.Target)?.Id==match.Id)
+            Host.SwitchNetwork(match.Id,invitation);
+        return true;
+    }
+
     void SwitchToRoom(string room)
     {
-        foreach (var item in Host.NetworkPreferences.Networks)
-            if (item.Value?.Room==room) { PickSlot(item.Key);return; }
-        PickSlot(Guid.NewGuid());
+        PickSlot(SavedNetwork(room)?.Id??Guid.NewGuid());
     }
 
     void PickSlot(Guid slot)
@@ -87,7 +132,10 @@ internal sealed partial class GroupNetworkWindow
         var settings=Host.NetworkPreferences;
         foreach (var (key,slot) in settings.Networks.Where(p=>p.Value!=null).OrderBy(p=>p.Value.Name))
         {
-            var option=new MenuItem {Header=slot.Name, IsChecked=key==settings.ActiveNetwork,IsEnabled=key!=settings.ActiveNetwork};
+            var detail=slot.Self is {Length:24} && settings.Networks.Any(p=>p.Key!=key && p.Value?.Name==slot.Name) ?
+                "   ·   ID "+DeviceTag(slot.Self) : "";
+            detail+=slot.Revoked ? "   ·   Доступ отозван" : slot.Missing ? "   ·   Нет профиля" : "";
+            var option=new MenuItem {Header=slot.Name+detail, IsChecked=key==settings.ActiveNetwork,IsEnabled=key!=settings.ActiveNetwork};
             option.Click+=(_,_)=>PickSlot(key);
             menu.Items.Add(option);
         }

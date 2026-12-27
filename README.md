@@ -47,7 +47,7 @@ The screenshots use fictional shortcuts, original artwork, and synthetic perform
 
 **Upgrading an existing room?** Update all Windows participants. A member may need to verify a new code with the creator once. Keep the existing network profile. Older builds, including the current Android preview, cannot join upgraded rooms.
 
-[Connection guide and screenshots](docs/connections-3.0.7.md) · [Windows chat storage and migration](docs/local-chat.md) · [Transport internals](Transport/README.md)
+[Connection guide and screenshots](docs/connections-3.0.7.md) · [Настройка ботов и автосвязи](docs/bots-ru.md) · [Windows chat storage and migration](docs/local-chat.md) · [Transport internals](Transport/README.md)
 
 ## Orbit Mobile
 

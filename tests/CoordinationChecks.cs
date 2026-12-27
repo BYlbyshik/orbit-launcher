@@ -30,7 +30,8 @@ static partial class CoordinationChecks
     static void Stage(string name) {step=name;Console.WriteLine(name);}
     static readonly ConcurrentQueue<object>[] inbox = [new(),new(),new()];
     static readonly ConcurrentQueue<string> wire=new();
-    static int sequence, requests, outage;
+    static int sequence, requests, outage, verifyAttempts, verifyOutage;
+    static readonly int[] disconnected=new int[3], failedPoll=new int[3], failedSend=new int[3];
     static string Name(int i) => "SyntheticOrbit"+i+"Bot";
     static long Bot(int i) => 410000000L+i;
     static string Token(int i) => Bot(i)+":"+new string('x',31);
@@ -44,16 +45,36 @@ static partial class CoordinationChecks
             switch(req.RequestUri!.Segments.Last())
             {
                 case "getMe":
+                    if (i==2)
+                    {
+                        int verifyNumber=Interlocked.Increment(ref verifyAttempts);
+                        int mode=Volatile.Read(ref verifyOutage);
+                        if (mode==1 && verifyNumber%2==0)
+                            return new HttpResponseMessage(HttpStatusCode.OK) { Content=new StringContent("<html>Portal</html>") };
+                        if (mode==1) throw new HttpRequestException("Temporary fixture outage");
+                        if (mode==2) return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                            {Content=JsonContent.Create(new {ok=false,error_code=429,parameters=new {retry_after=1}})};
+                    }
                     if (Interlocked.Exchange(ref outage,0)==1) throw new HttpRequestException("Temporary fixture outage");
                     result=sender;break;
                 case "getWebhookInfo":result=new {url=""};break;
                 case "getUpdates":
+                    if (Volatile.Read(ref disconnected[i])!=0)
+                    {
+                        Interlocked.Increment(ref failedPoll[i]);
+                        throw new HttpRequestException("Temporary fixture outage");
+                    }
                     await Task.Delay(20,cancel);
                     var updates=new List<object>();
                     while(inbox[i].TryDequeue(out var m))updates.Add(m);
                     result=updates;
                     break;
                 case "sendMessage":
+                    if (Volatile.Read(ref disconnected[i])!=0)
+                    {
+                        Interlocked.Increment(ref failedSend[i]);
+                        throw new HttpRequestException("Temporary fixture outage");
+                    }
                     var body=await req.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken:cancel);
                     var destination=body.GetProperty("chat_id").ToString();
                     int other=Enumerable.Range(0,inbox.Length).Single(j=>
@@ -81,7 +102,9 @@ static partial class CoordinationChecks
         readonly HttpClient http=new(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(4)};
         readonly SemaphoreSlim mutex=new(1,1);
         internal GroupStatus Status=new();
-        internal bool HoldRecovery;
+        internal bool HoldRecovery,ExpectDisconnect;
+        internal int Index=>index;
+        internal GroupStatus? StaleSnapshot;
         internal string? OfflineOwner;
         internal NetworkCoordination Coordinator=null!;
         Process? child;
@@ -121,14 +144,14 @@ static partial class CoordinationChecks
                 Check(!Status.Active&&!Status.Starting);
                 // The remote service reports the deliberate edge loss on GET until the next command.
                 bool dropped=action==""&&!Status.Ready&&
-                    (HoldRecovery&&index==1&&Status.Members is [{Linked:false}]&&Status.Pending==null ||
+                    (ExpectDisconnect || HoldRecovery&&index==1&&Status.Members is [{Linked:false}]&&Status.Pending==null ||
                      OfflineOwner!=null&&Status.Members.Any(m=>m.ID==OfflineOwner&&!m.Linked))&&
                     Status.Error=="Прямая связь прервана. Обменяйтесь новыми кодами с этим участником.";
                 Check(Status.Error==""||dropped);
                 // An unrelated invitation blocks automatic reconnect attempts. Keep the
                 // actual edge and all inbound messages intact without pausing either peer.
                 var held=HoldRecovery&&Status.Pending==null&&Status.Members.All(m=>!m.Linked);
-                Coordinator.Update(held ? Status with {Pending=new GroupPending{Stage="offer"}} : Status);
+                Coordinator.Update(StaleSnapshot ?? (held ? Status with {Pending=new GroupPending{Stage="offer"}} : Status));
                 return Status;
             }
             finally {mutex.Release();}
@@ -200,9 +223,53 @@ static partial class CoordinationChecks
         Check(control.TextCount(member.ID) == 0);
     }
 
+    static async Task VerifyOfflineStartup(string folder)
+    {
+        Stage("Retain the protected bot through repeated failed startup verification and honour Telegram retry_after");
+        const int index=2;
+        var state=new GroupStatus { Room=new string('d',24), Self=new string('f',24), Managed=true };
+        var settings=new CoordinationProfile { Enabled=true,Room=state.Room,Self=state.Self,
+            Token=Token(index),Own=new(Bot(index),Name(index)) };
+        settings.Save(folder);
+        using var recovery=new NetworkCoordination((_,_,_,_,_)=>throw new InvalidOperationException(),
+            folder,token=>new NetworkBotClient(token,new Broker(index)));
+        async Task Until(Func<bool> done,int seconds=4)
+        {
+            var clock=Stopwatch.StartNew();
+            while (!done())
+            {
+                if (clock.Elapsed.TotalSeconds>seconds) throw new TimeoutException();
+                await Task.Delay(25);
+            }
+        }
+        try
+        {
+            // The profile is already verified. Interrupt each retry as an
+            // interface notification would, while the next requests still fail.
+            Volatile.Write(ref verifyOutage,1);
+            recovery.Update(state);
+            for (int n=1;n<=5;n++)
+            {
+                await Until(()=>Volatile.Read(ref verifyAttempts)>=n);
+                Check(recovery.Busy&&recovery.Enabled&&!recovery.Connected&&CoordinationProfile.Read(folder).Enabled);
+                if (n==5) Volatile.Write(ref verifyOutage,2);
+                recovery.NetworkRestored();
+            }
+            await Until(()=>Volatile.Read(ref verifyAttempts)==6);
+            Volatile.Write(ref verifyOutage,0);
+            recovery.NetworkRestored();
+            await Task.Delay(200);
+            Check(Volatile.Read(ref verifyAttempts)==6 && recovery.Busy && recovery.Enabled);
+            await Until(()=>recovery.Connected&&!recovery.Busy,9);
+            Check(Volatile.Read(ref verifyAttempts)==7 && CoordinationProfile.Read(folder).Enabled);
+        }
+        finally { Volatile.Write(ref verifyOutage,0); }
+    }
+
     static async Task Run(string image,string path)
     {
         CheckLastText(path);
+        await VerifyOfflineStartup(Path.Combine(path,"startup"));
         await VisitCheck(image,Path.Combine(path,"visit"));
         await OfflineOwnerCheck(image,Path.Combine(path,"offline-owner"));
         wire.Clear();
@@ -383,6 +450,7 @@ static partial class CoordinationChecks
         Check(a.Status.Address==left&&b.Status.Address==right&&a.Status.Self==sa&&b.Status.Self==sb);
         Check(!a.Coordinator.Peer(sb)!.Backup&&!b.Coordinator.Peer(sa)!.Backup);
         Check(a.Coordinator.TextCount(sb)==0&&b.Coordinator.TextCount(sa)==0);
+        await HandoverCheck(leader,leader==a?b:a);
         Stage("Manual disconnect pauses coordination, deletion and disabling persist");
         a.Coordinator.Manual("disconnect",sb);
         await a.Command("disconnect",peer:sb,ticket:a.Status.Members.Single().Ticket);
@@ -393,7 +461,7 @@ static partial class CoordinationChecks
         await a.Start();await b.Start();
         await Task.Delay(500);
         Check(requests==old&&!a.Coordinator.Enabled&&!b.Coordinator.Enabled&&a.Coordinator.Own==null);
-        Console.WriteLine("PASS direct bootstrap, offline restart, direct text, backup consent and revocation");
+        Console.WriteLine("PASS direct bootstrap, Wi-Fi recovery, pause/resume, offline restart, direct text, backup consent and revocation");
     }
 
     [STAThread]

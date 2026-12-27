@@ -65,10 +65,17 @@ internal sealed partial class GroupNetworkWindow
         var prompt=MeshTile(true,incoming);
         body.Children.Add(prompt);
         var id=MeshText("",15,OrbitPalette.Accent,true);
-        var contact=MeshStack(MeshText("Первое знакомство",17,Text,true),id);
+        var copyId=MeshButton("Копировать ID",()=>
+        {
+            if (control.Own is not {} own) return;
+            try {Clipboard.SetText(own.Id.ToString());id.Text="ID скопирован";}
+            catch (System.Runtime.InteropServices.ExternalException) {id.Text="Скопируйте ID вручную  ·  "+own.Id;}
+        });
+        var ownerInfo=MeshStack(MeshText("Отправьте другу числовой ID своего бота. Когда друг пришлёт одноразовый контакт, вставьте его сюда.",14,Muted),MeshRow(id,copyId));
+        var contact=MeshStack(MeshText("Первое подключение через Telegram",17,Text,true));
         var form=MeshStack();
         contact.Children.Add(form);
-        form.Children.Add(MeshText("Создатель сети передаёт другу числовой ID своего бота. Друг вводит его ниже и отправляет полученный код лично создателю.",14,Muted));
+        form.Children.Add(MeshText("Попросите у администратора ID его бота. Введите только цифры, скопируйте одноразовый контакт и передайте его администратору лично.",14,Muted));
         var sender=MeshField(form,"Кто вас приглашает","Числовой ID бота друга");
         form.Children.Add(MeshRow(MeshButton("Скопировать одноразовый контакт",()=>
         {
@@ -84,8 +91,8 @@ internal sealed partial class GroupNetworkWindow
             }
         })));
         form.Children.Add(MeshText("Код содержит временные ключи и действует 10 минут. Никому больше его не показывайте. После отправки очистите буфер обмена.",13,Muted));
-        var inviteBox=MeshStack();
-        form.Children.Add(inviteBox);
+        var inviteBox=MeshStack(ownerInfo);
+        contact.Children.Add(inviteBox);
         var receiver=MeshField(inviteBox,"Пригласить в мою сеть","Вставьте полученный код OC1.…",code:true);
         receiver.MaxLength=1024;
         inviteBox.Children.Add(MeshRow(MeshButton("Отправить приглашение",async ()=>
@@ -100,8 +107,18 @@ internal sealed partial class GroupNetworkWindow
         var cancel=MeshButton("Отменить ожидание",async ()=>await control.DeclineVisit());
         contact.Children.Add(cancel);
         var card=MeshTile(false,contact);
-        body.Children.Add(card);
+        bool expanded=openBotInvite;
+        openBotInvite=false;
         bool shown=false;
+        Button reveal=null!;
+        reveal=MeshButton("Первое подключение через Telegram",()=>
+        {
+            expanded=!expanded;
+            RenderVisit();
+            if (expanded) card.BringIntoView();
+        });
+        body.Children.Add(reveal);
+        body.Children.Add(card);
         void RenderVisit()
         {
             bool show=control.Invitation!=null;
@@ -109,10 +126,13 @@ internal sealed partial class GroupNetworkWindow
             prompt.Visibility=show?Visibility.Visible:Visibility.Collapsed;
             guestFields.Visibility=coordinationGroup.Established?Visibility.Collapsed:Visibility.Visible;
             stunFields.Visibility=control.InvitationStun?Visibility.Visible:Visibility.Collapsed;
-            card.Visibility=control.Connected&&!show?Visibility.Visible:Visibility.Collapsed;
+            bool available=control.Connected && !show && !coordinationGroup.Revoked &&
+                (!coordinationGroup.Established || coordinationGroup.Admin || control.Visiting);
+            reveal.Visibility=available && !control.Visiting ? Visibility.Visible:Visibility.Collapsed;
+            card.Visibility=available && (control.Visiting || expanded) ? Visibility.Visible:Visibility.Collapsed;
             id.Text="ID моего бота   "+control.Own?.Id;
-            form.Visibility=control.Visiting?Visibility.Collapsed:Visibility.Visible;
-            inviteBox.Visibility=coordinationGroup.Admin?Visibility.Visible:Visibility.Collapsed;
+            form.Visibility=control.Visiting || coordinationGroup.Admin ? Visibility.Collapsed:Visibility.Visible;
+            inviteBox.Visibility=coordinationGroup.Admin&&!control.Visiting?Visibility.Visible:Visibility.Collapsed;
             cancel.Visibility=control.Visiting?Visibility.Visible:Visibility.Collapsed;
             if (show&&!shown) scroll.Dispatcher.InvokeAsync(()=>prompt.BringIntoView());
             shown=show;

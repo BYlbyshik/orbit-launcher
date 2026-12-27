@@ -18,14 +18,16 @@ The creator approves requests, invites people and removes members. Open **Сет
 
 Suppose Alex created the network and admitted Jo and Sam. Jo and Sam need to approve their own connection once. With Alex online they can use **Через общих друзей → Связаться** if both have enabled introductions. With Alex offline, one can use **Код для участника** and the other **Ввести код**. This code only connects current members. Compare the verification code, then choose access on each PC.
 
-Open **Сети → Координация** on **Jo's and Sam's PCs**.
+Open **Сети → Координация** on **Jo's and Sam's PCs**. [Инструкция на русском со скриншотами](bots-ru.md)
 
 1. Connect a dedicated Telegram bot on each PC. Keep the two tokens private. See [bot setup](../Transport/README.md#optional-private-bot-coordination).
-2. Enable **Автопривязка подтверждённых устройств** on both PCs or choose **Привязать** manually for each other while connected. Check that the device appears as paired on both sides. A bot invitation already initiates pairing after approval.
+2. Enable **Автопривязка подтверждённых устройств** on both PCs or choose **Запросить привязку** on one and **Принять привязку** on the other while connected. Orbit exchanges the bot details through the verified connection. Check that the device appears as paired on both sides. A bot invitation already initiates pairing after approval.
 3. Enable **Запускать координацию вместе с Orbit** on both if you want to restore the active network after restarting Orbit. The coordinator needs to be running, with working access to Telegram.
 4. Jo and Sam can now reconnect without Alex. Orbit checks which paired devices respond and exchanges fresh connection details. It keeps existing VPN restrictions. If the adapter was stopped, turning it on is a separate action.
 
 **Пауза** stops automatic attempts for one device. **Отвязать** removes the binding. Enabling automatic pairing again will not silently undo an explicit unlink. Pair manually to restore it.
+
+After a network interface change, Orbit waits briefly for the new route and retries eligible offline devices. **Повторить** retries one friend. When two users share a name, compare the ID beside the name with **Мой ID** on the other PC. Reopening a saved room preserves the device identity. A new profile creates a different identity and needs separate approval.
 
 Only previously verified, mutually paired devices can reconnect this way. A link from each person to the creator alone is insufficient. The bots exchange coordination data. Media, files and game traffic need a working direct path. If your routers prevent one, coordination alone cannot relay that traffic. See [connection modes and group calls](connections-3.0.6.md).
 

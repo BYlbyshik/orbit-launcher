@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Orbit;
@@ -131,6 +132,111 @@ static partial class CoordinationChecks
         await b.Command();await c.Command();
         Check(!b.Coordinator.Waiting(sc)&&b.Coordinator.Peer(sc)==null&&c.Coordinator.Peer(sb) is {Paused:true});
         Check(wire.IsEmpty);
+    }
+
+    // Real Transport processes never restart here. A missing edge is induced by
+    // releasing a single peer, while one dispatcher temporarily sees its prior
+    // snapshot. The broker can independently fail polling and sending.
+    static async Task HandoverCheck(Side leader, Side follower)
+    {
+        string a=leader.Status.Self,b=follower.Status.Self;
+        bool Linked() => leader.Status.Members is [{Linked:true,Allowed:true,Active:false}] &&
+            follower.Status.Members is [{Linked:true,Allowed:true,Active:false}];
+        async Task Until(Func<bool> done,int seconds=22)
+        {
+            var clock=Stopwatch.StartNew();
+            while (!done())
+            {
+                if (clock.Elapsed.TotalSeconds>seconds)
+                {
+                    Console.WriteLine("Timeout: {0}/{1}, envelopes {2}, requests {3}",
+                        leader.Status.Pending?.Stage??"-",follower.Status.Pending?.Stage??"-",wire.Count,requests);
+                    throw new TimeoutException();
+                }
+                await Task.Delay(130);
+                await leader.Command();
+                await follower.Command();
+            }
+        }
+        void DisconnectCheck()
+        {
+            Check(leader.Coordinator.Enabled && follower.Coordinator.Enabled && leader.Coordinator.Connected &&
+                follower.Coordinator.Connected && !leader.Status.Active && !follower.Status.Active);
+        }
+        string Prior(Side d)=>d.Status.Members.Single().Ticket;
+        leader.ExpectDisconnect=follower.ExpectDisconnect=true;
+        Stage("Follower notices the old route loss only after receiving the replacement offer");
+        string ticket=Prior(follower);
+        long received=follower.Coordinator.Peer(a)!.Received;
+        follower.StaleSnapshot=follower.Status;
+        await leader.Command("disconnect",peer:b,ticket:Prior(leader));
+        await Until(()=>leader.Status.Pending?.Stage=="offer" && follower.Coordinator.Peer(a)!.Received>received);
+        Check(follower.Status.Pending is null && !follower.Status.Members.Single().Linked);
+        follower.StaleSnapshot=null;
+        await Until(Linked);
+        Check(ticket!=Prior(follower));
+        DisconnectCheck();
+
+        Stage("Wi-Fi outage, failed bot poll and send, immediate recovery on interface restoration");
+        ticket=Prior(leader);
+        int offline=leader.Index;
+        int previousPoll=Volatile.Read(ref failedPoll[offline]), previousSend=Volatile.Read(ref failedSend[offline]);
+        Volatile.Write(ref disconnected[offline],1);
+        await leader.Command("disconnect",peer:b,ticket:ticket);
+        await Until(()=>Volatile.Read(ref failedPoll[offline])>previousPoll &&
+            Volatile.Read(ref failedSend[offline])>previousSend && leader.Status.Pending==null);
+        DisconnectCheck();
+        Volatile.Write(ref disconnected[offline],0);
+        leader.Coordinator.NetworkRestored();
+        await Until(Linked,18);
+        Check(ticket!=Prior(leader));
+        DisconnectCheck();
+
+        Stage("Manual pause persists through interface changes; Resume reaches a waiting leader");
+        ticket=Prior(follower);
+        follower.Coordinator.Manual("disconnect",a);
+        await follower.Command("disconnect",peer:a,ticket:ticket);
+        var before=leader.Coordinator.Peer(b)!.Sent;
+        await Until(()=>leader.Status.Pending is {Stage:"offer"} && leader.Coordinator.Peer(b)!.Sent>before &&
+            !inbox[follower.Index].IsEmpty);
+        inbox[follower.Index].Clear();
+        follower.Coordinator.NetworkRestored();
+        await follower.Command();
+        Check(follower.Coordinator.Peer(a) is {Paused:true} && follower.Status.Pending==null);
+        follower.Coordinator.Resume(a);
+        await Until(Linked,20);
+        DisconnectCheck();
+        Check(ticket!=Prior(follower));
+
+        Stage("A manual invitation to the same 3.0.7 profile survives network notifications");
+        ticket=Prior(leader);
+        leader.Coordinator.Manual("disconnect",b);
+        follower.Coordinator.Manual("disconnect",a);
+        await leader.Command("disconnect",peer:b,ticket:ticket);
+        await Until(()=>!follower.Status.Members.Single().Linked);
+        leader.Coordinator.Manual("offer",b);
+        await leader.Command("offer",peer:b);
+        await Until(()=>leader.Status.Pending?.Stage=="offer");
+        var manual=leader.Status.Pending!;
+        leader.Coordinator.NetworkRestored();
+        follower.Coordinator.NetworkRestored();
+        follower.Coordinator.Manual("answer",a);
+        await follower.Command("answer",manual.Code,peer:a);
+        await Until(()=>follower.Status.Pending?.Stage=="answer");
+        Check(leader.Status.Pending!.Ticket==manual.Ticket);
+        await leader.Command("finish",follower.Status.Pending!.Code,peer:b,ticket:manual.Ticket);
+        await Until(()=>leader.Status.Pending is {Stage:"verify",Capable:true} &&
+            follower.Status.Pending is {Stage:"verify",Capable:true});
+        Check(leader.Status.Pending!.Verify==follower.Status.Pending!.Verify);
+        await leader.Progress("confirm");await follower.Progress("confirm");
+        await Until(()=>leader.Status.Pending?.Stage=="allow"&&follower.Status.Pending?.Stage=="allow");
+        await leader.Progress("allow");await follower.Progress("allow");
+        await Until(Linked);
+        Check(leader.Status.Self==a&&follower.Status.Self==b&&ticket!=Prior(leader));
+        Check(leader.Coordinator.Peer(b) is {Paused:true}&&follower.Coordinator.Peer(a) is {Paused:true});
+        leader.Coordinator.Resume(b);
+        follower.Coordinator.Resume(a);
+        DisconnectCheck();
     }
 
     static async Task VisitCheck(string image,string path)

@@ -43,7 +43,8 @@ sealed partial class NetworkCoordination : IDisposable
     CancellationTokenSource? lifetime;
     Attempt? current;
     bool closed, running, loaded;
-    long nextSend;
+    long nextSend, rateUntil, recentOutage, lastConflictRetry;
+    CancellationTokenSource? wakeVerify, wakeReconnect;
 
     sealed class Attempt(CoordinationPeer peer, string run, string ticket, long expiry)
     {
@@ -52,7 +53,7 @@ sealed partial class NetworkCoordination : IDisposable
         internal readonly long Expiry = expiry;
         internal long ProgressUntil = Now+30;
         internal string? Answer, Proof;
-        internal bool CardSent, Finished, ProofSent, Compared;
+        internal bool CardSent, Finished, ProofSent, Compared, Resend, Stale;
     }
 
     internal string Status { get; private set; } = "Выключено";
@@ -119,6 +120,33 @@ sealed partial class NetworkCoordination : IDisposable
         "blocked" or "recipient" => "Проверьте режим Bot-to-Bot у обоих участников.",
         _ => "Нет ответа от Telegram. Ручные приглашения доступны."
     } : "Не удалось выполнить действие. Проверьте настройки бота.";
+    // Called on the dispatcher after the OS reports a stable interface.
+    // Avoid waiting out an offline peer's backoff or an old long poll.
+    // Paused bindings, manual invitations and a live edge are never reset.
+    internal void NetworkRestored()
+    {
+        if (closed || lifetime is null || state.Revoked || !profile.Enabled || !profile.Fits(state)) return;
+        recentOutage=Now+60;
+        wakeVerify?.Cancel();
+        wakePoll?.Cancel();
+        if (bot is null || !CanCoordinate) return;
+        RetryOfflinePeers();
+        if (current is { Compared:false } active) active.Stale=true;
+        wakeReconnect?.Cancel();
+    }
+
+    void RetryOfflinePeers()
+    {
+        nextSend=Math.Max(rateUntil,Math.Min(nextSend,Now+2));
+        foreach (var p in profile.Peers)
+        {
+            if (linked.Contains(p.Member) || !Authorized(p)) continue;
+            nextTry.Remove(p.Member);
+            attempts.Remove(p.Member);
+            lastReply.Remove(p.Member);
+        }
+    }
+
     void Halt()
     {
         StopVisit(true);
@@ -157,7 +185,7 @@ sealed partial class NetworkCoordination : IDisposable
     {
         if (closed||Busy||state.Joining||state.Revoked) return;
         token=token.Trim();
-        bool restoring=token.Length==0 && profile.Enabled && profile.Fits(state);
+        bool restoring=(token.Length==0 || token==profile.Token) && profile.Enabled && profile.Fits(state);
         if (token.Length==0) token=profile.Token;
         if (token.Length==0) {Show("Укажите токен отдельного бота из BotFather.");return;}
         Halt();
@@ -174,15 +202,25 @@ sealed partial class NetworkCoordination : IDisposable
             int retry=5;
             while (true)
             {
-                try {who=await next.VerifyAsync(cancel);break;}
-                catch (NetworkBotException ex) when (restoring && ex.Code is "network" or "rate")
+                using var wake=CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                wakeVerify=wake;
+                try
                 {
-                    if (cancel.IsCancellationRequested) return;
-                    var seconds=Math.Max(retry,Math.Clamp(ex.RetryAfter,0,86400));
-                    Show($"Связь с Telegram недоступна. Повторим через {seconds} с. Ручные приглашения доступны.");
-                    await Task.Delay(TimeSpan.FromSeconds(seconds),cancel);
-                    retry=Math.Min(300,retry*2);
+                    try {who=await next.VerifyAsync(wake.Token);break;}
+                    catch (NetworkBotException ex) when (restoring && ex.Code is "network" or "protocol" or "rate")
+                    {
+                        if (cancel.IsCancellationRequested) return;
+                        var seconds=Math.Max(retry,Math.Clamp(ex.RetryAfter,0,86400));
+                        Show($"Связь с Telegram недоступна. Повторим через {seconds} с. Ручные приглашения доступны.");
+                        await Task.Delay(TimeSpan.FromSeconds(seconds),ex.Code=="rate" ? cancel : wake.Token);
+                        retry=Math.Min(300,retry*2);
+                    }
                 }
+                catch (OperationCanceledException) when (!cancel.IsCancellationRequested && wake.IsCancellationRequested)
+                {
+                    retry=5;
+                }
+                finally {if (wakeVerify==wake) wakeVerify=null;}
             }
             if (cancel.IsCancellationRequested||state.Room!=room||state.Self!=self) return;
             if (profile.Own?.Id!=who.Id || !profile.Fits(state))
@@ -275,13 +313,15 @@ sealed partial class NetworkCoordination : IDisposable
                 if (Save()) Show("Автосвязь приостановлена для этого участника.");
             }
         }
-        if (action is "offer" or "offer-member" or "answer" or "confirm" or "allow" or "allow-chat" or "allow-vpn") current=null;
+        if (action is "offer" or "offer-member" or "answer") DropAttempt();
+        else if (action is "confirm" or "allow" or "allow-chat" or "allow-vpn") current=null;
     }
     internal void Resume(string member)
     {
         if (Peer(member) is not { } p) return;
         p.Paused=false;
         ResetPeer(member);
+        nextSend=Math.Max(rateUntil,Math.Min(nextSend,Now+2));
         wakePoll?.Cancel();
         if (Save()) Show("Автосвязь разрешена.");
     }
@@ -403,42 +443,62 @@ sealed partial class NetworkCoordination : IDisposable
                 if (current?.Peer.Member==p.ID) {current=null;Show("Прямая связь восстановлена.");}
                 if (linked.Add(p.ID)) ResetPeer(p.ID);
             }
-            else if (linked.Remove(p.ID)) nextTry[p.ID]=Now+3;
+            else if (linked.Remove(p.ID)) nextTry[p.ID]=Now+1;
         }
         if (!running && (profile.Peers.Count>0||visit!=null||received.Count>0)) _=Drive(bot,lifetime.Token);
     }
     async Task Poll(NetworkBotClient client,CancellationToken cancel)
     {
+        bool interrupted=false;
         while (!cancel.IsCancellationRequested)
         {
+            using var wake=CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            wakePoll=wake;
             try
             {
                 var ids=profile.Peers.Where(Authorized).Select(p=>p.Remote.Bot).ToList();
                 if (visit is { } v) ids.Add(v.Channel.Remote.Bot);
                 if (ids.Count==0) {await Task.Delay(600,cancel); continue;}
                 if (received.Count!=0) {await Task.Delay(250,cancel); continue;}
-                using var wake=CancellationTokenSource.CreateLinkedTokenSource(cancel);
-                wakePoll=wake;
-                IReadOnlyList<NetworkBotMessage> messages;
-                try {messages=await client.PollAsync(ids,wake.Token);}
-                catch (OperationCanceledException) when (!cancel.IsCancellationRequested) {continue;}
-                finally {if (wakePoll==wake) wakePoll=null;}
+                var messages=await client.PollAsync(ids,wake.Token);
                 if (cancel.IsCancellationRequested) return;
+                if (interrupted)
+                {
+                    interrupted=false;
+                    RetryOfflinePeers();
+                    Show("Связь с Telegram восстановлена.");
+                }
                 foreach(var msg in messages) received.Enqueue(msg);
                 await Task.Delay(250,cancel);
             }
+            catch (OperationCanceledException) when (!cancel.IsCancellationRequested && wake.IsCancellationRequested) { }
             catch (Exception e)
             {
                 if (cancel.IsCancellationRequested) return;
                 Show(Explain(e));
+                if (e is NetworkBotException {Code:"conflict"} && recentOutage>=Now && lastConflictRetry+120<=Now)
+                {
+                    // After a Wi-Fi handover the old getUpdates request can still
+                    // exist server-side for 25 s. Allow one clean restart, never
+                    // fight a second application repeatedly polling this bot.
+                    lastConflictRetry=Now;
+                    Show("После смены сети ждём завершения прежнего подключения к Telegram…");
+                    try {await Task.Delay(TimeSpan.FromSeconds(27),cancel);}
+                    catch(OperationCanceledException) {return;}
+                    if (!cancel.IsCancellationRequested && client==bot && profile.Enabled) _=Enable("");
+                    return;
+                }
                 if (e is NetworkBotException {Code:"token" or "webhook" or "conflict"})
                 {
                     Halt();profile.Enabled=false;Save();return;
                 }
+                bool limited=e is NetworkBotException {Code:"rate"};
+                if (!limited) {interrupted=true; recentOutage=Now+60;}
                 var wait=e is NetworkBotException x ? Math.Clamp(x.RetryAfter,8,86400) : 15;
-                try {await Task.Delay(TimeSpan.FromSeconds(wait),cancel);}
-                catch(OperationCanceledException) {return;}
+                try {await Task.Delay(TimeSpan.FromSeconds(wait),limited ? cancel : wake.Token);}
+                catch(OperationCanceledException) {if (cancel.IsCancellationRequested) return;}
             }
+            finally {if (wakePoll==wake) wakePoll=null;}
         }
     }
     void ResetPeer(string member)
@@ -460,8 +520,8 @@ sealed partial class NetworkCoordination : IDisposable
     void RetryLater(string member)
     {
         int n=attempts.GetValueOrDefault(member);
-        nextTry[member]=Now+(n switch {0=>90,1=>240,2=>600,_=>1800});
-        attempts[member]=Math.Min(3,n+1);
+        nextTry[member]=Now+(n switch {0=>20,1=>90,2=>240,3=>600,_=>1800});
+        attempts[member]=Math.Min(4,n+1);
     }
     async Task Send(NetworkBotClient client,CoordinationPeer p,string kind,string run,string payload,CancellationToken cancel)
     {
@@ -470,7 +530,12 @@ sealed partial class NetworkCoordination : IDisposable
         if (!Save()) return;
         var text=p.Seal(profile.Room,profile.Self,signal);
         nextSend=Now+2;
-        await client.SendAsync(new NetworkBot(p.Remote.Bot,p.Remote.Username),text,cancel);
+        var target=new NetworkBot(p.Remote.Bot,p.Remote.Username);
+        if (kind=="text") {await client.SendAsync(target,text,cancel);return;}
+        using var wake=CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        wakeReconnect=wake;
+        try {await client.SendAsync(target,text,wake.Token);}
+        finally {if (wakeReconnect==wake) wakeReconnect=null;}
     }
     async Task Begin(CoordinationPeer p,string run,string? offer,CancellationToken cancel)
     {
@@ -505,7 +570,20 @@ sealed partial class NetworkCoordination : IDisposable
         bool lead=p.IsLeader(profile.Self);
         if (signal.Kind=="knock")
         {
-            if (current?.Peer==p) return;
+            if (current is { } active && active.Peer==p)
+            {
+                if (active.Compared || active.Finished || active.Answer!=null) return;
+                if (lead)
+                {
+                    // The follower may have observed our first offer before it
+                    // noticed the old link was gone. Resend this exact ticket.
+                    if (active.CardSent) active.Resend=true;
+                    return;
+                }
+                if (active.Run==signal.Attempt) return;
+                await CancelAttempt(active);
+                if (cancel.IsCancellationRequested || !Authorized(p)) return;
+            }
             var probe=probes.GetValueOrDefault(p.Member);
             bool waiting=queued.TryGetValue(p.Member,out var older);
             // Keep a valid response or offer ahead of a crossed notification.
@@ -528,6 +606,7 @@ sealed partial class NetworkCoordination : IDisposable
                 if (cancel.IsCancellationRequested || !profile.Peers.Contains(p) || !profile.Fits(state)) return;
             }
             if (current?.Peer!=p) queued[p.Member]=(signal,++order);
+            else if (current.Run==signal.Attempt && !current.Compared && current.CardSent) current.Resend=true;
             return;
         }
         if (current is not { } a || a.Peer!=p || a.Run!=signal.Attempt) return;
@@ -599,12 +678,12 @@ sealed partial class NetworkCoordination : IDisposable
         running=true;
         try
         {
-            if (current is { } expiring && (expiring.Expiry<Now ||
-                profile.Peers.Count>1 && expiring.ProgressUntil<Now ||
+            if (current is { } expiring && (expiring.Stale || expiring.Expiry<Now ||
+                expiring.ProgressUntil<Now ||
                 !Authorized(expiring.Peer) || !profile.Peers.Contains(expiring.Peer)))
             {
                 await CancelAttempt(expiring);
-                Show("Прямой путь не найден. Доступно ручное приглашение.");
+                if (!expiring.Stale) Show("Прямой путь не найден. Доступно ручное приглашение.");
                 return;
             }
             // Drain one bounded Bot API batch, giving each sender a fair share.
@@ -639,9 +718,12 @@ sealed partial class NetworkCoordination : IDisposable
                 return;
             }
             bool lead=a.Peer.IsLeader(profile.Self);
-            if (!a.CardSent && stage.Code.Length>0 && stage.Stage==(lead?"offer":"answer") && nextSend<=Now)
+            bool resend=a.Resend && a.Answer==null && !a.Finished && lastReply.GetValueOrDefault(id)<=Now;
+            if ((!a.CardSent || resend) && stage.Code.Length>0 && stage.Stage==(lead?"offer":"answer") && nextSend<=Now)
             {
                 a.CardSent=true;
+                a.Resend=false;
+                lastReply[id]=Now+4;
                 await Send(client,a.Peer,stage.Stage,a.Run,stage.Code,cancel);
                 a.ProgressUntil=Now+30;
                 return;
@@ -689,12 +771,16 @@ sealed partial class NetworkCoordination : IDisposable
         {
             if (cancel.IsCancellationRequested) return;
             if (ex is NetworkBotException issue && issue.Code is not ("blocked" or "recipient"))
+            {
                 nextSend=Math.Max(nextSend,Now+Math.Clamp(issue.RetryAfter,8,86400));
+                if (issue.Code=="rate") rateUntil=nextSend;
+                else recentOutage=Now+60;
+            }
             if (current!=null)
             {
                 try {await CancelAttempt(current);} catch { current=null; }
             }
-            Show(Explain(ex));
+            if (ex is not OperationCanceledException) Show(Explain(ex));
         }
         finally {running=false;}
     }

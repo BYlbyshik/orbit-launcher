@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Reflection;
@@ -161,6 +163,7 @@ sealed partial class TransportWindow
             }
             host.CaptureCenter("network-admin");
             client.CaptureCenter("network-member");
+            await CheckCoordination(host.network,client.network);
             Step("Network members in Chats: open the shared channel, exchange text, retain a draft and keep VPN off");
             using var primary=new OrbitSession(Application.Current,preview:false,networkPreview:true);
             using var secondary=new OrbitSession(Application.Current,preview:false,networkPreview:true);
@@ -240,6 +243,7 @@ sealed partial class TransportWindow
             host.SwitchNetwork(Guid.NewGuid());
             await Until(()=>Task.FromResult(host.network!.HasProfile));
             Verify(host.network!.FreshSlot);
+            await host.CheckSavedNetwork(original);
             await host.network.CreateSample("Другой клуб");
             Verify(host.network.SlotIdentity!=original && host.NetworkPreferences.Networks.Count==2);
             host.SwitchNetwork(Guid.Empty);
@@ -280,19 +284,104 @@ sealed partial class TransportWindow
         return null;
     }
 
-    void CaptureCenter(string file)
+    void CaptureCenter(string file) => CaptureWindow(this,file);
+
+    static void CaptureWindow(Window window,string file)
     {
-        UpdateLayout();
-        var root=(FrameworkElement)Content;
+        window.UpdateLayout();
+        Verify(!window.IsActive && !window.ShowActivated && window.Opacity==0);
+        var root=(FrameworkElement)window.Content;
         var bitmap = new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);
         var fill = new DrawingVisual();
-        using (var context = fill.RenderOpen()) context.DrawRectangle(Background,null,new Rect(root.RenderSize));
+        using (var context = fill.RenderOpen()) context.DrawRectangle(window.Background,null,new Rect(root.RenderSize));
         bitmap.Render(fill);
         bitmap.Render(root);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var output=File.Create(file+".png");
         encoder.Save(output);
+    }
+
+    // No HTTP transport: the only messages needed for a binding go over the
+    // local authenticated edge. The fake bots can verify and idle, never send.
+    sealed class SetupBot(long id,string alias) : HttpMessageHandler
+    {
+        internal string Token => id+":"+new string('_',36);
+        internal bool Unexpected;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            object result;
+            switch(request.RequestUri!.Segments[^1])
+            {
+                case "getMe": result=new {id,is_bot=true,username=alias};break;
+                case "getWebhookInfo": result=new {url=""};break;
+                case "getUpdates": result=Array.Empty<object>();break;
+                default: Unexpected=true;throw new InvalidOperationException();
+            }
+            return Task.FromResult(new HttpResponseMessage {
+                Content=new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new {ok=true,result})) });
+        }
+    }
+
+    static async Task CheckCoordination(GroupNetworkWindow host,GroupNetworkWindow guest)
+    {
+        Step("Coordination setup: visible BotFather instructions, protected token field and two isolated fake bots");
+        static Button? Action(Window w,string text) => FindCenter<Button>(w,b=>b.IsVisible && AutomationProperties.GetName(b)==text);
+        static bool Shows(Window w,string text) => FindCenter<TextBlock>(w,t=>t.IsVisible && t.Text.Contains(text))!=null;
+        static void Press(Window w,string text)
+        {
+            var button=Action(w,text);
+            Verify(button is {IsEnabled:true});
+            button!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        static async Task<Window> Setup(GroupNetworkWindow panel,NetworkCoordination control,SetupBot bot,bool capture)
+        {
+            var dialog=panel.MakeCoordinationDialog();
+            dialog.ShowInTaskbar=dialog.ShowActivated=dialog.IsHitTestVisible=false;
+            dialog.WindowStyle=WindowStyle.None;
+            dialog.Opacity=0;
+            Native.MakeOverlayClickThrough(new WindowInteropHelper(dialog).EnsureHandle());
+            dialog.Show();
+            dialog.UpdateLayout();
+            var field=FindCenter<PasswordBox>(dialog,p=>p.IsVisible && p.IsEnabled);
+            Verify(!dialog.IsActive && field!=null && field.Password.Length==0);
+            Verify(Action(dialog,"Открыть BotFather") is {IsEnabled:true} && Action(dialog,"Подключить") is {IsEnabled:false});
+            Verify(Shows(dialog,"/newbot") && Shows(dialog,"Bot-to-Bot Communication Mode"));
+            if (capture) CaptureWindow(dialog,"coordination-setup");
+            field!.Password=bot.Token;
+            Press(dialog,"Подключить");
+            await Until(()=>Task.FromResult(control.Connected));
+            Verify(field.Password.Length==0 && !dialog.IsActive);
+            return dialog;
+        }
+        using var a=new SetupBot(9100000011,"MiraOrbitBot");
+        using var b=new SetupBot(9100000012,"LevOrbitBot");
+        var (left,restoreHost)=host.InstallBotFixture("host",token=>new NetworkBotClient(token,a));
+        var (right,restoreGuest)=guest.InstallBotFixture("guest",token=>new NetworkBotClient(token,b));
+        try
+        {
+            var sender=await Setup(host,left,a,true);
+            var receiver=await Setup(guest,right,b,false);
+            Step("Request and accept a binding through two real coordination dialogs, VPN stays off");
+            var target=host.RemoteMembers.Single().ID;
+            var source=guest.RemoteMembers.Single().ID;
+            Press(sender,"Запросить привязку");
+            await Until(()=>Task.FromResult(Action(receiver,"Принять привязку") is {IsEnabled:true}));
+            Verify(left.Waiting(target) && left.Peer(target)==null && right.Peer(source)==null);
+            Verify(Action(sender,"Запрос отправлен") is {IsEnabled:false});
+            Verify(Shows(receiver,"Запрос на привязку") && Shows(receiver,"@MiraOrbitBot"));
+            CaptureWindow(receiver,"coordination-request");
+            Press(receiver,"Принять привязку");
+            await Until(()=>Task.FromResult(left.Peer(target)!=null && right.Peer(source)!=null));
+            Verify(left.Peer(target)!.Remote.Bot==right.Own!.Id && right.Peer(source)!.Remote.Bot==left.Own!.Id);
+            Verify(!a.Unexpected && !b.Unexpected && host.ChatOnlySample && guest.ChatOnlySample);
+            Verify(Action(receiver,"Принять привязку")==null && Action(receiver,"Пауза") is {IsEnabled:true} && !sender.IsActive);
+            Verify(Shows(receiver,"Привязки сохранены") && Shows(receiver,"@MiraOrbitBot · автосвязь включена"));
+            Verify(Shows(sender,"Привязки сохранены") && Shows(sender,"@LevOrbitBot · автосвязь включена"));
+            CaptureWindow(receiver,"coordination-ready");
+        }
+        finally {restoreGuest();restoreHost();}
     }
 
     internal static async Task CheckCenter()
@@ -832,6 +921,24 @@ sealed partial class LocalCall
 
 internal sealed partial class GroupNetworkWindow
 {
+    internal (NetworkCoordination,Action) InstallBotFixture(string name,Func<string,NetworkBotClient> factory)
+    {
+        var original=Coordinator;
+        var fixture=coordinator=new NetworkCoordination(
+            (action,code,peer,ticket,session)=>MeshCommand(action,code:code,peer:peer,ticket:ticket,session:session),
+            Path.Combine(Catalog.Data,"dialog-"+name),factory);
+        fixture.Update(coordinationGroup);
+        return (fixture,()=>
+        {
+            coordinationDialog?.Close();
+            fixture.Disable(true);
+            fixture.Dispose();
+            coordinator=original;
+            original.Update(coordinationGroup);
+            Verify(coordinationDialog==null && refreshCoordination==null);
+        });
+    }
+
     internal bool SampleIdle => mesh.Pending==null && !mesh.Starting && !mesh.Active;
     internal string? CheckWord => mesh.Pending is {Stage:"verify",Local:false,Remote:false} p &&
         !mesh.Active && !mesh.Starting ? p.Verify : null;

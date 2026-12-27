@@ -22,6 +22,7 @@ Copy-Item -LiteralPath $hostImage -Destination (Join-Path $code 'artifacts/trans
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TransportChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NetworkBotChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NetworkSignalChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NetworkSlotChecks.cs') -Destination $code
 $directChecks = Join-Path $PSScriptRoot 'DirectControlsChecks.cs'
 Copy-Item -LiteralPath $directChecks -Destination $code
 $actions = Join-Path $code 'SystemActions.cs'

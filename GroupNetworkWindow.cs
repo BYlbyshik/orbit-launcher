@@ -1,6 +1,7 @@
 using System;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -120,6 +121,8 @@ internal sealed record GroupBridgeOffer
 internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserControl
 {
     readonly DispatcherTimer meshPoll = new(DispatcherPriority.Background);
+    readonly DispatcherTimer meshNetworkDelay = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2.5) };
+    bool meshNetworkAvailable = true;
     readonly SemaphoreSlim meshGate = new(1, 1);
     readonly HttpClient meshClient = new(new HttpClientHandler
     {
@@ -142,13 +145,41 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         FontFamily = host.FontFamily;
         BuildMeshWindow();
         meshPoll.Tick += (_, _) => PollMesh();
+        meshNetworkDelay.Tick += (_, _) =>
+        {
+            meshNetworkDelay.Stop();
+            if (!meshClosed && meshEndpoint != null && meshNetworkAvailable) coordinator?.NetworkRestored();
+        };
         IsVisibleChanged += (_, _) => { if (IsVisible && meshLoaded && !meshClosed) DrawMesh(); };
+    }
+
+    // Wi-Fi changes can report IPv4, IPv6 and availability separately. Wait
+    // for the new route to settle, including while the panel is hidden.
+    void MeshNetworkChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+        bool? available = (e as NetworkAvailabilityEventArgs)?.IsAvailable;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (meshClosed || meshEndpoint == null) return;
+            meshNetworkDelay.Stop();
+            if (available.HasValue) meshNetworkAvailable = available.Value;
+            if (meshNetworkAvailable) meshNetworkDelay.Start();
+        }, DispatcherPriority.Background);
+    }
+
+    void StopMeshNetworkWatch()
+    {
+        meshNetworkDelay.Stop();
+        NetworkChange.NetworkAddressChanged -= MeshNetworkChanged;
+        NetworkChange.NetworkAvailabilityChanged -= MeshNetworkChanged;
     }
 
     internal void Close()
     {
         if (meshClosed) return;
         meshClosed = true;
+        StopMeshNetworkWatch();
         Host.TrimChats(true);
         RefreshOrbitLan(null);
         StopDirectory();
@@ -182,12 +213,23 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         if (address != null)
         {
             meshEndpoint = address.Root + "group";
+            try
+            {
+                NetworkChange.NetworkAddressChanged += MeshNetworkChanged;
+                NetworkChange.NetworkAvailabilityChanged += MeshNetworkChanged;
+            }
+            catch (Exception ex) when (ex is NetworkInformationException or System.Net.Sockets.SocketException)
+            {
+                // The normal polling loop can still recover on a later retry.
+                StopMeshNetworkWatch();
+            }
             PollMesh();
             await host.Ended;
         }
         if (meshClosed) return;
         meshPoll.Stop();
         meshEndpoint = null;
+        StopMeshNetworkWatch();
         meshLoaded = false;
         Host.TrimChats(true);
         RefreshOrbitLan(null);
@@ -233,6 +275,15 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         try
         {
             if (meshClosed || meshEndpoint == null || mesh.Room != room || !MayCommand(action, peer, ticket)) return null;
+            // Directory and bot flows also reach this queue without the manual
+            // form. Never allocate another identity in an already saved room.
+            if (action=="answer" && room=="" && ReadInvite(code) is {} card &&
+                SavedNetwork(card.Room,card.Target) is {} existing)
+            {
+                string message=$"Сеть «{existing.Profile.Name}» уже сохранена. Откройте её в «Мои сети» и повторите подключение.";
+                MeshNotice(message);
+                return mesh with { Error=message };
+            }
             using var request = new HttpRequestMessage(action == "" ? HttpMethod.Get : HttpMethod.Post, meshEndpoint);
             if (action != "")
             {

@@ -264,7 +264,8 @@ internal sealed partial class GroupNetworkWindow
         MeshPage(mesh.Established ? "invite" : "create");
     }
 
-    static bool? InviteRoute(string code)
+    // Untrusted routing hints only. Transport verifies the entire signed card.
+    static (string Room,string Target,bool Internet)? ReadInvite(string code)
     {
         if (OrbitJoinCode.Parse(code) is not { Network:true, Answer:false } parsed) return null;
         try
@@ -272,9 +273,19 @@ internal sealed partial class GroupNetworkWindow
             string value = parsed.Value[4..].Replace('-','+').Replace('_','/');
             var raw = Convert.FromBase64String(value.PadRight((value.Length+3)/4*4,'='));
             using var card = System.Text.Json.JsonDocument.Parse(raw);
-            if (card.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object ||
-                !card.RootElement.TryGetProperty("Code",out _)) return null;
-            return card.RootElement.TryGetProperty("Extended",out var flag) && flag.ValueKind == System.Text.Json.JsonValueKind.True;
+            if (card.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
+            string room="",target="";
+            bool internet=false,hasCode=false;
+            foreach (var field in card.RootElement.EnumerateObject())
+            {
+                if (field.Name.Equals("Code",StringComparison.OrdinalIgnoreCase)) hasCode=true;
+                if (field.Name.Equals("Extended",StringComparison.OrdinalIgnoreCase))
+                    internet=field.Value.ValueKind==System.Text.Json.JsonValueKind.True;
+                if (field.Value.ValueKind!=System.Text.Json.JsonValueKind.String) continue;
+                if (field.Name.Equals("Room",StringComparison.OrdinalIgnoreCase)) room=field.Value.GetString()??"";
+                if (field.Name.Equals("Target",StringComparison.OrdinalIgnoreCase)) target=field.Value.GetString()??"";
+            }
+            return hasCode ? (room,target,internet) : null;
         }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException) { return null; }
     }
@@ -284,6 +295,7 @@ internal sealed partial class GroupNetworkWindow
     internal string? FillMeshCode(string code, bool answer)
     {
         if (meshClosed || !meshLoaded) return "Дождитесь открытия сети Orbit.";
+        if (mesh.Revoked) return "Доступ у этого профиля отозван. Для нового приглашения откройте «Мои сети → Создать или добавить сеть».";
         ShowNetworkMain();
         if (manualBusy || joining!=null) return "Дождитесь завершения текущего действия.";
         code = code.Trim();
@@ -363,7 +375,7 @@ internal sealed partial class GroupNetworkWindow
         meshMeter.Text = $"Передано {MeshBytes(tx)}   ·   Получено {MeshBytes(rx)}";
         string coordination = meshPage=="home" && coordinator!=null && s.Established ?
             (coordinator.Connected ? "on" : "off") + string.Concat(s.Members.Select(m=>
-                coordinator.Peer(m.ID) is {} peer ? peer.Paused ? 'p' : 'a' : coordinator.Waiting(m.ID) ? 'w' : '-')) : "";
+                HasBindingRequest(m) ? 'r' : coordinator.Peer(m.ID) is {} peer ? peer.Paused ? 'p' : 'a' : coordinator.Waiting(m.ID) ? 'w' : '-')) : "";
         if (drawn != null && drawnPage == meshPage && SameMeshPage(drawn, s, meshPage) &&
             (pending!=null || drawnCoordination==coordination)) return;
         drawnCoordination=coordination;
@@ -624,6 +636,7 @@ internal sealed partial class GroupNetworkWindow
         form.Children.Add(mismatch);
         var submit = MeshButton(create ? "Создать сеть" : settings ? "Сохранить" : offer ? "Создать приглашение" : "Подготовить ответ", () =>
         {
+            if (invite!=null && OpenSavedInvitation(invite.Text)) return;
             if (s.Established && !settings && Route() != s.Stun)
             {
                 if (!MeshAsk("Сохранить новый способ подключения к этой сети? Действующие соединения сохранятся.")) return;
@@ -645,7 +658,22 @@ internal sealed partial class GroupNetworkWindow
                 b.Background = selected ? OrbitPalette.Accent : MeshControl;
                 ((TextBlock)b.Content).Foreground = selected ? Dark : Text;
             }
-            bool? wanted = invite == null ? null : InviteRoute(invite.Text);
+            var card = invite == null ? null : ReadInvite(invite.Text);
+            if (invite != null)
+            {
+                var existing = card is {} hint ? SavedNetwork(hint.Room,hint.Target) : null;
+                var caption = existing!=null ? "Открыть мою сеть" : "Подготовить ответ";
+                ((TextBlock)submit.Content).Text=caption;
+                System.Windows.Automation.AutomationProperties.SetName(submit,caption);
+                if (existing is {} saved)
+                {
+                    mismatch.Text=$"Сеть «{saved.Profile.Name}» уже есть на этом ПК. Откройте её, чтобы сохранить свой адрес и контакты.";
+                    mismatch.Visibility=Visibility.Visible;
+                    submit.IsEnabled=true;
+                    return;
+                }
+            }
+            bool? wanted = card?.Internet;
             bool conflict = wanted.HasValue && wanted != internet;
             mismatch.Text = conflict ? "Выберите способ подключения друга «" + (wanted == true ? "Через интернет" : "Локальная сеть") + "»." : "";
             mismatch.Visibility = conflict ? Visibility.Visible : Visibility.Collapsed;
@@ -750,6 +778,8 @@ internal sealed partial class GroupNetworkWindow
                 break;
             case "verify":
                 card.Children.Add(MeshText("Сверьте код голосом", 22, Text, true));
+                if (p.Name.Length!=0 && mesh.Members.Any(m=>m.ID!=p.Peer && string.Equals(m.Name.Trim(),p.Name.Trim(),StringComparison.OrdinalIgnoreCase)))
+                    card.Children.Add(MeshText("Такое имя уже есть у другого устройства. Если друг просто сменил Wi-Fi, отмените подключение и откройте прежний профиль в «Мои сети». Подтверждайте только новое устройство.",14,OrbitPalette.Accent,true));
                 card.Children.Add(MeshText("Позвоните знакомому по независимому каналу. Сравните все три группы символов. При любом отличии отмените подключение.", 15, Muted));
                 var verification = MeshText(p.Verify, 26, Text, true);
                 verification.FontFamily = new FontFamily("Cascadia Mono, Consolas");

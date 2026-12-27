@@ -71,8 +71,7 @@ internal sealed partial class GroupNetworkWindow
             var identity=new DockPanel {Children={icon,MeshStack(
                 MeshText(ad.Name,16,Text,true),
                 MeshText(contact+(ad.Internet ? "   ·   Через интернет" : "   ·   Локальная сеть"),13,Muted)) }};
-            bool another=(mesh.Established && mesh.Room!=ad.Room) ||
-                Host.NetworkPreferences.Networks.Any(x=>x.Key!=Host.NetworkPreferences.ActiveNetwork && x.Value?.Room==ad.Room);
+            bool another=(mesh.Established && mesh.Room!=ad.Room) || SavedNetwork(ad.Room)!=null;
             var request=MeshButton(another?"Перейти":mesh.Established?"Связаться":"Запросить вход",()=>
             {
                 if (another) { SwitchToRoom(ad.Room);return; }

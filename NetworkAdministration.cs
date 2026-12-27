@@ -8,6 +8,7 @@ namespace Orbit;
 
 internal sealed partial class GroupNetworkWindow
 {
+    static string DeviceTag(string id) => id[..Math.Min(id.Length,8)].ToUpperInvariant();
     static FrameworkElement NetworkHeading(GroupStatus s)
     {
         var tag = Panel(MeshControl, 9);
@@ -15,7 +16,7 @@ internal sealed partial class GroupNetworkWindow
         tag.Margin = new Thickness(0, 0, 9, 0);
         tag.Child = Label(s.Admin ? "Администратор" : s.NeedsApproval ? "Нужна сверка" : "Участник",
             12.5, OrbitPalette.Accent, true);
-        var detail = MeshText(s.Alias + "   ·   " + (s.Stun != "" ? "Через интернет" : "Локальная сеть"), 13, Muted);
+        var detail = MeshText(s.Alias + "   ·   " + (s.Stun != "" ? "Через интернет" : "Локальная сеть") + "   ·   Мой ID " + DeviceTag(s.Self), 13, Muted);
         detail.VerticalAlignment = VerticalAlignment.Center;
         detail.Margin = default;
         var overview = MeshStack(MeshText(s.Name, 22, Text, true), MeshRow(tag, detail));
@@ -67,7 +68,7 @@ internal sealed partial class GroupNetworkWindow
             var invite = MeshButton("Добавить участника", () => menu.IsOpen=true, true);
             menu.PlacementTarget = invite;
             OrbitSession.AddMenu(menu, "Создать приглашение", PrepareInvitation);
-            OrbitSession.AddMenu(menu, "Через бота…", OpenNetworkCoordination);
+            OrbitSession.AddMenu(menu, "Через бота…", () => { openBotInvite=true; OpenNetworkCoordination(); });
             OrbitSession.AddMenu(menu, "Ввести код сети", () => MeshPage("join"));
             controls.Children.Add(invite);
         }
@@ -91,6 +92,11 @@ internal sealed partial class GroupNetworkWindow
         if (people.Length==0)
             meshBody.Children.Add(MeshTile(false, MeshText(s.Admin ? "Пока здесь только вы. Отправьте другу приглашение или примите заявку."
                 : "Обменяйтесь кодами подключения с другим участником.",14,Muted)));
+        var repeated=people.GroupBy(m=>m.Name.Trim(),StringComparer.OrdinalIgnoreCase)
+            .Where(group=>group.Count()>1).Select(group=>group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (repeated.Count>0)
+            meshBody.Children.Add(MeshTile(false,MeshText("Есть устройства с одинаковыми именами",15,Text,true),
+                MeshText("Сравните ID под именем со строкой «Мой ID» у друга. Старая запись не получит доступ новой. Забыть соединение на этом ПК можно через «•••».",13,Muted)));
         foreach (var item in people)
         {
             bool forgotten = s.Forgotten.Contains(item);
@@ -100,11 +106,14 @@ internal sealed partial class GroupNetworkWindow
                 item.Active ? "Полноценный VPN" : !item.Allowed ? "Только Orbit" :
                 !s.Active ? "Только Orbit   ·   VPN разрешён" :
                 !item.Remote ? "Только Orbit   ·   Ждём VPN друга" : "Только Orbit   ·   Подключаем VPN…";
-            if (item.Approved && coordinator?.Peer(item.ID) is { } binding)
+            if (repeated.Contains(item.Name.Trim())) note = "ID " + DeviceTag(item.ID) + "   ·   " + note;
+            if (HasBindingRequest(item)) note += "   ·   Запрос привязки";
+            else if (item.Approved && coordinator?.Peer(item.ID) is { } binding)
                 note += binding.Paused ? "   ·   Автосвязь на паузе" :
                     !coordinator.Connected ? "   ·   Бот отключён" :
                     item.Linked ? "   ·   Автосвязь" : "   ·   Восстанавливаем связь";
-            else if (coordinator?.Waiting(item.ID)==true) note += "   ·   Ждём привязки";
+            else if (coordinator?.Waiting(item.ID)==true) note += "   ·   Ждём согласия";
+            else if (!forgotten && item.Approved) note += "   ·   Без автосвязи";
             var actions = MeshRow();
             if (!forgotten && item.Approved)
             {
@@ -117,11 +126,17 @@ internal sealed partial class GroupNetworkWindow
                 access.ToolTip = "Только доступ к этому ПК. Чаты, звонки и связи остальных участников сохранятся.";
                 actions.Children.Add(access);
             }
+            if (HasBindingRequest(item)) actions.Children.Add(MeshButton("Привязка",OpenNetworkCoordination,true));
             if (!item.Linked)
             {
                 if (item.Approved && coordinator?.Peer(item.ID) is { } paired && coordinator.Connected)
                 {
                     if (paired.Paused) actions.Children.Add(MeshButton("Возобновить",()=>Coordinator.Resume(item.ID)));
+                    else actions.Children.Add(MeshButton("Повторить",()=>
+                    {
+                        if (Coordinator.Peer(item.ID) is {Paused:false} current && current==paired)
+                            Coordinator.Resume(item.ID);
+                    }));
                 }
                 else actions.Children.Add(MeshButton("Связаться", () => ManualMesh("offer",peer:item.ID)));
             }
@@ -132,6 +147,8 @@ internal sealed partial class GroupNetworkWindow
                 if (!peer.Paused) OrbitSession.AddMenu(details,"Приостановить автосвязь",()=>Coordinator.Manual("disconnect",item.ID));
                 else if (item.Linked) OrbitSession.AddMenu(details,"Возобновить автосвязь",()=>Coordinator.Resume(item.ID));
             }
+            if (!forgotten && item.Approved && coordinator?.Peer(item.ID)==null)
+                OrbitSession.AddMenu(details,"Настроить автосвязь…",OpenNetworkCoordination);
             if (item.Active) OrbitSession.AddMenu(details,"Копировать IP",()=>CopyMesh(item.Address));
             if (item.Linked) OrbitSession.AddMenu(details,"Разорвать моё соединение",()=>
                 ManualMesh("disconnect",peer:item.ID,ticket:item.Ticket));
