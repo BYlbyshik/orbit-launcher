@@ -13,7 +13,7 @@ sealed partial class OrbitSession
     Dictionary<Guid, Item> PhonePreviewCatalog() => settings.MobileShortcuts.Where(tile => !Hidden(tile.App))
         .DistinctBy(tile => tile.Id).ToDictionary(tile => tile.Id, tile => tile.App);
 
-    void EditMobileLayouts()
+    void EditMobileLayouts(bool landscape)
     {
         var apps = PhonePreviewCatalog();
         var catalog = apps.ToDictionary(pair => pair.Key, pair => pair.Value.Name);
@@ -27,7 +27,7 @@ sealed partial class OrbitSession
         var (dialog, body) = CreateEditor("Панель телефона", editorWidth);
         dialog.MaxHeight = work.Height - 26;
         dialog.Content = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        var orientation = new MonitorPicker<bool>(new[] { (false, "Вертикальная"), (true, "Горизонтальная") }, false);
+        var orientation = new MonitorPicker<bool>(new[] { (false, "Вертикальная"), (true, "Горизонтальная") }, landscape);
         body.Children.Add(orientation.Control);
 
         var rows = new StackPanel();
@@ -93,7 +93,7 @@ sealed partial class OrbitSession
 
         List<MobilePanelCell> Board() => orientation.Value ? sideways : upright;
 
-        var look = MobileAppearance.Normalize(settings.MobileLook);
+        var look = PhoneLook();
         var wallpaper = MobileWallpaperFor(look)?.Preview;
         void RenderPreview() => preview.Render(orientation.Value, Board(), apps, scale, look, wallpaper);
 

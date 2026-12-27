@@ -29,7 +29,7 @@ sealed partial class OrbitSession
         var direct = DirectState;
         bool localRinging = call is { Ringing: true } && !ReferenceEquals(dismissedNoticeFor, call);
         bool directRinging = call is null && direct.Ringing && dismissedDirectKey != direct.Key &&
-            transportWindow?.IsActive != true;
+            transportWindow?.DirectActive != true;
         bool show = (localRinging || directRinging) && !exiting && !preview &&
             gameConsole?.IsConsoleForeground != true && settings.CallNotifications &&
             (!fullscreen || settings.CallNotificationsInFullscreen);

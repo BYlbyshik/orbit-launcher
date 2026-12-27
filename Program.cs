@@ -156,6 +156,7 @@ sealed partial class OrbitSession : IDisposable
         if (desktopPreview) PrepareDesktopPreview();
         favorites = settings.Favorites ??= new List<Item>(settings.Pins);
         ApplyAccent();
+        OrbitPalette.Changed += ThemeChanged;
         desktop = new DesktopWidgets(settings, Save, Launch,
             entry => BuildWidget(new List<MenuWidget>(), entry.Widget, entry), Accent);
         dock.ShowActivated = false;
@@ -590,7 +591,7 @@ sealed partial class OrbitSession : IDisposable
         if (trayNear)
             trayHoldUntil = Math.Max(trayHoldUntil, now + (System.Windows.Forms.Control.MouseButtons == System.Windows.Forms.MouseButtons.None ? 260 : 1200));
         double target = trayNear || now < trayHoldUntil ? 1 : 0;
-        double next = !SystemParameters.ClientAreaAnimation ? target :
+        double next = !OrbitPalette.MotionEnabled ? target :
             trayReveal < target ? Math.Min(target, trayReveal + .28) : Math.Max(target, trayReveal - .23);
         if (next == trayReveal) return;
         trayReveal = next;
@@ -1100,14 +1101,14 @@ sealed partial class OrbitSession : IDisposable
             caption.TextTrimming = TextTrimming.CharacterEllipsis;
             var tabLabel = new DockPanel();
             var tabIcon = Glyph(id == FavoritesPage ? "\uE735" : id == LocalChatPage ? "\uE8BD" :
-                id == GroupNetworkPage ? "\uE968" : section is null ? "\uE7FC" : "\uE8B7", 13, current ? Accent : Muted);
+                section is null ? "\uE7FC" : "\uE8B7", 13, current ? Accent : Muted);
             tabIcon.Margin = new Thickness(0, 0, 7, 0);
             tabLabel.Children.Add(tabIcon);
             tabLabel.Children.Add(caption);
             var button = Button(tabLabel, () =>
             {
-                if (id == LocalChatPage) { OpenMessenger(); return; }
-                if (id == GroupNetworkPage) { OpenGroupNetwork(); return; }
+                if (id == LocalChatPage) { OpenCommunicationCenter(); return; }
+
                 if (page == id && query.Length == 0) { search?.Focus(); return; }
                 page = id;
                 query = "";
@@ -1520,7 +1521,15 @@ sealed partial class OrbitSession : IDisposable
             }
             case SettingsGroup.Appearance:
             {
-                AddThemeSettings(Section);
+                panel.Children.Add(AppearanceNavigation());
+                if (appearancePage == AppearancePage.Theme)
+                {
+                    AddThemeSettings(panel, Section);
+                    break;
+                }
+                if (appearancePage == AppearancePage.Colors)
+                {
+                AddColorSettings(Section);
                 var slider = new Slider { Minimum = .6, Maximum = 1, Value = settings.Opacity, Width = 125 };
                 slider.ValueChanged += (_, _) =>
                 {
@@ -1535,6 +1544,8 @@ sealed partial class OrbitSession : IDisposable
                 backgrounds.Children.Add(Button(Label("Атлас", 12), () => SetBackdrop("satin"), Chrome(ThemeTone.Control, "#393F5D")));
                 backgrounds.Children.Add(Button(Label("Фото…", 12, Accent), PickBackdrop, Chrome(ThemeTone.Control, "#393F5D")));
                 Section("Фон меню", "Мягкий градиент, атлас или своё изображение.", backgrounds);
+                break;
+                }
                 var gameStyles = new StackPanel { Orientation = Orientation.Horizontal };
                 foreach (var (value, label) in new[]
                 {
@@ -1770,7 +1781,7 @@ sealed partial class OrbitSession : IDisposable
             e.Handled = true;
             button.ReleaseMouseCapture();
             dragging = item;
-            bool animated = SystemParameters.ClientAreaAnimation;
+            bool animated = OrbitPalette.MotionEnabled;
             double opacity = button.Opacity;
             if (animated) button.BeginAnimation(UIElement.OpacityProperty,
                 new DoubleAnimation(.54, TimeSpan.FromMilliseconds(105)));
@@ -1967,6 +1978,7 @@ sealed partial class OrbitSession : IDisposable
     public void Dispose()
     {
         exiting = true;
+        OrbitPalette.Changed -= ThemeChanged;
         CloseDockPicker();
         gameConsole?.Close();
         gameRunWatch.Stop();
@@ -1985,7 +1997,7 @@ sealed partial class OrbitSession : IDisposable
             if (hotkeyRegistered) Native.UnregisterHotKey(source.Handle, 1);
             if (desktopGameShortcut is not null) Native.UnregisterHotKey(source.Handle, DesktopGames);
         }
-        groupNetworkWindow?.Close();
+
         transportWindow?.Close();
         StopChatPresence();
         WatchMobileNetwork(false);
@@ -1995,6 +2007,7 @@ sealed partial class OrbitSession : IDisposable
         if (localChat is { } chat)
         {
             chat.CallSignalReceived -= OnCallSignal;
+            chat.NetworkSignal -= ReceiveLanSignal;
             chat.Changed -= QueueChatPresenceRender;
             chat.Changed -= QueueUnreadDockRefresh;
             chat.Dispose();

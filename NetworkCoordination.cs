@@ -226,7 +226,7 @@ sealed partial class NetworkCoordination : IDisposable
                 if (Save()) Show("Автосвязь приостановлена для этого участника.");
             }
         }
-        if (action is "offer" or "answer" or "confirm" or "allow") current=null;
+        if (action is "offer" or "answer" or "confirm" or "allow" or "allow-chat" or "allow-vpn") current=null;
     }
     internal void Resume(string member)
     {

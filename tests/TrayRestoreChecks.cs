@@ -9,6 +9,9 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Interop;
 using System.Windows.Threading;
 
@@ -99,6 +102,7 @@ static partial class TrayRestoreChecks
         try
         {
             string desktop = PrivateDesktop();
+            MenuTheme.Install(application);
             CheckNames();
             await CheckProvider();
             string executable = Path.Combine(AppContext.BaseDirectory, "TrayStar.exe");
@@ -112,9 +116,10 @@ static partial class TrayRestoreChecks
                 receiver = nint.Parse(File.ReadAllText(Ready));
                 Check(Owned(receiver), "wrong callback owner");
                 using var session = new OrbitSession(application, preview: false);
+                session.CheckBackgroundMenu();
                 await TestActivation(session, child, executable);
                 File.WriteAllText(Report, "Tray: isolated desktop, process without prior HWND, same HWND, recreated HWND in same process, " +
-                    "rapid clicks, stale process identity, missing icon, cold launch and name selection passed.");
+                    "rapid clicks, stale process identity, missing icon, cold launch, Steam and AURA activation, game shortcuts and dock menu passed.");
             }
             finally
             {
@@ -204,6 +209,19 @@ static partial class TrayRestoreChecks
 
     static void CheckNames()
     {
+        string root = Catalog.SteamRoot();
+        string helper = Path.Combine(root, @"bin\cef\cef.win64\steamwebhelper.exe");
+        string client = Path.Combine(root, "steam.exe");
+        var cef = new RunningApp(helper, new Item("Steam", helper), helper, "",
+            new[] { new RunningWindow(1, "Steam") { AppProcessId = 817, ProcessStarted = 1 } });
+        Check(RunningApps.SteamClientForHelper(helper) == client &&
+            RunningApps.Matches(new Item("Steam", client), cef) &&
+            RunningApps.Matches(new Item("Steam", "steam://open/main"), cef) &&
+            RunningApps.CheckGameShortcut(client, cef) &&
+            !RunningApps.CanTerminate(cef) &&
+            RunningApps.SteamClientForHelper(Path.Combine(root, @"steamapps\common\x\steamwebhelper.exe")) == null &&
+            RunningApps.SteamClientForHelper(Path.Combine(root, @"other\bin\cef\cef.win64\steamwebhelper.exe")) == null,
+            "Steam client and renderer identity");
         string[] names = { "YandexMusic" };
         var updater = Path.Combine(AppContext.BaseDirectory, "Update.exe");
         var forwarded = RunningApps.UpdaterDestination(updater, "--processStart \"Tray Star.exe\" --process-start-args demo");
@@ -283,6 +301,21 @@ static partial class TrayRestoreChecks
     }
 
     static readonly ManualResetEventSlim releaseLaunch = new(false);
+
+    static int wakes;
+    internal static RunningWindow? VisibleClient() => RunningApps.Snapshot()
+        .SelectMany(app=>app.Windows).FirstOrDefault(w=>w.AppProcessId==fixturePid);
+
+    internal static Process? WakeClient(ProcessStartInfo start)
+    {
+        int n=Interlocked.Increment(ref wakes);
+        Check(start.FileName==Path.Combine(AppContext.BaseDirectory,"TrayStar.exe") &&
+            !start.UseShellExecute && (n==1 && start.ArgumentList.Count==0 ||
+            n==2 && start.ArgumentList.SequenceEqual(new[]{"steam://open/main"})),
+            "unexpected launch arguments on a client wake");
+        Check(Send(OpenNow)==1, "failed to signal existing fixture process");
+        return null;
+    }
 
     internal static void Launch(Item item)
     {
@@ -441,6 +474,17 @@ static partial class TrayRestoreChecks
 
         await session.CheckResumeFromTray(pin, Snapshot(), () => Send(Destroy), () => Send(ReadHandle));
         Check(starts == 0 && clicks == afterMobile + 2, "wrong number of resume requests");
+        foreach (bool steamClient in new[]{false,true})
+        {
+            Check(Send(Destroy)==1,"client window did not close");
+            var one=RunningApps.WakeFixture(executable,steamClient,next);
+            var two=RunningApps.WakeFixture(executable,steamClient,next);
+            Check(await one==WindowActivation.Foreground && await two==WindowActivation.Foreground &&
+                VisibleClient()?.AppProcessId==fixturePid && starts==0,"single-instance activation failed");
+            Check(await RunningApps.WakeFixture(executable,steamClient,next)==WindowActivation.Foreground,
+                "visible client was not restored");
+        }
+        Check(wakes==2 && starts==0 && clicks==afterMobile+2,"client wake issued a duplicate launch or tray request");
         Check(Send(Quit) == 1, "exit command failed");
         await child.WaitForExitAsync();
         Check(child.ExitCode == 0 && !RunningApps.GameProcessStillRunning(next) &&
@@ -464,6 +508,30 @@ static partial class TrayRestoreChecks
         await Click(null);
         Check(starts == 1 && attempts == before, "expected exactly one simulated cold launch after exit");
     }
+
+}
+
+static partial class RunningApps
+{
+    internal static bool CheckGameShortcut(string client,RunningApp cef)
+    {
+        string link=Path.Combine(AppContext.BaseDirectory, "fixture-game.lnk");
+        ShortcutPaths[link]=new ShortcutDestination(client,HasArguments:true);
+        try
+        {
+            var item=new Item("Fixture",link);
+            return !Matches(item,cef) &&
+                TryClientActivation(item,()=>true,null).GetAwaiter().GetResult() == (true,(WindowActivation?)null);
+        }
+        finally { ShortcutPaths.TryRemove(link,out _); }
+    }
+
+    internal static Task<WindowActivation> WakeFixture(string path,bool steam,RunningWindow target) =>
+        RequestClientWindow(new Client(path,steam),()=>true,target);
+}
+
+static partial class TrayRestoreChecks
+{
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct StartupInfo
@@ -551,6 +619,39 @@ sealed partial class OrbitSession
             EndConsoleRun();
             console.Close();
         }
+    }
+
+    internal void CheckBackgroundMenu()
+    {
+        var saved=runningApps;
+        try
+        {
+            foreach (string file in new[] { "steamwebhelper.exe","AURA.exe","TrayStar.exe" })
+            {
+                string path=Path.Combine(AppContext.BaseDirectory,file);
+                var item=new Item("Fixture",path);
+                runningApps=new[] { new RunningApp(path,item,path,"",
+                    new[] { new RunningWindow(0,"Fixture") { InBackground=true } }) };
+                var menu=DockContextMenu(new DockEntry(item,path),new Border());
+                string[] titles=menu.Items.OfType<MenuItem>().Select(row=>row.Header?.ToString()??"").ToArray();
+                bool special=file!="TrayStar.exe";
+                if (titles[0]!=(special?"Показать главное окно":"Вернуть из фона") ||
+                    titles.Contains("Перейти в системный трей")==special)
+                    throw new InvalidOperationException("Wrong background actions");
+                if (file!="AURA.exe") continue;
+                menu.Measure(new Size(460,900));
+                menu.Arrange(new Rect(menu.DesiredSize));
+                menu.UpdateLayout();
+                var image=new RenderTargetBitmap((int)Math.Ceiling(menu.ActualWidth*2),
+                    (int)Math.Ceiling(menu.ActualHeight*2),192,192,PixelFormats.Pbgra32);
+                image.Render(menu);
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(image));
+                using var output=File.Create("dock-background.png");
+                png.Save(output);
+            }
+        }
+        finally { runningApps=saved; }
     }
 
     internal Task ActivateExpiredFixture(Item item)

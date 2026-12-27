@@ -65,7 +65,29 @@ sealed partial class GameConsoleWindow
         _ => ("#BBCEFF", "#0F131C", "#181F2B", "#202A3A", "#36445B", "#3B5272")
     };
 
-    bool ConsoleMotion => appearance.Motion && SystemParameters.ClientAreaAnimation;
+    bool followOrbit;
+    internal event Action? AppearanceCommitted;
+    bool ConsoleMotion => followOrbit ? OrbitPalette.MotionEnabled : appearance.Motion && SystemParameters.ClientAreaAnimation;
+
+    void OnOrbitPaletteChanged()
+    {
+        if (closed || !followOrbit) return;
+        ApplyTheme(animate: true);
+        if (appearanceOpen) PaintAppearanceValues();
+        RefreshConsoleMotion();
+    }
+
+    void ChooseThemeSource(object sender, RoutedEventArgs e)
+    {
+        if (!appearanceOpen || sender is not Button button) return;
+        bool linked = ReferenceEquals(button, OrbitThemeButton);
+        if (linked == followOrbit) return;
+        EndControllerColorEdit();
+        followOrbit = linked;
+        ApplyTheme(animate: true);
+        SyncAppearanceEditor();
+        RefreshConsoleMotion();
+    }
 
     void ConfigureAppearanceEditor()
     {
@@ -99,6 +121,9 @@ sealed partial class GameConsoleWindow
     {
         if (meterEditorOpen || runEditorOpen) return;
         if (appearanceOpen) { CloseAppearance(commit: false); return; }
+        LeaveQuickFor(QuickDestination.Appearance);
+        CloseWindows(false);
+        ClosePhone();
         CloseQueue(returnFocus: false);
         CloseChatPanel(returnFocus: false);
         appearanceOpen = true;
@@ -123,7 +148,7 @@ sealed partial class GameConsoleWindow
             AppearanceCard.RenderTransform = slide;
             transitions.Start(AppearanceCard, 170, left => slide.X = 12 * left);
         }
-        ThemeChoices.Children[(int)theme].Focus();
+        (followOrbit ? OrbitThemeButton : SeparateThemeButton).Focus();
         AppearanceScroll.ScrollToTop();
     }
 
@@ -158,9 +183,11 @@ sealed partial class GameConsoleWindow
             StashConsolePaint();
             settings.GameConsolePaints = paints.Count == 0 ? null : new(paints);
             settings.GameConsoleTheme = theme;
+            settings.GameFollowTheme = followOrbit;
             settings.GameConsoleAppearance = appearance;
             ConfigureIslandHotkey();
             save();
+            AppearanceCommitted?.Invoke();
         }
         else
         {
@@ -168,7 +195,7 @@ sealed partial class GameConsoleWindow
             AlignBoardPhoto();
         }
         FitLayout();
-        if (returnFocus) ThemeButton.Focus();
+        if (!ReturnToQuick(QuickDestination.Appearance, returnFocus) && returnFocus) ThemeButton.Focus();
     }
 
     internal bool EditingAppearance => appearanceOpen;
@@ -176,16 +203,19 @@ sealed partial class GameConsoleWindow
     internal void ReloadSavedAppearance()
     {
         theme = Enum.IsDefined(settings.GameConsoleTheme) ? settings.GameConsoleTheme : GameConsoleTheme.Graphite;
+        followOrbit = settings.GameFollowTheme;
         appearance = SavedConsoleAppearance();
         LoadConsolePaints();
         ApplyTheme();
+        RefreshConsoleMotion();
     }
 
     void ResetAppearance(object sender, RoutedEventArgs e)
     {
         appearance = new(AccentSource: appearance.AccentSource, CustomAccent: appearance.CustomAccent,
-            Backdrop: GameConsoleBackdrop.Silk, IslandEdge: appearance.IslandEdge, IslandSeconds: appearance.IslandSeconds);
-        paint = paint with { Density = null, Light = null };
+            Backdrop: GameConsoleBackdrop.Silk, IslandEdge: appearance.IslandEdge, IslandSeconds: appearance.IslandSeconds,
+            FullWidth: appearance.FullWidth);
+        if (!followOrbit) paint = paint with { Density = null, Light = null };
         ApplyTheme(animate: true);
         SyncAppearanceEditor();
         FitLayout();
@@ -233,11 +263,21 @@ sealed partial class GameConsoleWindow
 
     void ToggleConsoleMotion(object sender, RoutedEventArgs e)
     {
+        if (followOrbit) return;
         appearance = appearance with { Motion = !appearance.Motion };
         PaintAppearanceValues();
+        RefreshConsoleMotion();
+    }
+
+    void RefreshConsoleMotion()
+    {
+        if (musicTimer.IsEnabled) SetMusicInterval();
         if (!ConsoleMotion)
         {
             transitions.FinishAll();
+            gameIsland?.FinishMotion();
+            spectrum.SetFrame(null, Colors.Transparent);
+            SpectrumHost.Visibility = Visibility.Collapsed;
             ScenePrevious.Background = null;
             AppearanceCard.ClearValue(RenderTransformProperty);
         }
@@ -315,12 +355,14 @@ sealed partial class GameConsoleWindow
         PaintSelection(SceneChoices, appearance.Backdrop.ToString());
     }
 
-    static void PaintSelection(Panel choices, string selected)
+    void PaintSelection(Panel choices, string selected)
     {
         foreach (var button in choices.Children.OfType<Button>())
         {
             bool active = Equals(button.Tag, selected);
-            button.SetResourceReference(BackgroundProperty, active ? "ConsoleHover" : "ConsoleControl");
+            AutomationProperties.SetItemStatus(button, active ? "Выбрано" : "");
+            if (choices == AppearanceTabs) QuickHighlight(button, active);
+            else button.SetResourceReference(BackgroundProperty, active ? "ConsoleChoice" : "ConsoleControl");
             button.SetResourceReference(BorderBrushProperty, active ? "ConsoleAccent" : "ConsoleEdge");
         }
     }
@@ -332,7 +374,11 @@ sealed partial class GameConsoleWindow
         ConsoleGlowValue.Text = $"{appearance.Glow}%";
         ConsoleScaleValue.Text = $"{appearance.Scale}%";
         ConsoleSafeAreaValue.Text = appearance.SafeArea == 0 ? "Авто" : $"{appearance.SafeArea}%";
-        ConsoleMotionButton.Content = appearance.Motion ? "Анимации · вкл." : "Анимации · выкл.";
+        ConsoleMotionButton.IsEnabled = !followOrbit;
+        ConsoleMotionButton.Content = (followOrbit ? ConsoleMotion : appearance.Motion) ? "Анимации · вкл." : "Анимации · выкл.";
+        ThemeSourceHint.Text = OrbitPalette.IsLight
+            ? "Светлая тема, акцент и анимации из настроек Orbit. Своя палитра сохранена."
+            : "Тёмная тема, акцент и анимации из настроек Orbit. Своя палитра сохранена.";
     }
 
     void SetHeroBitmap(BitmapSource? image)
@@ -340,11 +386,11 @@ sealed partial class GameConsoleWindow
         if (ReferenceEquals(heroBitmap, image)) return;
         heroBitmap = image;
         if (appearance.Backdrop == GameConsoleBackdrop.Game) UpdateScene();
-        if (appearance.AccentSource == GameConsoleAccent.Cover) ApplyTheme();
+        if (!followOrbit && appearance.AccentSource == GameConsoleAccent.Cover) ApplyTheme();
     }
 
     // Only sample the immutable bitmap already in use. The accent never opens a desktop file.
-    BitmapSource? AccentImage => appearance.AccentSource switch
+    BitmapSource? AccentImage => followOrbit ? null : appearance.AccentSource switch
     {
         GameConsoleAccent.Cover => heroBitmap,
         GameConsoleAccent.Scene => SceneImage,
@@ -358,7 +404,7 @@ sealed partial class GameConsoleWindow
 
     void UpdateAccentCaption()
     {
-        if (!appearanceOpen || appearance.AccentSource is not (GameConsoleAccent.Cover or GameConsoleAccent.Scene)) return;
+        if (followOrbit || !appearanceOpen || appearance.AccentSource is not (GameConsoleAccent.Cover or GameConsoleAccent.Scene)) return;
         var image = AccentImage;
         CoverAccentCaption.Text = appearance.AccentSource == GameConsoleAccent.Scene && !GlassEnabled
             ? "На матовом фоне используется цвет темы."
@@ -476,27 +522,50 @@ sealed partial class GameConsoleWindow
             Blend(accent, lightPaper ? Colors.Black : Colors.White, .44), danger, tint);
     }
 
+    ThemeTones SharedTones()
+    {
+        // Keep the Orbit accent intact for filled controls. Small labels and focus rings
+        // need separate contrast against the local surface, especially in light mode.
+        static Color Tone(ThemeTone tone, string fallback) => OrbitPalette.Chrome(tone, fallback).Color;
+        Color accent = OrbitPalette.Accent.Color;
+        Color back = Tone(ThemeTone.Window, "#0F131C");
+        Color editor = Tone(ThemeTone.Surface, "#181F2B");
+        Color control = Tone(ThemeTone.Control, "#202A3A");
+        Color ink = OrbitPalette.Contrast(Colors.White, accent) > OrbitPalette.Contrast(Colors.Black, accent)
+            ? Colors.White : Colors.Black;
+        Color glow = Tone(ThemeTone.Glow, "#3B5272");
+        Color focus = OrbitPalette.ReadableDataColor(accent, editor, OrbitPalette.IsLight);
+        byte alpha = GlassEnabled ? (byte)Math.Round(GlassDensity * 2.55) : (byte)255;
+        return new(accent, back, WithAlpha(editor, alpha), WithAlpha(control, alpha),
+            Tone(ThemeTone.Edge, "#36445B"), Tone(ThemeTone.Selected, "#344763"),
+            Tone(ThemeTone.Text, "#F5F7FD"), Tone(ThemeTone.Muted, "#BBC6D8"), ink, editor, glow,
+            focus, Tone(ThemeTone.Danger, "#FFBFC8"), Blend(back, glow, OrbitPalette.IsLight ? .28 : .52));
+    }
+
     void ApplyTheme(bool animate = false)
     {
-        Color? cover = CoverColor;
         var (accent, back, panel, control, edge, hover, text, muted, ink, editor, glow, focus, danger, tint) =
-            ResolveTones(theme, paint, appearance.AccentSource, appearance.CustomAccent, cover);
+            followOrbit ? SharedTones() : ResolveTones(theme, paint, appearance.AccentSource, appearance.CustomAccent, CoverColor);
+        var choice = Blend(hover, accent, .22);
+        if (OrbitPalette.Contrast(choice, text) < 4.5) choice = hover;
         foreach (var (key, color) in new[]
         {
             ("Accent", accent), ("Back", back), ("Panel", panel), ("Control", control), ("Edge", edge),
             ("Hover", hover), ("Text", text), ("Muted", muted), ("Ink", ink), ("Editor", editor), ("Glow", glow),
-            ("Focus", focus), ("Danger", danger)
+            ("Focus", focus), ("Danger", danger), ("AccentText", followOrbit ? focus : accent), ("Choice", choice)
         })
             if (Resources["Console" + key] is not SolidColorBrush existing || existing.Color != color)
                 Resources["Console" + key] = Frozen(new SolidColorBrush(color));
         Resources["ConsoleHero"] = Frozen(new LinearGradientBrush(Blend(back, tint, .51), back, 66));
+        PaintShowcase(back, panel, control, accent, text, muted, hover, ink);
         SetDefaultCover(back, tint, accent);
         Resources["ConsoleWash"] = Frozen(new LinearGradientBrush(new GradientStopCollection
         {
-            new(WithAlpha(back, 14), 0), new(WithAlpha(back, 82), .48), new(WithAlpha(back, 234), 1)
+            new(WithAlpha(back, 14), 0), new(WithAlpha(back, followOrbit && OrbitPalette.IsLight ? (byte)145 : (byte)82), .48),
+            new(WithAlpha(back, 234), 1)
         }, new Point(.85, .09), new Point(.17, 1)));
         gameIsland?.RefreshPalette();
-        AppearanceChip.Background = Frozen(new SolidColorBrush(accent));
+        RefreshQuickPalette();
         UpdatePaintSamples();
         RefreshThemeThumbs();
         PaintScene(back);

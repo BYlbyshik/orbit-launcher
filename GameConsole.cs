@@ -51,6 +51,12 @@ sealed partial class OrbitSession
         ReattachDesktopGame();
         console.ConnectPhone(() => MobileOptions(console));
         ConfigurePhoneEntry(console.PhoneButton, console.PhoneIcon, console.PhoneCaption, console);
+        console.AppearanceCommitted += () =>
+        {
+            if (page != "Настройки" || settingsGroup != SettingsGroup.Appearance) return;
+            if (launcher.IsVisible && !DesktopWorkPaused) RenderResults(results?.VerticalOffset);
+            else refreshAfterMenu = true;
+        };
         console.Closed += (_, _) =>
         {
             if (!ReferenceEquals(gameConsole, console)) return;
@@ -108,7 +114,7 @@ sealed partial class OrbitSession
             if (ReferenceEquals(gameConsole, console))
             {
                 FillConsoleLibrary();
-                console.ShowFailure("Не удалось обновить библиотеку.");
+                console.ShowFailure("Не удалось обновить библиотеку.", restoreWindow: false);
             }
         }
         finally { if (ReferenceEquals(gameConsole, console)) consoleReading = false; }
@@ -189,7 +195,7 @@ sealed partial class OrbitSession
         {
             if (exiting || !ReferenceEquals(gameConsole, console)) return;
             if (run is not null && !CancelConsoleLaunch(run)) return;
-            if (allowed is null) console.ShowFailure(message);
+            if (allowed is null) console.ReportLaunchIssue(entry, message);
         }
     }
 }

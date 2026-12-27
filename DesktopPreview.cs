@@ -128,7 +128,8 @@ sealed partial class OrbitSession
     Panel DesktopPreviewInfo()
     {
         var panel = new StackPanel { Margin = new Thickness(12) };
-        var version = Label("Orbit 3.0  ·  Preview " + typeof(OrbitSession).Assembly.GetName().Version!.Revision, 21, Text, true);
+        var build = typeof(OrbitSession).Assembly.GetName().Version!;
+        var version = Label($"Orbit {build.ToString(3)}  ·  Preview", 21, Text, true);
         panel.Children.Add(version);
         void LineOfText(string content)
         {

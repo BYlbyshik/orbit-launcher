@@ -26,7 +26,7 @@ sealed partial class OrbitSession
 
         var window = new Window
         {
-            Owner = parent, Title = "Контакты рядом · Orbit", Width = 505, Height = 470, MinWidth = 390, MinHeight = 345,
+            Owner = parent, Title = "Контакты рядом · Orbit", Width = 525, Height = 505, MinWidth = 390, MinHeight = 360,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Chrome(ThemeTone.Window, "#182137"),
             Foreground = Text, FontFamily = parent.FontFamily
         };
@@ -34,19 +34,31 @@ sealed partial class OrbitSession
         window.SourceInitialized += (_, _) => Native.SetDarkTitle(window, !OrbitPalette.IsLight);
         var lifetime = new CancellationTokenSource();
         var token = lifetime.Token;
-        var root = new DockPanel { Margin = new Thickness(14) };
+        var root = new DockPanel { Margin = new Thickness(14), UseLayoutRounding = true };
         window.Content = root;
-        var heading = new StackPanel();
+        var heading = Panel(OrbitGlass.Surface(),21,new Thickness(16),OrbitGlass.Rim());
+        var headerContent = new StackPanel();
+        heading.Child=headerContent;
         DockPanel.SetDock(heading, Dock.Top);
         root.Children.Add(heading);
-        heading.Children.Add(Label("Контакты рядом", 23, Text, true));
-        var mode = Label("", 12, Muted);
+        var headingRow = new DockPanel();
+        headerContent.Children.Add(headingRow);
+        var toggle = Button(null, null, Chrome(ThemeTone.Selected, "#A645597D"), new Thickness(11, 8, 11, 8));
+        DockPanel.SetDock(toggle, Dock.Right);
+        headingRow.Children.Add(toggle);
+        headingRow.Children.Add(Label("Контакты рядом", 18, Text, true));
+        var nearbyPlate=Panel(Chrome(ThemeTone.Inset,"#B11B2740"),14,new Thickness(13,9,13,9),OrbitGlass.Rim());
+        nearbyPlate.Margin=new Thickness(0,12,0,2);
+        var localCode=Label("",18,Accent,true);
+        localCode.FontFamily=new System.Windows.Media.FontFamily("Cascadia Mono, Consolas");
+        DockPanel.SetDock(localCode,Dock.Right);
+        nearbyPlate.Child=new DockPanel { Children={ localCode,Label("Ваш временный код",13,Text,true) } };
+        headerContent.Children.Add(nearbyPlate);
+        var mode = Label("", 12.5, Muted);
         mode.TextWrapping = TextWrapping.Wrap;
-        mode.Margin = new Thickness(0, 5, 0, 10);
-        heading.Children.Add(mode);
-        var toggle = Button(null, null, Chrome(ThemeTone.Control, "#50476285"));
-        toggle.HorizontalAlignment = HorizontalAlignment.Left;
-        heading.Children.Add(toggle);
+        mode.LineHeight = 18;
+        mode.Margin = new Thickness(0, 8, 0, 3);
+        headerContent.Children.Add(mode);
         var notice = Label("", 12, Muted);
         notice.TextWrapping = TextWrapping.Wrap;
         notice.Margin = new Thickness(2, 8, 2, 0);
@@ -63,7 +75,7 @@ sealed partial class OrbitSession
         var timer = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher)
         { Interval = TimeSpan.FromSeconds(1) };
         var snapshot = Array.Empty<NearbyContact>();
-        var state = (Searching: false, Pending: false);
+        var state = (Requested:false, Searching: false, Pending: false);
         bool changing = false, pairing = false, closed = false, initialized = false;
 
         void Render()
@@ -76,30 +88,33 @@ sealed partial class OrbitSession
             if (toggle.Content is not TextBlock current || current.Text != label)
                 toggle.Content = Label(label, 12, Accent, true);
             toggle.IsEnabled = (requested || service.Listening) && !changing;
+            nearbyPlate.Visibility=searching ? Visibility.Visible : Visibility.Collapsed;
+            localCode.Text=code??"";
             mode.Text = searching
-                ? $"{service.Profile.Name} · код рядом {code}\nВаше имя и временный код видны пользователям Orbit в локальной сети."
+                ? $"Люди в этой сети видят ваше имя «{service.Profile.Name}» и временный код. Для добавления нужно согласие обоих."
                 : requested ? "Поиск возобновится, когда локальная сеть станет доступна."
-                : "Включите поиск, чтобы увидеть пользователей Orbit в локальной сети и показать им своё имя и временный код.";
+                : "Включите поиск, чтобы видеть людей в локальной сети и показывать им своё имя и временный код.";
             var available = searching ? service.NearbyContacts() : Array.Empty<NearbyContact>();
-            if (initialized && state == (searching, pairing) && snapshot.SequenceEqual(available)) return;
+            if (initialized && state == (requested, searching, pairing) && snapshot.SequenceEqual(available)) return;
             initialized = true;
-            state = (searching, pairing);
+            state = (requested, searching, pairing);
             snapshot = available;
             contacts.Children.Clear();
             if (available.Length == 0)
             {
                 if (searching)
                 {
-                    var empty = Label("Пока никого рядом. Поиск должен быть включён на обоих ПК.", 12, Muted);
-                    empty.TextWrapping = TextWrapping.Wrap;
-                    contacts.Children.Add(empty);
+                    contacts.Children.Add(LocalChatAppearance.Empty("\uE721", "Пока никого рядом",
+                        "Включите поиск на обоих ПК и убедитесь, что они в одной локальной сети."));
                 }
+                else if (!requested)
+                    contacts.Children.Add(LocalChatAppearance.Empty("\uE72E","Поиск выключен",
+                        "Чтобы добавить друга без поиска, выберите «+» в чатах и обменяйтесь кодами контактов."));
                 return;
             }
             foreach (var contact in available)
             {
-                var card = Panel(Chrome(ThemeTone.Inset, "#7D1B2740"), 12,
-                    new Thickness(10, 7, 8, 7), Chrome(ThemeTone.Edge, "#334F6483"));
+                var card = Panel(OrbitGlass.Surface(), 17, new Thickness(12,10,10,10), OrbitGlass.Rim());
                 card.Margin = new Thickness(0, 0, 0, 6);
                 var line = new DockPanel();
                 var add = Button(Label(contact.ExistingContactId is null ? "Добавить" : "Написать", 12, Accent, true),
@@ -121,14 +136,17 @@ sealed partial class OrbitSession
                         else await Pair(contact);
                     }, Chrome(ThemeTone.Control, "#50476285"));
                 add.IsEnabled = !pairing || contact.ExistingContactId is not null;
+                add.VerticalAlignment = VerticalAlignment.Center;
+                add.Margin = new Thickness(8, 0, 0, 0);
                 DockPanel.SetDock(add, Dock.Right);
                 line.Children.Add(add);
                 var who = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 var saved = service.Profile.Contacts.FirstOrDefault(item => item.Id == contact.ExistingContactId);
-                var name = Label(saved?.DisplayName ?? contact.Name, 13, Text, true);
+                var name = Label(saved?.DisplayName ?? contact.Name, 14, Text, true);
+                line.Children.Add(LocalChatAppearance.Avatar(name.Text, group: false, online: true));
                 name.TextTrimming = TextTrimming.CharacterEllipsis;
                 who.Children.Add(name);
-                who.Children.Add(Label(contact.Code, 11, Muted));
+                who.Children.Add(Label(contact.Code, 12, Muted));
                 line.Children.Add(who);
                 card.Child = line;
                 contacts.Children.Add(card);
@@ -176,24 +194,34 @@ sealed partial class OrbitSession
             }
             active.Add(approval);
             if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
-            var card = Panel(Chrome(ThemeTone.Surface, "#A72C3B55"), 13,
-                new Thickness(12), Chrome(ThemeTone.Edge, "#334F6483"));
+            var card = Panel(OrbitGlass.Surface(true), 18,new Thickness(14), OrbitGlass.Rim());
             card.Margin = new Thickness(0, 0, 0, 8);
             var prompt = new StackPanel();
             card.Child = prompt;
-            prompt.Children.Add(Label(approval.Name, 15, Text, true));
+            var identity = new DockPanel();
+            identity.Children.Add(LocalChatAppearance.Avatar(approval.Name, group: false, online: true, size: 40));
+            var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var requester = Label(approval.Name, 15, Text, true);
+            requester.TextWrapping = TextWrapping.Wrap;
+            details.Children.Add(requester);
+            identity.Children.Add(details);
+            prompt.Children.Add(identity);
             var explanation = Label(approval.Incoming ? "Хочет добавить вас в контакты." : "Подтвердите добавление контакта.",
                 12, Muted);
             explanation.TextWrapping = TextWrapping.Wrap;
-            prompt.Children.Add(explanation);
+            details.Children.Add(explanation);
             string check = approval.Comparison[..4] + " " + approval.Comparison[4..8] + " " + approval.Comparison[8..];
-            var comparison = Label(check, 17, Accent, true);
-            comparison.Margin = new Thickness(0, 7, 0, 2);
-            prompt.Children.Add(comparison);
-            var help = Label("Сверьте этот код с собеседником лично или по телефону.", 11, Muted);
+            var codePlate = Panel(Chrome(ThemeTone.Inset, "#B11B2740"), 14, new Thickness(10, 8, 10, 8));
+            codePlate.Margin = new Thickness(0, 12, 0, 6);
+            var comparison = Label(check, 21, Text, true);
+            comparison.FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas");
+            comparison.TextAlignment = TextAlignment.Center;
+            codePlate.Child = comparison;
+            prompt.Children.Add(codePlate);
+            var help = Label("Сверьте этот код с собеседником лично или по телефону.", 12, Muted);
             help.TextWrapping = TextWrapping.Wrap;
             prompt.Children.Add(help);
-            var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
             var accept = Button(Label("Код совпадает", 12, Dark, true), () => approval.Decide(true), Accent);
             var decline = Button(Label("Отклонить", 12, Text), () => approval.Decide(false),
                 Chrome(ThemeTone.Control, "#50476285"));

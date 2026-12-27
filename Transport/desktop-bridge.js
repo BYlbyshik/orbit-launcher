@@ -8,7 +8,54 @@
   if (!host) return;
   const send = host.postMessage.bind(host);
 
+  function palette(raw) {
+    const [mode, motion, ...colors] = raw.split('|');
+    const names = ['bg','surface','control','inset','text','muted','accent','ink','edge','danger'];
+    if (!['light','dark'].includes(mode) || !['0','1'].includes(motion) ||
+        colors.length !== names.length || !colors.every(c => /^#[0-9a-f]{6}$/i.test(c))) return;
+    const root = document.documentElement;
+    root.dataset.orbit = mode;
+    root.dataset.motion = motion;
+    root.style.colorScheme = mode;
+    colors.forEach((value,i) => root.style.setProperty('--'+names[i], value));
+  }
+  function fillDraft(command) {
+    const parts = command.split('|');
+    if (parts.length !== 4 || !/^\d{1,10}$/.test(parts[2])) return;
+    const code = parts[3];
+    if (code.length > 15000 || !/^(?:ORB|ANS)[23]\.[a-zA-Z0-9_-]+$/.test(code)) return;
+    const reply = state => send('draft1|'+parts[2]+'|'+state);
+    const get = id => document.getElementById(id);
+    const visible = id => get(id) && !get(id).classList.contains('hide');
+    const answer = code.startsWith('ANS');
+    if (answer && (!visible('exchange') || !visible('finishBox'))) return reply('answer');
+    if (!answer && (!visible('home') || get('home').inert)) return reply('busy');
+    const input = get(answer ? 'back' : 'invite');
+    if (!input || input.disabled) return reply('busy');
+    if (input.value.trim() && input.value.trim() !== code) return reply('occupied');
+    // Change the visible role only. Never submit the field, opt into IP access
+    // or approve any network or media action on the user's behalf.
+    if (!answer) get('accept').click();
+    input.value = code;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    input.scrollIntoView({block:'nearest'});
+    reply('ok');
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
+    const sheet = document.createElement('style');
+    sheet.textContent = /*orbit-theme*/"";
+    document.head.append(sheet);
+    palette('__ORBIT_COLORS__');
+    host.addEventListener('message', e => {
+      if (!['direct1|prepare|chat','direct1|prepare|ip'].includes(e.data)) return;
+      const get = id=>document.getElementById(id);
+      if (!get('home')?.offsetWidth || get('home').inert) return;
+      get('create').click();
+      get(e.data.endsWith('|ip')?'networkMode':'chatMode').click();
+      get('localRoute')?.focus({preventScroll:true});
+      get('begin').scrollIntoView({block:'nearest'});
+    });
     const card = document.getElementById('orbitCall');
     const bridge = window.orbitBridge;
     if (!card || typeof bridge !== 'function') return;
@@ -28,6 +75,14 @@
     };
     let pair = '', verified = false, paused = false, current = false;
     let link = 0, generation = 0, received = 0, ids = new Set(), previousRevision;
+    // The pair is independent of call generation. A fresh verification or
+    // re-pair invalidates both the native link and the local session handle.
+    const validNetwork = data => typeof data === 'string' && data.length > 0 &&
+      data.length <= 43000 && !/[^a-zA-Z0-9_-]/.test(data);
+    window.orbitNetworkReceive = (session, data) => {
+      if (verified && !paused && pair && session === pair && validNetwork(data))
+        send('network1|' + link + '|' + data);
+    };
     let last = '', foreground = false, mediaAvailable = false;
     let note=null;
     const mayRecord=()=>foreground && verified && !paused && !current && mediaAvailable && !document.hidden;
@@ -163,7 +218,17 @@
 
     host.addEventListener('message', event => {
       const command = event.data;
+      if (typeof command === 'string' && command.startsWith('direct1|network|')) {
+        const prefix = 'direct1|network|' + link + '|';
+        if (!verified || !pair || paused || !command.startsWith(prefix) ||
+            command.length > prefix.length + 43000) return;
+        const data = command.slice(prefix.length);
+        if (validNetwork(data)) void window.orbitNetworkSend?.(pair,data);
+        return;
+      }
       if (typeof command !== 'string' || command.length > 24650) return;
+      if (command.startsWith('direct1|palette|')) { palette(command.slice('direct1|palette|'.length)); return; }
+      if (command.startsWith('direct1|draft|')) { fillDraft(command); return; }
       if (command==='direct1|note-stop') { window.OrbitNoteSuspend?.();return; }
       if (note && command==='direct1|note-ok|'+note.tag) {
         const complete=note.resolve;

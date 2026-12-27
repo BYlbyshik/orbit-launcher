@@ -127,7 +127,7 @@ sealed partial class GameConsoleWindow
     {
         bool pinned = settings.GameQuickPins.Contains(entry.Key);
         button.Content = pinned ? "\uE735" : "\uE734";
-        button.SetResourceReference(ForegroundProperty, pinned ? "ConsoleAccent" : "ConsoleText");
+        button.SetResourceReference(ForegroundProperty, pinned ? "ConsoleAccentText" : "ConsoleText");
         string action = pinned ? "Убрать из избранного" : "В избранное";
         button.ToolTip = action + " · Быстрый запуск";
         AutomationProperties.SetName(button, action + " · " + entry.Name);
@@ -256,10 +256,13 @@ sealed partial class GameConsoleWindow
     void FitQuick()
     {
         QuickLayer.Margin = ConsoleShell.Margin;
+        QuickLayer.MaxWidth = appearance.FullWidth || appearance.Layout == GameConsoleLayout.Television
+            ? double.PositiveInfinity : 2160;
         if (!QuickOpen) return;
         double w = ActualWidth - QuickLayer.Margin.Left - QuickLayer.Margin.Right;
         double h = ActualHeight - QuickLayer.Margin.Top - QuickLayer.Margin.Bottom;
         QuickTitle.Visibility = w >= 990 + 310 * Math.Max(0, consoleTextScale - 1) ? Visibility.Visible : Visibility.Collapsed;
+        QuickThemeButton.Visibility = w >= 560 ? Visibility.Visible : Visibility.Collapsed;
         QuickHomeText.Visibility = w >= 1240 ? Visibility.Visible : Visibility.Collapsed;
         QuickWidgetsText.Visibility = w >= 860 ? Visibility.Visible : Visibility.Collapsed;
         QuickKeyboard.Height = Math.Clamp(h * .42, 145, 332);
@@ -360,7 +363,8 @@ sealed partial class GameConsoleWindow
         double w = QuickStage.ActualWidth, h = QuickStage.ActualHeight;
         double scale = Math.Clamp(consoleTextScale, .88, 1.48);
         bool compact = !appearance.FullWidth && appearance.Layout != GameConsoleLayout.Television && w >= 1040;
-        int cols = Math.Clamp((int)Math.Round(w / ((compact ? 246 : 315) * scale)), 2, compact ? 7 : 6);
+        int maxColumns = compact ? 7 : w > 2160 && appearance.FullWidth ? 10 : 6;
+        int cols = Math.Clamp((int)Math.Round(w / ((compact ? 246 : 315) * scale)), 2, maxColumns);
         int rows = Math.Clamp((int)Math.Round(h / Math.Max(compact ? 134 : 154, w / cols * .67)), 1, compact ? 5 : 4);
         double cellHeight = Math.Min(h / rows, w / cols * .8);
         quickCapacity = cols * rows;

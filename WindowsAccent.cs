@@ -17,9 +17,9 @@ sealed partial class OrbitSession
         if (!settings.UseWindowsAccent)
         {
             StopWindowsAccent();
-            OrbitPalette.Apply(null, false, ManualAccent(), ReadThemeColor(settings.ThemeBackground),
-                ReadThemeColor(settings.ThemeButtons));
-            MenuTheme.SetWindowsControls(app, OrbitPalette.UsesDarkPalette);
+            OrbitPalette.Apply(null, false, ManualAccent(), ReadThemeColor(settings.ThemeBackground) ?? Color.FromRgb(32, 38, 63),
+                ReadThemeColor(settings.ThemeButtons) ?? Color.FromRgb(56, 72, 102), settings.InterfaceMotion);
+            MenuTheme.SetWindowsControls(app, true);
             return;
         }
 
@@ -44,12 +44,21 @@ sealed partial class OrbitSession
 
     void ApplyWindowsPalette(Color seed, bool light)
     {
-        bool modeChanged = !OrbitPalette.FollowsWindows || OrbitPalette.IsLight != light;
-        OrbitPalette.Apply(seed, light, ReadableAccent(seed, light));
+        OrbitPalette.Apply(seed, light, ReadableAccent(seed, light), animate: settings.InterfaceMotion);
         MenuTheme.SetWindowsControls(app, true);
-        if (!modeChanged) return;
+    }
+
+    void ThemeChanged()
+    {
+        if (exiting) return;
         foreach (System.Windows.Window window in app.Windows)
-            if (window.WindowStyle != System.Windows.WindowStyle.None) Native.SetDarkTitle(window, !light);
+            if (window.WindowStyle != System.Windows.WindowStyle.None && window.IsLoaded)
+                Native.SetDarkTitle(window, !OrbitPalette.IsLight);
+        if (PhoneFollowsTheme && mobileHost != null)
+        {
+            var look = PhoneLook();
+            mobileHost.UpdateAppearance(look, MobileWallpaperFor(look), settings.MobileUiScale);
+        }
     }
 
     static readonly Color FallbackAccent = Brush(Preferences.DefaultAccent).Color;

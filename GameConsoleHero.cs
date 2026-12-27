@@ -85,14 +85,15 @@ sealed partial class GameConsoleWindow
     // are above this layer. All transitions share the console's idle-stop clock.
     void SweepHeroGlass()
     {
+        Color glow = ((SolidColorBrush)Resources["ConsoleAccent"]).Color;
         var glint = new LinearGradientBrush(new GradientStopCollection
         {
-            new(Color.FromArgb(0, 248, 8, 41), 0),
-            new(Color.FromArgb(60, 242, 22, 53), .32),
-            new(Color.FromArgb(81, 255, 164, 146), .49),
-            new(Color.FromArgb(106, 255, 240, 218), .5),
-            new(Color.FromArgb(43, 251, 48, 62), .53),
-            new(Color.FromArgb(0, 255, 28, 54), 1)
+            new(WithAlpha(glow, 0), 0),
+            new(WithAlpha(glow, 42), .32),
+            new(WithAlpha(Blend(glow, Colors.White, .42), 63), .48),
+            new(WithAlpha(Blend(glow, Colors.White, .91), 98), .5),
+            new(WithAlpha(glow, 36), .53),
+            new(WithAlpha(glow, 0), 1)
         }, new Point(0, 0), new Point(.48, .17));
         var slide = new TranslateTransform();
         glint.RelativeTransform = slide;

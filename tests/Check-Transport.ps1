@@ -1,8 +1,9 @@
 [CmdletBinding()]
-param([string]$RuntimeVersion = '8.0.34')
+param([string]$RuntimeVersion = '8.0.34',[string]$TransportImage)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $hostImage = Join-Path $root 'artifacts/transport/OrbitTransport.exe'
+if ($TransportImage) { $hostImage = (Resolve-Path -LiteralPath $TransportImage).Path }
 if (!(Test-Path -LiteralPath $hostImage -PathType Leaf)) { throw 'Build the desktop transport core first.' }
 
 # The test never enters Orbit.Program or DesktopPreview. It uses a hidden,
@@ -20,18 +21,25 @@ Copy-Item -LiteralPath (Join-Path $root 'Installer/LoginStartup.cs') -Destinatio
 Copy-Item -LiteralPath $hostImage -Destination (Join-Path $code 'artifacts/transport')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TransportChecks.cs') -Destination $code
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NetworkBotChecks.cs') -Destination $code
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NetworkSignalChecks.cs') -Destination $code
 $directChecks = Join-Path $PSScriptRoot 'DirectControlsChecks.cs'
 Copy-Item -LiteralPath $directChecks -Destination $code
 $actions = Join-Path $code 'SystemActions.cs'
 [IO.File]::WriteAllText($actions, [IO.File]::ReadAllText($actions).Replace('Environment.UserName','"Test user"'))
 New-Item -ItemType Directory -Path (Join-Path $code 'Transport') | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'Transport/desktop-bridge.js') -Destination (Join-Path $code 'Transport')
+Copy-Item -LiteralPath (Join-Path $root 'Transport/desktop-theme.css') -Destination (Join-Path $code 'Transport')
 Copy-Item -LiteralPath (Join-Path $root 'Transport/desktop-compose.js') -Destination (Join-Path $code 'Transport')
 $source = Join-Path $code 'TransportWindow.cs'
 $text = [IO.File]::ReadAllText($source)
 foreach ($pair in @(
-    @('sealed class TransportWindow : Window','sealed partial class TransportWindow : Window'),
+
     @('Navigate(active, page, environment, endpoint);','await ObservePage(page.CoreWebView2); Navigate(active, page, environment, endpoint);'),
+    # Give the second test computer its own directory and one writer. Production
+    # still has a single group profile, guarded by its original semaphore.
+    @('readonly bool group;', 'readonly bool group; readonly bool guest = TransportChecks.Guest; static readonly SemaphoreSlim guestWriter = new(1,1);'),
+    @('writer = group ? groupWriter : directWriter;', 'writer = group ? (guest ? guestWriter : groupWriter) : directWriter;'),
+    @('group ? NetworkSlot.Folder(groupSlot)', 'group ? (guest ? Path.Combine(Catalog.Data,"group-guest") : NetworkSlot.Folder(groupSlot))'),
     @('using var process = Launch(stop.Token);','using var process = Launch(stop.Token); TransportChecks.Record(process);')
 )) {
     if (!$text.Contains($pair[0])) { throw 'Transport harness needs updated observation points.' }

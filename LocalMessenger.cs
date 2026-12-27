@@ -369,7 +369,9 @@ sealed partial class LocalMessenger : IDisposable
         {
             var result = request.Kind is "text" or "group-text" or "ping" or "group-call-state" or "direct-call-state" or "file-offer" or "file-cancel" or RepeatableCall
                 ? await FirstReceipt(contact, request, budget.Token).ConfigureAwait(false)
-                : await ExchangeOnRoute(Fastest(contact, budget.Token), request, budget.Token).ConfigureAwait(false);
+                : await ExchangeOnRoute(Fastest(contact, budget.Token), request, budget.Token,
+                    request.Kind == NetworkSignalKind ? (_, _) => Task.FromResult(Contact(contact.Id) is not null) : null)
+                    .ConfigureAwait(false);
             if (result is null || budget.IsCancellationRequested) return null;
             seen[contact.Id] = Environment.TickCount64;
             RememberRoute(contact.Id, result.Route);

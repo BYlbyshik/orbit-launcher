@@ -72,7 +72,7 @@ static class Material
 
     public static Brush Surface(string? mode, string? custom, string? tint = null)
     {
-        if (OrbitPalette.FollowsWindows || OrbitPalette.UsesDarkPalette && mode is not ("glass" or "custom"))
+        if (OrbitPalette.FollowsWindows || OrbitPalette.IsLight || OrbitPalette.UsesDarkPalette && mode is not ("glass" or "custom"))
             return WindowsSurface(mode, custom);
 
         Color theme = Visuals.ReadThemeColor(tint) ?? Color.FromRgb(32, 38, 63);

@@ -160,7 +160,7 @@ sealed partial class GameConsoleWindow
     void AnimateConsoleEntry(bool quick)
     {
         transitions.FinishAll();
-        if (!ConsoleMotion) return;
+        if (!ConsoleMotion || SystemParameters.HighContrast) return;
         void Enter(FrameworkElement element, double x, double y, int delay, int length)
         {
             var shift = new TranslateTransform();
@@ -182,6 +182,8 @@ sealed partial class GameConsoleWindow
         {
             Enter(ConsoleHeader, 0, -18, 0, 265);
             Enter(HeroCard, -30, 0, 0, 325);
+            Enter(HeroCaption, 0, 14, 70, 260);
+            Enter(HeroActionBox, 0, 10, 112, 235);
             Enter(LibraryCard, 30, 0, 40, 275);
             Enter(MusicBar, 0, 22, 65, 280);
             Enter(ConsoleFooter, 0, 26, 85, 290);

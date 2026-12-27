@@ -16,10 +16,13 @@ sealed partial class OrbitSession
         var field = Input(out var name, "Название группы", Accent, "");
         name.MaxLength = 48;
         body.Children.Add(field);
+        var caption = Label($"Участники · от 2 до {LocalMessenger.GroupMemberLimit - 1}", 12, Muted, true);
+        caption.Margin = new Thickness(3, 14, 0, 0);
+        body.Children.Add(caption);
         var rows = new StackPanel();
         var viewport = new ScrollViewer
         {
-            Content = rows, MaxHeight = 245, Margin = new Thickness(0, 9, 0, 7),
+            Content = rows, MaxHeight = 222, Margin = new Thickness(0, 8, 0, 12),
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
         viewport.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
@@ -32,10 +35,20 @@ sealed partial class OrbitSession
             !string.IsNullOrWhiteSpace(name.Text);
         foreach (var contact in contacts.OrderBy(contact => contact.DisplayName))
         {
-            var check = new CheckBox { Content = Label(contact.DisplayName, 13, Text), Margin = new Thickness(4) };
+            var line = new DockPanel { Margin = new Thickness(9, 0, 0, 0) };
+            line.Children.Add(LocalChatAppearance.Avatar(contact.DisplayName, group: false, online: false, size: 32));
+            var title = Label(contact.DisplayName, 13.5, Text, true);
+            title.TextTrimming = TextTrimming.CharacterEllipsis;
+            line.Children.Add(title);
+            var check = new CheckBox { Content = line, Margin = new Thickness(2),
+                VerticalContentAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            System.Windows.Automation.AutomationProperties.SetName(check, contact.DisplayName);
             check.Checked += (_, _) => { selection.Add(contact.Id); Update(); };
             check.Unchecked += (_, _) => { selection.Remove(contact.Id); Update(); };
-            rows.Children.Add(check);
+            var plate = Panel(Chrome(ThemeTone.Inset, "#7D1B2740"), 14, new Thickness(10, 4, 8, 4));
+            plate.Margin = new Thickness(0, 0, 5, 4);
+            plate.Child = check;
+            rows.Children.Add(plate);
         }
         name.TextChanged += (_, _) => Update();
         body.Children.Add(confirm);

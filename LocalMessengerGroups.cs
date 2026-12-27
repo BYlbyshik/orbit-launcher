@@ -71,6 +71,7 @@ sealed partial class LocalMessenger
     string? ReceiveFrame(string peer, Frame frame) => Contact(peer) is null ? null : frame.Kind switch
     {
         "ping" => "ack",
+        NetworkSignalKind when ReceiveNetworkSignal(peer, frame) => "ack",
         "text" when frame.GroupId is null => ReceiveText(peer, frame),
         "group-text" when frame.GroupId.HasValue => ReceiveText(peer, frame),
         "group-invite" when ReceiveInvite(peer, frame) => "ack",

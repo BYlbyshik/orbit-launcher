@@ -4,12 +4,17 @@ let current='',loop=null,ready=false,ctrl,offline=0;
 const el=id=>document.getElementById(id);
 async function post(Lane,Data={}) {
  const id=current;
- if(!id||(!ready&&(Lane==='call'||Lane==='file')))throw Error('Сначала подтвердите пару на обоих устройствах');
+ if(!id||(!ready&&(Lane==='call'||Lane==='file'||Lane==='network')))throw Error('Сначала подтвердите пару на обоих устройствах');
  const res=await fetch('extensions',{method:'POST',headers:{'Content-Type':'application/json','X-Orbit-Session':id},body:JSON.stringify({Lane,Data})});
  if(!res.ok||current!==id)throw Error('Не удалось передать данные текущей паре');
 }
 window.orbitSignal=o=>post('call',o);
 window.orbitFileSend=o=>post('file',o);
+window.orbitNetworkSend=async(session,payload)=>{
+ if(!ready||!session||session!==current||typeof payload!=='string'||!payload.length||
+    payload.length>43000||/[^a-zA-Z0-9_-]/.test(payload))return false;
+ try{await post('network',{payload});return true}catch{return false}
+};
 el('trustPair').onclick=()=>post('confirm').catch(e=>err(e.message));
 el('restoreQueue').onclick=()=>{if(confirm('Отправить сохранённые тексты повторно? Часть сообщений могла дойти без подтверждения. Возможны повторы.'))post('retry').catch(e=>err(e.message))};
 el('forgetQueue').onclick=()=>post('forget').catch(e=>err(e.message));
@@ -43,6 +48,8 @@ async function events(session,signal){
     try {
      if(v.Lane==='call')window.OrbitCall.receive(v.Data);
      if(v.Lane==='file')window.OrbitFiles.receive(v.Data);
+     if(v.Lane==='network'&&ready&&current===session&&!signal.aborted)
+       window.orbitNetworkReceive?.(session,v.Data?.payload);
     }catch{err('Некорректное событие расширения')}
    }
   }catch{if(signal.aborted)return;await new Promise(r=>setTimeout(r,350))}

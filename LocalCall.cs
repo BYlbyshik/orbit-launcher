@@ -202,6 +202,34 @@ sealed partial class LocalCall
     Guid session;
     readonly Action<LocalCall> closed;
     readonly Window window;
+    TransportWindow? embedded;
+    WeakReference<TransportWindow>? preferred;
+    internal void PreferCenter(TransportWindow center) => preferred = new(center);
+    internal bool InCenter => embedded != null;
+
+    bool TryEmbed(bool activate)
+    {
+        if (embedded == null)
+        {
+            if (window.IsLoaded || browser != null || preferred == null ||
+                !preferred.TryGetTarget(out var center) || !center.IsChatPage) return false;
+            window.Content = null;
+            embedded = center;
+            center.Closed += CenterClosed;
+            center.StateChanged += CenterState;
+        }
+        embedded.PresentLocalCall(content,activate);
+        return true;
+    }
+
+    void CenterClosed(object? sender,EventArgs args) => Shutdown();
+    void CenterState(object? sender,EventArgs args) => PublishVisibility();
+    void PublishVisibility()
+    {
+        if (!ended && browser is { IsReady:true } view)
+            view.Post(new { type = "call-visibility", visible = content.IsVisible &&
+                (embedded ?? window).WindowState != WindowState.Minimized });
+    }
     readonly Grid content;
     readonly DispatcherTimer timer;
     readonly CancellationTokenSource lifetime = new();
@@ -298,6 +326,31 @@ sealed partial class LocalCall
         cancel.MinWidth = 94;
         cancel.MinHeight = 36;
         actions.Children.Add(cancel);
+        // Keep the compact prompt for standalone windows. Give a call opened
+        // beside the conversation a central, scalable group or contact mark.
+        var emblem = new Grid { Height = 142, Width = 142, Margin = new Thickness(0,0,0,16),
+            IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+        foreach (int d in new[] { 140, 112, 84 })
+        {
+            var ring = new System.Windows.Shapes.Ellipse { Width = d, Height = d,
+                Stroke = OrbitPalette.Accent, StrokeThickness = 1, Fill = OrbitPalette.Accent,
+                Opacity = d == 140 ? .055 : d == 112 ? .10 : .19 };
+            emblem.Children.Add(ring);
+        }
+        var mark = Glyph(room == null ? "\uE717" : "\uE716", 35, OrbitPalette.Accent);
+        mark.HorizontalAlignment = HorizontalAlignment.Center;
+        mark.VerticalAlignment = VerticalAlignment.Center;
+        emblem.Children.Add(mark);
+        prompt.Children.Insert(0, emblem);
+        card.SizeChanged += (_, e) =>
+        {
+            bool large = e.NewSize.Height >= 380;
+            emblem.Visibility = large ? Visibility.Visible : Visibility.Collapsed;
+            icon.Visibility = large ? Visibility.Collapsed : Visibility.Visible;
+            title.TextAlignment = status.TextAlignment = large ? TextAlignment.Center : TextAlignment.Left;
+            actions.HorizontalAlignment = large ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+            actions.Margin = new Thickness(0,large ? 24 : 16,0,0);
+        };
         timer = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher) { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) => Tick();
     }
@@ -305,13 +358,14 @@ sealed partial class LocalCall
     internal void Show(bool showWindow = true, bool keepInBackground = false)
     {
         if (keepInBackground) window.ShowActivated = false;
-        if (showWindow) window.Show();
+        if (showWindow && !TryEmbed(false)) window.Show();
         timer.Start();
     }
 
     internal void Focus()
     {
         if (ended) return;
+        if (TryEmbed(true)) return;
         if (!window.IsVisible) window.Show();
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
@@ -468,6 +522,7 @@ sealed partial class LocalCall
     void StartMedia()
     {
         if (browser is not null) return;
+        if (embedded == null && !window.IsLoaded) TryEmbed(false);
         content.Children.Clear();
         var loading = Label("Подключаем звонок…", 13, Muted);
         loading.HorizontalAlignment = HorizontalAlignment.Center;
@@ -478,13 +533,8 @@ sealed partial class LocalCall
         content.Children.Add(loading);
         // A composition WebView can stay visible to the DOM while WPF is minimized.
         // Publish the current state before pending offers are delivered to the page.
-        void PublishVisibility()
-        {
-            if (!ended && browser is { IsReady: true } view)
-                view.Post(new { type = "call-visibility", visible = window.IsVisible && window.WindowState != WindowState.Minimized });
-        }
         window.StateChanged += (_, _) => PublishVisibility();
-        window.IsVisibleChanged += (_, _) => PublishVisibility();
+        content.IsVisibleChanged += (_, _) => PublishVisibility();
         browser.Ready += () =>
         {
             content.Children.Remove(loading);
@@ -493,12 +543,13 @@ sealed partial class LocalCall
         window.Height = Math.Max(window.Height, 470);
         window.MinHeight = 270;
         window.Width = Math.Max(window.Width, room is null ? 560 : 640);
-        if (!window.IsVisible) window.Show();
+        if (embedded == null && !window.IsVisible) window.Show();
         _ = browser.Initialize();
     }
 
     void SetVideoExpanded(bool expanded)
     {
+        if (embedded != null) { embedded.ExpandLocalCall(expanded); return; }
         if (expanded)
         {
             if (ended || windowedBounds.HasValue || window.WindowState == WindowState.Minimized ||
@@ -570,7 +621,7 @@ sealed partial class LocalCall
                 links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)?.Id : null;
             SetSpeaker(speaker is null ? null : links[speaker], message.Show && message.LocalSpeaking && !message.LocalMuted);
             if (!message.Show || !links.Values.Any(link => link.Phase == Phase.Connected)) { overlay?.Hide(); return; }
-            overlay ??= new LocalCallOverlay(window, messenger.Profile.Name);
+            overlay ??= new LocalCallOverlay(embedded ?? window, messenger.Profile.Name);
             var active = message.Peers.Where(peer => links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)
                 .Select(peer => new CallOverlayRow(links[peer.Id].Peer.DisplayName, peer.Muted, peer.Speaking));
             overlay.Update(message.LocalMuted, message.LocalSpeaking, active, message.Overlay ?? CallOverlayOptions.Default);
@@ -715,6 +766,7 @@ sealed partial class LocalCall
         FailureMessage = message;
         if (!window.IsVisible)
         {
+            embedded?.ShowCallResult(message);
             window.Close();
             return;
         }
@@ -747,6 +799,13 @@ sealed partial class LocalCall
     {
         if (ended) return;
         ended = true;
+        if (embedded != null)
+        {
+            embedded.Closed -= CenterClosed;
+            embedded.StateChanged -= CenterState;
+            embedded.ReleaseLocalCall(content);
+            embedded = null;
+        }
         pendingJoins = null;
         if (room is not null) messenger.RetireGroupCall(session);
         else messenger.RetireDirectCall(session);

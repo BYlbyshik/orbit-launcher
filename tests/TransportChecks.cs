@@ -1,6 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Windows.Automation;
+using System.Windows.Controls;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading;
@@ -17,6 +20,7 @@ namespace Orbit;
 // Entry point for the isolated build in Check-Transport.ps1 only.
 static class TransportChecks
 {
+    internal static bool Guest;
     static string step = "initialization";
     static int children;
     static Process? child;
@@ -28,9 +32,9 @@ static class TransportChecks
         Interlocked.Increment(ref children);
     }
 
-    internal static void Verify(bool value)
+    internal static void Verify(bool value, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
-        if (!value) throw new InvalidOperationException();
+        if (!value) throw new InvalidOperationException { Data = { ["assertLine"] = line } };
     }
 
     internal static void SingleChild(bool exited)
@@ -56,15 +60,20 @@ static class TransportChecks
                 typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                     .SetValue(null, Path.Combine(Environment.CurrentDirectory, "synthetic-profile"));
                 MenuTheme.Install(app);
+                await NetworkSignalChecks.Run();
                 await NetworkBotChecks.Run();
                 await TransportWindow.RunChecks();
+                await TransportWindow.CheckCenter();
+                await TransportWindow.CheckSharedRoom();
                 Step("PASS");
                 result = 0;
             }
             catch (Exception ex)
             {
                 // Never log a capability URL or a JS exception containing one.
-                File.AppendAllText("report.txt", "FAIL " + step + " (" + ex.GetType().Name + ")\n");
+                var location = ex.Data["assertLine"] is int line ? " line " + line :
+                    " in " + new StackTrace(ex, false).GetFrame(0)?.GetMethod()?.Name;
+                File.AppendAllText("report.txt", "FAIL " + step + " (" + ex.GetType().Name + location + ")\n");
             }
             finally
             {
@@ -78,6 +87,202 @@ static class TransportChecks
 
 sealed partial class TransportWindow
 {
+    internal static async Task CheckSharedRoom()
+    {
+        Step("Two isolated LAN clients discover a private room and apply through Orbit, VPN remains off");
+        using var left=NetworkSignalChecks.Client("Алекс");
+        using var right=NetworkSignalChecks.Client("Мира");
+        left.AddContact(right.ContactCode());
+        right.AddContact(left.ContactCode());
+        Verify(await left.Ping(right.Id,CancellationToken.None));
+        TransportWindow Start(LocalMessenger service,bool guest)
+        {
+            var center=new TransportWindow(new FontFamily("Segoe UI"),()=>{}) {
+                ShowInTaskbar=false,ShowActivated=false,IsHitTestVisible=false,Opacity=0,WindowStyle=WindowStyle.None,
+                WindowStartupLocation=WindowStartupLocation.Manual,Left=0,Top=0,Width=1140,Height=775,
+                LocalService=()=>service };
+            Native.MakeOverlayClickThrough(new WindowInteropHelper(center).EnsureHandle());
+            service.NetworkSignal+=(peer,msg)=>center.Dispatcher.InvokeAsync(()=>center.ReceiveSignal(peer,msg));
+            Guest=guest;
+            try { center.SelectPage(true);center.Show(); }
+            finally { Guest=false; }
+            return center;
+        }
+        var host=Start(left,false);
+        var client=Start(right,true);
+        try
+        {
+            await Until(()=>Task.FromResult(host.network!.HasProfile && client.network!.HasProfile));
+            Verify(!host.IsActive && !client.IsActive);
+            await host.network!.CreateSample();
+            Verify(!client.VisibleNetworks().Any());
+            host.network.PublishSample();
+            await Until(()=>Task.FromResult(client.VisibleNetworks().Count()==1));
+            var (peer,ad)=client.VisibleNetworks().Single();
+            Verify(peer==left.Id && !ad.Internet && ad.Code=="" && ad.Name=="Вечерняя команда");
+            Verify(RoomSignal.Read((ad with {Code="OG3.demo"}).Encode())==null);
+            Verify(RoomSignal.Read((ad with {Name="Bad\nroom"}).Encode())==null);
+            client.CaptureCenter("networks");
+            var action=FindCenter<Button>(client.network!,b=>AutomationProperties.GetName(b)=="Запросить вход");
+            Verify(action is {IsVisible:true});
+            action!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            client.CaptureCenter("join-request");
+            await client.network!.RequestSample(peer,ad);
+            await Until(()=>Task.FromResult(host.network.HasRequests));
+            host.CaptureCenter("network-approval");
+            Verify(host.network.SampleIdle && client.network.SampleIdle);
+            host.network.AcceptSample();
+            Step("Exchange real OG3 and GA3 over the authenticated chat, stop at bilateral verification");
+            await Until(()=>Task.FromResult(host.network.CheckWord!=null && client.network.CheckWord!=null));
+            Verify(host.network.CheckWord==client.network.CheckWord && host.network.CheckWord!.Split(' ').Length==3);
+            Verify(left.Profile.Messages.Length==0 && right.Profile.Messages.Length==0);
+            Step("Confirm both test users, allow chat, revoke VPN for one peer and verify that the chat stays linked");
+            await host.network.SampleAction("confirm");
+            await client.network.SampleAction("confirm");
+            await Until(()=>Task.FromResult(host.network.CanAllow && client.network.CanAllow));
+            host.CaptureCenter("choose-access");
+            await host.network.SampleAction("allow-vpn");
+            await client.network.SampleAction("allow-chat");
+            await Until(()=>Task.FromResult(host.network.LinkedSample && client.network.LinkedSample));
+            await host.network.RevokeSample();
+            Verify(client.network.ChatOnlySample);
+            host.CaptureCenter("network-permissions");
+            Step("Switch profiles and return with the same address and chat-only permission");
+            var original=host.network.SlotIdentity;
+            host.SwitchNetwork(Guid.NewGuid());
+            await Until(()=>Task.FromResult(host.network!.HasProfile));
+            Verify(host.network!.FreshSlot);
+            await host.network.CreateSample("Другой клуб");
+            Verify(host.network.SlotIdentity!=original && host.NetworkPreferences.Networks.Count==2);
+            host.SwitchNetwork(Guid.Empty);
+            await Until(()=>Task.FromResult(host.network!.HasProfile));
+            Verify(host.network!.SlotIdentity==original && host.network.StoredRestriction);
+        }
+        finally { host.Close();client.Close(); }
+    }
+
+    static T? FindCenter<T>(DependencyObject root, Func<T,bool> match) where T:FrameworkElement
+    {
+        if (root is T part && match(part)) return part;
+        for (int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+            if (FindCenter(VisualTreeHelper.GetChild(root,i),match) is { } found) return found;
+        return null;
+    }
+
+    void CaptureCenter(string file)
+    {
+        UpdateLayout();
+        var root=(FrameworkElement)Content;
+        var bitmap = new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);
+        var fill = new DrawingVisual();
+        using (var context = fill.RenderOpen()) context.DrawRectangle(Background,null,new Rect(root.RenderSize));
+        bitmap.Render(fill);
+        bitmap.Render(root);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var output=File.Create(file+".png");
+        encoder.Save(output);
+    }
+
+    internal static async Task CheckCenter()
+    {
+        Step("One center, synthetic group, participant list, draft retention and cold code routing");
+        Verify(OrbitJoinCode.Parse(" ** OG3.a\\_b\n** ") is { Network:true, Answer:false, Value:"OG3.a_b" });
+        Verify(OrbitJoinCode.Parse("GA3.xx") is { Network:true, Answer:true });
+        Verify(OrbitJoinCode.Parse("ANS2.xx") is { Network:false, Answer:true });
+        Verify(OrbitJoinCode.Parse("OC1.xx")==null && OrbitJoinCode.Parse("ORB3.xx/unsafe")==null);
+        using var owner=new OrbitSession(Application.Current,preview:false,networkPreview:true);
+        var cert=ChatIdentity.Create();
+        var self=ChatIdentity.Fingerprint(cert);
+        var friends=new[] {"Мира","Саша","Лев","Рина"}.Select((name,index)=>
+            new ChatContact(new string((char)('A'+index),64),name,Array.Empty<ChatRoute>())).ToArray();
+        var group=new ChatGroup(Guid.NewGuid(),"Вечерняя команда",friends[0].Id,
+            friends.Take(3).Select(f=>f.Id).Append(self).ToArray(),ChatGroupState.Joined);
+        var time=new DateTimeOffset(DateTime.Today.AddHours(19).AddMinutes(40));
+        ChatMessage Line(int index,int minutes,string body) => new(Guid.NewGuid(),friends[Math.Max(0,index)].Id,
+            body,time.AddMinutes(minutes),index<0,true) { GroupId=group.Id };
+        var profile=new ChatProfile("Лёша",false,friends,new[] {
+            Line(0,0,"Все в сборе? Я открыла карту с маяком."),
+            Line(1,1,"Я здесь! Покажешь, где вход в бухту?"),
+            Line(-1,2,"Сейчас подключусь. Начнём у старого моста?"),
+            Line(2,3,"Давайте. Возьму лодку и встречу вас там."),
+            Line(-1,4,"Тогда созвонимся через пять минут."),
+            new ChatMessage(Guid.NewGuid(),friends[3].Id,"Пришлю маршрут чуть позже",time.AddMinutes(6),false,true){Unread=true}
+        }) { Groups = [group] };
+        var folder=Directory.CreateDirectory(Path.Combine(Catalog.Data,"group-mock")).FullName;
+        ChatIdentity.ReplaceFile(Path.Combine(folder,"profile.json"),System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(profile));
+        using var messenger=new LocalMessenger(folder,cert,port:0);
+        var center=new TransportWindow(new FontFamily("Segoe UI"),()=>{}) {
+            ShowInTaskbar=false,ShowActivated=false,IsHitTestVisible=false,Opacity=0,WindowStyle=WindowStyle.None,
+            WindowStartupLocation=WindowStartupLocation.Manual,Left=0,Top=0,Width=1160,Height=740 };
+        Native.MakeOverlayClickThrough(new WindowInteropHelper(center).EnsureHandle());
+        try
+        {
+            OrbitPalette.Apply(null,false,Color.FromRgb(193,167,255),Color.FromRgb(22,20,33),Color.FromRgb(52,47,72),false);
+            var chat=owner.CenterChat(messenger,center,group.Conversation);
+            center.PresentLocal(chat,false);
+            center.Show();
+            await Task.Delay(170);
+            center.UpdateLayout();
+            Verify(center.session==null && !center.IsActive);
+            var members=FindCenter<Button>(chat,b=>AutomationProperties.GetName(b)=="Участники группы");
+            Verify(members is { IsVisible:true });
+            members!.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            center.RefreshCalls(1,false);
+            var input=FindCenter<TextBox>(chat,b=>b.Name=="ChatMessageInput")!;
+            input.Text="До встречи у моста!";
+            center.CaptureCenter("center-chat");
+            Step("Inline local call, compact collapse, draft and disposal with no microphone or network");
+            owner.BindCenterFixture(center);
+            members.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            var call=owner.StartCenterFixture(messenger,group);
+            await Until(()=>Task.FromResult(FindCenter<TextBlock>(center.callStrip,
+                t=>t.IsVisible && t.Text==call.DockTitle)!=null));
+            center.UpdateLayout();
+            Verify(call.InCenter && center.callPane.IsVisible && chat.IsVisible && center.callStrip.IsVisible);
+            center.CaptureCenter("center-call");
+            center.Width=760;
+            center.UpdateLayout();
+            Verify(center.callPane.IsVisible && !chat.IsVisible);
+            center.CollapseCall();
+            center.UpdateLayout();
+            Verify(!center.callPane.IsVisible && chat.IsVisible && input.Text=="До встречи у моста!");
+            call.Fail("Не удалось связаться с участниками.");
+            Verify(!call.InCenter && center.callPane.Content==null && center.callNotice.IsVisible);
+            center.ClearCallResult();
+            Verify(!center.callNotice.IsVisible && !center.noticeExpiry.IsEnabled);
+            center.Width=1160;
+            center.UpdateLayout();
+            members.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Step("Light theme, network and local route preflight");
+            OrbitPalette.Apply(Color.FromRgb(68,96,187),true,Color.FromRgb(44,79,190),animate:false);
+            center.CaptureCenter("center-light");
+            Verify(input.Text=="До встречи у моста!");
+            center.SelectPage(true);
+            await Until(()=>Task.FromResult(center.network?.HasProfile==true));
+            Verify(center.session==null && !chat.IsVisible);
+            center.PrepareInvite("group");
+            center.CaptureCenter("center-network");
+            center.PresentLocal(chat,false);
+            Verify(input.Text=="До встречи у моста!" && chat.IsVisible);
+            center.entry.Text="ORB3.AQAAAAAAAAAAAAAAAAAAAAAAAAAA";
+            center.SubmitDraft();
+            await Until(()=>Task.FromResult(center.ready && center.pending==null));
+            var browser=center.view!.CoreWebView2;
+            Verify(await browser.ExecuteScriptAsync("!byId('matchRoute').classList.contains('hide') && !byId('useStun').checked && byId('begin').disabled")=="true");
+            await browser.ExecuteScriptAsync("byId('matchRoute').click();");
+            Verify(await browser.ExecuteScriptAsync("byId('useStun').checked && byId('stun').value==='stun:stun.l.google.com:19302'")=="true");
+            await browser.ExecuteScriptAsync("byId('invite').value=''; byId('invite').dispatchEvent(new Event('input')); byId('create').click()");
+            OrbitPalette.Apply(null,false,Color.FromRgb(193,167,255),Color.FromRgb(22,20,33),Color.FromRgb(52,47,72),false);
+            await Until(async()=>await browser.ExecuteScriptAsync("document.documentElement.dataset.orbit==='dark'")=="true");
+            await Task.Delay(190);
+            await CapturePage(browser,"center-direct");
+            center.PresentLocal(chat,false);
+            Verify(center.ready && input.Text=="До встречи у моста!" && !center.DirectActive);
+        }
+        finally { center.Close(); }
+    }
+
     static Task<string> ObservePage(CoreWebView2 browser) =>
         browser.AddScriptToExecuteOnDocumentCreatedAsync("""
             window.__smokeErrors=0;
@@ -256,6 +461,15 @@ sealed partial class TransportWindow
             """);
         await Wait(() => State.Verified && State.Unread == 1);
         Verify(!leak && State.Key == unconfirmed);
+        Step("Show and withdraw a friend's network on a verified direct link, keeping unread counts");
+        var advert=new RoomSignal("show",new string('a',24),"Вечерняя команда",true);
+        await browser.ExecuteScriptAsync("window.orbitNetworkReceive('sentinel-pair','"+advert.Encode()+"')");
+        await Wait(()=>VisibleNetworks().Any());
+        Verify(VisibleNetworks().Single().Room==advert && State.Unread==1);
+        var withdraw=new RoomSignal("withdraw",advert.Room);
+        await browser.ExecuteScriptAsync("window.orbitNetworkReceive('sentinel-pair','"+withdraw.Encode()+"')");
+        await Wait(()=>!VisibleNetworks().Any());
+        Verify(State.Unread==1);
         Step("Receive a video invitation and reject unsupported controls");
         await browser.ExecuteScriptAsync("window.__testInvite('a')");
         await Wait(() => State.Ringing);
@@ -444,5 +658,70 @@ sealed partial class TransportWindow
         Verify(window.closed && window.session == null && window.view == null && !window.ready &&
             window.State == TransportState.Empty);
         SingleChild(true);
+    }
+}
+
+sealed partial class OrbitSession
+{
+    internal void BindCenterFixture(TransportWindow center)
+    {
+        transportWindow=center;
+        settings.CallNotifications=false;
+        center.AttachCallControls(CallControls());
+        center.Closed += (_,_)=>transportWindow=null;
+    }
+
+    internal LocalCall StartCenterFixture(LocalMessenger messenger,ChatGroup group)
+    {
+        var call = new LocalCall(messenger,null,group,Guid.NewGuid(),false,CallClosed);
+        call.DisableFixtureSignal();
+        TrackCall(call);
+        call.Show();
+        return call;
+    }
+
+    internal FrameworkElement CenterChat(LocalMessenger messenger, Window host, string peer) =>
+        LocalChatContent(messenger,host,peer);
+}
+
+sealed partial class LocalCall
+{
+    internal void DisableFixtureSignal() => sendEnd=false;
+}
+
+internal sealed partial class GroupNetworkWindow
+{
+    internal bool SampleIdle => mesh.Pending==null && !mesh.Starting && !mesh.Active;
+    internal string? CheckWord => mesh.Pending is {Stage:"verify",Local:false,Remote:false} p &&
+        !mesh.Active && !mesh.Starting ? p.Verify : null;
+    internal bool CanAllow => mesh.Pending is { Stage:"allow" } && !mesh.Active;
+    internal bool LinkedSample => SampleIdle && mesh.Members is [{ Linked:true, Active:false }];
+    internal bool ChatOnlySample => LinkedSample && !mesh.Members.Single().Allowed && !mesh.Ready;
+    internal (string Room,string Address) SlotIdentity => (mesh.Room, mesh.Address);
+    internal bool FreshSlot => mesh.Room=="" && mesh.Members.Length==0;
+    internal bool StoredRestriction=>mesh.Members is [{Allowed:false}] && !mesh.Active;
+    internal async Task CreateSample(string name="Вечерняя команда")
+    {
+        Verify(await MeshCommand("create",alias:"Мира",name:name) is { Established:true,Active:false });
+        Verify(advertising==null);
+    }
+    internal void PublishSample()=>PublishDirectory(true);
+    internal Task RequestSample(string peer,RoomSignal ad)=>RequestAccess(peer,ad,"Лев","");
+    internal void AcceptSample()
+    {
+        var request=applications.Single();
+        AnswerRequest(request.Key,request.Value.Request,true);
+    }
+    internal async Task SampleAction(string action)
+    {
+        var p=mesh.Pending!;
+        Verify(await MeshCommand(action,peer:p.Peer,ticket:p.Ticket,session:p.Session) is { Error:"", Active:false,Starting:false });
+    }
+    internal async Task RevokeSample()
+    {
+        var m=mesh.Members.Single();
+        Verify(m.Allowed);
+        Verify(await MeshCommand("vpn-off",peer:m.ID,ticket:m.Ticket) is {Error:"",Members:[{Allowed:false,Linked:true}]});
+        Verify(LinkedSample);
     }
 }

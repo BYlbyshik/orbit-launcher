@@ -115,7 +115,11 @@ sealed partial class GameConsoleWindow
         {
             if (!ok) throw new InvalidOperationException("Board: " + step);
         }
-        var state = new Preferences { GameConsoleTheme = GameConsoleTheme.Violet, ContinuousMonitoring = false };
+        var state = new Preferences
+        {
+            GameFollowTheme = false, GameConsoleTheme = GameConsoleTheme.Violet, ContinuousMonitoring = false,
+            GameConsoleAppearance = new(Backdrop: GameConsoleBackdrop.Silk, FullWidth: false)
+        };
         var cover = File.Exists("fixture-cover.png") ? Path.GetFullPath("fixture-cover.png") : null;
         var entries = new[] { "Перигей", "Ледяное море", "Вне орбиты", "Свет маяка", "Кварц", "Лира", "Плато", "Азимут", "Океан" }
             .Select((title, i) => new GameConsoleEntry("fixture-" + i, title, "В библиотеке", GameConsoleKind.Steam,
@@ -505,7 +509,11 @@ sealed partial class GameConsoleWindow
         {
             if (!ok) throw new InvalidOperationException("Quick launch: " + step);
         }
-        var state = new Preferences { GameConsoleTheme = GameConsoleTheme.Aurora };
+        var state = new Preferences
+        {
+            GameFollowTheme = false, GameConsoleTheme = GameConsoleTheme.Aurora,
+            GameConsoleAppearance = new(Backdrop: GameConsoleBackdrop.Silk, FullWidth: false)
+        };
         string? cover = File.Exists("fixture-cover.png") ? Path.GetFullPath("fixture-cover.png") : null;
         var local = new Item("Перигей", "steam://rungameid/9999917", cover);
         var game = new GameConsoleEntry(local.Target, local.Name, "Установлено в Steam", GameConsoleKind.Steam, local);
@@ -702,7 +710,8 @@ sealed partial class GameConsoleWindow
             Check(Equals(window.QuickAction.Content, "Войти") && window.lensEntry == server, "change contextual action");
             window.QuickActionClick(window, new RoutedEventArgs());
             Check(launches == 1 && launched == server && window.Library.SelectedItem as GameConsoleEntry == server &&
-                window.WindowState == WindowState.Minimized, "server launch");
+                window.WindowState == WindowState.Normal, "server dispatch exposed the desktop before a foreground match");
+            window.MinimizeForGame();
             window.SetGameRun(app, false, false);
             window.ToggleQuick(window, new RoutedEventArgs());
             Check(window.quickQuery == null && window.quickMatches.Length == 0 && window.quickCards.Count == 0,

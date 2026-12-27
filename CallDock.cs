@@ -77,6 +77,7 @@ sealed partial class OrbitSession
     void TrackCall(LocalCall call)
     {
         localCall = call;
+        if (transportWindow is { IsChatPage:true } center) call.PreferCenter(center);
         transportWindow?.RefreshMediaAccess();
         call.DockChanged += CallDockChanged;
         call.SpeakerChanged += RefreshConsoleSpeaker;
@@ -85,6 +86,7 @@ sealed partial class OrbitSession
 
     void CallDockChanged()
     {
+        RefreshCenter();
         Volatile.Write(ref mobileCallStatus, localCall?.DockStatus ??
             (DirectState.HasCall ? DirectStatus(DirectState) : "Нет звонка"));
         PublishMobileIncomingCall();
@@ -112,6 +114,7 @@ sealed partial class OrbitSession
             int unread = profile?.UnreadCounts.Values.Sum() ?? 0;
             if (unread == dockUnread) return;
             dockUnread = unread;
+            RefreshCenter();
             RefreshChatEntry();
             RefreshConsoleChatBadge();
         }, DispatcherPriority.Background);
@@ -133,7 +136,7 @@ sealed partial class OrbitSession
         caption.Text = live ? Ui("Звонок", "Call") : Ui("Чаты", "Chats");
         badge.Text = displayed.Ringing ? "●" : unread > 99 ? "99+" : unread > 0 ? unread.ToString() : "";
         badge.Visibility = badge.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        string destination = TransportWindow.Available && (direct.Unread > 0 || dockUnread == 0) ? "Прямая связь" : "Чаты";
+        string destination = TransportWindow.Available ? "Общение" : "Чаты";
         string info = call is not null ? call.DockStatus + " · " + call.DockTitle +
             (call.MicMuted ? " · микрофон выключен" : "") : direct.HasCall ?
             DirectTitle(direct) + " · " + DirectDescription(direct) :
@@ -150,7 +153,7 @@ sealed partial class OrbitSession
         {
             if (DirectState is { HasCall: true } link) DirectControl(link.Key, "open");
             else if (dockUnread > 0 && DirectState.Unread == 0) ChatFromMenu();
-            else OpenMessenger();
+            else OpenCommunicationCenter();
             return;
         }
         HideLauncher();
@@ -167,7 +170,7 @@ sealed partial class OrbitSession
     {
         if (localCall is { } call) OpenTrackedCall(call);
         else if (DirectState is { HasCall: true } link) DirectControl(link.Key, "open");
-        else OpenMessenger();
+        else OpenCommunicationCenter();
     }
 
     void OpenVoiceSettings()

@@ -196,9 +196,13 @@ static class Visuals
         var focusEdge = Chrome(ThemeTone.Edge, "#9B97AEDA");
         void FocusColor(Color next)
         {
-            if (SystemParameters.ClientAreaAnimation) outline.BeginAnimation(SolidColorBrush.ColorProperty,
+            if (OrbitPalette.MotionEnabled) outline.BeginAnimation(SolidColorBrush.ColorProperty,
                 new ColorAnimation(next, TimeSpan.FromMilliseconds(160)));
-            else outline.Color = next;
+            else
+            {
+                outline.BeginAnimation(SolidColorBrush.ColorProperty, null);
+                outline.Color = next;
+            }
         }
         box.GotKeyboardFocus += (_, _) => FocusColor(focusEdge.Color);
         box.LostKeyboardFocus += (_, _) => FocusColor(normalEdge.Color);
@@ -243,7 +247,7 @@ static class Visuals
 
     public static void LaunchFeedback(FrameworkElement element)
     {
-        if (!SystemParameters.ClientAreaAnimation) return;
+        if (!OrbitPalette.MotionEnabled) return;
         var flash = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
         flash.KeyFrames.Add(new LinearDoubleKeyFrame(.62, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(45))));
         flash.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(200)),
@@ -262,11 +266,11 @@ static class Visuals
         icon.RenderTransform = motion;
         void Animate(bool over)
         {
-            DoubleAnimation To(double value) => new(value, TimeSpan.FromMilliseconds(!SystemParameters.ClientAreaAnimation ? 1 : over ? 205 : 260))
+            DoubleAnimation To(double value) => new(value, TimeSpan.FromMilliseconds(!OrbitPalette.MotionEnabled ? 1 : over ? 205 : 260))
             {
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
             };
-            over &= SystemParameters.ClientAreaAnimation;
+            over &= OrbitPalette.MotionEnabled;
             zoom.BeginAnimation(ScaleTransform.ScaleXProperty, To(over ? scale : 1));
             zoom.BeginAnimation(ScaleTransform.ScaleYProperty, To(over ? scale : 1));
             up.BeginAnimation(TranslateTransform.YProperty, To(over ? -lift : 0));

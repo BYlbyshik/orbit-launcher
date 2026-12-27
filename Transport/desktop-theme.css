@@ -1,0 +1,179 @@
+/* Desktop only. The native host supplies the same colour roles used in WPF. */
+:root[data-orbit] {
+  --line:color-mix(in srgb,var(--edge) 27%,transparent);
+  --ruby:var(--accent); --pink:var(--accent);
+  --tint:color-mix(in srgb,var(--accent) 10%,var(--surface));
+  --focus:color-mix(in srgb,var(--accent) 68%,transparent);
+  --light:color-mix(in srgb,var(--accent) 58%,white);
+  --a:#83e1bd; --amber:#ffd193;
+  --shadow:#05091320;
+  accent-color:var(--accent); scrollbar-color:var(--line) transparent;
+}
+:root[data-orbit=light] { --a:#016841; --amber:#7f4706; --shadow:#18233112 }
+html[data-orbit] body {
+  background:radial-gradient(ellipse at 16% 20%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 55%),
+    linear-gradient(140deg,var(--bg),var(--inset));
+}
+main { width:min(1130px,100%); padding:clamp(14px,2.4vw,27px); padding-top:12px }
+header { min-height:32px; margin-bottom:10px; justify-content:flex-end }
+.brand { display:none }
+.pill { background:var(--surface); padding:5px 11px }
+.glass,#orbitCall,#orbitFiles,#network,#bulkPanel {
+  background:linear-gradient(125deg,#ffffff06,transparent 58%),var(--surface);
+  border:1px solid var(--line); box-shadow:0 12px 32px var(--shadow);
+  border-radius:20px;
+}
+#home { gap:clamp(20px,4vw,50px); grid-template-columns:minmax(0,.88fr) minmax(0,1.12fr) }
+.hero { padding:0 0 12px 6px }
+h1 { font-size:clamp(27px,3.2vw,40px); letter-spacing:-.025em }
+.hero p { font-size:15px; max-width:39ch }
+.art { height:clamp(125px,25vh,234px); margin-bottom:12px }
+#halo stop,#silk stop,.beam circle[r="2"] { stop-color:var(--accent); fill:var(--light) }
+#silk stop:nth-child(even) { stop-color:var(--light) }
+#gem stop:nth-child(1) { stop-color:white }
+#gem stop:nth-child(2) { stop-color:var(--light) }
+#gem stop:nth-child(3) { stop-color:var(--accent) }
+#gem stop:nth-child(4) { stop-color:color-mix(in srgb,var(--accent) 58%,#070d1d) }
+#gem stop:nth-child(5) { stop-color:color-mix(in srgb,var(--accent) 17%,#0a0c1a) }
+#gem stop:nth-child(6) { stop-color:color-mix(in srgb,var(--accent) 49%,#101324) }
+.art>circle { stroke:var(--light) }
+/* The window already has a tab strip. Leave the status row for live sessions. */
+main:has(#home:not(.hide)) > header { display:none }
+main:has(#home:not(.hide)) { padding-top:clamp(16px,5vh,52px) }
+#home { min-height:clamp(340px,100dvh - 132px,680px) }
+#home .hero { display:grid; justify-items:start; padding:0; gap:0 }
+#home .heroCopy { max-width:42ch }
+#home .art { width:100%; height:clamp(118px,26vh,225px); margin:0 0 15px; pointer-events:none }
+#home .heroCopy p { margin-top:10px; text-wrap:pretty }
+.directGuide { display:grid; gap:9px; margin-top:22px; font-size:13px; color:var(--muted) }
+.directGuide div { display:flex; align-items:center; gap:9px }
+.directGuide b { color:var(--text); font-weight:600 }
+.directGuide svg { width:17px; height:17px; color:var(--accent) }
+#home>.card {
+  position:relative; gap:18px; padding:clamp(19px,2.7vw,32px); border-radius:25px;
+  background:linear-gradient(125deg,color-mix(in srgb,var(--accent) 4%,transparent),transparent 55%),var(--surface);
+  box-shadow:inset 0 1px 0 #ffffff08,0 14px 40px var(--shadow);
+}
+#rolePicker { padding:4px; border-radius:15px }
+#rolePicker button { min-height:40px; padding:7px; border-radius:11px; font-size:14px; letter-spacing:-.01em }
+#rolePicker button[aria-pressed=true] { color:var(--text); background:var(--control) }
+#directStep { color:var(--text); font-size:15px; line-height:1.55; text-wrap:pretty }
+#inviteBox .row { margin-bottom:5px }
+#routeChoice { padding-block:15px 0; border-top:1px solid var(--line); transition:border-color .2s }
+#internetSwitch { display:flex; align-items:center; gap:10px; cursor:pointer; font-size:15px; font-weight:600; user-select:none }
+#internetSwitch svg { color:var(--accent); width:21px; height:21px }
+#internetSwitch input {
+  margin-left:auto; width:39px; height:23px; border-radius:12px; border-color:var(--line);
+  padding:3px; justify-content:start; align-content:center; background:var(--inset);
+}
+#internetSwitch input::before {
+  content:""; width:15px; height:15px; border:none; transform:none;
+  border-radius:50%; background:var(--muted); transition:transform .19s cubic-bezier(.2,.8,.2,1),background .18s;
+}
+#internetSwitch input:checked { background:var(--accent); border-color:var(--accent) }
+#internetSwitch input:checked::before { transform:translateX(16px); background:var(--ink) }
+#routeHint { text-wrap:pretty }
+#routeChoice.mismatch #routeHint,#codeAdvice { color:var(--amber) }
+#codeAdvice { margin-top:7px }
+#matchRoute { color:var(--text); background:var(--tint); border-color:var(--focus); font-size:13px; min-height:36px }
+#directOptions { padding-top:10px; margin-top:-3px }
+#directOptions summary { display:flex; align-items:center; gap:9px; min-height:30px; list-style:none; font-size:13px }
+#directOptions summary::-webkit-details-marker { display:none }
+#directOptions summary svg { width:17px; height:17px }
+#directOptions summary::after {
+  content:""; width:6px; height:6px; border-bottom:1.5px solid currentColor; border-right:1.5px solid currentColor;
+  transform:rotate(45deg); margin:-4px 5px 0 auto; transition:transform .18s;
+}
+#directOptions[open] summary::after { transform:rotate(225deg) translate(-2px,-2px) }
+#directOptions[open] summary { color:var(--text) }
+#directFields { gap:12px; padding-top:12px }
+#directFields .modes { gap:7px }
+#directFields .modes button { flex-flow:row; gap:7px; align-items:center; justify-content:center; padding:9px; font-size:13px }
+#directFields .modes button::after { display:none }
+#directFields .modes svg { height:16px; width:16px }
+#stunBox { padding-top:0; font-size:13px; color:var(--muted) }
+#stunBox input { font:13px/1.4 Consolas,monospace }
+#legacyOption { font-size:13px }
+#begin { min-height:46px; margin-top:-3px; border-radius:14px }
+#begin svg { transition:transform .17s }
+#begin:hover:not(:disabled) svg { transform:translateX(3px) }
+@media(forced-colors:active) {
+  #internetSwitch input { appearance:auto; width:20px; height:20px }
+  #internetSwitch input::before { display:none }
+}
+button,.pick,#bulkPanel select,#orbitCall select { background:var(--control); border-color:var(--line); color:var(--text); border-radius:13px }
+.primary { background:var(--accent); color:var(--ink); border-color:transparent; box-shadow:0 5px 16px var(--shadow) }
+.danger,#orbitCall button.danger,.warn,#charCount.over { color:var(--danger); background:color-mix(in srgb,var(--danger) 9%,var(--surface)); border-color:var(--line) }
+.link,.pick { background:none; color:var(--accent) }
+.tabs,#netData,#licenseText,#limit { background:var(--inset); border-color:var(--line) }
+.tabs button[aria-pressed=true] { border-color:var(--line); background:var(--control); box-shadow:0 2px 6px var(--shadow) }
+.modes button { border-radius:14px; padding:13px; font-size:14px }
+.modes button[aria-pressed=true],#groups span { border-color:var(--focus); background:var(--tint); color:var(--text) }
+.modes button::after { border-color:var(--line) }
+.modes button[aria-pressed=true]::after { border-color:var(--surface); background:var(--accent) }
+input,textarea,#outCode,input[type=checkbox] { background:var(--inset); color:var(--text); border-color:var(--line) }
+input::placeholder,textarea::placeholder { color:var(--muted) }
+input:focus,textarea:focus { border-color:var(--focus); box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent) }
+input[type=checkbox]:checked { background:var(--accent); border-color:var(--accent) }
+input[type=checkbox]::before { border-color:var(--ink) }
+:focus-visible,input[type=checkbox]:focus-visible,.pick:focus-within { outline-color:var(--accent) }
+#toast { color:var(--text); background:var(--control); border-color:var(--focus); box-shadow:0 5px 18px var(--shadow) }
+.loader { border-color:var(--line); border-top-color:var(--accent) }
+@media(hover:hover) {
+  button:hover:not(:disabled),.pick:hover { background-color:var(--tint); border-color:var(--focus) }
+  button.primary:hover:not(:disabled) { background:var(--accent); box-shadow:0 4px 18px color-mix(in srgb,var(--accent) 22%,transparent); filter:brightness(1.05) }
+}
+#orbitCall[data-state=ringing],#network.incoming,#orbitFiles:has(#ofAccept:not([hidden])),#bulkPanel[data-phase=incoming] {
+  background:var(--tint); border-color:var(--focus); box-shadow:0 4px 22px var(--shadow)
+}
+#orbitCall button[aria-pressed=true],#orbitCall #callPlay { background:var(--tint); color:var(--accent); border-color:var(--focus) }
+#orbitCall button[aria-pressed=false] { background:var(--inset); color:var(--text); border-color:var(--line) }
+#orbitCall[data-state=ringing] #callStatus { color:var(--text) }
+#orbitFiles.ofReady #ofStatus,#bulkPanel[data-phase=received] #bulkStatus,#bulkPanel[data-phase=sent] #bulkStatus,#shareReading { color:var(--a) }
+#orbitFiles.ofWarn #ofStatus { color:var(--amber) }
+#shareClose { color:white; background:#0b0c1be0 }
+#chatPanel { gap:11px }
+#chatPanel>div:first-child { border-bottom:1px solid var(--line); padding-bottom:10px }
+#chatPanel h2 { font-size:19px }
+#messages,#msg { scrollbar-color:var(--line) transparent }
+#messages { padding:6px; gap:7px }
+.message { background:var(--control); color:var(--text); border-color:transparent; padding:10px 14px 8px; max-width:85% }
+.message.mine { background:var(--tint); border-color:var(--line) }
+.message small,.message.mine small { color:var(--muted); font-variant-numeric:tabular-nums }
+.orbitNote { background:var(--inset); border-color:var(--line) }
+#compose { background:var(--inset); border-radius:19px; padding:5px; gap:5px; border:1px solid var(--line) }
+#compose:focus-within { border-color:var(--focus) }
+#compose #msg { background:none; border:none; box-shadow:none; padding-inline:8px }
+#compose #voiceNote,#compose #directAttach { color:var(--accent); border:none; background:none }
+#compose #voiceNote:hover,#compose #directAttach:hover { background:var(--tint) }
+#chatFoot { padding-inline:3px }
+@media(max-width:790px) {
+  main { width:min(600px,100%) }
+  #home { grid-template-columns:1fr; gap:18px; min-height:0 }
+  #home .art { height:auto; margin:0; transform:none }
+  #home .hero { grid-template-columns:minmax(0,1fr) 110px; padding:0 4px; align-items:center; gap:9px }
+  #home .heroCopy p { margin-top:6px }
+  .directGuide { grid-column:1/-1; margin-top:3px; gap:5px }
+  .hero p { font-size:14px }
+  #chatPanel { padding:12px }
+}
+@media(max-width:500px) {
+  main:has(#home:not(.hide)) { padding-top:16px }
+  #home .hero { grid-template-columns:minmax(0,1fr) 77px }
+  #home>.card { padding:15px; gap:14px; border-radius:19px }
+  #rolePicker button,#directStep { font-size:13.5px }
+  #routeChoice { padding-top:12px }
+  .directGuide { font-size:12px }
+  #directFields .modes svg { display:none }
+  .modes button { padding:10px }
+  #compose { gap:1px }
+}
+@media(max-height:520px) and (min-width:791px) {
+  main:has(#home:not(.hide)) { padding-top:14px }
+  #home .art { height:116px; margin-bottom:6px }
+  .directGuide { margin-top:13px }
+  #home>.card { padding:17px; gap:13px }
+}
+html[data-motion="0"] *,html[data-motion="0"] *::before,html[data-motion="0"] *::after {
+  transition:none!important; animation:none!important; scroll-behavior:auto!important;
+}

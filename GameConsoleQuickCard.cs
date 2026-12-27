@@ -11,6 +11,22 @@ sealed partial class GameConsoleWindow
 {
     static readonly FontFamily quickSymbols = new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
+    void RefreshQuickPalette()
+    {
+        if (!QuickOpen) return;
+        // Update only generated backgrounds. Keep loaded covers, focus, current page and icon requests.
+        foreach (var button in quickCards)
+        {
+            if (button is not { Tag: GameConsoleEntry entry, Content: Grid { Tag: Border art } }) continue;
+            if (art.Background is not ImageBrush) art.Background = QuickBackdrop(entry);
+            if (!ConsoleMotion && button.RenderTransform is TranslateTransform lift)
+            {
+                transitions.Finish(lift);
+                lift.Y = 0;
+            }
+        }
+    }
+
     Brush QuickBackdrop(GameConsoleEntry entry)
     {
         var theme = ((SolidColorBrush)FindResource("ConsoleAccent")).Color;
@@ -71,6 +87,7 @@ sealed partial class GameConsoleWindow
         quickCards.Add(button);
 
         var art = new Border { CornerRadius = new CornerRadius(19) };
+        body.Tag = art;
         art.Background = QuickBackdrop(entry);
         body.Children.Add(art);
         var shade = new Border
@@ -95,7 +112,7 @@ sealed partial class GameConsoleWindow
             FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, height * (entry.Target is null ? .09 : .16))
         };
-        symbol.Foreground = Brushes.White;
+        symbol.SetResourceReference(TextBlock.ForegroundProperty, "ConsoleText");
         if (art.Background is DrawingBrush) symbol.Visibility = Visibility.Collapsed;
         if (!compact || height > 116)
         {
@@ -189,7 +206,7 @@ sealed partial class GameConsoleWindow
         star.Width = star.Height = compact ? 31 : 37;
         star.HorizontalAlignment = HorizontalAlignment.Right;
         star.VerticalAlignment = VerticalAlignment.Top;
-        star.Background = Frozen(new SolidColorBrush(Color.FromArgb(184, 9, 14, 25)));
+        star.SetResourceReference(BackgroundProperty, "ConsoleEditor");
         star.Margin = new Thickness(0, inset, inset, 0);
         star.Focusable = false;
         PaintQuickStar(star, entry);

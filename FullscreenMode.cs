@@ -18,7 +18,7 @@ sealed partial class OrbitSession
     nint fullscreenWindow;
     bool ConsoleQuiet => GameRequiresQuiet || gameConsole?.IsConsoleForeground == true;
     bool DesktopWorkPaused => fullscreen || ConsoleQuiet;
-    bool UseMotion => !DesktopWorkPaused && SystemParameters.ClientAreaAnimation;
+    bool UseMotion => !DesktopWorkPaused && OrbitPalette.MotionEnabled;
 
     void StartForegroundMonitor()
     {

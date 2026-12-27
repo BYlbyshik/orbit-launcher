@@ -43,6 +43,11 @@ func (p *panel) shutdown() {
 	p.command("clear", Config{}, "")
 }
 func (p *panel) commandHTTP(body []byte, session string) bool {
+	return p.commandProblem(body, session) == ""
+}
+
+func (p *panel) commandProblem(body []byte, session string) string {
+	const unavailable = "Действие недоступно. Проверьте состояние соединения."
 	var req struct {
 		Action, Message string
 		Config          struct {
@@ -51,12 +56,12 @@ func (p *panel) commandHTTP(body []byte, session string) bool {
 		}
 	}
 	if json.Unmarshal(body, &req) != nil {
-		return false
+		return unavailable
 	}
 	p.muPanel.Lock()
 	defer p.muPanel.Unlock()
 	if p.closed {
-		return false
+		return unavailable
 	}
 	var cfg Config
 	switch req.Action {
@@ -65,19 +70,22 @@ func (p *panel) commandHTTP(body []byte, session string) bool {
 		ok := p.lan != nil && p.ext != nil && session == p.ext.Session && p.view.Online && p.lan.trusted(p.ext)
 		p.mu.Unlock()
 		if !ok {
-			return false
+			return unavailable
 		}
 	case "offer", "answer":
 		c := req.Config
 		if c.Mode != "direct-rtc" && c.Mode != directSTUNMode {
-			return false
+			return unavailable
 		}
 		cfg = Config{Mode: c.Mode, Compact: c.Compact, ExtendedICE: c.ExtendedICE, Stun: c.Stun}
 	case "finish", "stop", "clear":
 	default:
-		return false
+		return unavailable
 	}
-	return p.command(req.Action, cfg, req.Message) == nil
+	if err := p.command(req.Action, cfg, req.Message); err != nil {
+		return commandIssue(req.Action, err)
+	}
+	return ""
 }
 func (p *panel) safeState(knownChat string) []byte {
 	p.mu.Lock()
@@ -215,7 +223,15 @@ func startPanelMode(dir string, groupOnly bool) (*panel, error) {
 			}
 			return
 		}
-		if path == "command" && p.commandHTTP(body, session) || path == "network" && json.Unmarshal(body, &action) == nil && p.networkCommand(session, action.Action, platformAdapter) {
+		if path == "command" {
+			if issue := p.commandProblem(body, session); issue != "" {
+				http.Error(w, issue, http.StatusConflict)
+			} else {
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
+		}
+		if path == "network" && json.Unmarshal(body, &action) == nil && p.networkCommand(session, action.Action, platformAdapter) {
 			w.WriteHeader(204)
 			return
 		}

@@ -16,48 +16,72 @@ static class OrbitPalette
     static readonly Swatch AccentSwatch = new((Color)ColorConverter.ConvertFromString(Preferences.DefaultAccent));
     internal static SolidColorBrush Accent => AccentSwatch.Brush;
     static Color? windowsAccent;
-    static DarkPalette? manual;
-    internal static bool UsesDarkPalette => manual is not null;
+    static CustomPalette? manual;
+    static bool light;
+    static bool motion = true;
+    internal static bool UsesDarkPalette => manual is { Light: false };
+    internal static bool FollowsWindows => windowsAccent.HasValue;
+    internal static bool IsLight => light;
+    internal static bool MotionEnabled => motion && SystemParameters.ClientAreaAnimation;
+    internal static event Action? Changed;
 
-    // Preserve the opacity of each surface while deriving its shade from the user's colours.
-    sealed record DarkPalette(Color Back, Color Buttons, Color Accent)
+    static Color Mix(Color a, Color b, double weight)
     {
-        static Color Mix(Color a, Color b, double weight)
+        byte Channel(byte x, byte y) => (byte)Math.Round(x + (y - x) * weight);
+        return Color.FromRgb(Channel(a.R, b.R), Channel(a.G, b.G), Channel(a.B, b.B));
+    }
+
+    // One set of roles for custom colours, including mid-tone and light backgrounds.
+    // Store only the input in Preferences. Never write a contrast correction back to it.
+    sealed record CustomPalette(Color Back, Color Buttons, Color Accent, bool Light)
+    {
+        public static CustomPalette From(Color back, Color? buttons, Color accent)
         {
-            byte Channel(byte x, byte y) => (byte)Math.Round(x + (y - x) * weight);
-            return Color.FromRgb(Channel(a.R, b.R), Channel(a.G, b.G), Channel(a.B, b.B));
+            bool pale = Luminance(back) >= .185;
+            var ground = pale ? Colors.White : Colors.Black;
+            Color Limit(Color color, double threshold)
+            {
+                for (int i = 0; i <= 20; i++)
+                {
+                    Color next = Mix(color, ground, i / 20d);
+                    if (pale ? Luminance(next) >= threshold : Luminance(next) <= threshold) return next;
+                }
+                return ground;
+            }
+            back = Limit(back, pale ? .65 : .085);
+            var control = buttons ?? Tone(ThemeTone.Control, 255, accent, pale);
+            if (pale ? Luminance(control) < .36 : Luminance(control) > .19)
+                control = Mix(back, control, .35);
+            control = Limit(control, pale ? .57 : .115);
+            Color readable = ReadableDataColor(accent, pale == (Luminance(control) < Luminance(back)) ? control : back, pale);
+            return new(back, control, readable, pale);
         }
 
         internal Color Resolve(ThemeTone tone, Color legacy)
         {
-            var control = Buttons;
-            if (Luminance(control) > .14) control = Mix(Back, control, .35);
-            var panel = Mix(Mix(Back, control, .43), Colors.White, .035);
+            var panel = Mix(Mix(Back, Buttons, .43), Colors.White, Light ? .16 : .035);
+            var ink = Light ? Colors.Black : Colors.White;
             var result = tone switch
             {
                 ThemeTone.Window => Back,
                 ThemeTone.Surface => panel,
-                ThemeTone.Inset => Mix(Back, control, .26),
-                ThemeTone.Control => control,
-                ThemeTone.Selected => Mix(control, Accent, .28),
-                ThemeTone.Popup => Mix(panel, control, .22),
+                ThemeTone.Inset => Mix(Back, Buttons, .26),
+                ThemeTone.Control => Buttons,
+                ThemeTone.Selected => Mix(Buttons, Accent, Light ? .14 : .17),
+                ThemeTone.Popup => Mix(panel, Buttons, .22),
                 ThemeTone.Glow => Mix(Accent, Colors.White, .20),
-                ThemeTone.Edge => Mix(Accent, Colors.White, .34),
-                ThemeTone.Text => Mix(Colors.White, Accent, .055),
-                ThemeTone.Muted => Mix(Colors.White, control, .28),
+                ThemeTone.Edge => Mix(Accent, ink, Light ? .14 : .34),
+                ThemeTone.Text => Mix(ink, Accent, Light ? .24 : .055),
+                ThemeTone.Muted => ReadableDataColor(Mix(ink, Buttons, Light ? .38 : .26), panel, Light),
                 ThemeTone.AccentInk => Contrast(Colors.White, Accent) > Contrast(Colors.Black, Accent)
                     ? Colors.White : Colors.Black,
-                ThemeTone.Danger => Color.FromRgb(255, 171, 177),
-                ThemeTone.Data => ReadableDataColor(legacy, panel, false),
+                ThemeTone.Danger => Light ? Color.FromRgb(157, 26, 53) : Color.FromRgb(255, 171, 177),
+                ThemeTone.Data => ReadableDataColor(legacy, panel, Light),
                 _ => legacy
             };
             return Color.FromArgb(legacy.A, result.R, result.G, result.B);
         }
     }
-    static bool light;
-
-    internal static bool FollowsWindows => windowsAccent.HasValue;
-    internal static bool IsLight => FollowsWindows && light;
     internal static (ThemeTone Tone, Color Legacy) ButtonColor(SolidColorBrush brush) =>
         OriginalColors.TryGetValue(brush, out var original) ? original : (ThemeTone.Control, brush.Color);
 
@@ -94,18 +118,22 @@ static class OrbitPalette
         return lightMode ? Colors.Black : Colors.White;
     }
 
-    internal static void Apply(Color? seed, bool lightMode, Color accent, Color? back = null, Color? buttons = null)
+    internal static void Apply(Color? seed, bool lightMode, Color accent, Color? back = null,
+        Color? buttons = null, bool animate = true)
     {
-        DarkPalette? next = seed is null && back is { } dark && Luminance(dark) < .075
-            ? new(dark, buttons ?? Tone(ThemeTone.Control, 255, accent, false), accent) : null;
-        AccentSwatch.Color = accent;
-        if (windowsAccent == seed && light == lightMode && manual == next) return;
+        var next = seed is null && back is { } color ? CustomPalette.From(color, buttons, accent) : null;
+        var effective = next?.Accent ?? accent;
+        lightMode = next?.Light ?? lightMode;
+        if (windowsAccent == seed && light == lightMode && manual == next &&
+            AccentSwatch.Color == effective && motion == animate) return;
         manual = next;
         windowsAccent = seed;
         light = lightMode;
-
+        motion = animate;
+        AccentSwatch.Color = effective;
         foreach (var (key, swatch) in BrushesByTone)
             swatch.Color = Resolve(key.Tone, key.Legacy);
+        Changed?.Invoke();
     }
 
     sealed class Swatch : INotifyPropertyChanged

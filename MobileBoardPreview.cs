@@ -69,8 +69,8 @@ sealed class MobileBoardPreview : Border
     {
         this.select = select;
         Height = height;
-        Background = Brush("#FF0C1721");
-        BorderBrush = Brush("#FF304453");
+        Background = Chrome(ThemeTone.Inset, "#FF0C1721");
+        BorderBrush = Chrome(ThemeTone.Edge, "#FF304453");
         BorderThickness = new Thickness(1);
         CornerRadius = new CornerRadius(17);
         Padding = new Thickness(12, 10, 12, 10);
@@ -252,7 +252,7 @@ sealed class MobileBoardPreview : Border
         if (TileDropped is not null && dropTargets.Count > 1) EnableDrop(canvas, scroll, dropTargets, colors.Accent);
         PreservePosition(Phone?.Device.Id ?? Guid.Empty, landscape, scroll, dropTargets);
         device.Child = outline;
-        if (lastLandscape.HasValue && lastLandscape != landscape && IsVisible && SystemParameters.ClientAreaAnimation)
+        if (lastLandscape.HasValue && lastLandscape != landscape && IsVisible && OrbitPalette.MotionEnabled)
         {
             var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
             var motion = new TranslateTransform();

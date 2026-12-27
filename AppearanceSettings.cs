@@ -23,10 +23,10 @@ sealed partial class OrbitSession
             (SettingsGroup.Window, "Меню", "\uE737", "Размер окна и клавиши запуска"),
             (SettingsGroup.Dock, "Док", "\uE73F", "Панель приложений, трей и эффекты"),
             (SettingsGroup.Island, "Облачко", "\uE8B1", "Вкладки, виджеты и поведение острова"),
-            (SettingsGroup.Appearance, "Оформление", "\uE771", "Тема Windows, палитра и фон"),
+            (SettingsGroup.Appearance, "Оформление", "\uE771", "Общая палитра, фон и поведение интерфейса"),
             (SettingsGroup.Apps, "Приложения", "\uE71D", "Каталог приложений и игровые библиотеки"),
             (SettingsGroup.Desktop, "Рабочий стол", "\uE7F4", "Часы, обои и закреплённые виджеты"),
-            (SettingsGroup.Mobile, "Телефон", "\uE8EA", "Ассистент, устройства и разрешения"),
+            (SettingsGroup.Mobile, "Телефон", "\uE8EA", "Orbit Mobile · режим ассистента"),
             (SettingsGroup.Updates, "Обновления", "\uE895", "Версия Orbit и проверка релизов"),
             (SettingsGroup.System, "Система", "\uE713", "Автозапуск и удаление Orbit")
         };
@@ -46,24 +46,33 @@ sealed partial class OrbitSession
         navigationScroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
         navigation.Child = navigationScroll;
 
-        var scrolledBody = new StackPanel();
+        var pageArea = new DockPanel();
+        layout.Children.Add(pageArea);
         var title = Label("", 24, Text, true);
         var detail = Label("", 12, Muted);
         detail.TextWrapping = TextWrapping.Wrap;
-        var heading = new StackPanel { Margin = new Thickness(3, 1, 6, 14) };
+        var heading = new StackPanel { Margin = new Thickness(3, 1, 8, 0) };
         heading.Children.Add(title);
         detail.Margin = new Thickness(0, 4, 0, 0);
         heading.Children.Add(detail);
-        scrolledBody.Children.Add(heading);
+        var header = new Grid { Margin = new Thickness(0, 0, 5, 12) };
+        header.ColumnDefinitions.Add(new ColumnDefinition());
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        header.Children.Add(heading);
+        DockPanel.SetDock(header, Dock.Top);
+        pageArea.Children.Add(header);
         var content = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        scrolledBody.Children.Add(content);
         var scroll = new ScrollViewer
         {
-            Content = scrolledBody, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         scroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
-        layout.Children.Add(scroll);
+        var stage = new Grid();
+        pageArea.Children.Add(stage);
+        stage.Children.Add(scroll);
         var items = new System.Collections.Generic.Dictionary<SettingsGroup, (Button Button, TextBlock Title, TextBlock Icon)>();
 
         void Select(SettingsGroup group)
@@ -87,6 +96,28 @@ sealed partial class OrbitSession
             scroll.ScrollToTop();
         }
 
+        void JumpTo(SettingResult target)
+        {
+            if (target.Group == SettingsGroup.Appearance) appearancePage = target.Appearance;
+            if (target.Group == SettingsGroup.Mobile) phonePage = target.Phone;
+            Select(target.Group);
+            if (content.Content is FrameworkElement body)
+                body.Dispatcher.BeginInvoke(() => RevealSetting(body, target.Title), DispatcherPriority.Loaded);
+        }
+        var filter = SettingsSearch(layout, stage, scroll, sections, JumpTo, out var clearFilter);
+        header.Children.Add(filter);
+        void FitHeader(double width)
+        {
+            bool stacked = width < 415;
+            Grid.SetRow(filter, stacked ? 1 : 0);
+            Grid.SetColumn(filter, stacked ? 0 : 1);
+            filter.Width = stacked ? double.NaN : Math.Clamp(width * .42, 190, 310);
+            filter.Margin = new Thickness(0, stacked ? 9 : 0, 0, 0);
+            detail.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
+        }
+        FitHeader(510);
+        header.SizeChanged += (_, e) => { if (e.WidthChanged) FitHeader(e.NewSize.Width); };
+
         foreach (var section in sections)
         {
             var row = new DockPanel();
@@ -96,7 +127,7 @@ sealed partial class OrbitSession
             var caption = Label(section.Title, 12, Muted, true);
             caption.TextTrimming = TextTrimming.CharacterEllipsis;
             row.Children.Add(caption);
-            var tab = Button(row, () => { if (section.Group != settingsGroup) Select(section.Group); },
+            var tab = Button(row, () => { clearFilter(); if (section.Group != settingsGroup) Select(section.Group); },
                 padding: new Thickness(9, 8, 9, 8));
             tab.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             tab.ToolTip = section.Title;
@@ -154,7 +185,10 @@ sealed partial class OrbitSession
         new("Жидкое стекло", "#100507", "#351319", "#FF5266", GameConsoleTheme.Crimson, Liquid: true),
         new("Рубин", "#090508", "#2B1319", "#FF6475", GameConsoleTheme.Crimson),
         new("Аметист", "#09060E", "#251835", "#BC8AFF", GameConsoleTheme.Violet),
-        new("Обсидиан", "#050506", "#202126", "#E7E8EE", GameConsoleTheme.Obsidian)
+        new("Обсидиан", "#050506", "#202126", "#E7E8EE", GameConsoleTheme.Obsidian),
+        new("Лёд", "#EDF4FF", "#D7E4F6", "#164CAF"),
+        new("Фарфор", "#FFF6F2", "#F5E0DB", "#962A51"),
+        new("Шалфей", "#EDF7F2", "#D6EBE0", "#086345")
     };
 
     // Apply once. Subsequent edits in any one editor stay local to that surface.
@@ -201,73 +235,42 @@ sealed partial class OrbitSession
         return true;
     }
 
-    void AddThemeSettings(Action<string, string, FrameworkElement> add)
+    void AddThemeSettings(StackPanel panel, Action<string, string, FrameworkElement> add)
     {
-        void ApplyTheme()
-        {
-            ApplyAccent();
-            Save();
-            BuildDock();
-            BuildLauncher();
-        }
-
-        var source = new MonitorPicker<bool>(new[] { (true, "Тема Windows"), (false, "Своя тема") }, settings.UseWindowsAccent);
-        source.Changed += () =>
-        {
-            settings.UseWindowsAccent = source.Value;
-            ApplyTheme();
-        };
-        add("Источник оформления", "Тема Windows задаёт светлый или тёмный режим, фон, карточки и акцент.", source.Control);
-
-        var presets = new WrapPanel { MaxWidth = 316, HorizontalAlignment = HorizontalAlignment.Right };
         var selected = settings.UseWindowsAccent ? null : desktopPalettes.FirstOrDefault(p =>
             p.Background == settings.ThemeBackground && p.Buttons == settings.ThemeButtons && p.Accent == settings.Accent &&
             p.Liquid == settings.DesktopLiquid);
-        foreach (var palette in desktopPalettes)
+        panel.Children.Add(ThemeGallery(selected));
+        panel.Children.Add(ThemeLinks());
+        var motion = Button(Label(settings.InterfaceMotion ? "Включены" : "Выключены", 12,
+            settings.InterfaceMotion ? Dark : Text, true), () =>
         {
-            var (title, background, buttons, accent, _, liquid) = palette;
-            var sample = new StackPanel { Orientation = Orientation.Horizontal };
-            sample.Children.Add(new Border { Background = Brush(accent), CornerRadius = new(5), Width = 9, Height = 9,
-                Margin = new(0,0,5,0) });
-            sample.Children.Add(Label(title, 12, Brushes.White, true));
-            var choice = Button(sample, () =>
-            {
-                settings.DesktopLiquid = liquid;
-                settings.ThemeBackground = background;
-                settings.ThemeButtons = buttons;
-                settings.Accent = accent;
-                settings.UseWindowsAccent = false;
-                ApplyTheme();
-            }, Chrome(ThemeTone.Control, "#4C43577C"), new Thickness(7, 5, 7, 5));
-            choice.Background = new LinearGradientBrush(Brush(buttons.Length == 0 ? "#35425A" : buttons).Color,
-                Brush(background.Length == 0 ? "#171E30" : background).Color, 35);
-            choice.Margin = new Thickness(3, 2, 0, 2);
-            if (selected == palette)
-            {
-                choice.BorderBrush = Brush(accent);
-                choice.BorderThickness = new Thickness(1.5);
-            }
-            System.Windows.Automation.AutomationProperties.SetName(choice, title);
-            if (palette.Shared.HasValue) choice.ToolTip = "Эту тему можно применить также в играх и на телефоне";
-            if (liquid) choice.ToolTip = "Красное стекло и подсветка дока. Для переливов в меню выбери фон «Атлас».";
-            presets.Children.Add(choice);
-        }
-        add("Готовые темы", "Меняют фон, кнопки и акцент. Тёмные темы можно перенести в игры и на телефон.", presets);
-        if (selected?.Shared is { } shared)
+            settings.InterfaceMotion = !settings.InterfaceMotion;
+            ChangeTheme();
+        }, settings.InterfaceMotion ? Accent : Chrome(ThemeTone.Control, "#394B70"));
+        System.Windows.Automation.AutomationProperties.SetName(motion, "Анимации интерфейса");
+        add("Анимации", SystemParameters.ClientAreaAnimation ?
+            "Переходы меню, дока, прямой связи и игрового режима." :
+            "Сейчас анимации отключены в параметрах Windows.", motion);
+        if (!settings.GameFollowTheme && !PhoneFollowsTheme && selected?.Shared is { } shared)
         {
             var look = MobileAppearance.Normalize(settings.MobileLook);
             bool already = settings.GameConsoleTheme == shared && look == look.WithTheme(shared) &&
                 (!selected.Liquid || settings.GameConsoleAppearance?.Backdrop == GameConsoleBackdrop.Liquid);
-            var use = Button(Label(already ? "Применено" : "Применить", 12, already ? Muted : Dark, true), () =>
+            var use = Button(Label(already ? "Применено" : "Копировать", 12, already ? Muted : Dark, true), () =>
             {
                 if (ShareDesktopPalette(shared, selected.Liquid)) BuildLauncher();
             }, already ? Chrome(ThemeTone.Control, "#394B70") : Accent);
             use.IsEnabled = !already;
             System.Windows.Automation.AutomationProperties.SetName(use, "Общая тема · " + selected.Name);
-            add("«" + selected.Name + "» в играх и на телефоне",
-                selected.Liquid ? "В играх появится рубиновое стекло. Телефон получит цвета при выборе «С компьютера»." :
-                    "На телефоне выбери «С компьютера». Обои, прозрачность и правки игровой палитры сохранятся.", use);
+            add("Копия темы «" + selected.Name + "»",
+                 "Заменить собственные цвета игр и телефона один раз. Обои и размеры сохранятся.", use);
         }
+    }
+
+    void AddColorSettings(Action<string, string, FrameworkElement> add)
+    {
+        void ApplyTheme() => ChangeTheme();
 
         Button ColorChoice(string title, string existing, string fallback, Action<string> change)
         {
@@ -281,7 +284,9 @@ sealed partial class OrbitSession
             var button = Button(content, () =>
             {
                 if (PickThemeColor(title, initial) is not { } value) return;
+                var previous = CurrentPalette();
                 change(value);
+                if (previous != CurrentPalette()) previousPalette = previous;
                 ApplyTheme();
             }, Chrome(ThemeTone.Control, "#53536A91"));
             System.Windows.Automation.AutomationProperties.SetName(button, title);
@@ -289,7 +294,7 @@ sealed partial class OrbitSession
             return button;
         }
 
-        add("Цвет фона", "Оттенок меню и дока.",
+        add("Цвет фона", "Фон всех окон. Цвет текста подстроится автоматически.",
             ColorChoice("Цвет фона", settings.ThemeBackground, "#20263F", value =>
             {
                 settings.ThemeBackground = value;

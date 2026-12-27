@@ -17,6 +17,8 @@ sealed partial class LocalMessenger
         internal readonly ChatRequestBudget CallPrompts = new(4, 30000);
         internal readonly ChatRequestBudget GroupInvites = new(3, 60000);
         internal readonly ChatRequestBudget FileOffers = new(4, 60000);
+        internal readonly ChatRequestBudget NetworkSignals = new(8, 10000);
+        internal readonly Queue<Guid> NetworkIds = new();
     }
 
     IncomingLimits LimitsFor(string peer) => incomingLimits.GetOrAdd(peer, _ => new IncomingLimits());

@@ -16,9 +16,11 @@ import (
 
 const directSTUNMode = "direct-rtc-stun"
 
+var errInvalidSTUN = errors.New("Укажите один STUN-сервер в формате stun:имя:порт")
+
 // No endpoint from a peer card is used to configure discovery.
 func validateDirectSTUN(s string) error {
-	bad := errors.New("Укажите один STUN-сервер в формате stun:имя:порт")
+	bad := errInvalidSTUN
 	if !strings.HasPrefix(s, "stun:") || len(s) > 270 {
 		return bad
 	}
@@ -64,6 +66,30 @@ type directICEStats struct {
 	LocalHost, LocalSrflx, RemoteHost, RemoteSrflx                   int
 	GatherMS                                                         float64
 	Selected                                                         string
+}
+
+// Keep the total retry budget per local candidate no larger than the original
+// two-address case. Multiple interfaces divide that budget instead of dropping
+// back to Pion’s short default while a person is still copying the answer.
+func answerCheckLimit(host, mapped int) uint16 {
+	n := host + mapped
+	if n <= 0 || n > 32 {
+		return 0
+	}
+	return uint16(min(920, 1840/n))
+}
+
+func (s directICEStats) pathHint() string {
+	if s.Selected != "" {
+		return ""
+	}
+	if s.LocalSrflx == 0 && (s.LocalHost > 0 || s.GatherMS > 0) {
+		return "STUN не вернул внешний адрес. Локальная связь всё ещё возможна."
+	}
+	if s.RemoteSrflx == 0 {
+		return "У собеседника нет внешнего адреса от STUN. Локальная связь всё ещё возможна."
+	}
+	return ""
 }
 
 func directCounts(s string) (int, int) {

@@ -82,7 +82,7 @@ sealed class DesktopWidgets : IDisposable
                     {
                         if (!settings.ClockExpandDate) return;
                         var animation = new System.Windows.Media.Animation.DoubleAnimation(expanded ? 20 : 0,
-                            TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation ? 185 : 1))
+                            TimeSpan.FromMilliseconds(OrbitPalette.MotionEnabled ? 185 : 1))
                         {
                             EasingFunction = new System.Windows.Media.Animation.CubicEase
                             { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
@@ -228,7 +228,7 @@ sealed class DesktopWidgets : IDisposable
             double target = show ? 1 : 0;
             foreach (var control in new FrameworkElement[] { pill, resize })
             {
-                if (!suspended && window.IsVisible && SystemParameters.ClientAreaAnimation)
+                if (!suspended && window.IsVisible && OrbitPalette.MotionEnabled)
                     control.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(target, TimeSpan.FromMilliseconds(145)));
                 else
                 {

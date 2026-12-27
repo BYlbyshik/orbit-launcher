@@ -13,7 +13,7 @@ internal sealed partial class GroupNetworkWindow
     {
         var control=new NetworkCoordination(
             (action,code,peer,ticket,session) => MeshCommand(action,code:code,peer:peer,ticket:ticket,session:session),
-            Path.Combine(Catalog.Data,"group-network"))
+            NetworkSlot.Folder(Host.NetworkPreferences.ActiveNetwork))
         {
             JoinVisit=(code,alias,stun)=>MeshCommand("answer",code:code,alias:alias,stun:stun)
         };
@@ -29,19 +29,13 @@ internal sealed partial class GroupNetworkWindow
         control.IncomingVisit+=()=>Dispatcher.InvokeAsync(()=>
         {
             if (meshClosed||control!=coordinator||control.Invitation==null||coordinationDialog!=null) return;
-            if (!IsVisible)
-            {
-                ShowActivated=false;
-                Show();
-                ShowActivated=true;
-            }
-            if (WindowState==WindowState.Minimized) WindowState=WindowState.Normal;
-            MeshPage("home");
+            Host.NetworkInvite(true);
         });
         control.Changed+=()=>
         {
             if (meshClosed||control!=coordinator || lastInvitation==control.Invitation) return;
             lastInvitation=control.Invitation;
+            Host.NetworkInvite(lastInvitation != null);
             drawnPage="";
             if (IsVisible) DrawMesh();
         };

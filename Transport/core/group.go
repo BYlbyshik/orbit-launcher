@@ -21,7 +21,7 @@ type groupPipe struct {
 	stop    context.CancelFunc
 	lease   *portIP
 	control chan string
-	data    chan string
+	data    chan frameIP
 	texts   chan string
 }
 
@@ -39,8 +39,11 @@ func (p *groupPipe) receive(s string) {
 		return
 	}
 	if s[3] == 'd' {
+		if p.lease == nil {
+			return
+		}
 		select {
-		case p.data <- s[4:]:
+		case p.data <- frameIP{owner: p.lease, body: s[4:]}:
 		default:
 		}
 	} else {

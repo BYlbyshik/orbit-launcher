@@ -114,6 +114,9 @@ if ($IsolatedInput -or $FrameTiming) {
 if ($GamePlayer) {
     # Never focus the hidden test window on the user's desktop.
     Set-FixtureSource 'GameConsoleQuick.cs' 'AuraVolume.IsKeyboardFocusWithin;' 'FixtureVolumeFocus;'
+    Set-FixtureSource 'GameConsoleMusic.cs' 'musicBridge.Read(visual, includeQueue: queue)' 'MeasurePlayerRead(visual, queue)'
+    Set-FixtureSource 'GameConsoleIsland.cs' 'var foreground = Native.GetForegroundWindow();' 'var foreground = FixtureForeground ?? 0;'
+    Set-FixtureSource 'GameConsoleIsland.cs' 'panel.Present();' 'panel.UpdateLayout();'
 }
 if ($GameDirect) {
     Set-FixtureSource 'GameConsoleIsland.cs' 'var foreground = Native.GetForegroundWindow();' 'var foreground = FixtureForeground ?? 0;'
@@ -129,6 +132,9 @@ if ($Tray) {
     Set-FixtureSource 'RunningApps.cs' 'ShowWindowAsync(handle, restore)' 'TrayRestoreChecks.Show(handle, restore)'
     Set-FixtureSource 'BackgroundActivation.cs' 'ShowWindowAsync(handle, 4)' 'TrayRestoreChecks.Show(handle, 4)'
     Set-FixtureSource 'DockRunning.cs' 'Catalog.Launch(item)' 'TrayRestoreChecks.Launch(item)'
+    Set-FixtureSource 'ClientActivation.cs' 'Process.Start(start)' 'TrayRestoreChecks.WakeClient(start)'
+    Set-FixtureSource 'ClientActivation.cs' 'GetForegroundWindow()' 'TrayRestoreChecks.Foreground()'
+    Set-FixtureSource 'ClientActivation.cs' 'ClientWindow(client)' 'TrayRestoreChecks.VisibleClient()'
 }
 if ($ChatOutbox) {
     # Inject a pause and one broken socket only into this throwaway Windows host.

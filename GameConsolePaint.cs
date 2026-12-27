@@ -37,9 +37,9 @@ sealed partial class GameConsoleWindow
     PaintPart paintPart;
     bool colorsTab, islandTab, widgetsTab;
     static bool IsDeepTheme(GameConsoleTheme value) => value is GameConsoleTheme.Crimson or GameConsoleTheme.Violet or GameConsoleTheme.Obsidian;
-    bool DeepTheme => IsDeepTheme(theme);
-    int GlassDensity => paint.Density ?? (LiquidEnabled ? 65 : DeepTheme ? 82 : 64);
-    int SceneLight => paint.Light ?? (LiquidEnabled ? 92 : DeepTheme ? 13 : 64);
+    bool DeepTheme => followOrbit ? !OrbitPalette.IsLight : IsDeepTheme(theme);
+    int GlassDensity => followOrbit ? (OrbitPalette.IsLight ? 94 : 86) : paint.Density ?? (LiquidEnabled ? 65 : DeepTheme ? 82 : 64);
+    int SceneLight => followOrbit ? (OrbitPalette.IsLight ? 20 : 37) : paint.Light ?? (LiquidEnabled ? 92 : DeepTheme ? 13 : 64);
 
     void LoadConsolePaints()
     {
@@ -103,7 +103,7 @@ sealed partial class GameConsoleWindow
 
     void RefreshThemeThumbs()
     {
-        if (!appearanceOpen || colorsTab || islandTab || widgetsTab) return;
+        if (followOrbit || !appearanceOpen || colorsTab || islandTab || widgetsTab) return;
         var cover = CoverColor;
         foreach (var (preset, thumbnail) in themeThumbs)
         {
@@ -177,8 +177,15 @@ sealed partial class GameConsoleWindow
         AppearanceIsland.Visibility = islandTab ? Visibility.Visible : Visibility.Collapsed;
         PaintIslandOptions();
         AppearanceStyle.Visibility = AppearanceTuning.Visibility = colorsTab || islandTab || widgetsTab ? Visibility.Collapsed : Visibility.Visible;
-        AppearanceColors.Visibility = colorsTab ? Visibility.Visible : Visibility.Collapsed;
-        GlassTuning.Visibility = GlassEnabled ? Visibility.Visible : Visibility.Collapsed;
+        ThemeSourcePanel.Visibility = islandTab || widgetsTab ? Visibility.Collapsed : Visibility.Visible;
+        QuickHighlight(OrbitThemeButton, followOrbit);
+        QuickHighlight(SeparateThemeButton, !followOrbit);
+        AutomationProperties.SetItemStatus(OrbitThemeButton, followOrbit ? "Выбрано" : "");
+        AutomationProperties.SetItemStatus(SeparateThemeButton, !followOrbit ? "Выбрано" : "");
+        ThemeSourceSample.Visibility = followOrbit ? Visibility.Visible : Visibility.Collapsed;
+        ThemeChoices.Visibility = followOrbit ? Visibility.Collapsed : Visibility.Visible;
+        AppearanceColors.Visibility = colorsTab && !followOrbit ? Visibility.Visible : Visibility.Collapsed;
+        GlassTuning.Visibility = GlassEnabled && !followOrbit ? Visibility.Visible : Visibility.Collapsed;
         RefreshThemeThumbs();
         foreach (var button in ThemeChoices.Children.OfType<Button>())
         {
@@ -214,7 +221,7 @@ sealed partial class GameConsoleWindow
 
     void UpdatePaintSamples()
     {
-        if (!appearanceOpen || !colorsTab) return;
+        if (followOrbit || !appearanceOpen || !colorsTab) return;
         foreach (var (part, sample) in paintSamples)
         {
             var color = ConsoleColor(PartHex(part));
@@ -227,7 +234,7 @@ sealed partial class GameConsoleWindow
             "У каждой темы своя палитра. Изменения применятся после сохранения.";
     }
 
-    bool CanEditPaint => paintPart != PaintPart.Accent || appearance.AccentSource == GameConsoleAccent.Custom;
+    bool CanEditPaint => !followOrbit && (paintPart != PaintPart.Accent || appearance.AccentSource == GameConsoleAccent.Custom);
 
     void SetPaintPart(string? hex)
     {

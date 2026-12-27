@@ -66,7 +66,7 @@ func (g *groupService) bind(p *groupPeer, l *ipLink) {
 		return
 	}
 	ctx, cancel := context.WithCancel(l.ctx)
-	q := &groupPipe{ctx: ctx, stop: cancel, lease: &portIP{}, control: make(chan string, 16), data: make(chan string, 32), texts: make(chan string, groupTextBurst)}
+	q := &groupPipe{ctx: ctx, stop: cancel, control: make(chan string, 16), data: make(chan frameIP, 32), texts: make(chan string, groupTextBurst)}
 	p.pipe = q
 	p.link = l
 	l.group = q
@@ -92,7 +92,8 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 	defer pulse.Stop()
 	for {
 		var notice groupNotice
-		var frame, textFrame string
+		var frame frameIP
+		var textFrame string
 		var tick bool
 		select {
 		case <-q.ctx.Done():
@@ -129,8 +130,10 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			}
 		case textFrame != "":
 			g.receiveText(p, textFrame)
-		case frame != "":
-			g.receiveIP(p, frame)
+		case frame.owner != nil:
+			if frame.owner == q.lease {
+				g.receiveIP(p, frame.body)
+			}
 		default:
 			g.notice(p, notice)
 		}
@@ -227,10 +230,7 @@ func (g *groupService) consent(p *groupPeer) {
 		return
 	}
 	g.pending = nil
-	if g.device != nil && g.device.dev != nil {
-		p.send("up", nil)
-		g.route(p, p.up)
-	}
+	g.publishVPN(p)
 	for _, other := range g.peers {
 		if other == p || !other.connected() {
 			continue
@@ -252,6 +252,8 @@ func (g *groupService) progress(p *groupPeer) *groupPending {
 	e := p.engine
 	e.mu.Lock()
 	running, online, paused := e.view.Running, e.view.Online, e.view.Paused
+	state := e.view.State
+	v.PathHint = e.view.PathHint
 	mismatch := online && e.ext != nil && e.ext.Verify != "" && e.ext.Verify != e.view.Verify
 	if groupCodeMatches(e) {
 		v.Stage = "verify"
@@ -270,8 +272,15 @@ func (g *groupService) progress(p *groupPeer) *groupPending {
 		g.drop(p)
 		return nil
 	}
-	if !running && time.Since(p.born) > time.Second || paused || time.Since(p.born) > 10*time.Minute {
-		g.issue = "Приглашение больше не действует. Создайте новое."
+	if !running || paused || time.Since(p.born) > 10*time.Minute {
+		switch {
+		case !running && state != "":
+			g.issue = strings.TrimSpace(state + " " + v.PathHint)
+		case paused:
+			g.issue = "Связь прервана до сверки. Обменяйтесь новыми кодами."
+		default:
+			g.issue = errExpiredOffer.Error()
+		}
 		g.drop(p)
 		return nil
 	}
@@ -282,6 +291,9 @@ func (g *groupService) progress(p *groupPeer) *groupPending {
 		v.Session = p.token
 	} else if !online {
 		info := e.directInfo()
+		if info.Stage == "checking" {
+			v.Stage = "checking"
+		}
 		if (info.Stage == "offer" || info.Stage == "answer") && info.Code != "" {
 			v.Code = g.card(info.Code)
 			if v.Code == "" {
@@ -315,6 +327,7 @@ func (g *groupService) view() groupView {
 	v.Address = groupIP(profile.Subnet, profile.Self.Slot).String()
 	for _, m := range profile.Members {
 		row := groupMemberView{ID: m.ID, Name: m.Alias, Address: groupIP(profile.Subnet, m.Slot).String(), Phase: "offline", Founder: m.ID == profile.Founder}
+		row.Allowed = profile.vpnAllowed(m.ID)
 		if p := g.member(m.ID); p != nil && p.connected() {
 			row.Ticket = p.id
 			row.Binding = p.binding
@@ -324,7 +337,7 @@ func (g *groupService) view() groupView {
 			row.Active = p.routed
 			row.Tx = p.tx
 			row.Rx = p.rx
-			v.Ready = true
+			v.Ready = v.Ready || row.Allowed
 		}
 		v.Members = append(v.Members, row)
 	}

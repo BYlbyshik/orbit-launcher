@@ -29,6 +29,8 @@
                       Condition="'$(OrbitTransport)' == 'true'" />
     <EmbeddedResource Include="Transport/desktop-bridge.js" LogicalName="Orbit.Transport.Bridge"
                       Condition="'$(OrbitTransport)' == 'true'" />
+    <EmbeddedResource Include="Transport/desktop-theme.css" LogicalName="Orbit.Transport.Theme"
+                      Condition="'$(OrbitTransport)' == 'true'" />
     <EmbeddedResource Include="Transport/desktop-compose.js" LogicalName="Orbit.Transport.Compose"
                       Condition="'$(OrbitTransport)' == 'true'" />
     <Compile Include="*.cs;Installer\LoginStartup.cs" />

@@ -25,10 +25,32 @@ sealed partial class OrbitSession
         return cachedWallpaper;
     }
 
-    void EditMobileAppearance()
+    // Older profiles with a hand-picked phone palette stay independent until linked.
+    bool PhoneFollowsTheme => settings.MobileFollowTheme ?? MatchesDefaultColors(MobileAppearance.Normalize(settings.MobileLook));
+
+    static bool MatchesDefaultColors(MobileAppearance look) =>
+        look.Background == MobileAppearance.Default.Background && look.Surface == MobileAppearance.Default.Surface &&
+        look.Accent == MobileAppearance.Default.Accent;
+
+    static MobileAppearance WithOrbitColors(MobileAppearance look) => look with
+    {
+        Background = Hex(Chrome(ThemeTone.Window, "#20263F").Color),
+        Surface = Hex(Chrome(ThemeTone.Surface, "#2C3B55").Color),
+        Accent = Hex(OrbitPalette.Accent.Color)
+    };
+
+    MobileAppearance PhoneLook()
+    {
+        var saved = MobileAppearance.Normalize(settings.MobileLook);
+        return PhoneFollowsTheme ? WithOrbitColors(saved) : saved;
+    }
+
+    void EditMobileAppearance(bool landscapeFirst)
     {
         var original = MobileAppearance.Normalize(settings.MobileLook);
         var draft = original;
+        bool linked = PhoneFollowsTheme;
+        MobileAppearance ViewLook() => linked ? WithOrbitColors(draft) : draft;
         MobileWallpaper? image = MobileWallpaperFor(original);
         int scale = Math.Clamp(settings.MobileUiScale, 85, 125);
         Rect work = SystemParameters.WorkArea;
@@ -37,7 +59,7 @@ sealed partial class OrbitSession
         dialog.MaxHeight = work.Height - 26;
         dialog.Content = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
-        var orientation = new MonitorPicker<bool>(new[] { (false, "Вертикальная"), (true, "Горизонтальная") }, false);
+        var orientation = new MonitorPicker<bool>(new[] { (false, "Вертикальная"), (true, "Горизонтальная") }, landscapeFirst);
         body.Children.Add(orientation.Control);
         var stage = new Grid { Margin = new Thickness(0, 10, 0, 0) };
         if (wide)
@@ -72,14 +94,14 @@ sealed partial class OrbitSession
         void Paint()
         {
             var cells = orientation.Value ? landscape : portrait;
-            previewBoard.Render(orientation.Value, cells.Length != 0 ? cells : emptyPreview, apps, scale, draft, image?.Preview);
+            previewBoard.Render(orientation.Value, cells.Length != 0 ? cells : emptyPreview, apps, scale, ViewLook(), image?.Preview);
             foreach (var update in repaints) update();
         }
 
         void ColorField(string label, Func<MobileAppearance, string> read, Func<MobileAppearance, string, MobileAppearance> change)
         {
             var strip = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
-            var patch = Panel(Brush(read(draft)), 7, stroke: Line);
+            var patch = Panel(Brush(read(ViewLook())), 7, stroke: Line);
             patch.Width = 22;
             patch.Height = 22;
             patch.Margin = new Thickness(0, 0, 8, 0);
@@ -90,7 +112,9 @@ sealed partial class OrbitSession
             strip.Children.Add(text);
             var button = Button(strip, () =>
             {
-                if (PickThemeColor(label, read(draft)) is not { } picked || ReadThemeColor(picked) is not Color color) return;
+                if (PickThemeColor(label, read(ViewLook())) is not { } picked || ReadThemeColor(picked) is not Color color) return;
+                draft = ViewLook();
+                linked = false;
                 draft = change(draft, $"#{color.R:X2}{color.G:X2}{color.B:X2}");
                 Paint();
             }, Chrome(ThemeTone.Control, "#50476285"));
@@ -98,7 +122,7 @@ sealed partial class OrbitSession
             button.Margin = new Thickness(0, 0, 0, 6);
             Describe(button, label);
             controls.Children.Add(button);
-            repaints.Add(() => patch.Background = Brush(read(draft)));
+            repaints.Add(() => patch.Background = Brush(read(ViewLook())));
         }
 
         void Range(string label, int min, int max, int step, Func<int> read, Action<int> write)
@@ -125,6 +149,18 @@ sealed partial class OrbitSession
             });
         }
 
+        var modeLabel = Label("", 13, Text, true);
+        var mode = Button(modeLabel, () => { linked = !linked; Paint(); });
+        mode.Margin = new Thickness(0, 0, 0, 8);
+        mode.ToolTip = "При выборе своего цвета телефон перейдёт на отдельную палитру.";
+        controls.Children.Add(mode);
+        repaints.Add(() =>
+        {
+            modeLabel.Text = linked ? "Цвета Orbit  ✓" : "Своя палитра";
+            modeLabel.Foreground = linked ? Dark : Text;
+            mode.Background = linked ? Accent : Chrome(ThemeTone.Control, "#394B70");
+            Describe(mode, modeLabel.Text);
+        });
         var presets = new UniformGrid { Rows = 1, Margin = new Thickness(-3, 0, -3, 10) };
         controls.Children.Add(presets);
         foreach (var (theme, name) in new[] { (GameConsoleTheme.Crimson, "Рубин"),
@@ -134,6 +170,7 @@ sealed partial class OrbitSession
             var stroke = Brush(sample.Accent);
             var chip = Button(Label(name, 12, stroke, true), () =>
             {
+                linked = false;
                 draft = draft.WithTheme(theme);
                 Paint();
             }, Brush(sample.Surface), new Thickness(2, 9, 2, 9));
@@ -143,7 +180,7 @@ sealed partial class OrbitSession
             presets.Children.Add(chip);
             repaints.Add(() =>
             {
-                bool selected = draft == draft.WithTheme(theme);
+                bool selected = !linked && draft == draft.WithTheme(theme);
                 chip.BorderBrush = selected ? stroke : Line;
                 Describe(chip, selected ? name + " · выбрано" : name);
             });
@@ -168,6 +205,7 @@ sealed partial class OrbitSession
         });
         var reset = Button(Label("По умолчанию", 12), () =>
         {
+            linked = true;
             draft = MobileAppearance.Default;
             image = null;
             scale = 100;
@@ -217,6 +255,7 @@ sealed partial class OrbitSession
         if (!ShowEditor(dialog, orientation.Control) || preview) return;
 
         int previousScale = settings.MobileUiScale;
+        var previousMode = settings.MobileFollowTheme;
         try
         {
             if (image is { } wallpaper && wallpaper.Id != original.Wallpaper)
@@ -225,12 +264,14 @@ sealed partial class OrbitSession
                 ChatIdentity.ReplaceFile(Path.Combine(MobileWallpaperFolder, wallpaper.Id + ".jpg"), wallpaper.Jpeg);
             }
             settings.MobileLook = draft;
+            settings.MobileFollowTheme = linked;
             settings.MobileUiScale = scale;
             Catalog.Save(settings);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             settings.MobileLook = original;
+            settings.MobileFollowTheme = previousMode;
             settings.MobileUiScale = previousScale;
             Report("Оформление телефона не сохранено. " + ex.Message);
             return;
@@ -242,6 +283,6 @@ sealed partial class OrbitSession
             try { File.Delete(Path.Combine(MobileWallpaperFolder, old + ".jpg")); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
-        mobileHost?.UpdateAppearance(draft, image, scale);
+        mobileHost?.UpdateAppearance(ViewLook(), image, scale);
     }
 }

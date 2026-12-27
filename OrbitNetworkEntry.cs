@@ -1,15 +1,15 @@
+using System.Windows;
+using System.Collections.Generic;
+
 namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    const string GroupNetworkPage = "orbit-group-network";
-    GroupNetworkWindow? groupNetworkWindow;
-
     void OpenGroupNetwork()
     {
         if (exiting || preview || !TransportWindow.Available) return;
         HideLauncherImmediately();
-        NetworkWindow().Present();
+        ConnectionCenter().PresentNetwork();
     }
 
     async void RestoreGroupNetwork()
@@ -17,26 +17,97 @@ sealed partial class OrbitSession
         if (preview || networkPreview || !TransportWindow.Available) return;
         try
         {
-            var folder=System.IO.Path.Combine(Catalog.Data,"group-network");
+            var folder=NetworkSlot.Folder(settings.ActiveNetwork);
             bool start=await System.Threading.Tasks.Task.Run(() =>
                 CoordinationProfile.Read(folder) is {Enabled:true, Startup:true, Own:not null});
-            if (start && !exiting && groupNetworkWindow==null) NetworkWindow().StartHidden();
+            if ((start || settings.Networks?.GetValueOrDefault(settings.ActiveNetwork)?.Publish==true) && !exiting)
+                ConnectionCenter().EnsureNetwork().StartHidden();
         }
         catch (System.Exception ex) when (ex is System.Security.Cryptography.CryptographicException or
             System.IO.InvalidDataException or System.IO.IOException or System.UnauthorizedAccessException or System.Text.Json.JsonException) { }
     }
+}
 
-    GroupNetworkWindow NetworkWindow()
+sealed partial class TransportWindow
+{
+    GroupNetworkWindow? network;
+    bool networkVisible, invitationWaiting;
+    internal bool DirectActive => Showing && IsActive;
+
+    internal GroupNetworkWindow EnsureNetwork()
     {
-        if (groupNetworkWindow is null)
+        if (network != null) return network;
+        network = new GroupNetworkWindow(this) { Visibility = Visibility.Collapsed };
+        pages.Children.Add(network);
+        return network;
+    }
+
+    internal void PresentNetwork()
+    {
+        SelectPage(true);
+        BringForward();
+        network?.RefreshPanel();
+    }
+
+    internal void NetworkClosed(GroupNetworkWindow panel)
+    {
+        if (panel != network) return;
+        pages.Children.Remove(panel);
+        network = null;
+        invitationWaiting = false;
+        if (closed || changingNetworkSlot) return;
+        SetNetworkBadge();
+        if (networkVisible)
         {
-            var window = new GroupNetworkWindow(launcher.FontFamily);
-            groupNetworkWindow = window;
-            window.Closed += (_, _) =>
+            if (localPage != null) PresentLocal(localPage, false);
+            else if (session != null) SelectPage(false);
+            else
             {
-                if (ReferenceEquals(groupNetworkWindow, window)) groupNetworkWindow = null;
-            };
+                Hide();
+                networkVisible = false;
+                HasVisitedPage = false;
+                stage.Visibility = Visibility.Visible;
+            }
         }
-        return groupNetworkWindow;
+        DrawTabs();
+    }
+
+    internal void NetworkInvite(bool pending)
+    {
+        invitationWaiting = pending;
+        DrawTabs();
+        // An invitation must never steal the active chat or interrupt a camera preview.
+        if (closed || !pending || IsVisible || session != null || localPage != null) return;
+        SelectPage(true);
+        ShowActivated = false;
+        try { Show(); }
+        finally { ShowActivated = true; }
+    }
+
+    void SelectPage(bool group)
+    {
+        if (closed) return;
+        if (pages.Visibility == Visibility.Collapsed) CollapseCall();
+        HasVisitedPage = true;
+        localVisible = false;
+        if (localPage != null) localPage.Visibility = Visibility.Collapsed;
+        if (group) prepareKind = null;
+        else prepareGroup = false;
+        networkVisible = group;
+        SetNetworkBadge();
+        stage.Visibility = group ? Visibility.Collapsed : Visibility.Visible;
+        if (group)
+        {
+            var panel = EnsureNetwork();
+            panel.Visibility = Visibility.Visible;
+            panel.RefreshPanel();
+        }
+        else
+        {
+            if (network != null) network.Visibility = Visibility.Collapsed;
+            if (IsLoaded && session == null) Open();
+        }
+        DrawTabs();
+        UpdateVisibility();
     }
 }

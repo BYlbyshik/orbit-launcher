@@ -10,7 +10,52 @@ type groupDevice struct {
 	ctx    context.Context
 	stop   context.CancelFunc
 	dev    io.ReadWriteCloser
-	output chan []byte
+	output chan deviceWrite
+}
+
+// Route commands always go through, but packets expire with this particular
+// grant. Re-enabling the same peer does not release packets from an old grant.
+type deviceWrite struct {
+	data  []byte
+	lease context.Context
+}
+
+func (w deviceWrite) valid() bool { return w.lease == nil || w.lease.Err() == nil }
+
+// Group callers hold g.mu. Link readers also observe the lease under link.mu.
+func (p *groupPeer) setRoute(on bool) {
+	p.routed = on
+	if p.pipe == nil {
+		return
+	}
+	p.link.mu.Lock()
+	defer p.link.mu.Unlock()
+	if old := p.pipe.lease; old != nil {
+		old.cancel()
+		p.pipe.lease = nil
+	}
+	if on {
+		ctx, cancel := context.WithCancel(p.pipe.ctx)
+		p.pipe.lease = &portIP{ctx: ctx, cancel: cancel}
+	}
+}
+
+// Propagate only this computer's permission. A remote "up" can never grant
+// a local route or open an adapter. Both sides must be online and opt in.
+func (g *groupService) publishVPN(p *groupPeer) {
+	live := g.device != nil && g.device.dev != nil && g.profile.vpnAllowed(p.remote.ID) && p.checks("", true)
+	if !live {
+		g.route(p, false)
+		if g.device != nil && g.device.dev != nil && !p.send("down", nil) {
+			p.pipe.stop()
+		}
+		return
+	}
+	if !p.send("up", nil) {
+		p.pipe.stop()
+		return
+	}
+	g.route(p, p.up)
 }
 
 // Adapter commands share a single ordered local queue with the packets.
@@ -19,10 +64,11 @@ func (g *groupService) route(p *groupPeer, on bool) {
 	if p.routed == on {
 		return
 	}
-	if on && (!p.connected() || !p.up) {
+	if on && (g.device == nil || g.device.dev == nil || g.peers[p.id] != p || !p.connected() ||
+		!p.up || !g.profile.vpnAllowed(p.remote.ID) || !p.checks("", true)) {
 		return
 	}
-	p.routed = on
+	p.setRoute(on)
 	if d := g.device; d != nil && d.dev != nil {
 		command := make([]byte, 20)
 		if on {
@@ -30,7 +76,7 @@ func (g *groupService) route(p *groupPeer, on bool) {
 		}
 		command[2] = p.remote.Slot
 		select {
-		case d.output <- command:
+		case d.output <- deviceWrite{data: command}:
 		default:
 			g.issue = "Адаптер не успел обновить маршруты. Включите сеть снова."
 			g.stopDevice()
@@ -44,7 +90,7 @@ func (g *groupService) startDevice() bool {
 	}
 	ready := false
 	for _, p := range g.peers {
-		if p.connected() {
+		if p.connected() && g.profile.vpnAllowed(p.remote.ID) && p.checks("", true) {
 			ready = true
 			break
 		}
@@ -53,7 +99,7 @@ func (g *groupService) startDevice() bool {
 		return false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &groupDevice{ctx: ctx, stop: cancel, output: make(chan []byte, groupMax+32)}
+	d := &groupDevice{ctx: ctx, stop: cancel, output: make(chan deviceWrite, groupMax+32)}
 	g.device = d
 	local := groupIP(g.profile.Subnet, g.profile.Self.Slot).String()
 	go g.attachDevice(d, local, g.open)
@@ -67,7 +113,7 @@ func (g *groupService) stopDevice() {
 			go d.dev.Close()
 		}
 		for _, p := range g.peers {
-			p.routed = false
+			p.setRoute(false)
 			if p.connected() && !p.send("down", nil) {
 				p.pipe.stop()
 			}
@@ -98,11 +144,7 @@ func (g *groupService) attachDevice(d *groupDevice, local string, open deviceFac
 	d.dev = dev
 	for _, p := range g.peers {
 		if p.connected() {
-			if !p.send("up", nil) {
-				p.pipe.stop()
-				continue
-			}
-			g.route(p, p.up)
+			g.publishVPN(p)
 		}
 	}
 	g.mu.Unlock()
@@ -111,10 +153,14 @@ func (g *groupService) attachDevice(d *groupDevice, local string, open deviceFac
 			select {
 			case <-d.ctx.Done():
 				return
-			case b := <-d.output:
+			case packet := <-d.output:
 				if d.ctx.Err() != nil {
 					return
 				}
+				if !packet.valid() {
+					continue
+				}
+				b := packet.data
 				if n, err := dev.Write(b); err != nil || n != len(b) {
 					g.failedDevice(d)
 					return
@@ -169,7 +215,7 @@ func (g *groupService) receiveIP(p *groupPeer, payload string) {
 		return
 	}
 	select {
-	case d.output <- b:
+	case d.output <- deviceWrite{data: b, lease: p.pipe.lease.ctx}:
 		p.rx += uint64(len(b))
 	default:
 	}

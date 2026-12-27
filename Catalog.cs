@@ -95,8 +95,13 @@ sealed class DesktopMenuWidget
 }
 sealed class Preferences
 {
+    public Guid ActiveNetwork { get; set; }
+    public Dictionary<Guid,NetworkSlot> Networks { get; set; } = new();
     public bool Steam { get; set; }
     public GameConsoleTheme GameConsoleTheme { get; set; }
+    public bool GameFollowTheme { get; set; } = true;
+    public bool? MobileFollowTheme { get; set; }
+    public bool InterfaceMotion { get; set; } = true;
     public bool PreviewStartInGames { get; set; }
     public GameConsoleAppearance? GameConsoleAppearance { get; set; }
     public Dictionary<string, GameConsolePaint>? GameConsolePaints { get; set; }
@@ -285,7 +290,7 @@ static class Catalog
         if (obj is not null && Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj);
     }
 
-    static string SteamRoot() => (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string
+    internal static string SteamRoot() => (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string
         ?? Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath", null) as string
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam"))
         .Replace('/', Path.DirectorySeparatorChar);

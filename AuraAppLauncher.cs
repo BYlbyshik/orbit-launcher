@@ -15,7 +15,7 @@ readonly record struct MusicOpenResult(MusicLaunchResult Result, WindowActivatio
 {
     internal string? Error(string name) => Activation switch
     {
-        WindowActivation.Background => $"«{name}» работает в фоне. Откройте плеер через значок в трее.",
+        WindowActivation.Background => $"«{name}» работает, но окно пока не появилось. Повторите через несколько секунд.",
         WindowActivation.Busy => $"«{name}» пока не отвечает.",
         WindowActivation.AttentionRequired => $"Выберите окно «{name}» на панели задач.",
         WindowActivation.Unavailable => $"Окно «{name}» изменилось. Нажмите ещё раз.",

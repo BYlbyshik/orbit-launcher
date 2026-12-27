@@ -44,6 +44,7 @@ sealed partial class OrbitSession
             if (localChat is null)
             {
                 localChat = service;
+                service.NetworkSignal += ReceiveLanSignal;
                 service.CallSignalReceived += OnCallSignal;
                 service.Changed += QueueChatPresenceRender;
                 service.Changed += QueueUnreadDockRefresh;
@@ -90,6 +91,7 @@ sealed partial class OrbitSession
         HideLauncherImmediately();
         if (chatWindow is { } existing)
         {
+            if (existing is TransportWindow center) center.ResumeLocal();
             selectChat?.Invoke(peer);
             if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
             existing.Activate();
@@ -101,8 +103,9 @@ sealed partial class OrbitSession
         try
         {
             var messenger = await GetLocalChat();
+            if (exiting) return;
             var workArea = SystemParameters.WorkArea;
-            var window = new Window
+            Window window = TransportWindow.Available && !networkPreview ? ConnectionCenter() : new Window
             {
                 Title = TransportWindow.Available ? "Локальные чаты · Orbit" : desktopPreview ? "Чаты Orbit 3.0" : mobilePreviewActive ? "Чаты Orbit · профиль Mobile" :
                     networkPreview ? "Чаты Orbit · тест 2.1" : "Чаты Orbit",
@@ -112,9 +115,10 @@ sealed partial class OrbitSession
                 WindowStartupLocation = WindowStartupLocation.CenterScreen, FontFamily = launcher.FontFamily,
                 Background = Chrome(ThemeTone.Window, "#182137"), Foreground = Text
             };
-            window.SourceInitialized += (_, _) => Native.SetDarkTitle(window, !OrbitPalette.IsLight);
+            if (window is not TransportWindow)
+                window.SourceInitialized += (_, _) => Native.SetDarkTitle(window, !OrbitPalette.IsLight);
+            var content = LocalChatContent(messenger, window, openingConversation);
             chatWindow = window;
-            window.Content = LocalChatContent(messenger, window, openingConversation);
             window.Closing += (_, _) =>
             {
                 var bounds = window.RestoreBounds;
@@ -129,7 +133,16 @@ sealed partial class OrbitSession
                 selectChat = null;
                 if (networkPreview) RequestExit();
             };
-            window.Show();
+            if (window is TransportWindow hub)
+            {
+                if (!hub.IsLoaded)
+                {
+                    hub.Width = Math.Clamp(settings.ChatWindowWidth, 380, Math.Max(380,workArea.Width));
+                    hub.Height = Math.Clamp(settings.ChatWindowHeight, 394, Math.Max(394,workArea.Height));
+                }
+                hub.PresentLocal(content);
+            }
+            else { window.Content = content; window.Show(); }
         }
         catch (Exception ex) when (ChatError(ex))
         {
@@ -203,7 +216,12 @@ sealed partial class OrbitSession
 
     FrameworkElement LocalChatContent(LocalMessenger service, Window window, string? initialPeer)
     {
-        var status = Label("", 11, Muted);
+        var status = Label("", 12, Muted);
+        var statusStyle = new Style(typeof(TextBlock));
+        var emptyStatus = new Trigger { Property = TextBlock.TextProperty, Value = "" };
+        emptyStatus.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Collapsed));
+        statusStyle.Triggers.Add(emptyStatus);
+        status.Style = statusStyle;
         var lifetime = new CancellationTokenSource();
         var token = lifetime.Token;
         string? active = initialPeer ?? service.Profile.Messages.LastOrDefault(message => message.Unread)?.Conversation
@@ -213,6 +231,7 @@ sealed partial class OrbitSession
         bool changingNetwork = false;
         string? composerConversation = null, preparingFor = null;
         var textDrafts = new Dictionary<string, string>(StringComparer.Ordinal);
+        var reading = new Dictionary<string,(int Limit,double Offset)>(StringComparer.Ordinal);
         var fileDrafts = new Dictionary<string, ChatAttachmentDraft>(StringComparer.Ordinal);
         var sendingTexts = new HashSet<string>(StringComparer.Ordinal);
         // File hashing can take seconds. Keep that submission separate from the next message.
@@ -224,39 +243,55 @@ sealed partial class OrbitSession
         string? recordingFor = null;
         bool recordingBusy = false;
         int refreshQueued = 0, progressQueued = 0;
-        var grid = new Grid { Margin = new Thickness(14) };
+        var grid = new Grid { Margin = new Thickness(12), UseLayoutRounding = true };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(202) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var sidebar = Panel(Chrome(ThemeTone.Inset, "#7D1B2740"), 16,
-            new Thickness(11), Chrome(ThemeTone.Edge, "#334F6483"));
+        var sidebar = Panel(OrbitGlass.Surface(), 22, new Thickness(10, 12, 10, 10), OrbitGlass.Rim());
         sidebar.Margin = new Thickness(0, 0, 10, 0);
         grid.Children.Add(sidebar);
         var nav = new DockPanel();
         sidebar.Child = nav;
 
-        var heading = new StackPanel { Margin = new Thickness(3, 0, 3, 9) };
+        var heading = new StackPanel { Margin = new Thickness(5, 0, 5, 11) };
         var headingRow = new DockPanel();
         var newChatMenu = new ContextMenu();
-        var newChat = Button(Glyph("\uE710", 15, Accent), () => newChatMenu.IsOpen = true,
-            Chrome(ThemeTone.Control, "#50476285"));
+        var newChat = Button(Glyph("\uE710", 16, Dark), null, Accent, new Thickness(0));
+        newChat.Width = newChat.Height = 34;
         newChat.ToolTip = "Добавить контакт или группу";
         System.Windows.Automation.AutomationProperties.SetName(newChat, "Добавить контакт или группу");
-        newChatMenu.PlacementTarget = newChat;
-        var add = new MenuItem { Header = "Добавить контакт…" };
+        void OpenAddMenu(Button source)
+        {
+            newChatMenu.PlacementTarget = source;
+            newChatMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            newChatMenu.IsOpen = true;
+        }
+        newChat.Click+=(_,_)=>OpenAddMenu(newChat);
+        newChatMenu.Closed+=(_,_)=>newChatMenu.PlacementTarget=null;
+        var add = new MenuItem { Header = "Ввести код друга…" };
         var groupButton = new MenuItem { Header = "Создать группу…" };
         newChatMenu.Items.Add(add);
         newChatMenu.Items.Add(groupButton);
         DockPanel.SetDock(newChat, Dock.Right);
         headingRow.Children.Add(newChat);
-        headingRow.Children.Add(Label("Чаты", 22, Text, true));
+        headingRow.Children.Add(Label("Беседы", 22, Text, true));
         heading.Children.Add(headingRow);
-        var station = Label("", 11, Muted);
+        var station = Label("", 12, Muted);
         station.TextTrimming = TextTrimming.CharacterEllipsis;
-        station.Margin = new Thickness(0, 4, 0, 0);
-        heading.Children.Add(station);
-        if (TransportWindow.Available && !preview)
+        station.Margin = new Thickness(7, 0, 0, 0);
+        var stationLight = Panel(Muted,4);
+        stationLight.Width=stationLight.Height=7;
+        stationLight.VerticalAlignment=VerticalAlignment.Center;
+        heading.Children.Add(new DockPanel { Margin = new Thickness(1,4,0,1), Children={stationLight,station} });
+        if (TransportWindow.Available && !preview && window is not TransportWindow)
         {
-            var direct = Button(Label("Прямая связь", 12, Accent, true), OpenMessenger, Chrome(ThemeTone.Selected, "#634B6084"));
+            var directLine = new DockPanel();
+            var linkIcon = Glyph("\uE71B", 15, Accent);
+            linkIcon.Margin = new Thickness(0, 0, 8, 0);
+            directLine.Children.Add(linkIcon);
+            directLine.Children.Add(Label("Прямая связь", 12.5, Accent, true));
+            var direct = Button(directLine, OpenMessenger, Chrome(ThemeTone.Selected, "#784B6084"));
+            direct.Height = 34;
+            System.Windows.Automation.AutomationProperties.SetName(direct, "Прямая связь");
             direct.ToolTip = "Открыть прямую связь Orbit";
             direct.Margin = new Thickness(0, 9, 0, 0);
             heading.Children.Add(direct);
@@ -275,11 +310,18 @@ sealed partial class OrbitSession
         optionsButton.ToolTip = "Параметры чатов";
         System.Windows.Automation.AutomationProperties.SetName(optionsButton, "Параметры чатов");
         optionsButton.Margin = new Thickness(5, 0, 0, 0);
+        optionsButton.Padding = new Thickness(0);
+        optionsButton.Width = optionsButton.Height = 36;
         shortcuts.PlacementTarget = optionsButton;
         DockPanel.SetDock(optionsButton, Dock.Right);
         controls.Children.Add(optionsButton);
         var toggle = Button(null, null, Chrome(ThemeTone.Control, "#50476285"));
-        toggle.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        toggle.HorizontalContentAlignment = HorizontalAlignment.Center;
+        var toggleMark = Glyph("\uE839",15,Accent);
+        toggleMark.Margin=new Thickness(0,0,8,0);
+        var toggleCaption = Label("",12.5,Accent,true);
+        toggle.Content = new StackPanel { Orientation = Orientation.Horizontal, Children={toggleMark,toggleCaption} };
+        toggle.MinHeight = 38;
         controls.Children.Add(toggle);
         var copy = new MenuItem { Header = "Копировать мой код" };
         copy.Click += async (_, _) =>
@@ -292,10 +334,12 @@ sealed partial class OrbitSession
             catch (Exception ex) when (ChatError(ex) || ex is System.Runtime.InteropServices.ExternalException)
             { status.Text = ex.Message; }
         };
-        shortcuts.Items.Add(copy);
+        newChatMenu.Items.Insert(0,copy);
         var findNearby = new MenuItem { Header = "Контакты рядом" };
         findNearby.Click += (_, _) => OpenNearby(service, window);
-        shortcuts.Items.Add(findNearby);
+        newChatMenu.Items.Insert(2,findNearby);
+        newChatMenu.Items.Insert(3,new Separator());
+        newChat.ToolTip = "В одной локальной сети обменяйтесь кодами или найдите друга рядом";
         AddMenu(shortcuts, "Настройки голоса", OpenVoiceSettings);
         var name = new MenuItem { Header = "Имя профиля…" };
         name.Click += async (_, _) =>
@@ -333,23 +377,30 @@ sealed partial class OrbitSession
         shortcuts.Items.Add(forceSinglePane);
 
 
-        var conversation = Panel(Chrome(ThemeTone.Surface, "#A72C3B55"), 16,
-            new Thickness(14, 11, 14, 10), Chrome(ThemeTone.Edge, "#334F6483"));
+        var conversation = Panel(OrbitGlass.Surface(), 24, new Thickness(16, 14, 16, 14), OrbitGlass.Rim());
         Grid.SetColumn(conversation, 1);
         grid.Children.Add(conversation);
         var body = new DockPanel();
         conversation.Child = body;
-        var top = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var top = new DockPanel { Margin = new Thickness(1, 0, 1, 10) };
         DockPanel.SetDock(top, Dock.Top);
         body.Children.Add(top);
+        var divider = new Border { Background = Chrome(ThemeTone.Edge, "#42587595"), Height = 1 };
+        DockPanel.SetDock(divider, Dock.Top);
+        body.Children.Add(divider);
         bool compact = forceSinglePane.IsChecked;
         bool showConversation = initialPeer is not null;
         var back = Button(Glyph("\uE72B", 15, Accent), null, Chrome(ThemeTone.Control, "#50476285"));
         back.ToolTip = "К списку чатов";
         System.Windows.Automation.AutomationProperties.SetName(back, "К списку чатов");
+        back.Padding = new Thickness(0);
+        back.Width = back.Height = 34;
         back.Margin = new Thickness(0, 0, 8, 0);
         DockPanel.SetDock(back, Dock.Left);
         top.Children.Add(back);
+        var headerAvatar = new Border();
+        DockPanel.SetDock(headerAvatar, Dock.Left);
+        top.Children.Add(headerAvatar);
         var title = Label("Локальная переписка", 18, Text, true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
 
@@ -362,19 +413,39 @@ sealed partial class OrbitSession
         footer.Children.Add(status);
         var groupActions = new ContextMenu();
         var groupOptions = Button(Glyph("\uE712", 13, Accent), () => groupActions.IsOpen = true);
+        groupOptions.Width = groupOptions.Height = 36;
+        groupOptions.Padding = new Thickness(0);
+        groupOptions.ToolTip = "Действия с группой";
+        System.Windows.Automation.AutomationProperties.SetName(groupOptions, "Действия с группой");
         groupActions.PlacementTarget = groupOptions;
         groupOptions.Visibility = Visibility.Collapsed;
         DockPanel.SetDock(groupOptions, Dock.Right);
         top.Children.Add(groupOptions);
-        var call = Button(Glyph("\uE717", 14, Accent), () => CallContact(active),
-            Chrome(ThemeTone.Control, "#50476285"));
-        call.Margin = new Thickness(0, 0, 4, 0);
+        var call = Button(Glyph("\uE717", 17, Accent), () => CallContact(active),
+            Chrome(ThemeTone.Selected, "#AB44597D"), new Thickness(0));
+        call.Width = call.Height = 38;
+        call.Margin = new Thickness(6, 0, 4, 0);
 
         DockPanel.SetDock(call, Dock.Right);
         top.Children.Add(call);
+        var members = Panel(OrbitGlass.Surface(), 22, new Thickness(12), OrbitGlass.Rim());
+        members.Visibility = Visibility.Collapsed;
+        members.Margin = new Thickness(10,0,0,0);
+        var roster = new StackPanel();
+        members.Child = ChatScroll(roster);
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
+        Grid.SetColumn(members, 2);
+        grid.Children.Add(members);
+        bool showMembers = false;
+        var membersButton = Button(Glyph("\uE716", 16, Accent), null,
+            Chrome(ThemeTone.Control,"#50476285"),new Thickness(0));
+        Describe(membersButton,"Участники группы");
+        membersButton.Width = membersButton.Height = 36;
+        DockPanel.SetDock(membersButton, Dock.Right);
+        top.Children.Add(membersButton);
         var chatIdentity = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         chatIdentity.Children.Add(title);
-        var chatDetail = Label("", 11.5, Muted);
+        var chatDetail = Label("", 12.5, Muted);
         chatDetail.TextTrimming = TextTrimming.CharacterEllipsis;
         chatDetail.Margin = new Thickness(0, 1, 0, 0);
         chatIdentity.Children.Add(chatDetail);
@@ -384,8 +455,8 @@ sealed partial class OrbitSession
         var blockedNotice = Label("Контакт заблокирован", 12, Muted);
         blockedNotice.Margin = new Thickness(2, 0, 0, 6);
         footer.Children.Add(blockedNotice);
-        var draftCard = Panel(Chrome(ThemeTone.Inset, "#7D1B2740"), 10,
-            new Thickness(8, 5, 6, 5), Chrome(ThemeTone.Edge, "#334F6483"));
+        var draftCard = Panel(Chrome(ThemeTone.Inset, "#9A172339"), 15,
+            new Thickness(9, 6, 7, 6), Chrome(ThemeTone.Edge, "#424F6483"));
         draftCard.Visibility = Visibility.Collapsed;
         footer.Children.Add(draftCard);
         var draftRow = new DockPanel();
@@ -432,32 +503,33 @@ sealed partial class OrbitSession
         draftSize.TextTrimming = TextTrimming.CharacterEllipsis;
         draftInfo.Children.Add(draftSize);
         draftRow.Children.Add(draftInfo);
-        var composer = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
-        footer.Children.Add(composer);
-        var send = Button(Glyph("\uE724", 15, Dark), null, Accent, new Thickness(11, 7, 11, 7));
-        send.ToolTip = "Отправить";
-        System.Windows.Automation.AutomationProperties.SetName(send, "Отправить сообщение");
-        send.Margin = new Thickness(7, 0, 0, 0);
-        DockPanel.SetDock(send, Dock.Right);
-        composer.Children.Add(send);
-        var attach = Button(Glyph("\uE723", 15, Accent), null, Chrome(ThemeTone.Control, "#50476285"));
+        var attach = Button(Glyph("\uE723", 17, Accent), null, Brushes.Transparent, new Thickness(0));
+        attach.Width = attach.Height = 36;
+        attach.Margin = new Thickness(0, 0, 6, 0);
         attach.ToolTip = "Прикрепить файл";
         System.Windows.Automation.AutomationProperties.SetName(attach, "Прикрепить файл");
-        attach.Margin = new Thickness(7, 0, 0, 0);
-        DockPanel.SetDock(attach, Dock.Right);
-        composer.Children.Add(attach);
-        var microphone = Glyph("\uE720", 15, Accent);
-        var record = Button(microphone, null, Chrome(ThemeTone.Control, "#50476285"));
-        record.Margin = new Thickness(7, 0, 0, 0);
-        DockPanel.SetDock(record, Dock.Right);
-        composer.Children.Add(record);
-        var inputSurface = Input(out var input, "Сообщение", Accent, "");
+        var microphone = Glyph("\uE720", 17, Accent);
+        var record = Button(microphone, null, Brushes.Transparent, new Thickness(0));
+        record.Width = record.Height = 36;
+        var send = Button(Glyph("\uE724", 16, Dark), null, Accent, new Thickness(0));
+        send.Width = send.Height = 38;
+        send.Margin = new Thickness(4, 0, 0, 0);
+        send.ToolTip = "Отправить";
+        System.Windows.Automation.AutomationProperties.SetName(send, "Отправить сообщение");
+        var trailing = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 0, 0, 0) };
+        trailing.Children.Add(record);
+        trailing.Children.Add(send);
+        var inputSurface = Input(out var input, "Сообщение", Accent, "", attach, trailing);
+        inputSurface.Height = 54;
+        inputSurface.CornerRadius = new CornerRadius(19);
+        inputSurface.Padding = new Thickness(5, 0, 6, 0);
+        inputSurface.Margin = new Thickness(0, 6, 0, 0);
         input.Name = "ChatMessageInput";
         send.Name = "ChatSend";
         input.MaxLength = LocalMessenger.MessageLimit;
-        composer.Children.Add(inputSurface);
+        footer.Children.Add(inputSurface);
 
-        var messages = new StackPanel { Margin = new Thickness(0, 3, 8, 8) };
+        var messages = new StackPanel { Margin = new Thickness(1, 7, 4, 1) };
         var transcript = ChatScroll(messages);
         var photoPreviews = new ChatPhotoPreviews(transcript, token);
         body.Children.Add(transcript);
@@ -475,6 +547,15 @@ sealed partial class OrbitSession
         void LayoutChat()
         {
             bool listOnly = compact && (!showConversation || active is null);
+            bool panelVisible = showMembers && membersButton.Visibility == Visibility.Visible && !listOnly;
+            bool overlay = panelVisible && grid.ActualWidth < (compact ? 640 : 895);
+            members.Visibility = panelVisible ? Visibility.Visible : Visibility.Collapsed;
+            grid.ColumnDefinitions[2].Width = new GridLength(panelVisible && !overlay ? 226 : 0);
+            Grid.SetColumn(members, overlay ? compact ? 0 : 1 : 2);
+            members.Background = overlay ? Chrome(ThemeTone.Popup, "#FF172339") : OrbitGlass.Surface();
+            members.Margin = new Thickness(overlay ? 0 : 10,overlay ? 62 : 0,0,0);
+            membersButton.Background = panelVisible ? OrbitGlass.Surface(true) : Chrome(ThemeTone.Control,"#50476285");
+            membersButton.BorderBrush = panelVisible ? OrbitGlass.Rim() : Brushes.Transparent;
             sidebar.Visibility = compact && !listOnly ? Visibility.Collapsed : Visibility.Visible;
             conversation.Visibility = listOnly ? Visibility.Collapsed : Visibility.Visible;
             sidebar.Margin = compact ? new Thickness(0) : new Thickness(0, 0, 10, 0);
@@ -510,6 +591,7 @@ sealed partial class OrbitSession
         }
 
         back.Click += (_, _) => ShowChats();
+        membersButton.Click += (_, _) => { showMembers = !showMembers; LayoutChat(); };
         grid.SizeChanged += (_, e) => { if (e.WidthChanged) UpdateLayoutMode(); };
         forceSinglePane.Click += (_, _) =>
         {
@@ -519,6 +601,8 @@ sealed partial class OrbitSession
         };
         window.KeyDown += (_, e) =>
         {
+            if (!grid.IsVisible) return;
+            if (e.Key == Key.Escape && members.IsVisible) { showMembers = false; LayoutChat(); e.Handled = true; return; }
             if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 e.Handled = true;
@@ -870,15 +954,11 @@ sealed partial class OrbitSession
         FrameworkElement FileCard(ChatAttachment[] transfers)
         {
             var first = transfers[0];
-            var card = Panel(Chrome(first.Outgoing ? ThemeTone.Selected : ThemeTone.Inset,
-                first.Outgoing ? "#85495D84" : "#6F273650"), 13, new Thickness(12, 9, 12, 8));
-            card.HorizontalAlignment = first.Outgoing ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-            card.MaxWidth = 390;
+            var card = LocalChatAppearance.Bubble(first.Outgoing, attachment: true);
             card.MinWidth = 190;
-            card.Margin = new Thickness(0, 0, 0, 6);
             var contents = new StackPanel();
             var summary = new DockPanel();
-            var emblem = Panel(Chrome(ThemeTone.Control, "#50476285"), 9, new Thickness(7));
+            var emblem = Panel(Chrome(ThemeTone.Control, "#80476285"), 11, new Thickness(9));
             bool audio = first.IsAudio;
             emblem.Child = Glyph(first.Photo ? "\uEB9F" : first.Voice || audio ? "\uE720" : "\uE8A5", 15, Accent);
             emblem.Margin = new Thickness(0, 0, 9, 0);
@@ -888,7 +968,7 @@ sealed partial class OrbitSession
             var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             summary.Children.Add(details);
             contents.Children.Add(summary);
-            var name = Label(first.Photo ? "Фото" : first.Voice ? VoiceClip.Title : first.Name, 13, Text, true);
+            var name = Label(first.Photo ? "Фото" : first.Voice ? VoiceClip.Title : first.Name, 13.5, Text, true);
             name.TextTrimming = TextTrimming.CharacterEllipsis;
             name.ToolTip = name.Text;
             details.Children.Add(name);
@@ -1183,9 +1263,13 @@ sealed partial class OrbitSession
             var group = profile.Groups.FirstOrDefault(item => item.Conversation == active && item.State != ChatGroupState.Left);
             active = contact?.Id ?? group?.Conversation;
             if (recordingFor is { } recording && !CanCompose(recording)) _ = FinishRecording(keep: false);
-            string networkStatus = service.Listening ? "LAN / VPN" : profile.Enabled ? "ожидаем LAN / VPN" : "сеть выключена";
+            string networkStatus = service.Listening ? "в локальной сети" : profile.Enabled ? "ожидание сети" : "чаты выключены";
             station.Text = $"{profile.Name} · {networkStatus}";
-            toggle.Content = Label(profile.Enabled ? "Отключить сеть" : "Включить сеть", 12, Accent, true);
+            stationLight.Background=service.Listening ? Chrome(ThemeTone.Data,"#61D8AF") : Muted;
+            station.ToolTip=station.Text;
+            toggleCaption.Text=profile.Enabled ? "Отключить чаты" : "Включить чаты";
+            System.Windows.Automation.AutomationProperties.SetName(toggle,toggleCaption.Text);
+            toggle.ToolTip = "Локальные сообщения и звонки. Режим VPN управляется отдельно в «Сетях».";
             toggle.IsEnabled = !changingNetwork;
             copy.IsEnabled = service.Listening;
             findNearby.IsEnabled = service.Listening;
@@ -1200,18 +1284,65 @@ sealed partial class OrbitSession
             System.Windows.Automation.AutomationProperties.SetName(call, callLabel);
             title.Text = contact?.DisplayName ?? group?.Name ?? "Локальная переписка";
             bool connected = contact != null && !blocked && service.Listening && service.Online(contact.Id);
-            chatDetail.Text = group != null ? $"Группа · {group.Members.Length} участников" :
+            inputSurface.Visibility = active == null ? Visibility.Collapsed : Visibility.Visible;
+            var identity = (title.Text, Group: group != null, Online: connected);
+            if (!Equals(headerAvatar.Tag, identity))
+            {
+                headerAvatar.Tag = identity;
+                headerAvatar.Child = active == null ? null :
+                    LocalChatAppearance.Avatar(title.Text, identity.Group, identity.Online, 40);
+            }
+            top.Visibility = divider.Visibility = active == null ? Visibility.Collapsed : Visibility.Visible;
+            chatDetail.Text = group != null ? "Группа · " + LocalChatAppearance.MemberCount(group.Members.Length) :
                 contact == null ? "" : blocked ? "Заблокирован" : connected ? "На связи" :
-                service.Listening ? "Личный чат" : "Сеть выключена";
+                service.Listening ? "Личный чат" : "Локальные чаты выключены";
             chatDetail.Foreground = connected ? Accent : Muted;
             chatDetail.Visibility = chatDetail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             groupOptions.Visibility = group is { State: ChatGroupState.Joined } ? Visibility.Visible : Visibility.Collapsed;
+            membersButton.Visibility = groupOptions.Visibility;
+            if (group is { State: ChatGroupState.Joined })
+            {
+                var ids = group.Members.Select(id => (Id:id, Name:id == service.Id ? profile.Name :
+                    profile.Contacts.FirstOrDefault(c=>c.Id == id)?.DisplayName ?? id[..Math.Min(id.Length,8)],
+                    Online:service.Listening && (id == service.Id || service.Online(id)), Owner:id == group.Owner)).ToArray();
+                if (roster.Tag is not (string Id,string Name,bool Online,bool Owner)[] old || !old.SequenceEqual(ids))
+                {
+                    roster.Tag = ids;
+                    roster.Children.Clear();
+                    var head = new DockPanel { Margin = new Thickness(4,4,3,14) };
+                    var countPlate = Panel(OrbitGlass.Surface(true),10,new Thickness(8,2,8,2));
+                    countPlate.Child=Label(ids.Length.ToString(),12,Accent,true);
+                    DockPanel.SetDock(countPlate,Dock.Right);
+                    head.Children.Add(countPlate);
+                    head.Children.Add(Label("Участники",16, Text, true));
+                    roster.Children.Add(head);
+                    bool hadOnline=ids.Any(member=>member.Online);
+                    bool divided=false;
+                    foreach (var member in ids.OrderByDescending(row=>row.Online).ThenBy(row=>row.Name))
+                    {
+                        if (!member.Online && hadOnline && !divided)
+                        {
+                            roster.Children.Add(new Border { Background=Line, Height=1, Opacity=.65, Margin=new Thickness(4,6,4,7) });
+                            divided=true;
+                        }
+                        var line = new DockPanel { Margin = new Thickness(4,6,0,9), ToolTip=member.Name };
+                        line.Children.Add(LocalChatAppearance.Avatar(member.Name,false,member.Online,36));
+                        var nameLabel = Label(member.Name,14,Text,true);
+                        nameLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+                        var role = member.Id == service.Id ? "Вы" : member.Online ? "На связи" : "Не в сети";
+                        var roleLabel=Label(member.Owner ? role+" · Создатель" : role,11.5,member.Owner ? Accent : Muted);
+                        roleLabel.TextTrimming=TextTrimming.CharacterEllipsis;
+                        line.Children.Add(new StackPanel { VerticalAlignment=VerticalAlignment.Center, Children={nameLabel,roleLabel} });
+                        roster.Children.Add(line);
+                    }
+                }
+            }
             groupActions.Items.Clear();
             invitation.Children.Clear();
             if (TransportWindow.Available && contact!=null && !blocked && service.Listening && !connected)
             {
-                var bridge=Button(Label("Нет связи? Пригласить в сеть Orbit…",12,Accent,true),OpenGroupNetwork);
-                bridge.ToolTip="Прямой чат по LAN и VPN останется доступен. Для удалённого подключения откройте «Координация».";
+                var bridge=Button(Label("Друг в другой сети? Открыть прямую связь",12,Accent,true),OpenMessenger);
+                bridge.ToolTip="Для общения через интернет обменяйтесь приглашением и ответом. VPN для этого не нужен.";
                 invitation.Children.Add(bridge);
             }
             if (group is { State: ChatGroupState.Joined })
@@ -1312,39 +1443,64 @@ sealed partial class OrbitSession
                     messages.Children.Add(older);
                 }
                 var fileCards = files.GroupBy(file => file.BatchId ?? file.Id).Select(batch => batch.ToArray()).ToArray();
+                DateTime? lastDay = null;
+                void AddDay(DateTimeOffset stamp)
+                {
+                    var day = stamp.ToLocalTime().Date;
+                    if (lastDay == day) return;
+                    messages.Children.Add(LocalChatAppearance.Day(day));
+                    lastDay = day;
+                }
                 int nextFile = 0;
                 void AddFiles(DateTimeOffset through)
                 {
                     while (nextFile < fileCards.Length && fileCards[nextFile][0].Stamp <= through)
                     {
                         var batch = fileCards[nextFile++];
+                        AddDay(batch[0].Stamp);
                         var card = FileCard(batch);
                         card.Tag = (true, batch[0].BatchId ?? batch[0].Id);
                         messages.Children.Add(card);
                     }
                 }
-                if (contact is null && group is null)
+                bool empty = conversationRows.Length == 0 && fileCards.Length == 0;
+                messages.VerticalAlignment = empty ? VerticalAlignment.Center : VerticalAlignment.Stretch;
+                if (empty)
                 {
-                    messages.Children.Add(Label("Добавьте код друга, чтобы начать переписку.", 13, Muted));
+                    if (active == null)
+                    {
+                        var start = Button(Label("Добавить друга",13,Dark,true),null,Accent,new Thickness(18,10,18,10));
+                        start.Click+=(_,_)=>OpenAddMenu(start);
+                        messages.Children.Add(LocalChatAppearance.Empty("\uE8BD","Друзья в одной сети",
+                            "Включите чаты на обоих устройствах. Найдите друг друга рядом или обменяйтесь кодами. В одной сети Wi-Fi VPN не нужен.",start));
+                    }
+                    else
+                        messages.Children.Add(LocalChatAppearance.Empty(group == null ? "\uE8BD" : "\uE716", "Здесь пока тихо",
+                            "Здесь появятся ваши сообщения, фотографии и файлы."));
                 }
                 foreach (var message in conversationRows)
                 {
                     AddFiles(message.Stamp);
-                    var bubble = Panel(Chrome(message.Outgoing ? ThemeTone.Selected : ThemeTone.Inset,
-                        message.Outgoing ? "#85495D84" : "#6F273650"), 12, new Thickness(11, 7, 11, 6));
-                    bubble.HorizontalAlignment = message.Outgoing ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-                    bubble.MaxWidth = 385;
-                    bubble.Margin = new Thickness(0, 0, 0, 5);
+                    AddDay(message.Stamp);
+                    var bubble = LocalChatAppearance.Bubble(message.Outgoing);
                     var lines = new StackPanel();
+                    string? senderName=null;
                     if (message.GroupId.HasValue && !message.Outgoing)
-                        lines.Children.Add(Label(profile.Contacts.FirstOrDefault(peer => peer.Id == message.Peer)?.DisplayName
-                            ?? message.Peer[..Math.Min(8, message.Peer.Length)], 10.5, Accent, true));
-                    var paragraph = Label(message.Text, 13, Text);
+                    {
+                        senderName=profile.Contacts.FirstOrDefault(peer => peer.Id == message.Peer)?.DisplayName
+                            ?? message.Peer[..Math.Min(8, message.Peer.Length)];
+                        var sender=Label(senderName,12.5,LocalChatAppearance.SenderInk(senderName),true);
+                        sender.TextTrimming=TextTrimming.CharacterEllipsis;
+                        sender.Margin=new Thickness(0,0,0,2);
+                        lines.Children.Add(sender);
+                    }
+                    var paragraph = Label(message.Text, 14.5, Text);
+                    paragraph.LineHeight = 21;
                     paragraph.TextWrapping = TextWrapping.Wrap;
                     lines.Children.Add(paragraph);
                     var deliveryRow = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right,
                         Margin = new Thickness(0, 3, 0, 0) };
-                    var time = Label(message.Stamp.ToLocalTime().ToString("HH:mm"), 10, Muted);
+                    var time = Label(message.Stamp.ToLocalTime().ToString("HH:mm"), 11, Muted);
                     deliveryRow.Children.Add(time);
                     lines.Children.Add(deliveryRow);
                     var actions = new ContextMenu();
@@ -1358,9 +1514,14 @@ sealed partial class OrbitSession
                             { Delivered: true } => "Доставлено",
                             _ => $"Не доставлено · {message.SkippedRecipients}"
                         };
-                        var state = Label(delivery, 10.5, message.Waiting ? Accent : Muted);
-                        state.Margin = new Thickness(7, 0, 0, 0);
-                        deliveryRow.Children.Add(state);
+                        if (message.Delivered && !message.Waiting && !message.Cancelled)
+                            deliveryRow.Children.Add(LocalChatAppearance.Receipt());
+                        else
+                        {
+                            var state = Label(delivery, 11, message.Waiting ? Accent : Muted);
+                            state.Margin = new Thickness(7, 0, 0, 0);
+                            deliveryRow.Children.Add(state);
+                        }
                         if (message.Waiting)
                         {
                             var retryItem = new MenuItem { Header = "Повторить отправку", IsEnabled = service.Listening };
@@ -1381,7 +1542,7 @@ sealed partial class OrbitSession
                     bubble.ContextMenu = actions;
                     bubble.Tag = (false, message.Id);
                     bubble.Child = lines;
-                    messages.Children.Add(bubble);
+                    messages.Children.Add(senderName==null ? bubble : LocalChatAppearance.WithSender(bubble,senderName));
                 }
                 AddFiles(DateTimeOffset.MaxValue);
                 if (highlighted is { } match && messages.Children.OfType<Border>().FirstOrDefault(element =>
@@ -1391,7 +1552,9 @@ sealed partial class OrbitSession
                     matchCard.BorderBrush = Accent;
                     matchCard.BorderThickness = new Thickness(1);
                 }
-                if (followLatest) transcript.ScrollToBottom();
+                if (peerChanged && active != null && highlighted == null && reading.TryGetValue(active, out var saved))
+                    transcript.ScrollToVerticalOffset(saved.Offset);
+                else if (followLatest) transcript.ScrollToBottom();
                 else transcript.ScrollToVerticalOffset(offset);
             }
             UpdateTransfers();
@@ -1438,7 +1601,13 @@ sealed partial class OrbitSession
 
         void SelectResult(string id, ChatDirectory.Hit? result)
         {
-            if (id != active) historyLimit = 100;
+            if (id != active)
+            {
+                if (active != null && !AtLatest()) reading[active] = (historyLimit,transcript.VerticalOffset);
+                else if (active != null) reading.Remove(active);
+                historyLimit = reading.TryGetValue(id,out var prior) ? prior.Limit : 100;
+                showMembers = false;
+            }
             if (highlighted != result) drawn = null;
             highlighted = result;
             if (id != active)
@@ -1486,7 +1655,14 @@ sealed partial class OrbitSession
         service.Changed += Event;
         service.TransferProgressChanged += Progress;
         var presence = new ChatPresenceView(current => ChatPresenceTargets(current, active), Event);
-        void WatchPresence() => WatchChatPresence(presence, window.IsVisible && window.WindowState != WindowState.Minimized);
+        void WatchPresence() => WatchChatPresence(presence, grid.IsVisible && window.WindowState != WindowState.Minimized);
+        grid.IsVisibleChanged += (_, _) =>
+        {
+            if (token.IsCancellationRequested) return;
+            WatchPresence();
+            if (grid.IsVisible) QueueMarkRead();
+            else { playback.Stop(); _ = FinishRecording(keep: true); }
+        };
         window.Activated += (_, _) => QueueMarkRead();
         transcript.ScrollChanged += (_, _) =>
         {
@@ -1544,7 +1720,12 @@ sealed partial class OrbitSession
         };
         add.Click += async (_, _) =>
         {
-            if (EditText("Добавить контакт", "Код друга", "", 4096) is not { } code) return;
+            if (EditText("Друг в локальной сети", "Код контакта друга", "", 4096) is not { } code) return;
+            if (OrbitJoinCode.Parse(code) is { } other)
+            {
+                status.Text = other.Network ? "Это код VPN. Откройте «Сети»." : "Этот код нужно ввести в «Прямой связи».";
+                return;
+            }
             try
             {
                 var contact = await Task.Run(() => service.AddContact(code));

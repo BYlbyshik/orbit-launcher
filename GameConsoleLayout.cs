@@ -21,9 +21,9 @@ sealed partial class GameConsoleWindow
         bool shortScreen = height < 650;
         double inset = appearance.SafeArea > 0 ? appearance.SafeArea / 100d : tv ? .024 : 0;
         bool customInset = appearance.SafeArea > 0;
-        double side = customInset ? width * inset : Math.Max(width < 1080 ? 18 : 36, width * inset);
-        double top = customInset ? height * inset : Math.Max(width < 1080 ? 14 : 24, height * inset);
-        double bottom = customInset ? height * inset : Math.Max(width < 1080 ? 12 : 22, height * inset);
+        double side = customInset ? width * inset : Math.Max(width < 1080 ? 18 : 36, width * Math.Max(.022, inset));
+        double top = customInset ? height * inset : Math.Max(width < 1080 ? 14 : 24, height * Math.Max(.032, inset));
+        double bottom = customInset ? height * inset : Math.Max(width < 1080 ? 12 : 22, height * Math.Max(.027, inset));
         // Keep mouse travel independent of monitor width. TV mode retains its full-size shelf.
         if (!tv && !appearance.FullWidth)
         {
@@ -39,6 +39,7 @@ sealed partial class GameConsoleWindow
         WindowLayer.Margin = ConsoleShell.Margin;
         WindowsCaption.Visibility = width - 2 * side < 1180 ? Visibility.Collapsed : Visibility.Visible;
         QuickCaption.Visibility = width - 2 * side < 1270 ? Visibility.Collapsed : Visibility.Visible;
+        ExitCaption.Visibility = width - 2 * side < 1060 ? Visibility.Collapsed : Visibility.Visible;
         FitQuick();
         PhoneCaption.Visibility = width - 2 * side < 1030 ? Visibility.Collapsed : Visibility.Visible;
         PhoneDetail.Visibility = width - 2 * side < 720 ? Visibility.Collapsed : Visibility.Visible;
@@ -50,18 +51,22 @@ sealed partial class GameConsoleWindow
             (chatPanelOpen || runEditorOpen) && (width < 860 || height < 645 && width < 1200);
         bool shelf = tv && width - 2 * side >= 640 && height - top - bottom >= 502 && !sidePanel && !editorOnly;
         bool stacked = !editorOnly && (shelf || width < 860 && height >= 660);
-        double scale = Math.Round(Math.Min(appearance.Scale / 100d * (tv ? 1.13 : 1), shortScreen ? 1.22 : 1.58), 2);
         double interior = Math.Max(0, width - 2 * side);
+        double autoScale = Math.Clamp(Math.Min(interior / 1860, (height - top - bottom) / 943), 1, 1.27);
+        double scale = Math.Round(Math.Min(appearance.Scale / 100d * (tv ? 1.13 : autoScale), shortScreen ? 1.22 : 1.58), 2);
+        ExitHint.MaxWidth = interior * .62;
         FitConsoleSizes(scale, shelf, height);
         FitBoardWidgets();
         bool compactHeader = shelf && height < 780 || height < 620;
         HeaderActions.MaxWidth = interior * (interior < 860 ? .74 : .66);
         OrbitBrand.Visibility = compactHeader || interior < 740 ? Visibility.Collapsed : Visibility.Visible;
-        ConsoleTitle.Text = interior < 740 ? "Бета" : compactHeader ? "Игры · Бета" : "Игровой режим";
-        ConsoleTitle.FontSize = Math.Min(30 * scale, Math.Clamp(interior * .035, 23, 50));
-        ConsoleHeader.Margin = new Thickness(0, 0, 0, compactHeader ? 9 : 15);
-        LibraryLabel.Visibility = shelf && interior < 1060 ? Visibility.Collapsed : Visibility.Visible;
-        LibraryCard.Padding = new Thickness(shelf && height < 680 ? 9 : 15);
+        ConsoleTitle.Text = interior < 930 || compactHeader ? "Игры" : "Игровой режим";
+        ConsoleTitle.FontSize = Math.Min(28 * scale, Math.Clamp(interior * .032, 22, 46));
+        ConsoleEmblem.Width = ConsoleEmblem.Height = compactHeader || interior < 740 ? 38 : 54 * scale;
+        ConsoleHeader.Margin = new Thickness(0, 0, 0, compactHeader ? 9 : height > 900 ? 23 : 15);
+        bool compactLibrary = !shelf && (shortScreen || stacked && height < 910);
+        LibraryLabel.Visibility = compactLibrary || shelf && interior < 1060 ? Visibility.Collapsed : Visibility.Visible;
+        LibraryCard.Padding = new Thickness(shelf && height < 680 ? 9 : interior < 1240 ? 12 : Math.Round(18 * scale));
         bool slimQueue = height - top - bottom < 750;
         bool shortQueue = height - top - bottom < 590;
         Resources["ConsoleQueueArtist"] = slimQueue ? Visibility.Collapsed : Visibility.Visible;
@@ -92,11 +97,12 @@ sealed partial class GameConsoleWindow
             Grid.SetRow(panel, stacked ? 1 : 0);
             Grid.SetColumn(panel, stacked ? 0 : 1);
         }
-        HeroCard.Margin = stacked ? new Thickness(0, 0, 0, 12) : new Thickness(0, 0, 16, 0);
-        FitConsoleLibrary(shelf);
+        HeroCard.Margin = stacked ? new Thickness(0, 0, 0, 12) : new Thickness(0, 0, interior > 1750 ? 24 : 16, 0);
+        FitConsoleLibrary(shelf, compactLibrary);
+        FitLibraryArtwork();
         FitHero();
-        FitMeterStrip();
         FitCompactPanels(height);
+        FitMeterStrip();
         UpdateLaunchButtons();
     }
 
@@ -109,23 +115,28 @@ sealed partial class GameConsoleWindow
         bool shortCard = height < 245 * scale;
         bool showIcon = HeroIcon.Source is not null && height >= 350 * scale;
         HeroIcon.Visibility = showIcon ? Visibility.Visible : Visibility.Collapsed;
+        double gutter = Math.Round(Math.Clamp(Math.Min(width * .048, height * .083), 23, 76));
         HeroContent.Margin = inline ? new Thickness(21, 8, 21, 8) :
-            shortCard ? new Thickness(18, 12, 18, 16) : new Thickness(30, 18, 30, 26);
+            shortCard ? new Thickness(18, 12, 18, 16) : new Thickness(gutter, 18, gutter, gutter);
         HeroContent.VerticalAlignment = inline ? VerticalAlignment.Center : VerticalAlignment.Bottom;
+        Grid.SetColumnSpan(HeroCaption, inline ? 1 : 2);
         Grid.SetRow(HeroActionBox, inline ? 0 : 1);
         Grid.SetColumn(HeroActionBox, inline ? 1 : 0);
-        HeroActionBox.Margin = inline ? new Thickness(16, 0, 0, 0) : new Thickness(0, shortCard ? 9 : 16, 0, 0);
+        HeroActionBox.Margin = inline ? new Thickness(16, 0, 0, 0) : new Thickness(0, shortCard ? 9 : Math.Min(28 * scale, height * .049), 0, 0);
+        HeroNavigator.Visibility = !inline && width >= 735 * Math.Sqrt(scale) && height >= 270 &&
+            Library.Items.Count > 1 && LibraryCard.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         HeroActionBox.MaxWidth = inline ? width * .54 : double.PositiveInfinity;
         HeroActionBox.MaxHeight = Math.Max(30, height - 19);
-        HeroKind.Visibility = height >= (inline ? 90 : 182 * scale) ? Visibility.Visible : Visibility.Collapsed;
-        HeroDetail.Visibility = height >= (inline ? 125 : 218) * scale ? Visibility.Visible : Visibility.Collapsed;
+        HeroMeta.Visibility = Library.SelectedIndex >= 0 && height >= (inline ? 90 : 190 * scale)
+            ? Visibility.Visible : Visibility.Collapsed;
+        HeroDetail.Visibility = height >= (inline ? 125 : 218) * scale && width >= (inline ? 785 : 480)
+            ? Visibility.Visible : Visibility.Collapsed;
         bool wrap = !inline && height >= (showIcon ? 395 : 320) * scale;
         double frame = Math.Max(0, ActualWidth - ConsoleShell.Margin.Left - ConsoleShell.Margin.Right);
         bool focused = !televisionShelf && !appearance.FullWidth;
-        HeroActionBox.HorizontalAlignment = focused && !inline && width >= 660
-            ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-        double text = Math.Clamp(Math.Min((frame * (televisionShelf ? .032 : .037)) * scale,
-            height * (inline ? .36 : .235)), 22, focused ? 54 : 78);
+        HeroActionBox.HorizontalAlignment = HorizontalAlignment.Left;
+        double text = Math.Clamp(Math.Min(Math.Min(frame * (televisionShelf ? .035 : .044), width * .086) * scale,
+            height * (inline ? .29 : .186)), 22, focused ? 66 : 100);
         HeroTitle.FontSize = text;
         HeroTitle.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
         HeroTitle.MaxHeight = Math.Ceiling(text * (wrap ? 2.67 : 1.4));
@@ -139,8 +150,9 @@ sealed partial class GameConsoleWindow
             foreach (var (key, size) in new[]
             {
                 ("ButtonText", 15d), ("HeaderSize", 30d), ("SectionSize", 23d), ("EntryNameSize", 18d),
-                ("EntryDetailSize", 12d), ("PlayTextSize", 19d), ("PlayHeight", 52d), ("LibraryRowHeight", 64d),
-                ("MeterHeight", 79d), ("MeterTitleSize", 11.5), ("MeterValueSize", 16d), ("ChartHeight", 22d),
+                ("EntryDetailSize", 12.5), ("PlayTextSize", 19d), ("PlayHeight", 55d), ("LibraryRowHeight", 66d),
+                ("PlayWidth", 167d), ("SourceSize", 12d), ("ThumbWidth", 95d), ("ThumbHeight", 52d), ("ThumbAction", 36d),
+                ("MeterHeight", 79d), ("MeterTitleSize", 12d), ("MeterValueSize", 16d), ("ChartHeight", 22d),
                 ("DialSize", 48d), ("DialValueSize", 23d)
             }) Resources["Console" + key] = Math.Round(size * scale, 1);
         }
@@ -162,13 +174,24 @@ sealed partial class GameConsoleWindow
         }
     }
 
-    void FitConsoleLibrary(bool shelf)
+    void FitConsoleLibrary(bool shelf, bool compact)
     {
+        // On handhelds and small windows keep the refresh control on the search
+        // line, leaving space for the actual games even at larger text scales.
+        LibrarySearchColumn.Width = compact ? GridLength.Auto : new GridLength(shelf ? .79 : 0, GridUnitType.Star);
+        Grid.SetRow(LibraryHeading, compact ? 2 : 0);
+        Grid.SetColumn(LibraryHeading, compact ? 2 : 0);
+        Grid.SetColumnSpan(LibraryHeading, compact || shelf ? 1 : 3);
+        Grid.SetColumnSpan(LibrarySearchSurface, compact ? 2 : shelf ? 1 : 3);
+        LibraryHeading.Margin = compact ? new Thickness(6, 0, 0, 0) :
+            shelf ? new Thickness(0, 0, 11, 0) : new Thickness(0, 0, 0, 11);
+        SearchHint.Text = compact ? "Поиск" : "Поиск по библиотеке";
         if (shelf == televisionShelf && Library.ItemsPanel is not null) return;
         televisionShelf = shelf;
         Library.ItemsPanel = (ItemsPanelTemplate)Resources[shelf ? "ConsoleHorizontalShelf" : "ConsoleVerticalList"];
         Library.ItemContainerStyle = (Style)Resources[shelf ? "ConsoleShelfRow" : "ConsoleLibraryRow"];
         Library.ItemTemplate = (DataTemplate)Resources[shelf ? "ConsoleWideCover" : "ConsoleListCover"];
+        Library.Margin = shelf ? new Thickness(0) : new Thickness(0, 0, -9, 0);
         ScrollViewer.SetHorizontalScrollBarVisibility(Library, shelf ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(Library, shelf ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
         if (shelf)
@@ -183,15 +206,11 @@ sealed partial class GameConsoleWindow
         }
         LibraryHeadingColumn.Width = shelf ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
         LibraryTabsColumn.Width = new GridLength(shelf ? 1 : 0, GridUnitType.Star);
-        LibrarySearchColumn.Width = new GridLength(shelf ? .79 : 0, GridUnitType.Star);
         Grid.SetRow(LibraryCategoryBar, shelf ? 0 : 1);
         Grid.SetColumn(LibraryCategoryBar, shelf ? 1 : 0);
         Grid.SetRow(LibrarySearchSurface, shelf ? 0 : 2);
         Grid.SetColumn(LibrarySearchSurface, shelf ? 2 : 0);
-        Grid.SetColumnSpan(LibraryHeading, shelf ? 1 : 3);
         Grid.SetColumnSpan(LibraryCategoryBar, shelf ? 1 : 3);
-        Grid.SetColumnSpan(LibrarySearchSurface, shelf ? 1 : 3);
-        LibraryHeading.Margin = shelf ? new Thickness(0, 0, 11, 0) : new Thickness(0, 0, 0, 11);
         LibraryCategoryBar.Margin = shelf ? new Thickness(0, 0, 8, 0) : new Thickness(0, 0, 0, 9);
         if (Library.SelectedItem is { } selected)
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>

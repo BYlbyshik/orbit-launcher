@@ -21,6 +21,17 @@ sealed partial class GameConsoleWindow
 
     internal void MinimizeForGame() => MinimizeConsole();
 
+    (string Key, string Message)? launchIssue;
+
+    internal void ReportLaunchIssue(GameConsoleEntry entry, string message)
+    {
+        if (closed) return;
+        // A delayed failure must never reactivate Orbit over another app.
+        launchIssue = (entry.Key, message);
+        ShowFailure(message, restoreWindow: false);
+        UpdateLaunchButtons();
+    }
+
     string? openingGame;
     bool LaunchPending(GameConsoleEntry? entry) =>
         waitingForLaunch || openingGame != null && openingGame == entry?.Key;
@@ -39,6 +50,7 @@ sealed partial class GameConsoleWindow
         if (ReferenceEquals(trackedEntry, playable) && waiting == waitingForLaunch && openingGame == openingKey) return;
         openingGame = openingKey;
         trackedEntry = playable;
+        if (playable is not null && launchIssue?.Key == playable.Key) launchIssue = null;
         waitingForLaunch = waiting;
         UpdateLaunchButtons();
         if (QuickOpen) UpdateQuick(QuickGrid.IsKeyboardFocusWithin, quickMatches.ElementAtOrDefault(quickIndex)?.Key);
@@ -48,10 +60,24 @@ sealed partial class GameConsoleWindow
     {
         var selected = Library.SelectedItem as GameConsoleEntry;
         bool same = trackedEntry is not null && trackedEntry.Key == selected?.Key;
-        bool opening = LaunchPending(selected);
-        PlayButton.Content = opening ? "Запуск…" : same ? "Продолжить" : selected?.Target?.Button ??
+        var pending = launchRequest ?? (openingGame != null ? monitoringEntry : null);
+        bool opening = pending is not null && selected?.Key == pending.Key && !same;
+        string? failure = !opening && !same && launchIssue is { } issue && issue.Key == selected?.Key
+            ? issue.Message : null;
+        HeroKind.Text = failure != null ? "ОШИБКА ЗАПУСКА" : selected?.Kind switch
+        {
+            GameConsoleKind.Steam => "STEAM",
+            GameConsoleKind.Packs => "IMLAUNCHER",
+            GameConsoleKind.Apps => "ПРИЛОЖЕНИЕ",
+            _ => ""
+        };
+        HeroDetail.Text = failure ?? (opening
+            ? launching ? "Открываем…" : selected?.Kind == GameConsoleKind.Apps ? "Ждём окно приложения…" : "Ждём окно игры…"
+            : selected?.Detail ?? "");
+        HeroDetail.ToolTip = failure;
+        PlayButton.Content = opening ? "Запуск…" : same ? "Продолжить" : failure != null ? "Повторить" : selected?.Target?.Button ??
             (selected?.Kind == GameConsoleKind.Steam ? "Играть" : "Открыть");
-        PlayButton.IsEnabled = !runEditorOpen && !meterEditorOpen && !resumingGame && !opening;
+        PlayButton.IsEnabled = !runEditorOpen && !meterEditorOpen && !resumingGame && !launching && !LaunchPending(selected);
         HeroPin.IsEnabled = !runEditorOpen && !meterEditorOpen && !appearanceOpen;
         RunProfileButton.Visibility = selected is null || selected.Target?.Action == "host"
             ? Visibility.Collapsed : Visibility.Visible;
@@ -64,11 +90,11 @@ sealed partial class GameConsoleWindow
             ResumeGameButton.ToolTip = $"Вернуться в «{trackedEntry.Name}» · {shortcut}";
             AutomationProperties.SetName(ResumeGameButton, $"Вернуться в «{trackedEntry.Name}»");
         }
-        PlayButton.ToolTip = same ? ResumeGameButton.ToolTip : null;
+        PlayButton.ToolTip = same ? ResumeGameButton.ToolTip : failure;
         RunLaunchStatus.MaxWidth = Math.Clamp(ActualWidth * .28, 140, 450);
-        RunLaunchStatus.Text = openingGame != null ? $"Запуск · {monitoringEntry?.Name}" :
+        RunLaunchStatus.Text = pending != null ? $"Запуск · {pending.Name}" :
             waitingForLaunch ? "Запуск…" : trackedEntry is null ? "" : $"Открыто · {trackedEntry.Name}";
-        RunLaunchStatus.ToolTip = openingGame != null ? monitoringEntry?.Name : trackedEntry?.Name;
+        RunLaunchStatus.ToolTip = pending?.Name ?? trackedEntry?.Name;
     }
 
     void ResumeGame(object sender, RoutedEventArgs e) => RequestGameResume();

@@ -44,7 +44,7 @@ sealed class DropFeedback : Adorner
             }
             shown = active;
             if (feedback is null) return;
-            if (!SystemParameters.ClientAreaAnimation)
+            if (!OrbitPalette.MotionEnabled)
             {
                 if (active) feedback.Opacity = 1; else Remove();
                 return;

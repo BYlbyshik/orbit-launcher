@@ -5,12 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +22,8 @@ type groupIdentity struct {
 	Share bool
 }
 type groupProfile struct {
-	Stun                string `json:",omitempty"`
+	NoVPN               []string `json:",omitempty"`
+	Stun                string   `json:",omitempty"`
 	Room, Name, Founder string
 	Subnet              byte
 	Self                groupIdentity
@@ -50,6 +48,7 @@ type groupMemberView struct {
 	Tx, Rx                                    uint64
 }
 type groupPending struct {
+	PathHint                                         string
 	Ticket, Peer, Session, Code, Verify, Name, Stage string
 	Seconds                                          int
 	Local, Remote, Capable                           bool
@@ -78,6 +77,7 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	access                          string
 	sentText, receivedText          groupTextWindow
 	binding                         string
 	id, expected                    string
@@ -115,34 +115,7 @@ func (id groupIdentity) valid() bool {
 
 // A remote invitation can describe the ICE mode, never the STUN endpoint.
 func validGroupStun(uri string) bool {
-	if uri == "" {
-		return true
-	}
-	if len(uri) > 280 || !strings.HasPrefix(uri, "stun:") {
-		return false
-	}
-	host, port, err := net.SplitHostPort(uri[5:])
-	if err != nil || len(host) == 0 || len(host) > 253 || len(port) == 0 || len(port) > 5 {
-		return false
-	}
-	number, err := strconv.ParseUint(port, 10, 16)
-	if err != nil || number == 0 {
-		return false
-	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip.Zone() == "" && !ip.IsUnspecified() && !ip.IsMulticast()
-	}
-	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, c := range label {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
-				return false
-			}
-		}
-	}
-	return true
+	return uri == "" || validateDirectSTUN(uri) == nil
 }
 func (p groupProfile) config(answer bool) Config {
 	cfg := Config{Mode: "direct-rtc", Count: 1, Compact: true}
@@ -157,7 +130,7 @@ func (g *groupService) modeMatches(c groupCard, local string) bool {
 	if c.Extended == (local != "") {
 		return true
 	}
-	g.issue = "Разные режимы подключения. Оба участника должны выбрать прямую связь либо указать свою службу STUN. Затем обменяйтесь новыми кодами."
+	g.issue = "Разные режимы. Выберите на обоих ПК «Через интернет» со STUN или «По локальной сети» и обменяйтесь новыми кодами."
 	return false
 }
 func (p groupProfile) valid() bool {
@@ -176,7 +149,44 @@ func (p groupProfile) valid() bool {
 		ids[id.ID] = true
 		slots[id.Slot] = true
 	}
+	for _, id := range p.NoVPN {
+		if !ids[id] || id == p.Self.ID {
+			return false
+		}
+		delete(ids, id)
+	}
 	return true
+}
+func (p groupProfile) knownMember(id string) bool {
+	for _, m := range p.Members {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (p groupProfile) vpnAllowed(id string) bool {
+	for _, blocked := range p.NoVPN {
+		if id == blocked {
+			return false
+		}
+	}
+	return p.knownMember(id)
+}
+
+func (p groupProfile) withVPN(id string, on bool) groupProfile {
+	before := p.NoVPN
+	p.NoVPN = nil
+	for _, other := range before {
+		if other != id {
+			p.NoVPN = append(p.NoVPN, other)
+		}
+	}
+	if !on {
+		p.NoVPN = append(p.NoVPN, id)
+	}
+	return p
 }
 func (g *groupService) load() {
 	if g.loaded {
@@ -192,7 +202,14 @@ func (g *groupService) load() {
 	if os.IsNotExist(err) {
 		return
 	}
-	if err != nil || len(b) > 131072 || json.Unmarshal(b, &g.profile) != nil || !g.profile.valid() {
+	read := err == nil && len(b) <= 131072 && json.Unmarshal(b, &g.profile) == nil
+	if read && !validGroupStun(g.profile.Stun) {
+		// Older group settings accepted endpoints the transport could not use.
+		// Keep the room, identities and address assignments recoverable.
+		g.profile.Stun = ""
+		g.issue = "Проверьте адрес STUN в настройках сети. Пока доступен только локальный режим."
+	}
+	if !read || !g.profile.valid() {
 		g.profile = groupProfile{}
 		g.broken = true
 		g.issue = "Не удалось прочитать профиль сети. Файл сохранён без изменений."
@@ -269,6 +286,11 @@ func (g *groupService) remember(p *groupPeer) bool {
 		}
 	}
 	next.Members = append(next.Members, p.remote)
+	// A user's explicit choice only applies to this handshake. Automatic
+	// reconnects and later alias updates always preserve existing restrictions.
+	if g.pending == p && (p.access == "allow-chat" || p.access == "allow-vpn") {
+		next = next.withVPN(p.remote.ID, p.access == "allow-vpn")
+	}
 	if !g.save(next) {
 		return false
 	}
@@ -310,6 +332,7 @@ func (g *groupService) card(raw string) string {
 	return prefix + base64.RawURLEncoding.EncodeToString(b)
 }
 func readGroupCard(raw string, offer bool) (groupCard, bool) {
+	raw = cleanDirectCode(raw)
 	prefix, inside := "GA3.", "ANS3."
 	if offer {
 		prefix, inside = "OG3.", "ORB3."
@@ -318,7 +341,7 @@ func readGroupCard(raw string, offer bool) (groupCard, bool) {
 	if !strings.HasPrefix(raw, prefix) || len(raw) > 28000 {
 		return c, false
 	}
-	b, err := base64.RawURLEncoding.DecodeString(raw[len(prefix):])
+	b, err := base64.RawURLEncoding.Strict().DecodeString(raw[len(prefix):])
 	if err != nil || json.Unmarshal(b, &c) != nil || len(c.Code) > 15000 || !strings.HasPrefix(c.Code, inside) ||
 		!c.Sender.valid() || !validGroupID(c.Room) || !validGroupID(c.Founder) || !groupLabel(c.Name) || c.Subnet == 0 || c.Subnet == 255 {
 		return c, false
@@ -340,21 +363,13 @@ func (g *groupService) startPeer(r groupRequest) bool {
 	}
 	var id groupIdentity
 	var msg string
-	if r.Peer != "" {
-		known := false
-		for _, m := range g.profile.Members {
-			if m.ID == r.Peer {
-				known = true
-				break
-			}
-		}
-		if !known || g.member(r.Peer) != nil {
-			return false
-		}
+	if r.Peer != "" && (!g.profile.knownMember(r.Peer) || g.member(r.Peer) != nil) {
+		return false
 	}
 	if r.Action == "answer" {
 		c, ok := readGroupCard(r.Code, true)
 		if !ok || (r.Peer != "" && c.Sender.ID != r.Peer) {
+			g.issue = errInvalidCard.Error()
 			return false
 		}
 		local := g.profile.Stun
@@ -397,7 +412,8 @@ func (g *groupService) startPeer(r groupRequest) bool {
 	}
 	p := &groupPeer{id: unique(12), expected: r.Peer, engine: newEngine(unique(8)), born: time.Now(), remote: id}
 	cfg := g.profile.config(r.Action == "answer")
-	if p.engine.command(r.Action, cfg, msg) != nil {
+	if err := p.engine.command(r.Action, cfg, msg); err != nil {
+		g.issue = commandIssue(r.Action, err)
 		if g.joining {
 			g.profile = groupProfile{}
 			g.joining = false
@@ -424,7 +440,7 @@ func (g *groupService) action(r groupRequest) bool {
 		g.issue = "Укажите адрес своей службы STUN в формате stun:имя:порт или отключите STUN."
 		return false
 	}
-	if (r.Action == "confirm" || r.Action == "allow") && r.Peer != "" && (g.pending == nil || g.pending.remote.ID != r.Peer) {
+	if (r.Action == "confirm" || r.Action == "allow" || r.Action == "allow-chat" || r.Action == "allow-vpn") && r.Peer != "" && (g.pending == nil || g.pending.remote.ID != r.Peer) {
 		return false
 	}
 	switch r.Action {
@@ -441,10 +457,23 @@ func (g *groupService) action(r groupRequest) bool {
 	case "finish":
 		p := g.pending
 		if p == nil || p.id != r.Ticket || p.remote.ID != "" {
+			g.issue = errNoOffer.Error()
 			return false
 		}
 		c, ok := readGroupCard(r.Code, false)
-		if !ok || (r.Peer != "" && r.Peer != c.Sender.ID) || (p.expected != "" && p.expected != c.Sender.ID) || !g.modeMatches(c, g.profile.Stun) || !g.compatible(c) || p.engine.command("finish", Config{}, c.Code) != nil {
+		if !ok {
+			g.issue = errInvalidCard.Error()
+			return false
+		}
+		if c.Room != g.profile.Room || (r.Peer != "" && r.Peer != c.Sender.ID) || (p.expected != "" && p.expected != c.Sender.ID) {
+			g.issue = errWrongOffer.Error()
+			return false
+		}
+		if !g.modeMatches(c, g.profile.Stun) || !g.compatible(c) {
+			return false
+		}
+		if err := p.engine.command("finish", Config{}, c.Code); err != nil {
+			g.issue = commandIssue("finish", err)
 			return false
 		}
 		p.remote = c.Sender
@@ -466,7 +495,7 @@ func (g *groupService) action(r groupRequest) bool {
 		}
 		g.drop(g.pending)
 		return true
-	case "allow":
+	case "allow", "allow-chat", "allow-vpn":
 		p := g.pending
 		if p == nil || p.id != r.Ticket || !p.hello || p.mine || p.pipe == nil || p.pipe.ctx.Err() != nil || p.token != r.Session || !p.checks("", true) {
 			return false
@@ -474,6 +503,7 @@ func (g *groupService) action(r groupRequest) bool {
 		if !p.send("allow", nil) {
 			return false
 		}
+		p.access = r.Action
 		p.mine = true
 		g.consent(p)
 		return true
@@ -487,18 +517,38 @@ func (g *groupService) action(r groupRequest) bool {
 	case "stop":
 		g.stopDevice()
 		return true
-	case "disconnect", "forget":
+	case "vpn-on", "vpn-off", "disconnect", "forget":
+		// Online actions belong to the exact edge the user saw. An offline
+		// record has no ticket and cannot approve a pending handshake.
 		p := g.member(r.Peer)
-		if p != nil {
-			if p.id != r.Ticket {
+		if !g.profile.knownMember(r.Peer) ||
+			p != nil && (p.id != r.Ticket || !p.connected()) ||
+			p == nil && (r.Ticket != "" || g.pending != nil && g.pending.expected == r.Peer) {
+			return false
+		}
+		if r.Action == "vpn-on" || r.Action == "vpn-off" {
+			on := r.Action == "vpn-on"
+			if on && p != nil && !p.checks("", true) {
 				return false
 			}
+			if g.profile.vpnAllowed(r.Peer) == on {
+				return true
+			}
+			if !g.save(g.profile.withVPN(r.Peer, on)) {
+				return false
+			}
+			if p != nil {
+				g.publishVPN(p)
+			}
+			return true
+		}
+		if p != nil {
 			g.drop(p)
 		}
 		if r.Action == "disconnect" {
 			return p != nil
 		}
-		next := g.profile
+		next := g.profile.withVPN(r.Peer, true)
 		next.Members = nil
 		for _, m := range g.profile.Members {
 			if m.ID != r.Peer {

@@ -191,7 +191,7 @@ sealed partial class OrbitSession
         string message = result switch
         {
             WindowActivation.Ambiguous => $"В папке «{item.Name}» открыто несколько программ. Выберите нужное окно через Alt+Tab.",
-            WindowActivation.Background => $"«{item.Name}» работает в фоне. Не удалось вернуть окно. Проверьте значок в трее.",
+            WindowActivation.Background => $"«{item.Name}» работает, но не показало окно. Повторите через несколько секунд.",
             WindowActivation.Busy => $"«{item.Name}» пока не отвечает. Повторите, когда окно станет доступно.",
             WindowActivation.Unavailable => $"Окно «{item.Name}» изменилось. Нажмите на значок ещё раз.",
             _ => $"Окно «{item.Name}» можно выбрать на панели задач."
@@ -212,14 +212,21 @@ sealed partial class OrbitSession
             menu.Items.Clear();
             if (WindowGroupFor(entry) is { } group)
             {
+                bool background = group.Windows.Any(window => window.InBackground);
+                bool client = System.IO.Path.GetFileName(group.Executable).ToLowerInvariant() is
+                    "steam.exe" or "steamwebhelper.exe" or "aura.exe";
+                if (client || background)
+                    AddMenu(menu, client ? "Показать главное окно" : "Вернуть из фона",
+                        () => _ = ActivateApp(entry.Item, origin, group, runningOnly: true));
                 var windows = group.Windows.Where(window => window.Handle != 0).ToArray();
                 foreach (var window in windows)
                 {
+                    if (client && window.InBackground) continue;
                     string caption = window.Title.Length <= 70 ? window.Title : window.Title[..67] + "…";
                     AddMenu(menu, window.InBackground ? "В фоне: " + caption : caption,
                         () => _ = ActivateApp(entry.Item, origin, group, window));
                 }
-                if (group.Windows.Any(window => window.InBackground))
+                if (background && !client)
                     AddMenu(menu, "Перейти в системный трей", RevealNotificationArea);
                 if (menu.Items.Count > 0) menu.Items.Add(new Separator());
                 var foreground = RunningApps.GetForegroundWindow();
@@ -237,7 +244,8 @@ sealed partial class OrbitSession
                     terminate.Click += (_, _) => EndDockTask(entry);
                     menu.Items.Add(terminate);
                 }
-                if (entry.Item.Target.Length > 0) menu.Items.Add(new Separator());
+                if (entry.Item.Target.Length > 0 && menu.Items.Count > 0 && menu.Items[menu.Items.Count-1] is not Separator)
+                    menu.Items.Add(new Separator());
             }
             if (entry.Item.Target.Length == 0) return;
             var actions = ItemMenu(entry.Item);

@@ -61,7 +61,7 @@ sealed partial class GameConsoleWindow
         ToggleChatPanel();
     }
 
-    enum QuickDestination { Chat, Meters, Queue }
+    enum QuickDestination { Chat, Meters, Queue, Appearance }
     (QuickDestination Page, string Text, string? Key)? quickReturn;
 
     void LeaveQuickFor(QuickDestination page)

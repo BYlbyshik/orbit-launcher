@@ -16,9 +16,20 @@ namespace Orbit;
 // production lifecycle, suppressing activation and visible painting on the host.
 sealed partial class OrbitSession
 {
-    void CapturePaletteSettings(int width, int height)
+    static T? SettingsPart<T>(DependencyObject root, Func<T, bool> match) where T : FrameworkElement
+    {
+        if (root is T part && match(part)) return part;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            if (SettingsPart(VisualTreeHelper.GetChild(root, i), match) is { } found) return found;
+        return null;
+    }
+
+    Border CapturePaletteSettings(int width, int height, string? shot = null, string? query = null)
     {
         // Only the isolated profile's settings panel, never the desktop or real shortcuts.
+        if (settingsGroup == SettingsGroup.Mobile && (mobileHost != null || settings.MobileShortcuts.Count != 0 ||
+            settings.MobileLook.Wallpaper != null || phonePage == PhonePage.Connection))
+            throw new InvalidOperationException("Phone screenshots require synthetic offline panels only.");
         var canvas = new Border
         {
             Background = DesktopLiquid ? backdrop?.Background : Visuals.Brush(settings.ThemeBackground),
@@ -28,12 +39,80 @@ sealed partial class OrbitSession
         canvas.Measure(size);
         canvas.Arrange(new Rect(size));
         canvas.UpdateLayout();
+        if (query != null)
+        {
+            var box = SettingsPart<TextBox>(canvas, box => AutomationProperties.GetName(box) == "Найти настройку")
+                ?? throw new InvalidOperationException("Settings search missing.");
+            box.Text = query;
+            canvas.UpdateLayout();
+        }
+        if (settingsGroup == SettingsGroup.Mobile)
+        {
+            var board = SettingsPart<MobileBoardPreview>(canvas, preview => preview.ActualWidth > 0)
+                ?? throw new InvalidOperationException("Phone preview missing.");
+            var bounds = board.TransformToAncestor(canvas).TransformBounds(new Rect(board.RenderSize));
+            if (bounds.Width < 320 || bounds.Height < 235 || bounds.Bottom > height || bounds.Right > width ||
+                SettingsPart<TextBlock>(board, t => t.Text == "36%") is null)
+                throw new InvalidOperationException($"Phone preview clipped or missing sample data: {bounds}.");
+        }
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(canvas);
+        var pixels = new int[width * height];
+        bitmap.CopyPixels(pixels,width * 4,0);
+        if (pixels.Distinct().Take(20).Count() < 20) throw new InvalidOperationException("Blank settings image.");
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        using var output = File.Create($"desktop-{(DesktopLiquid ? "liquid" : "theme")}-{width}.png");
+        shot ??= DesktopLiquid ? "liquid" : "theme";
+        using var output = File.Create($"desktop-{shot}-{width}.png");
         encoder.Save(output);
+        return canvas;
+    }
+
+    void CheckSettingsNavigation()
+    {
+        var before = (settingsGroup, appearancePage, phonePage, phoneLandscape, settings.MobileLandscape, settings.MobilePortrait);
+        try
+        {
+            settings.MobileLandscape = new()
+            {
+                new(Guid.NewGuid(), 2, 1, WidgetMetric.Cpu), new(Guid.NewGuid(), 2, 1, WidgetMetric.Gpu),
+                new(Guid.NewGuid(), 2, 1, WidgetMetric.Memory), new(Guid.NewGuid(), 2, 1, Status: MobileStatusWidget.Aura),
+                new(Guid.NewGuid(), 2, 1, WidgetMetric.DiskUsed), new(Guid.NewGuid(), 2, 1, Status: MobileStatusWidget.Call)
+            };
+            settings.MobilePortrait = settings.MobileLandscape.Select((cell, index) =>
+                index % 2 == 0 ? cell : cell with { Columns = 1 }).ToList();
+            phoneLandscape = true;
+            var canvas = CapturePaletteSettings(920, 660, "settings-search", "прозрачность");
+            void Search(string query, string label)
+            {
+                var box = SettingsPart<TextBox>(canvas, field => AutomationProperties.GetName(field) == "Найти настройку")
+                    ?? throw new InvalidOperationException("Lost search field.");
+                box.Text = query;
+                canvas.UpdateLayout();
+                var result = SettingsPart<Button>(canvas, b => AutomationProperties.GetName(b) == label)
+                    ?? throw new InvalidOperationException($"No settings result for {query}.");
+                result.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                canvas.UpdateLayout();
+                if (box.Text.Length != 0) throw new InvalidOperationException("Settings search did not dismiss.");
+            }
+            Search("ДОКа прозрачность", "Оформление · Прозрачность дока");
+            if (settingsGroup != SettingsGroup.Appearance || appearancePage != AppearancePage.Colors)
+                throw new InvalidOperationException("Search did not open the colour page.");
+            Search("раскладка", "Телефон · Панель запуска");
+            if (settingsGroup != SettingsGroup.Mobile || phonePage != PhonePage.Panel || mobileHost != null)
+                throw new InvalidOperationException("Phone panel route started a host or selected the wrong tab.");
+            CapturePaletteSettings(1100, 850, "phone-panel");
+            Search("обои телефон", "Телефон · Оформление телефона");
+            if (settingsGroup != SettingsGroup.Mobile || phonePage != PhonePage.Style)
+                throw new InvalidOperationException("Search did not select phone appearance.");
+            phoneLandscape = false;
+            CapturePaletteSettings(850, 885, "phone-portrait");
+            Console.WriteLine("Settings search, nested routes and synthetic phone previews passed.");
+        }
+        finally
+        {
+            (settingsGroup, appearancePage, phonePage, phoneLandscape, settings.MobileLandscape, settings.MobilePortrait) = before;
+        }
     }
 
     internal async Task CheckWindowsCycle()
@@ -70,6 +149,12 @@ sealed partial class OrbitSession
         settingsGroup = SettingsGroup.Appearance;
         Open("Настройки");
         launcher.UpdateLayout();
+        Check(settings.GameFollowTheme && PhoneFollowsTheme, "new profile should follow Orbit");
+        Press(Named(chrome, "Игровой режим · Цвета Orbit") ?? throw new InvalidOperationException("Game link missing"));
+        launcher.UpdateLayout();
+        Press(Named(chrome, "Телефон · Цвета Orbit") ?? throw new InvalidOperationException("Phone link missing"));
+        launcher.UpdateLayout();
+        Check(!settings.GameFollowTheme && !PhoneFollowsTheme, "explicit independent palettes");
         var originalMobile = settings.MobileLook;
         var originalGame = settings.GameConsoleTheme;
         Press(Named(chrome, "Жидкое стекло") ?? throw new InvalidOperationException("Liquid swatch missing."));
@@ -112,6 +197,7 @@ sealed partial class OrbitSession
         Check(settings.GameConsoleTheme == GameConsoleTheme.Crimson &&
             settings.MobileLook == originalMobile.WithTheme(GameConsoleTheme.Crimson) &&
             Named(chrome, "Общая тема · Рубин") is { IsEnabled: false }, "one-shot theme not applied");
+        CheckSettingsNavigation();
         Open();
         var identity = await GetLocalChat();
         var phone = mobileHost = new MobileHost(MobileFolder, System.Net.IPAddress.Loopback, DispatchMobileLaunch, port: 0);

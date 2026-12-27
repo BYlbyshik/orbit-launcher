@@ -302,6 +302,7 @@ sealed partial class GameConsoleWindow
         double width = Math.Floor((ActualWidth > 0 ? ActualWidth : Width) - ConsoleShell.Margin.Left - ConsoleShell.Margin.Right);
         if (QuickWidgetsActive) width = Math.Min(width, QuickLayer.MaxWidth);
         if (width <= 0) return;
+        width = ArrangeShowcaseFooter(width);
         ClockWidthValue.Text = $"{appearance.ClockWidth}%";
         PhotoWidthValue.Text = $"{appearance.PhotoWidth}%";
         var widgets = Math.Min(consoleTextScale, 1.24);
@@ -345,8 +346,8 @@ sealed partial class GameConsoleWindow
         MeterPageButton.Visibility = meterPageCount > 1 ? Visibility.Visible : Visibility.Collapsed;
         double weight = 0;
         for (int i = first; i < last; i++) weight += Weight(readings[i]);
-        double limit = last - first >= 3 && (QuickWidgetsActive || readings.Any(row => row.Dial != null)) ? 392 : 252;
-        double unit = Math.Clamp((room - 7 * (last - first)) / Math.Max(1, weight), 1, limit * consoleTextScale);
+        double limit = QuickWidgetsActive ? (last - first >= 3 ? 392 : 252) * consoleTextScale : width;
+        double unit = Math.Clamp((room - 7 * (last - first)) / Math.Max(1, weight), 1, limit);
         bool changed = false;
         for (int i = 0; i < readings.Length; i++)
         {
@@ -441,11 +442,11 @@ sealed partial class GameConsoleWindow
             }
             var border = new Border
             {
-                Child = face, CornerRadius = new CornerRadius(13),
+                Child = face, CornerRadius = new CornerRadius(19),
                 Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 0, 6, 0), BorderThickness = new Thickness(1)
             };
-            border.SetResourceReference(Border.BackgroundProperty, "ConsolePanel");
-            border.SetResourceReference(Border.BorderBrushProperty, "ConsoleEdge");
+            border.SetResourceReference(Border.BackgroundProperty, "ConsoleDockSurface");
+            border.SetResourceReference(Border.BorderBrushProperty, "ConsoleGlassEdge");
 
             border.SetResourceReference(HeightProperty, "ConsoleMeterHeight");
             border.ToolTip = WidgetMetrics.Label(row.Card.Metric) + (row.Card.Source.Length == 0 ? "" : $" · {row.Card.Source}");

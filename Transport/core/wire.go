@@ -216,20 +216,18 @@ func (w *wire) rtc() error {
 		if err != nil {
 			return err
 		}
-		// The answering peer starts ICE before the other person copies ANS2.
-		// Only a local opt-in can extend retries on a small validated offer.
+		// The answering peer starts ICE before the other person copies the answer.
+		// Only a local opt-in can extend retries on a validated offer.
 		if c.ExtendedICE && w.side == 1 {
 			var offer webrtc.SessionDescription
 			if json.Unmarshal([]byte(c.direct.offer.Payload), &offer) == nil && validateCandidateSDP(offer.SDP, true) == nil {
 				h, s := directCounts(offer.SDP)
-				if h+s > 0 && h+s <= 2 {
+				if limit := answerCheckLimit(h, s); limit > 0 {
 					// Pion v4.2.1 checks every 200 ms. The outer answer timer
 					// cancels after 180 s. Stop earlier on success or cancel.
-					se.SetICEMaxBindingRequests(920)
+					se.SetICEMaxBindingRequests(limit)
 					stats.Extended = true
 					w.note("ICE • продлены повторы на время ввода ответа")
-				} else {
-					w.note("ICE • много адресов, обычный лимит повторов")
 				}
 			}
 		}
@@ -424,8 +422,6 @@ func (w *wire) rtc() error {
 				if withSTUN {
 					stats.Selected = pair.Local.Typ.String() + " ↔ " + pair.Remote.Typ.String()
 					update()
-				} else if direct {
-					w.note(fmt.Sprintf("UDP • %s:%d ↔ %s:%d", pair.Local.Address, pair.Local.Port, pair.Remote.Address, pair.Remote.Port))
 				}
 			}
 			w.write = dc.Send

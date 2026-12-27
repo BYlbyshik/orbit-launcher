@@ -48,7 +48,7 @@
             <Grid Width="44" Height="44">
               <Border x:Name="Artwork" CornerRadius="15" Background="{DynamicResource ConsoleHover}"/>
               <TextBlock x:Name="Mark" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="20"
-                         Foreground="{DynamicResource ConsoleAccent}" Text="&#xECAA;"/>
+                         Foreground="{DynamicResource ConsoleAccentText}" Text="&#xECAA;"/>
               <StackPanel x:Name="Voice" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Border Width="3" Height="7" CornerRadius="2" Background="{DynamicResource ConsoleAccent}" VerticalAlignment="Center"/>
                 <Border x:Name="LevelLeft" Width="3" Height="16" Margin="3,0" CornerRadius="2" Background="{DynamicResource ConsoleAccent}" VerticalAlignment="Center"/>
@@ -58,7 +58,7 @@
             </Grid>
           </Button>
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-            <Button x:Name="Switch" Click="SwitchPage" Visibility="Collapsed" Foreground="{DynamicResource ConsoleAccent}" />
+            <Button x:Name="Switch" Click="SwitchPage" Visibility="Collapsed" Foreground="{DynamicResource ConsoleAccentText}" />
             <StackPanel x:Name="CallActions" Orientation="Horizontal" Visibility="Collapsed">
               <Button x:Name="Answer" Content="&#xE717;" ToolTip="Ответить" AutomationProperties.Name="Ответить"
                       Click="AnswerClick" Foreground="{DynamicResource ConsoleInk}" Background="{DynamicResource ConsoleAccent}"/>

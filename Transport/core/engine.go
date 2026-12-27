@@ -29,6 +29,7 @@ type Result struct {
 }
 type Message struct{ Time, From, Body, State, ID string }
 type View struct {
+	PathHint                  string
 	Paused                    bool
 	Queued, Held              int
 	Verify                    string
@@ -110,7 +111,10 @@ func (e *Engine) stop() {
 		e.cancel()
 		<-e.done
 		e.cancel = nil
-		e.status("Остановлено")
+		e.mu.Lock()
+		e.view.State = "Остановлено"
+		e.view.PathHint = ""
+		e.mu.Unlock()
 	}
 }
 func (e *Engine) command(action string, c Config, msg string) error {
@@ -577,6 +581,12 @@ case "file2":
 				}
 			case "x3":
 				if enabled && !up.IsZero() && ext.ready() {
+					if len(v.Text) > 0 && v.Text[0] == 'n' {
+						// Best effort: stale advertisements must never evict a call
+						// or disconnect a peer whose panel is temporarily asleep.
+						ext.receiveNetworkSignal(v, lastPacket)
+						continue
+					}
 					if obj, ok := ext.stream.read(v); ok {
 						select {
 						case ext.rx <- obj:

@@ -200,7 +200,8 @@ static partial class RunningApps
             if (!processes.TryGetValue(pid, out var identity))
                 identity = processes[pid] = ProcessIdentity(pid);
             var (path, modelId, started) = identity;
-            string target = modelId.Length > 0 ? AppsFolder + modelId : path;
+            string? steam = SteamClientForHelper(path);
+            string target = steam ?? (modelId.Length > 0 ? AppsFolder + modelId : path);
             if (!visible && (started <= 0 || SystemHosts.Contains(Path.GetFileName(path)))) return true;
             if (includeHiddenFor is not null &&
                 !Matches(includeHiddenFor, new RunningApp(target, new Item("", target), path, modelId, Array.Empty<RunningWindow>())))
@@ -209,7 +210,7 @@ static partial class RunningApps
             string key = target.Length == 0 ? $"window:{window}" : target;
             if (!entries.TryGetValue(key, out var group))
             {
-                string name = AppName(path, title.ToString());
+                string name = steam != null ? "Steam" : AppName(path, title.ToString());
                 group = new RunningApp(key, new Item(name, target), path, modelId, new List<RunningWindow>());
                 entries.Add(key, group);
             }
@@ -449,6 +450,9 @@ static partial class RunningApps
     {
         string target = pin.Target;
         if (string.Equals(target, app.Item.Target, StringComparison.OrdinalIgnoreCase)) return target.Length > 0;
+        if (target.Equals(SteamMain, StringComparison.OrdinalIgnoreCase))
+            return SteamClientForHelper(app.Executable) != null ||
+                app.Executable.Equals(Path.Combine(Catalog.SteamRoot(),"steam.exe"),StringComparison.OrdinalIgnoreCase);
         if (target.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
             return Catalog.SteamFolder(pin) is { Length: > 0 } directory && GameConsoleRun.IsBelow(app.Executable, directory);
         if (target.Equals("calculator:", StringComparison.OrdinalIgnoreCase))
@@ -460,19 +464,23 @@ static partial class RunningApps
         {
             var link = ResolveShortcut(target);
             if (link.Versioned) return link.MatchesVersion(app.Executable);
+            if (link.HasArguments && Path.GetFileName(link.Executable).Equals("steam.exe", StringComparison.OrdinalIgnoreCase))
+                return false;
             target = link.Executable;
         }
         if (!target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || app.Executable.Length == 0) return false;
         target = Environment.ExpandEnvironmentVariables(target);
         if (Path.IsPathRooted(target))
-            return string.Equals(target, app.Executable, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(target, app.Executable, StringComparison.OrdinalIgnoreCase) ||
+                (Path.GetFileName(target).Equals("steam.exe", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(target, SteamClientForHelper(app.Executable), StringComparison.OrdinalIgnoreCase));
         return string.Equals(Path.GetFileName(target), Path.GetFileName(app.Executable), StringComparison.OrdinalIgnoreCase);
     }
 
     // Squirrel shortcuts point to Update.exe --processStart "Name.exe".
     // Derive an identity for matching only. Launch still uses the original
     // shortcut, and arbitrary arguments never become executable paths.
-    internal readonly record struct ShortcutDestination(string Executable, bool Versioned = false)
+    internal readonly record struct ShortcutDestination(string Executable, bool Versioned = false, bool HasArguments = false)
     {
         internal bool MatchesVersion(string file)
         {
@@ -518,7 +526,8 @@ static partial class RunningApps
             link = ((dynamic)shell!).CreateShortcut(path);
             string target = (string)((dynamic)link!).TargetPath ?? "";
             resolved = Path.GetFileName(target).Equals("Update.exe", StringComparison.OrdinalIgnoreCase)
-                ? UpdaterDestination(target, (string)((dynamic)link!).Arguments ?? "") : new ShortcutDestination(target);
+                ? UpdaterDestination(target, (string)((dynamic)link!).Arguments ?? "") :
+                new ShortcutDestination(target, HasArguments: !string.IsNullOrWhiteSpace((string?)((dynamic)link!).Arguments));
         }
         catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or ArgumentNullException) { }
         finally
@@ -542,7 +551,7 @@ static partial class RunningApps
     };
 
     public static bool CanTerminate(RunningApp app) =>
-        app.Executable.Length > 0 && !SystemHosts.Contains(Path.GetFileName(app.Executable))
+        app.Executable.Length > 0 && SteamClientForHelper(app.Executable) == null && !SystemHosts.Contains(Path.GetFileName(app.Executable))
         && app.Windows.Any(IsAppProcess);
 
     static bool IsAppProcess(RunningWindow window) => window.AppProcessId > 4 &&

@@ -54,6 +54,11 @@ static partial class RunningApps
         if (!current()) return WindowActivation.Unavailable;
         if (item.Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) ShortcutPaths.TryRemove(item.Target, out _);
         if (selected is not null && !OwnsWindow(selected)) return WindowActivation.Unavailable;
+        if (selected == null && (IsAppTarget(item.Target) || item.Target.Equals(SteamMain, StringComparison.OrdinalIgnoreCase)))
+        {
+            var client = await TryClientActivation(item, current, beforeRestore).ConfigureAwait(false);
+            if (client.Handled) return client.Result;
+        }
         if (selected is null && group is null && item.Target.StartsWith("steam:", StringComparison.OrdinalIgnoreCase) &&
             Catalog.SteamFolder(item, resolvePin: true) is { Length: > 0 })
         {
@@ -137,6 +142,9 @@ static partial class RunningApps
         if (path.Length == 0 || SystemHosts.Contains(Path.GetFileName(path)) || started != target.ProcessStarted ||
             !Matches(item, new RunningApp(path, new Item("", model.Length > 0 ? AppsFolder + model : path),
                 path, model, Array.Empty<RunningWindow>()))) return WindowActivation.Background;
+        if (KnownClient(path) is { } client && !(item.Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) &&
+            ResolveShortcut(item.Target).HasArguments))
+            return await RequestClientWindow(client, current).ConfigureAwait(false);
         // Never derive a tray command from a window caption, a user-assigned
         // shortcut name or a song title. Only the matched executable's identity.
         string[] names = new[] { Path.GetFileNameWithoutExtension(path), AppName(path, "") }

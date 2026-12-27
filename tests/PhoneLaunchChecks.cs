@@ -235,7 +235,7 @@ sealed partial class OrbitSession
             var next = Request("panel-watch", panelRevision: board, gameRevision: known);
             var id = Guid.NewGuid();
             Check(State(await Request("launch", id)) == "accepted" && launched == 1 &&
-                console.WindowState == WindowState.Minimized, "approved launch");
+                console.WindowState == WindowState.Normal && !console.IsVisible, "approved launch changed the hidden console before a foreground match");
             Check(State(await Request("launch", id)) == "duplicate" && launched == 1, "duplicate launch");
             host.UpdateGameActivity(item.Target, true);
             var activity = await next.WaitAsync(TimeSpan.FromSeconds(3), token);

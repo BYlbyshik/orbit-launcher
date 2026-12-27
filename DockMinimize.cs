@@ -24,7 +24,7 @@ sealed partial class OrbitSession
         minimizeCallback = (_, _, window, objectId, childId, _, _) =>
         {
             if (window == 0 || objectId != 0 || childId != 0 || exiting || DesktopWorkPaused || !settings.DockEffects ||
-                settings.MinimizeEffect == DockMinimizeEffect.Off || !SystemParameters.ClientAreaAnimation) return;
+                settings.MinimizeEffect == DockMinimizeEffect.Off || !OrbitPalette.MotionEnabled) return;
             app.Dispatcher.BeginInvoke(DispatcherPriority.Background, () => AnimateMinimize(window));
         };
         minimizeHook = SetWinEventHook(MinimizeStart, MinimizeStart, 0, minimizeCallback, 0, 0, 2);
@@ -40,7 +40,7 @@ sealed partial class OrbitSession
     void AnimateMinimize(nint window)
     {
         if (exiting || !dock.IsVisible || DesktopWorkPaused || settings.MinimizeEffect == DockMinimizeEffect.Off ||
-            !settings.DockEffects || !SystemParameters.ClientAreaAnimation) return;
+            !settings.DockEffects || !OrbitPalette.MotionEnabled) return;
         var now = Environment.TickCount64;
         if (window == lastMinimized && now - lastMinimizedAt < 400) return;
         var group = runningApps.FirstOrDefault(app => app.Windows.Any(entry => entry.Handle == window));

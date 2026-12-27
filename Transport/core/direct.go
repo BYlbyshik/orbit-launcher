@@ -41,6 +41,47 @@ type directDisplay struct {
 	Code, Stage      string
 }
 
+// Only these fixed, non-sensitive errors are safe to display in the UI.
+var (
+	errInvalidCard    = errors.New("Неверный код. Скопируйте его целиком и проверьте тип.")
+	errWrongOffer     = errors.New("Ответ от другого приглашения. Попросите ответ на текущий код.")
+	errOwnCard        = errors.New("Это код вашего устройства. Введите код собеседника.")
+	errExpiredOffer   = errors.New("Приглашение истекло. Создайте новое.")
+	errNoOffer        = errors.New("Нет активного приглашения. Создайте новое.")
+	errNeedInternet   = errors.New("Приглашение для режима «Через интернет». Выберите его и укажите STUN.")
+	errNeedLocal      = errors.New("Приглашение для режима «По локальной сети». Выберите его и повторите.")
+)
+
+func commandIssue(action string, err error) string {
+	switch err {
+	case errInvalidSTUN, errInvalidCard, errWrongOffer, errOwnCard, errExpiredOffer, errNoOffer, errNeedInternet, errNeedLocal:
+		return err.Error()
+	}
+	if action == "answer" || action == "finish" {
+		return errInvalidCard.Error()
+	}
+	return "Проверьте режим и состояние соединения."
+}
+
+func failureState(phase, mode string, connected bool) string {
+	if connected {
+		return "Связь прервана"
+	}
+	switch phase {
+	case "offer":
+		return errExpiredOffer.Error()
+	case "preparing":
+		return "Не удалось подготовить соединение. Проверьте подключение к сети."
+	}
+	if mode == "direct-rtc" {
+		return "Нет подходящего сетевого пути. Для разных сетей выберите «Через интернет» на обоих устройствах."
+	}
+	if mode == directSTUNMode {
+		return "Нет подходящего сетевого пути. Проверьте доступность UDP и STUN с обеих сторон и обменяйтесь новыми кодами."
+	}
+	return "Нет соединения"
+}
+
 func validateDirectSDP(s string) error { return validateCandidateSDP(s, false) }
 func validateCandidateSDP(s string, allowSTUN bool) error {
 	bad := errors.New("для прямого WebRTC нужны только UDP-адреса устройств и один канал данных")
@@ -124,7 +165,7 @@ func parseCard(s string, answer bool) (directCard, error) {
 			return c, fail
 		}
 	}
-	if len(c.ID) != 24 || len(c.Device) != 16 || len(c.Public) != 64 {
+	if len(c.ID) != 24 || len(c.Device) != 16 || len(c.Public) != 64 || compactMode(c.Mode) && !validCompactPayload(c) {
 		return c, fail
 	}
 	return c, nil
@@ -179,16 +220,22 @@ func (e *Engine) finishDirect(s string) error {
 	defer e.mu.Unlock()
 	d := e.direct
 	if d == nil || d.side != 0 || e.exchange.Stage != "offer" || !e.view.Running {
-		return errors.New("Сначала создайте приглашение")
+		if e.view.State == errExpiredOffer.Error() {
+			return errExpiredOffer
+		}
+		return errNoOffer
+	}
+	if !e.exchange.expires.IsZero() && !time.Now().Before(e.exchange.expires) {
+		return errExpiredOffer
 	}
 	if c.ID != d.offer.ID || c.Mode != d.offer.Mode || d.compact != strings.HasPrefix(cleanDirectCode(s), compactAnswer) {
-		return errors.New("Ответ относится к другому приглашению")
+		return errWrongOffer
 	}
 	if c.Device == e.view.Device || c.Public == d.offer.Public {
-		return errors.New("Ответ от этого же устройства")
+		return errOwnCard
 	}
 	e.exchange = directDisplay{Stage: "checking"}
-	e.view.State = "Проверяем путь"
+	e.view.State = "Код принят, проверяем путь"
 	d.reply <- c
 	return nil
 }
@@ -232,9 +279,15 @@ func (e *Engine) startDirect(action string, c Config, msg string) error {
 		}
 		d.compact = strings.HasPrefix(cleanDirectCode(msg), compactOffer)
 		if d.offer.Device == id {
-			return errors.New("Приглашение создано этим устройством")
+			return errOwnCard
 		}
 		if c.Mode != d.offer.Mode {
+			if d.offer.Mode == directSTUNMode {
+				return errNeedInternet
+			}
+			if d.offer.Mode == "direct-rtc" {
+				return errNeedLocal
+			}
 			return fmt.Errorf("Выберите режим приглашения: %s", d.offer.Mode)
 		}
 		d.answer = directCard{ID: d.offer.ID, Mode: c.Mode, Device: id, Public: peerKey, Answer: true}
@@ -247,7 +300,7 @@ func (e *Engine) startDirect(action string, c Config, msg string) error {
 	e.done = make(chan struct{})
 	e.mu.Lock()
 	e.direct = d
-e.view = View{Device:id}
+	e.view = View{Device: id}
 	e.exchange = directDisplay{Stage: "preparing"}
 	e.view.Running = true
 	e.view.State = "Подготовка"
@@ -258,14 +311,10 @@ e.view = View{Device:id}
 		r := e.session(ctx, c, Plan{d.offer.ID, c.Mode, 0}, d.side, false)
 		e.mu.Lock()
 		e.direct = nil
+		e.view.State = failureState(e.exchange.Stage, c.Mode, r.Connected)
 		e.exchange = directDisplay{}
 		e.view.Running = false
 		e.view.Verify = ""
-		if !r.Connected {
-			e.view.State = "Нет соединения"
-		} else {
-			e.view.State = "Связь прервана"
-		}
 		e.mu.Unlock()
 	}()
 	return nil
@@ -331,7 +380,12 @@ func (e *Engine) openDirect(w *wire, r *Result, timer *time.Timer) error {
 		err = w.directOnion(w.c.Extra, exchange)
 	case "direct-rtc", directSTUNMode:
 		if w.p.Mode == directSTUNMode {
-			w.iceReport = func(stats directICEStats) { e.mu.Lock(); r.ICE = &stats; e.mu.Unlock() }
+			w.iceReport = func(stats directICEStats) {
+				e.mu.Lock()
+				r.ICE = &stats
+				e.view.PathHint = stats.pathHint()
+				e.mu.Unlock()
+			}
 			e.status("Собираем адреса через STUN")
 		}
 		w.exchange = exchange

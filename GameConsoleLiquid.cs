@@ -26,13 +26,13 @@ sealed partial class GameConsoleWindow
     void PaintLiquidGlass()
     {
         if (!LiquidEnabled) { Resources["LiquidSheen"] = Brushes.Transparent; return; }
-        Color ruby = Color.FromRgb(255, 43, 69);
+        Color ruby = ((SolidColorBrush)Resources["ConsoleAccent"]).Color;
         Resources["LiquidSheen"] = Frozen(new LinearGradientBrush(new GradientStopCollection
         {
             new(WithAlpha(Colors.White, 38), 0), new(WithAlpha(Colors.White, 7), .32),
             new(WithAlpha(ruby, 2), .73), new(WithAlpha(ruby, 23), 1)
         }, new Point(.12, 0), new Point(.26, 1)));
-        if (paint.Edge == null)
+        if (!followOrbit && paint.Edge == null)
             Resources["ConsoleGlassEdge"] = Frozen(new LinearGradientBrush(new GradientStopCollection
             {
                 new(Color.FromArgb(159, 255, 222, 222), 0), new(WithAlpha(ruby, 62), .23),
@@ -88,12 +88,13 @@ sealed partial class GameConsoleWindow
 
     void LiquidPulse(object sender, bool press)
     {
-        if (!LiquidEnabled || !ConsoleMotion || !IsConsoleForeground || sender is not Button button ||
+        if (!GlassEnabled || !ConsoleMotion || !IsConsoleForeground || sender is not Button button ||
             !button.IsEnabled || button.Template?.FindName("Glint", button) is not Border gleam) return;
+        Color tint = ((SolidColorBrush)Resources["ConsoleAccent"]).Color;
         var source = new RadialGradientBrush(new GradientStopCollection
         {
-            new(Color.FromArgb(118, 255, 221, 216), 0), new(Color.FromArgb(87, 255, 33, 54), .35),
-            new(Color.FromArgb(0, 255, 46, 65), 1)
+            new(WithAlpha(Blend(tint, Colors.White, .85), 118), 0), new(WithAlpha(tint, 87), .35),
+            new(WithAlpha(tint, 0), 1)
         }) { RadiusX = press ? .9 : .61, RadiusY = press ? 1.6 : 1.18 };
         transitions.Finish(gleam);
         gleam.Background = source;

@@ -26,6 +26,10 @@ var errCompact = errors.New("Код Orbit 3 неполный или повреж
 
 func cleanDirectCode(s string) string {
 	s = strings.Join(strings.Fields(s), "")
+	s = strings.Trim(s, "\uFEFF\u200B")
+	for len(s) >= 2 && s[0] == s[len(s)-1] && strings.ContainsRune("`*\"", rune(s[0])) {
+		s = s[1 : len(s)-1]
+	}
 	// Messaging apps can escape an underscore or replace a pair with '*'.
 	s = strings.ReplaceAll(s, "\\_", "_")
 	return strings.ReplaceAll(s, "*", "__")

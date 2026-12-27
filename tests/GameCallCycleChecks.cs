@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -116,7 +117,7 @@ sealed partial class OrbitSession
                 panel.WindowState == WindowState.Normal && Equals(panel.PlayButton.Content, "Продолжить") &&
                 gameRun?.Window == cycleWindow && localCall == call && call.MicMuted, "return to library");
             desktopReady = true;
-            var exit = CallTree<Button>(panel).Single(b => Equals(b.Content, "Выйти в Windows"));
+            var exit = CallTree<Button>(panel).Single(b => AutomationProperties.GetName(b) == "Выйти в Windows");
             AssertChat(exit.IsVisible, "exit button is inaccessible");
             GameConsoleWindow.PressChat(exit);
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);

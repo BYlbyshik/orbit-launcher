@@ -34,10 +34,11 @@ type extensionRequest struct {
 }
 type extensionPort struct {
 	extensionInfo
-	ctx    context.Context
-	tx     chan extensionRequest
-	rx     chan extensionEvent
-	stream fragmentStream
+	ctx     context.Context
+	tx      chan extensionRequest
+	rx      chan extensionEvent
+	stream  fragmentStream
+	signals networkSignals
 }
 type fragmentStream struct {
 	id          string
@@ -50,6 +51,9 @@ func newExtensions(ctx context.Context, uri string) *extensionPort {
 	return &extensionPort{extensionInfo: extensionInfo{Session: unique(12), Stun: uri}, ctx: ctx, tx: make(chan extensionRequest, 16), rx: make(chan extensionEvent, 48)}
 }
 func validEvent(v extensionEvent) bool {
+	if v.Lane == "network" {
+		return validNetworkSignal(v.Data)
+	}
 	return (v.Lane == "call" || v.Lane == "file") && len(v.Data) > 1 && len(v.Data) <= extensionMax && v.Data[0] == '{' && json.Valid(v.Data)
 }
 func deliverFrames(v extensionEvent, send func(string, string, string) error) error {
@@ -74,7 +78,7 @@ func (f *fragmentStream) read(p Packet) (extensionEvent, bool) {
 	}
 	lane := p.Text[0]
 	i, n := int(p.Text[1])-'0', int(p.Text[2])-'0'
-	if (lane != 'c' && lane != 'f') || n < 1 || n > 9 || i < 0 || i >= n {
+	if (lane != 'c' && lane != 'f' && lane != 'n') || n < 1 || n > 9 || i < 0 || i >= n {
 		return zero, false
 	}
 	if i == 0 {
@@ -95,6 +99,8 @@ func (f *fragmentStream) read(p Packet) (extensionEvent, bool) {
 	name := "file"
 	if lane == 'c' {
 		name = "call"
+	} else if lane == 'n' {
+		name = "network"
 	}
 	v := extensionEvent{Lane: name, Data: f.data}
 	*f = fragmentStream{}
@@ -162,6 +168,16 @@ func (e *Engine) extHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil || json.Unmarshal(raw, &event) != nil || !(validEvent(event) && ready || event.Lane == "confirm" || event.Lane == "retry" && ready || event.Lane == "forget") {
 		http.Error(w, "проверьте код пары и размер", 400)
 		return
+	}
+	if event.Lane == "network" {
+		e.mu.Lock()
+		allowed := e.ext == x && e.view.Online && x.ready() && !e.view.Paused &&
+			len(x.tx) < cap(x.tx)/2 && x.signals.allowSend(time.Now())
+		e.mu.Unlock()
+		if !allowed {
+			http.Error(w, "объявления временно недоступны", http.StatusTooManyRequests)
+			return
+		}
 	}
 	req := extensionRequest{event, make(chan error, 1)}
 	select {

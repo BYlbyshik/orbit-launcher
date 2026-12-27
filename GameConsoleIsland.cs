@@ -24,10 +24,16 @@ sealed partial class GameConsoleWindow
         ConfigureIslandHotkey();
     }
 
-    internal nint IslandForeground()
+    internal nint CurrentForeground()
     {
         if (closed) return 0;
         var foreground = Native.GetForegroundWindow();
+        return foreground;
+    }
+
+    internal nint IslandForeground()
+    {
+        var foreground = CurrentForeground();
         if (foreground == 0) return 0;
         if (IsConsoleForeground && source?.Handle == foreground) return foreground;
         return islandGame?.Handle == foreground ? foreground : 0;

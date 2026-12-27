@@ -47,7 +47,9 @@ sealed partial class GameConsoleWindow : Window
     readonly string?[] categorySelections = new string?[3];
     GameConsoleTheme theme;
     HwndSource? source;
-    bool hotkey, gameChatHotkey, closed, loading = true, loadedOnce, launching, consoleActive, changingLibrary;
+    bool hotkey, gameChatHotkey, closed, loading = true, loadedOnce, consoleActive, changingLibrary;
+    GameConsoleEntry? launchRequest;
+    bool launching => launchRequest is not null;
     string consoleChatShortcut = "Ctrl+T";
 
     long nextDirection;
@@ -64,6 +66,7 @@ sealed partial class GameConsoleWindow : Window
         this.settings = settings;
         telemetry = settings.GameConsoleTelemetry ??= new() { BackgroundCharts = settings.ContinuousMonitoring };
         theme = Enum.IsDefined(settings.GameConsoleTheme) ? settings.GameConsoleTheme : GameConsoleTheme.Graphite;
+        followOrbit = settings.GameFollowTheme;
         appearance = SavedConsoleAppearance();
         LoadConsolePaints();
         musicBridge = music ?? new();
@@ -97,6 +100,7 @@ sealed partial class GameConsoleWindow : Window
         };
         SizeChanged += (_, _) => FitLayout();
         HeroCard.SizeChanged += (_, _) => FitHero();
+        Library.SizeChanged += (_, _) => FitLibraryArtwork();
         PreviewKeyDown += (_, e) =>
         {
             QuickInputChanged(false);
@@ -108,6 +112,12 @@ sealed partial class GameConsoleWindow : Window
             if (e.Key == Key.Tab && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 if (!e.IsRepeat) ToggleWindows(this, e);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.OemComma && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                if (!e.IsRepeat) ToggleAppearance(this, e);
                 e.Handled = true;
                 return;
             }
@@ -163,6 +173,7 @@ sealed partial class GameConsoleWindow : Window
             BackOrExit();
         };
         Closing += (_, _) => StopWindow();
+        OrbitPalette.Changed += OnOrbitPaletteChanged;
     }
 
     readonly GameMotion transitions = new();
@@ -172,7 +183,6 @@ sealed partial class GameConsoleWindow : Window
         gameIsland?.Close();
         bool entering = !IsVisible || WindowState == WindowState.Minimized;
         bool home = !IsVisible && settings.GameQuickHome;
-        if (entering) AnimateConsoleEntry(home || QuickOpen);
         if (!IsVisible) Show();
         WindowState = WindowState.Normal;
         Activate();
@@ -182,11 +192,14 @@ sealed partial class GameConsoleWindow : Window
         else if (PhoneOpen) ClosePhoneButton.Focus();
         else if (runEditorOpen) QuietOption.Focus();
         else if (appearanceOpen) (widgetsTab ? BoardClockButton : islandTab ? IslandEdges.Children[0] :
-            colorsTab ? ColorParts.Children[(int)paintPart] : ThemeChoices.Children[(int)theme]).Focus();
+            followOrbit ? OrbitThemeButton : colorsTab ? ColorParts.Children[(int)paintPart] : SeparateThemeButton).Focus();
         else if (meterEditorOpen) FocusMeterList();
         else if (chatPanelOpen) FocusChatList();
         else if (queueOpen) CloseQueueButton.Focus();
         else FocusLibrary();
+        // Creating the HWND, restoring a minimized window and binding the library
+        // can take longer than the animation itself. Start on the ready scene.
+        if (entering && IsConsoleForeground) AnimateConsoleEntry(QuickOpen);
     }
 
     internal void SetLoading()
@@ -219,12 +232,15 @@ sealed partial class GameConsoleWindow : Window
         StatusLine.ToolTip = null;
     }
 
-    internal void ShowFailure(string message)
+    internal void ShowFailure(string message, bool restoreWindow = true)
     {
         if (closed) return;
-        CloseWindows(false);
-        CloseQuick(false);
-        Present();
+        if (restoreWindow)
+        {
+            CloseWindows(false);
+            CloseQuick(false);
+            Present();
+        }
         StatusLine.Text = message;
         StatusLine.ToolTip = message;
     }
@@ -310,6 +326,7 @@ sealed partial class GameConsoleWindow : Window
     void StopWindow()
     {
         closed = true;
+        OrbitPalette.Changed -= OnOrbitPaletteChanged;
         transitions.FinishAll();
         boardClockTimer.Stop();
         gameIsland?.Close();
@@ -393,8 +410,7 @@ sealed partial class GameConsoleWindow : Window
         Library.ItemsSource = visible;
         Library.SelectedItem = visible.FirstOrDefault(item => item.Key == selected) ?? visible.FirstOrDefault();
         changingLibrary = false;
-        foreach (var (button, tab) in new[] { (SteamButton, GameConsoleKind.Steam), (AppsButton, GameConsoleKind.Apps), (PacksButton, GameConsoleKind.Packs) })
-            button.SetResourceReference(BackgroundProperty, tab == kind ? "ConsoleHover" : "ConsoleControl");
+        PaintLibrarySelection(kind, visible.Length);
         EmptyLibrary.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyLibrary.Text = loading ? "Читаем локальные библиотеки…" : filter.Length > 0 ? "Совпадений нет." : kind switch
         {
@@ -415,16 +431,16 @@ sealed partial class GameConsoleWindow : Window
         AnimateHeroCaption(selected?.Key);
         HeroIcon.Source = null;
         HeroIcon.Visibility = Visibility.Collapsed;
-        HeroKind.Text = selected?.Kind switch
-        {
-            GameConsoleKind.Steam => "STEAM",
-            GameConsoleKind.Packs => "IMLAUNCHER",
-            GameConsoleKind.Apps => "ПРИЛОЖЕНИЕ",
-            _ => ""
-        };
         HeroTitle.Text = selected?.Name ?? "Библиотека";
         HeroTitle.ToolTip = selected?.Name;
-        HeroDetail.Text = selected?.Detail ?? "";
+        HeroPosition.Text = $"{Library.SelectedIndex + 1:00}  /  {Library.Items.Count:00}";
+        SourceSymbol.Data = (Geometry)Resources[selected?.Kind switch
+        {
+            GameConsoleKind.Apps => "ConsoleAppGlyph",
+            GameConsoleKind.Packs => "ConsoleBoxGlyph",
+            _ => "ConsolePadGlyph"
+        }];
+        FitHero();
         PlayButton.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
         UpdateLaunchButtons();
         ApplyPreset();
@@ -466,6 +482,7 @@ sealed partial class GameConsoleWindow : Window
     void SearchChanged(object sender, TextChangedEventArgs e)
     {
         SearchHint.Visibility = LibrarySearch.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ClearLibrarySearch.Visibility = LibrarySearch.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         searchDelay.Stop();
         if (libraryPaused) { filterPending = true; return; }
         searchDelay.Start();
@@ -513,7 +530,7 @@ sealed partial class GameConsoleWindow : Window
                 Viewport = cover ? new Rect(0, 0, 1, 1) :
                     televisionShelf ? new Rect(.22, .06, .56, .48) : new Rect(.17, .15, .66, .7)
             };
-        }, size: televisionShelf ? 256 : 96, square: !cover && entry.Kind == GameConsoleKind.Steam,
+        }, size: televisionShelf || cover ? 256 : 96, square: !cover && entry.Kind == GameConsoleKind.Steam,
             token: thumbnailRequest.Token, missing: () =>
             {
                 if (ReferenceEquals(thumbnail.DataContext, entry)) ForgetThumbnail(thumbnail, null);
@@ -533,6 +550,13 @@ sealed partial class GameConsoleWindow : Window
     }
 
     void Play(object sender, RoutedEventArgs e) => LaunchSelected();
+    void PlayFromRow(object sender, RoutedEventArgs e)
+    {
+        // Recycled containers may represent another game by the time the mouse is released.
+        if (sender is Button { DataContext: GameConsoleEntry entry } && ReferenceEquals(entry, Library.SelectedItem))
+            LaunchSelected();
+    }
+
     void LibraryKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key is not (Key.Enter or Key.Space) || Library.SelectedItem is null) return;
@@ -543,7 +567,8 @@ sealed partial class GameConsoleWindow : Window
     void DoubleClickEntry(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton == MouseButton.Left && e.OriginalSource is DependencyObject origin &&
-            ItemsControl.ContainerFromElement(Library, origin) is ListBoxItem) LaunchSelected();
+            ItemsControl.ContainerFromElement(Library, origin) is ListBoxItem { IsSelected: true } row &&
+            ReferenceEquals(row.DataContext, Library.SelectedItem)) LaunchSelected();
     }
 
     void LaunchSelected()
@@ -562,14 +587,31 @@ sealed partial class GameConsoleWindow : Window
         if (launching || resumingGame || LaunchPending(selected)) return MobileLaunchOutcome.Busy;
         StatusLine.Text = "";
         StatusLine.ToolTip = null;
-        launching = true;
+        launchIssue = null;
+        launchRequest = selected;
         try
         {
+            UpdateLaunchButtons();
+            if (CanMoveHero && selected.Key == (Library.SelectedItem as GameConsoleEntry)?.Key)
+            {
+                transitions.Fade(HeroKind, .45, 170);
+                if (LiquidEnabled && appearance.Glow > 0) SweepHeroGlass();
+            }
             LaunchStarting?.Invoke(selected);
-            MinimizeConsole();
-            return await launch(selected, allowed);
+            // A successful shell request may still be waiting on Steam, a JVM or a
+            // confirmation dialog. Only the foreground observer can confirm the handoff.
+            var result = await launch(selected, allowed);
+            if (allowed is null && launchIssue is null && result != MobileLaunchOutcome.Accepted)
+                ReportLaunchIssue(selected, result == MobileLaunchOutcome.Busy
+                    ? "Запуск уже выполняется. Подождите немного."
+                    : "Не удалось запустить приложение. Проверьте библиотеку и повторите.");
+            return result;
         }
-        finally { launching = false; }
+        finally
+        {
+            launchRequest = null;
+            if (!closed) UpdateLaunchButtons();
+        }
     }
 
     void FocusLibrary()
@@ -668,8 +710,7 @@ sealed partial class GameConsoleWindow : Window
                 return;
             }
             if (Library.IsKeyboardFocusWithin && direction == 1 && PlayButton.IsVisible) { PlayButton.Focus(); return; }
-            if ((ReferenceEquals(focused, PlayButton) || ReferenceEquals(focused, RunProfileButton) ||
-                ReferenceEquals(focused, HeroPin)) && direction == 2) { FocusLibrary(); return; }
+            if (HeroActionBox.IsKeyboardFocusWithin && direction == 2) { FocusLibrary(); return; }
         }
         FocusNavigationDirection move = direction switch
         {
@@ -701,7 +742,9 @@ sealed partial class GameConsoleWindow : Window
         else if (!televisionShelf && Library.IsKeyboardFocusWithin && direction == 4 && PlayButton.IsVisible) PlayButton.Focus();
         else if (!televisionShelf && (ReferenceEquals(focused, RunProfileButton) ||
             ReferenceEquals(focused, PlayButton) && !RunProfileButton.IsVisible) && direction == 8 && HeroPin.IsVisible) HeroPin.Focus();
-        else if (!televisionShelf && ReferenceEquals(focused, HeroPin) && direction == 8 && Library.IsVisible) FocusLibrary();
+        else if (ReferenceEquals(focused, HeroPin) && direction == 8 && HeroNavigator.IsVisible) HeroBackButton.Focus();
+        else if (!televisionShelf && direction == 8 && Library.IsVisible &&
+            (ReferenceEquals(focused, HeroPin) || ReferenceEquals(focused, HeroForwardButton))) FocusLibrary();
         else focused.MoveFocus(new TraversalRequest(move));
     }
 

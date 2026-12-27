@@ -43,8 +43,9 @@ sealed class GameConsoleRun(GameConsoleEntry entry, GameLaunchProfile profile, l
     // The short shell handoff controls the quiet profile. A slow native or
     // Java game can still be launching long after focus has returned to Orbit.
     internal bool Handoff => InHandoff || ChangingWindows;
-    internal bool Waiting => Handoff || Window is null && Environment.TickCount64 < ObserveUntil &&
-        (Entry.Kind == GameConsoleKind.Packs || Entry is { Kind: GameConsoleKind.Steam, App.SteamInstallDirectory.Length: > 0 });
+    internal bool TracksStartup => Entry.Kind == GameConsoleKind.Packs ||
+        Entry is { Kind: GameConsoleKind.Steam, App.SteamInstallDirectory.Length: > 0 };
+    internal bool Waiting => Handoff || Window is null && Environment.TickCount64 < ObserveUntil && TracksStartup;
 
     // Keep the user's performance profile across a short bootstrap-to-game
     // window gap, but release it as soon as another application takes focus.
@@ -290,7 +291,14 @@ sealed partial class OrbitSession
         run.Inspecting = false;
         run.InHandoff = false;
         if (result is not null && RunningApps.IsSameGameWindow(result))
+        {
+            bool firstWindow = prior is null && !run.ChangingWindows;
             run.Match(result, Environment.TickCount64);
+            // A successful Process.Start is not a window. Keep the scene behind
+            // the launcher until the requested process actually owns focus.
+            if (firstWindow && gameConsole is { IsVisible: true } console && console.CurrentForeground() == handle)
+                console.MinimizeForGame();
+        }
         else
         {
             // A confirmed switch away must not pull the console back over
@@ -323,8 +331,8 @@ sealed partial class OrbitSession
             EndConsoleRun();
             if (returnNow && foreground == Native.GetForegroundWindow()) gameConsole?.Present();
         }
-        else if (run.Window is null && now >= run.ObserveUntil)
-            CancelConsoleLaunch(run);
+        else if (run.Window is null && now >= run.ObserveUntil && CancelConsoleLaunch(run) && run.TracksStartup)
+            gameConsole?.ReportLaunchIssue(run.Entry, "Окно игры не найдено. Проверьте запуск в лаунчере.");
     }
 
     void UpdateConsoleRun()
@@ -401,10 +409,11 @@ sealed partial class OrbitSession
             if (result is WindowActivation.Unavailable or WindowActivation.Background)
             {
                 ResumeWindowUnavailable(run, window);
-                if (allowed is null) console.ShowFailure("Окно игры пока недоступно.");
+                if (allowed is null) console.ShowFailure("Окно игры пока недоступно.", restoreWindow: false);
             }
             else if (allowed is null)
-                console.ShowFailure(result == WindowActivation.Busy ? "Окно игры пока не отвечает." : "Windows ждёт подтверждения в панели задач.");
+                console.ShowFailure(result == WindowActivation.Busy ? "Окно игры пока не отвечает." : "Windows ждёт подтверждения в панели задач.",
+                    restoreWindow: false);
             return result == WindowActivation.Busy ? MobileLaunchOutcome.Busy : MobileLaunchOutcome.Unavailable;
         }
         finally { restoringConsoleGame = false; }

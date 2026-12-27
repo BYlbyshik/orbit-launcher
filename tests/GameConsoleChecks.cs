@@ -116,6 +116,7 @@ static class GameConsoleChecks
                     MenuTheme.Install(application);
                     await GameConsoleWindow.CheckPlayerSeek();
                     await GameConsoleWindow.CheckQuickVolumePad();
+                    await GameConsoleWindow.CheckPlayerStandby();
                     exitCode = 0;
                     return;
                 }

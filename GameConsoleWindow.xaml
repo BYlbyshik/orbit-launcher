@@ -8,6 +8,14 @@
         Background="{DynamicResource ConsoleBack}" Foreground="{DynamicResource ConsoleText}"
         UseLayoutRounding="True" SnapsToDevicePixels="True" KeyboardNavigation.TabNavigation="Cycle">
   <Window.Resources>
+    <Geometry x:Key="ConsolePadGlyph">M5,5 C1,5 1,10 0.7,14 C0,18 2,19 5,16 L7,14 H13 L15,16 C18,19 20,18 19.3,14 C19,10 19,5 15,5 H5 Z M4,10 H8 M6,8 V12 M13,11 H13.4 M15.5,8.5 H15.9</Geometry>
+    <Geometry x:Key="ConsolePlayGlyph">M1,1 Q1,0 2,0.5 L15,8.1 Q16,8.7 15,9.3 L2,17 Q1,17.5 1,16.3 Z</Geometry>
+    <Geometry x:Key="ConsoleAppGlyph">M3,3 H8 V8 H3 Z M12,3 H17 V8 H12 Z M3,12 H8 V17 H3 Z M12,12 H17 V17 H12 Z</Geometry>
+    <Geometry x:Key="ConsoleBoxGlyph">M10,2 L18,6 V14 L10,18 L2,14 V6 Z M2,6 L10,10 L18,6 M10,10 V18</Geometry>
+    <Geometry x:Key="ConsoleChatGlyph">M3,13 C1,12 1,10 1,8 C1,4 4,1 9,1 C14,1 17,4 17,8 C17,12 14,15 9,15 H7 L2,17 Z M5,8 H5.3 M9,8 H9.3 M13,8 H13.3</Geometry>
+    <Geometry x:Key="ConsoleSettingsGlyph">M1,3 H4 M8,3 H17 M1,9 H10 M14,9 H17 M1,15 H6 M10,15 H17
+      M4,3 A2,2 0 1 1 8,3 A2,2 0 1 1 4,3 M10,9 A2,2 0 1 1 14,9 A2,2 0 1 1 10,9
+      M6,15 A2,2 0 1 1 10,15 A2,2 0 1 1 6,15</Geometry>
     <Style x:Key="QuickCover" TargetType="Button">
       <EventSetter Event="MouseEnter" Handler="HighlightLiquid"/>
       <EventSetter Event="GotKeyboardFocus" Handler="HighlightLiquid"/>
@@ -128,6 +136,52 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <!-- A shared silhouette for the command tray, segmented controls and hero. -->
+    <Style x:Key="ConsolePill" TargetType="Button" BasedOn="{StaticResource ConsoleButton}">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="14,9" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Border x:Name="Fill" SizeChanged="FitCapsule" Background="{TemplateBinding Background}"
+                      BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" />
+              <Border x:Name="Hot" IsHitTestVisible="False" Background="{DynamicResource ConsoleText}"
+                      CornerRadius="{Binding CornerRadius, ElementName=Fill}" Opacity="0"/>
+              <Border x:Name="Glint" IsHitTestVisible="False" Opacity="0" CornerRadius="{Binding CornerRadius, ElementName=Fill}"/>
+              <ContentPresenter x:Name="Core" Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center" />
+              <Border x:Name="FocusRing" IsHitTestVisible="False" CornerRadius="{Binding CornerRadius, ElementName=Fill}"
+                      BorderBrush="{DynamicResource ConsoleFocus}" BorderThickness="2" Opacity="0"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Hot" Property="Opacity" Value=".10"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="FocusRing" Property="Opacity" Value="1"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Hot" Property="Opacity" Value=".19"/>
+                <Setter TargetName="Core" Property="Opacity" Value=".75"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value=".55"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="ConsoleNav" TargetType="Button" BasedOn="{StaticResource ConsolePill}">
+      <Setter Property="MinHeight" Value="42"/>
+      <Setter Property="Margin" Value="2,0"/>
+    </Style>
+    <Style x:Key="ConsoleTab" TargetType="Button" BasedOn="{StaticResource ConsolePill}">
+      <Setter Property="Padding" Value="7,8"/>
+      <Setter Property="MinHeight" Value="33"/>
+    </Style>
     <Style x:Key="ConsoleListRow" TargetType="ListBoxItem">
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="MinHeight" Value="70" />
@@ -167,6 +221,38 @@
     </Style>
     <Style x:Key="ConsoleLibraryRow" TargetType="ListBoxItem" BasedOn="{StaticResource ConsoleListRow}">
       <Setter Property="MinHeight" Value="{DynamicResource ConsoleLibraryRowHeight}" />
+      <Setter Property="Padding" Value="6,5,10,5" />
+      <Setter Property="Margin" Value="0,0,9,6"/>
+      <EventSetter Event="MouseEnter" Handler="HighlightLibraryRow"/>
+      <EventSetter Event="Selected" Handler="HighlightLibraryRow"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Grid MinHeight="{TemplateBinding MinHeight}">
+              <Border x:Name="Row" Background="{DynamicResource ConsoleRowSurface}" CornerRadius="19"
+                      BorderBrush="{DynamicResource ConsoleRowEdge}" BorderThickness="1" />
+              <Border x:Name="Glint" IsHitTestVisible="False" CornerRadius="19"
+                      Background="{DynamicResource ConsoleAccent}" Opacity="0"/>
+              <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
+              <Border x:Name="RowFocus" CornerRadius="19" BorderBrush="{DynamicResource ConsoleFocus}"
+                      BorderThickness="2" IsHitTestVisible="False" Opacity="0" />
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Row" Property="Background" Value="{DynamicResource ConsoleControl}" />
+                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource ConsoleGlassEdge}" />
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Row" Property="Background" Value="{DynamicResource ConsoleRowSelected}" />
+                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource ConsoleAccent}" />
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="RowFocus" Property="Opacity" Value="1" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
     <Style x:Key="ConsoleShelfRow" TargetType="ListBoxItem" BasedOn="{StaticResource ConsoleListRow}">
       <Setter Property="Padding" Value="3" />
@@ -310,25 +396,50 @@
     <ItemsPanelTemplate x:Key="ConsoleHorizontalShelf"><VirtualizingStackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
     <DataTemplate x:Key="ConsoleListCover">
       <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="83" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-        <Border Background="{DynamicResource ConsolePanel}" CornerRadius="8" Height="46" Width="73" HorizontalAlignment="Left">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <Border Background="{DynamicResource ConsolePanel}" CornerRadius="14"
+                Height="{DynamicResource ConsoleThumbHeight}" Width="{DynamicResource ConsoleThumbWidth}"
+                Margin="0,0,14,0" HorizontalAlignment="Left">
           <Grid>
-            <TextBlock Text="{Binding Mark}" VerticalAlignment="Center" HorizontalAlignment="Center"
-                       Foreground="{DynamicResource ConsoleAccent}" FontSize="19" FontWeight="SemiBold" />
-            <Border CornerRadius="8" Loaded="BindThumbnail" DataContextChanged="ThumbnailEntryChanged" />
+            <TextBlock x:Name="ThumbMark" Text="{Binding Mark}" VerticalAlignment="Center" HorizontalAlignment="Center"
+                       Visibility="Collapsed" Foreground="{DynamicResource ConsoleAccentText}" FontSize="19" FontWeight="SemiBold" />
+            <Border x:Name="ThumbArt" CornerRadius="14" Loaded="BindThumbnail" DataContextChanged="ThumbnailEntryChanged" />
+            <Border CornerRadius="14" IsHitTestVisible="False" BorderThickness="1" BorderBrush="#26FFFFFF"/>
           </Grid>
         </Border>
         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-          <TextBlock Text="{Binding Name}" FontSize="{DynamicResource ConsoleEntryNameSize}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding Name}" FontSize="{DynamicResource ConsoleLibraryName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
           <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource ConsoleMuted}" FontSize="{DynamicResource ConsoleEntryDetailSize}"
-                     TextTrimming="CharacterEllipsis" Margin="0,3,0,0" />
+                     Visibility="{DynamicResource ConsoleLibraryDetail}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" />
         </StackPanel>
+        <Path x:Name="BrowseMark" Grid.Column="2" Data="M3,1 L9,7 L3,13" Width="12" Height="15"
+              Stroke="{DynamicResource ConsoleMuted}" Opacity=".56" StrokeThickness="1.5" StrokeLineJoin="Round"
+              Margin="8,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+        <Button x:Name="RowPlay" Grid.Column="2" Visibility="Collapsed" Focusable="False"
+                Width="{DynamicResource ConsoleThumbAction}" Height="{DynamicResource ConsoleThumbAction}" Margin="8,0,2,0" Padding="0" BorderThickness="0"
+                Style="{StaticResource ConsolePill}" Background="{DynamicResource ConsoleLaunchFill}" Click="PlayFromRow"
+                IsEnabled="{Binding Tag.IsEnabled, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                ToolTip="{Binding Tag.Content, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                AutomationProperties.Name="{Binding Tag.Content, RelativeSource={RelativeSource AncestorType=ListBox}}">
+          <Path Width="13" Height="14" Stretch="Uniform" Fill="{DynamicResource ConsoleInk}" Data="{StaticResource ConsolePlayGlyph}" />
+        </Button>
       </Grid>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Background, ElementName=ThumbArt}" Value="{x:Null}">
+          <Setter TargetName="ThumbMark" Property="Visibility" Value="Visible"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+          <Setter TargetName="RowPlay" Property="Visibility" Value="Visible"/>
+          <Setter TargetName="BrowseMark" Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
     </DataTemplate>
     <DataTemplate x:Key="ConsoleWideCover">
       <Grid Height="{DynamicResource ConsoleTileHeight}">
         <Border CornerRadius="9" Background="{DynamicResource ConsoleHero}">
-          <TextBlock Text="{Binding Mark}" FontSize="30" Foreground="{DynamicResource ConsoleAccent}" FontWeight="SemiBold"
+          <TextBlock Text="{Binding Mark}" FontSize="30" Foreground="{DynamicResource ConsoleAccentText}" FontWeight="SemiBold"
                      VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,9,0,0" />
         </Border>
         <Border CornerRadius="9" Loaded="BindThumbnail" DataContextChanged="ThumbnailEntryChanged" />
@@ -357,34 +468,43 @@
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
-    <DockPanel x:Name="ConsoleHeader" Margin="0,0,0,15">
-      <Viewbox DockPanel.Dock="Right" StretchDirection="DownOnly" x:Name="HeaderActions">
+    <Grid x:Name="ConsoleHeader" Margin="0,0,0,15">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <Viewbox Grid.Column="1" StretchDirection="DownOnly" x:Name="HeaderActions">
+      <Border SizeChanged="FitCapsule" Padding="5" Background="{DynamicResource ConsoleDockSurface}"
+              BorderBrush="{DynamicResource ConsoleGlassEdge}" BorderThickness="1">
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <Button x:Name="ResumeGameButton" Content="К игре" Visibility="Collapsed" Style="{StaticResource ConsoleButton}"
-                Background="{DynamicResource ConsoleAccent}" Foreground="{DynamicResource ConsoleInk}"
-                Margin="0,0,8,0" Click="ResumeGame" />
-        <Button x:Name="QuickButton" Style="{StaticResource ConsoleButton}" Margin="0,0,8,0" Padding="13,8"
+        <Button x:Name="ResumeGameButton" Content="К игре" Visibility="Collapsed" Style="{StaticResource ConsoleNav}"
+                Background="{DynamicResource ConsoleLaunchFill}" Foreground="{DynamicResource ConsoleInk}"
+                Click="ResumeGame" />
+        <Button x:Name="QuickButton" Style="{StaticResource ConsoleNav}" Background="{DynamicResource ConsoleControl}"
                 Click="ToggleQuick" ToolTip="Быстрый запуск · Ctrl+K / L3" AutomationProperties.Name="Быстрый запуск">
           <StackPanel Orientation="Horizontal">
-            <TextBlock Text="&#xECA5;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" VerticalAlignment="Center"/>
-            <TextBlock x:Name="QuickCaption" Text="Быстрый запуск" Margin="7,0,0,0"/>
+            <Path Width="18" Height="18" Stroke="{DynamicResource ConsoleAccentText}" StrokeThickness="1.55"
+                  StrokeLineJoin="Round" VerticalAlignment="Center" Data="M2,2 H7 V7 H2 Z M11,2 H16 V7 H11 Z M2,11 H7 V16 H2 Z M11,11 H16 V16 H11 Z"/>
+            <TextBlock x:Name="QuickCaption" Text="Быстрый запуск" Margin="9,0,0,0"/>
           </StackPanel>
         </Button>
-        <Button x:Name="WindowsButton" Style="{StaticResource ConsoleButton}" Margin="0,0,8,0" Padding="13,8"
+        <Button x:Name="WindowsButton" Style="{StaticResource ConsoleNav}"
                 Click="ToggleWindows" ToolTip="Открытые окна · Ctrl+Tab / R3" AutomationProperties.Name="Открытые окна">
           <StackPanel Orientation="Horizontal">
-            <TextBlock Text="&#xE7C4;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" VerticalAlignment="Center"/>
+            <Path Width="18" Height="18" Stroke="{DynamicResource ConsoleText}" StrokeThickness="1.5"
+                  StrokeLineJoin="Round" VerticalAlignment="Center" Data="M1,6 H13 V16 H1 Z M5,4 V2 H17 V12 H15"/>
             <TextBlock x:Name="WindowsCaption" Text="Окна" Margin="7,0,0,0"/>
           </StackPanel>
         </Button>
-        <Button x:Name="ThemeButton" Style="{StaticResource ConsoleButton}" Margin="0,0,8,0"
-                AutomationProperties.Name="Оформление" Click="ToggleAppearance">
+        <Button x:Name="ThemeButton" Style="{StaticResource ConsoleNav}"
+                AutomationProperties.Name="Настройки игрового режима" ToolTip="Тема, интерфейс, виджеты и остров · Ctrl+," Click="ToggleAppearance">
           <StackPanel Orientation="Horizontal">
-            <Border x:Name="AppearanceChip" Width="11" Height="11" Margin="0,0,7,0" CornerRadius="6" VerticalAlignment="Center" />
-            <TextBlock Text="Оформление" />
+            <Path Width="18" Height="18" Margin="0,0,8,0" VerticalAlignment="Center"
+                  Data="{StaticResource ConsoleSettingsGlyph}" Stroke="{DynamicResource ConsoleText}" StrokeThickness="1.6"/>
+            <TextBlock Text="Настройки" />
           </StackPanel>
         </Button>
-        <Button x:Name="PhoneButton" Style="{StaticResource ConsoleButton}" Margin="0,0,8,0"
+        <Button x:Name="PhoneButton" Style="{StaticResource ConsoleNav}"
                 Padding="13,8" Visibility="Collapsed" Click="TogglePhone" ToolTip="Телефон · Ctrl+P">
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <TextBlock x:Name="PhoneIcon" Text="&#xE8EA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
@@ -392,16 +512,54 @@
             <TextBlock x:Name="PhoneCaption" Text="Телефон" Margin="7,0,0,0" VerticalAlignment="Center" />
           </StackPanel>
         </Button>
-        <Button x:Name="ChatButton" Content="Чаты" Style="{StaticResource ConsoleButton}" Margin="0,0,8,0"
-                ToolTip="Чаты · Ctrl+T / View" Click="ShowChatPanel" />
-        <Button Content="Выйти в Windows" Style="{StaticResource ConsoleButton}" Click="ExitConsole" />
+        <Button x:Name="ChatButton" Content="Чаты" Style="{StaticResource ConsoleNav}"
+                ToolTip="Чаты · Ctrl+T / View" Click="ShowChatPanel">
+          <Button.ContentTemplate>
+            <DataTemplate>
+              <StackPanel Orientation="Horizontal">
+                <Path Width="19" Height="19" VerticalAlignment="Center" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                      StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                      Data="{StaticResource ConsoleChatGlyph}"/>
+                <TextBlock Text="{Binding}" Margin="8,0,0,0"/>
+              </StackPanel>
+            </DataTemplate>
+          </Button.ContentTemplate>
+        </Button>
+        <Border Width="1" Height="21" Margin="7,0" Background="{DynamicResource ConsoleEdge}"/>
+        <Button Style="{StaticResource ConsoleNav}" Click="ExitConsole"
+                ToolTip="Выйти в Windows · Esc" AutomationProperties.Name="Выйти в Windows">
+          <StackPanel Orientation="Horizontal">
+            <Path Width="19" Height="18" VerticalAlignment="Center" Stroke="{DynamicResource ConsoleText}"
+                  StrokeThickness="1.5" StrokeLineJoin="Round" Data="M10,2 H2 V16 H10 M7,9 H17 M13,5 L17,9 L13,13"/>
+            <TextBlock x:Name="ExitCaption" Text="Выйти в Windows" Margin="7,0,0,0"/>
+          </StackPanel>
+        </Button>
       </StackPanel>
+      </Border>
       </Viewbox>
-      <StackPanel VerticalAlignment="Center">
-        <TextBlock x:Name="OrbitBrand" Text="ORBIT   /   БЕТА" FontSize="13" FontWeight="Bold" Foreground="{DynamicResource ConsoleAccent}" />
-        <TextBlock x:Name="ConsoleTitle" Text="Игровой режим" FontSize="{DynamicResource ConsoleHeaderSize}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-      </StackPanel>
-    </DockPanel>
+      <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="2,0,16,0">
+        <StackPanel Orientation="Horizontal">
+          <Viewbox x:Name="ConsoleEmblem" Width="54" Height="54" Margin="0,0,12,0">
+            <Grid Width="54" Height="54">
+              <Ellipse Width="39" Height="39" Stroke="{DynamicResource ConsoleAccentText}" StrokeThickness="3"/>
+              <Path Stroke="{DynamicResource ConsoleAccentText}" StrokeThickness="2.4" StrokeLineJoin="Round"
+                    Data="M8,25 C-13,55 29,35 46,18 C53,10 51,6 41,11" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+              <Ellipse Width="8" Height="8" Fill="{DynamicResource ConsoleText}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="33,19,0,0"/>
+            </Grid>
+          </Viewbox>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="OrbitBrand" Text="O R B I T" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource ConsoleAccentText}"/>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock x:Name="ConsoleTitle" Text="Игровой режим" FontSize="{DynamicResource ConsoleHeaderSize}" FontWeight="SemiBold"/>
+              <Border CornerRadius="8" Padding="8,3" Margin="11,4,0,0" VerticalAlignment="Center"
+                      Background="{DynamicResource ConsoleRowSelected}" BorderBrush="{DynamicResource ConsoleRowEdge}" BorderThickness="1">
+                <TextBlock Text="БЕТА" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource ConsoleAccentText}"/>
+              </Border>
+            </StackPanel>
+          </StackPanel>
+        </StackPanel>
+      </Viewbox>
+    </Grid>
     <Grid x:Name="ContentGrid" Grid.Row="1">
       <Grid.RowDefinitions>
         <RowDefinition x:Name="HeroRow" Height="*" />
@@ -411,7 +569,7 @@
         <ColumnDefinition x:Name="HeroColumn" Width="2*" />
         <ColumnDefinition x:Name="LibraryColumn" Width="*" />
       </Grid.ColumnDefinitions>
-      <Border x:Name="HeroCard" CornerRadius="23" BorderBrush="{DynamicResource ConsoleEdge}" BorderThickness="1" Margin="0,0,16,0">
+      <Border x:Name="HeroCard" CornerRadius="32" BorderBrush="{DynamicResource ConsoleGlassEdge}" BorderThickness="1" Margin="0,0,16,0">
         <Border.Style>
           <Style TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource ConsoleHero}" />
@@ -423,49 +581,92 @@
           </Style>
         </Border.Style>
         <Grid>
-          <Border x:Name="HeroArtwork" CornerRadius="22" IsHitTestVisible="False" />
-          <Border x:Name="HeroPrevious" CornerRadius="22" IsHitTestVisible="False" />
-          <Border x:Name="HeroReflection" CornerRadius="22" IsHitTestVisible="False" />
-          <Border CornerRadius="22" Background="{DynamicResource ConsoleWash}">
+          <Border x:Name="HeroArtwork" CornerRadius="31" IsHitTestVisible="False" RenderOptions.BitmapScalingMode="HighQuality" />
+          <Border x:Name="HeroPrevious" CornerRadius="31" IsHitTestVisible="False" />
+          <Border x:Name="HeroReflection" CornerRadius="31" IsHitTestVisible="False" />
+          <Border CornerRadius="31" Background="{DynamicResource ConsoleHeroWash}">
             <Grid x:Name="HeroContent" VerticalAlignment="Bottom" Margin="30,22,30,26">
               <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
               <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-              <StackPanel x:Name="HeroCaption" VerticalAlignment="Center">
+              <StackPanel x:Name="HeroCaption" Grid.ColumnSpan="2" VerticalAlignment="Center">
               <Image x:Name="HeroIcon" Width="62" Height="62" Margin="0,0,0,15" HorizontalAlignment="Left"
                      RenderOptions.BitmapScalingMode="HighQuality" Visibility="Collapsed" />
-              <TextBlock x:Name="HeroKind" Foreground="{DynamicResource ConsoleAccent}" FontSize="15" FontWeight="Bold"
-                         TextTrimming="CharacterEllipsis" />
-              <TextBlock x:Name="HeroTitle" FontSize="49" FontWeight="SemiBold" TextWrapping="Wrap" MaxHeight="165"
-                         TextTrimming="CharacterEllipsis" Margin="0,4,0,0" />
-              <TextBlock x:Name="HeroDetail" Foreground="{DynamicResource ConsoleMuted}" FontSize="{DynamicResource ConsoleButtonText}" TextTrimming="CharacterEllipsis"
-                         Margin="0,6,0,0" />
+              <Border x:Name="HeroMeta" HorizontalAlignment="Left" SizeChanged="FitCapsule" Padding="14,6"
+                        Background="{DynamicResource ConsoleDockSurface}" BorderBrush="{DynamicResource ConsoleGlassEdge}" BorderThickness="1"
+                        VerticalAlignment="Center">
+                  <DockPanel>
+                    <Path x:Name="SourceSymbol" DockPanel.Dock="Left" Stroke="{DynamicResource ConsoleAccentText}" StrokeThickness="1.6"
+                          StrokeLineJoin="Round" Data="{StaticResource ConsolePadGlyph}" Width="21" Height="20"
+                          Margin="0,-2,8,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="HeroKind" DockPanel.Dock="Left" Foreground="{DynamicResource ConsoleText}" FontSize="{DynamicResource ConsoleSourceSize}"
+                               VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <Border DockPanel.Dock="Left" Background="{DynamicResource ConsoleMuted}" Opacity=".45" Width="1" Height="14"
+                            Margin="12,0" Visibility="{Binding Visibility, ElementName=HeroDetail}"/>
+                    <TextBlock x:Name="HeroDetail" Foreground="{DynamicResource ConsoleHeroSecondary}" VerticalAlignment="Center"
+                               FontSize="{DynamicResource ConsoleButtonText}" TextTrimming="CharacterEllipsis"/>
+                  </DockPanel>
+              </Border>
+              <TextBlock x:Name="HeroTitle" FontSize="49" FontWeight="Bold" TextWrapping="Wrap" MaxHeight="165"
+                         TextTrimming="CharacterEllipsis" Margin="0,7,0,0" Foreground="{DynamicResource ConsoleHeroForeground}"/>
               </StackPanel>
               <Viewbox x:Name="HeroActionBox" Grid.Row="1" Margin="0,16,0,0" HorizontalAlignment="Left"
                        VerticalAlignment="Center" StretchDirection="DownOnly">
               <StackPanel Orientation="Horizontal">
-                <Button x:Name="PlayButton" Style="{StaticResource ConsoleButton}" Margin="0,0,9,0"
-                        MinWidth="145" MinHeight="{DynamicResource ConsolePlayHeight}"
-                        FontSize="{DynamicResource ConsolePlayTextSize}" Padding="20,9"
-                        Background="{DynamicResource ConsoleAccent}" Foreground="{DynamicResource ConsoleInk}"
-                        BorderThickness="0" Click="Play" />
-                <Button x:Name="RunProfileButton" Style="{StaticResource ConsoleButton}"
-                        MinHeight="{DynamicResource ConsolePlayHeight}" Padding="16,8"
+                <Button x:Name="PlayButton" Style="{StaticResource ConsolePill}" Margin="0,0,10,0"
+                        MinWidth="{DynamicResource ConsolePlayWidth}" MinHeight="{DynamicResource ConsolePlayHeight}"
+                        FontSize="{DynamicResource ConsolePlayTextSize}" Padding="24,9"
+                        Background="{DynamicResource ConsoleLaunchFill}" Foreground="{DynamicResource ConsoleInk}"
+                        BorderBrush="{DynamicResource ConsolePlayRim}" BorderThickness="1" Click="Play">
+                  <Button.ContentTemplate>
+                    <DataTemplate>
+                      <StackPanel Orientation="Horizontal">
+                        <Path Width="16" Height="18" Stretch="Uniform" Fill="{DynamicResource ConsoleInk}"
+                              Data="{StaticResource ConsolePlayGlyph}" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding}" FontWeight="SemiBold"/>
+                      </StackPanel>
+                    </DataTemplate>
+                  </Button.ContentTemplate>
+                </Button>
+                <Button x:Name="RunProfileButton" Style="{StaticResource ConsolePill}" Background="{DynamicResource ConsoleDockSurface}"
+                        BorderThickness="1" BorderBrush="{DynamicResource ConsoleGlassEdge}"
+                        MinHeight="{DynamicResource ConsolePlayHeight}" Padding="20,8"
                         ToolTip="Профиль запуска для выбранной игры или программы" Click="OpenRunEditor">
                   <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="&#xE9E9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <Path Width="18" Height="18" Margin="0,0,9,0" VerticalAlignment="Center"
+                          Data="{StaticResource ConsoleSettingsGlyph}" Stroke="{DynamicResource ConsoleText}" StrokeThickness="1.5"/>
                     <TextBlock Text="Профиль" />
                   </StackPanel>
                 </Button>
-                <Button x:Name="HeroPin" Style="{StaticResource ConsoleButton}" Padding="15,8" Margin="9,0,0,0"
+                <Button x:Name="HeroPin" Style="{StaticResource ConsolePill}" Padding="0" Margin="10,0,0,0"
+                        Background="{DynamicResource ConsoleDockSurface}" BorderThickness="1" BorderBrush="{DynamicResource ConsoleGlassEdge}"
+                        Width="{DynamicResource ConsolePlayHeight}"
                         MinHeight="{DynamicResource ConsolePlayHeight}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                        FontSize="19" Click="ToggleHeroPin" />
+                        FontSize="{DynamicResource ConsolePlayTextSize}" Click="ToggleHeroPin" />
+              <Border x:Name="HeroNavigator" Margin="26,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"
+                      SizeChanged="FitCapsule" Background="{DynamicResource ConsoleDockSurface}" BorderBrush="{DynamicResource ConsoleGlassEdge}"
+                      BorderThickness="1" Padding="4">
+                <StackPanel Orientation="Horizontal">
+                  <Button x:Name="HeroBackButton" Style="{StaticResource ConsolePill}" Width="38" Height="38" Padding="0" Click="BrowseHero"
+                          Tag="-1" ToolTip="Назад по библиотеке" AutomationProperties.Name="Предыдущая карточка">
+                    <Path Width="13" Height="16" Stroke="{DynamicResource ConsoleText}" StrokeThickness="1.8"
+                          StrokeLineJoin="Round" Data="M10,2 L4,8 L10,14"/>
+                  </Button>
+                  <TextBlock x:Name="HeroPosition" Foreground="{DynamicResource ConsoleText}" Margin="6,0"
+                             FontWeight="SemiBold" FontSize="{DynamicResource ConsoleButtonText}" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+                  <Button x:Name="HeroForwardButton" Style="{StaticResource ConsolePill}" Width="38" Height="38" Padding="0" Click="BrowseHero"
+                          Tag="1" ToolTip="Вперёд по библиотеке" AutomationProperties.Name="Следующая карточка">
+                    <Path Width="13" Height="16" Stroke="{DynamicResource ConsoleText}" StrokeThickness="1.8"
+                          StrokeLineJoin="Round" Data="M3,2 L9,8 L3,14"/>
+                  </Button>
+                </StackPanel>
+              </Border>
               </StackPanel>
               </Viewbox>
             </Grid>
           </Border>
         </Grid>
       </Border>
-      <Border x:Name="LibraryCard" Grid.Column="1" CornerRadius="23" Background="{DynamicResource ConsolePanel}"
+      <Border x:Name="LibraryCard" Grid.Column="1" CornerRadius="32" Background="{DynamicResource ConsoleDockSurface}"
               BorderBrush="{DynamicResource ConsoleGlassEdge}" BorderThickness="1" Padding="15">
         <Grid>
           <Grid.RowDefinitions>
@@ -484,46 +685,116 @@
               <ColumnDefinition x:Name="LibrarySearchColumn" Width="0" />
             </Grid.ColumnDefinitions>
           <DockPanel x:Name="LibraryHeading" Grid.ColumnSpan="3" Margin="0,0,0,11">
-            <Button DockPanel.Dock="Right" Content="↻" AutomationProperties.Name="Обновить библиотеку"
-                    Style="{StaticResource ConsoleButton}" Padding="12,5" Click="RefreshLibrary" />
+            <Button DockPanel.Dock="Right" AutomationProperties.Name="Обновить библиотеку" ToolTip="Обновить библиотеку"
+                    Style="{StaticResource ConsolePill}" Background="{DynamicResource ConsoleControl}" Padding="8" Click="RefreshLibrary">
+              <Path Width="18" Height="18" Stroke="{DynamicResource ConsoleText}" StrokeThickness="1.6"
+                    StrokeLineJoin="Round" Data="M15.5,6.5 A7,7 0 1 0 15.5,11 M10.5,6.5 H15.5 V1.5"/>
+            </Button>
             <Border x:Name="LibraryTriggerHint" Visibility="Collapsed" DockPanel.Dock="Right" VerticalAlignment="Center"
                     CornerRadius="7" Padding="8,4" Margin="0,0,8,0" Background="{DynamicResource ConsoleControl}">
-              <TextBlock Text="LT / RT" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ConsoleAccent}" />
+              <TextBlock Text="LT / RT" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ConsoleAccentText}" />
             </Border>
-            <TextBlock x:Name="LibraryLabel" Text="Библиотека" FontSize="{DynamicResource ConsoleSectionSize}" FontWeight="SemiBold"
-                       Margin="0,0,7,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <StackPanel Orientation="Horizontal" x:Name="LibraryLabel" VerticalAlignment="Center">
+              <TextBlock Text="Библиотека" FontSize="{DynamicResource ConsoleSectionSize}" FontWeight="SemiBold"
+                         Margin="3,0,10,0" VerticalAlignment="Center" />
+              <Border SizeChanged="FitCapsule" Padding="9,3" Margin="0,2,7,0" VerticalAlignment="Center" Background="{DynamicResource ConsoleControl}">
+                <TextBlock x:Name="LibraryCount" FontSize="{DynamicResource ConsoleEntryDetailSize}"
+                           Foreground="{DynamicResource ConsoleAccentText}" FontWeight="Bold" />
+              </Border>
+            </StackPanel>
           </DockPanel>
-          <UniformGrid x:Name="LibraryCategoryBar" Grid.Row="1" Grid.ColumnSpan="3" Columns="3" Margin="0,0,0,9">
-            <Button x:Name="SteamButton" AutomationProperties.Name="Steam" Style="{StaticResource ConsoleButton}" Padding="3,7"
-                    Margin="0,0,5,0" Click="SelectSteam">
-              <Viewbox StretchDirection="DownOnly"><TextBlock Text="Steam"/></Viewbox>
+          <Border x:Name="LibraryCategoryBar" Grid.Row="1" Grid.ColumnSpan="3" Margin="0,0,0,9"
+                  SizeChanged="FitCapsule" Background="{DynamicResource ConsoleRowSurface}" BorderBrush="{DynamicResource ConsoleRowEdge}"
+                  BorderThickness="1" Padding="3">
+          <UniformGrid Columns="3">
+            <Button x:Name="SteamButton" AutomationProperties.Name="Steam" Style="{StaticResource ConsoleTab}" Click="SelectSteam">
+              <Viewbox StretchDirection="DownOnly">
+                <StackPanel Orientation="Horizontal">
+                  <Path Stroke="{Binding Foreground, ElementName=SteamButton}" StrokeThickness="1.6" StrokeLineJoin="Round"
+                        Data="{StaticResource ConsolePadGlyph}" Width="21" Height="20" Margin="0,-2,7,0" VerticalAlignment="Center"/>
+                  <TextBlock Text="Steam"/>
+                </StackPanel>
+              </Viewbox>
             </Button>
-            <Button x:Name="AppsButton" AutomationProperties.Name="Программы" Style="{StaticResource ConsoleButton}" Padding="3,7"
-                    Margin="0,0,5,0" Click="SelectApps">
-              <Viewbox StretchDirection="DownOnly"><TextBlock Text="Программы"/></Viewbox>
+            <Button x:Name="AppsButton" AutomationProperties.Name="Программы" Style="{StaticResource ConsoleTab}" Click="SelectApps">
+              <Viewbox StretchDirection="DownOnly">
+                <StackPanel Orientation="Horizontal">
+                  <Path Stroke="{Binding Foreground, ElementName=AppsButton}" StrokeThickness="1.5" StrokeLineJoin="Round"
+                        Data="M2,2 H7 V7 H2 Z M11,2 H16 V7 H11 Z M2,11 H7 V16 H2 Z M11,11 H16 V16 H11 Z"
+                        Width="18" Height="18" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                  <TextBlock Text="Программы"/>
+                </StackPanel>
+              </Viewbox>
             </Button>
-            <Button x:Name="PacksButton" AutomationProperties.Name="ImLauncher" Style="{StaticResource ConsoleButton}" Padding="3,7"
-                    Click="SelectPacks">
-              <Viewbox StretchDirection="DownOnly"><TextBlock Text="ImLauncher"/></Viewbox>
+            <Button x:Name="PacksButton" AutomationProperties.Name="ImLauncher" Style="{StaticResource ConsoleTab}" Click="SelectPacks">
+              <Viewbox StretchDirection="DownOnly">
+                <StackPanel Orientation="Horizontal">
+                  <Path Width="18" Height="18" Stroke="{Binding Foreground, ElementName=PacksButton}" StrokeThickness="1.5"
+                        StrokeLineJoin="Round" Data="M9,1 L17,5 V13 L9,17 L1,13 V5 Z M1,5 L9,9 L17,5 M9,9 V17"
+                        Margin="0,0,7,0" VerticalAlignment="Center"/>
+                  <TextBlock Text="ImLauncher"/>
+                </StackPanel>
+              </Viewbox>
             </Button>
           </UniformGrid>
-          <Border x:Name="LibrarySearchSurface" Grid.Row="2" Grid.ColumnSpan="3" CornerRadius="11" BorderThickness="1"
-                  BorderBrush="{DynamicResource ConsoleEdge}" Background="{DynamicResource ConsoleControl}">
+          </Border>
+          <Border x:Name="LibrarySearchSurface" Grid.Row="2" Grid.ColumnSpan="3" SizeChanged="FitCapsule" BorderThickness="1"
+                  Background="{DynamicResource ConsoleRowSurface}">
+            <Border.Style>
+              <Style TargetType="Border">
+                <Setter Property="BorderBrush" Value="{DynamicResource ConsoleRowEdge}" />
+                <Style.Triggers>
+                  <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource ConsoleFocus}" />
+                  </Trigger>
+                </Style.Triggers>
+              </Style>
+            </Border.Style>
             <Grid>
-              <TextBlock x:Name="SearchHint" Text="Поиск по библиотеке" Margin="12,0,10,0"
-                         VerticalAlignment="Center" IsHitTestVisible="False" FontSize="14" Foreground="{DynamicResource ConsoleMuted}" />
-              <TextBox x:Name="LibrarySearch" Background="Transparent" BorderThickness="0" Padding="10,8"
-                       FontSize="15" Foreground="{DynamicResource ConsoleText}" CaretBrush="{DynamicResource ConsoleAccent}"
+              <Path Margin="15,0,0,0" Width="19" Height="19" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
+                    Stroke="{DynamicResource ConsoleMuted}" StrokeThickness="1.6" Data="M14,8 A6,6 0 1 1 2,8 A6,6 0 1 1 14,8 M12,12 L17,17"/>
+              <TextBlock x:Name="SearchHint" Text="Поиск по библиотеке" Margin="43,0,10,0"
+                         VerticalAlignment="Center" IsHitTestVisible="False" FontSize="{DynamicResource ConsoleButtonText}" Foreground="{DynamicResource ConsoleMuted}" />
+              <TextBox x:Name="LibrarySearch" Background="Transparent" BorderThickness="0" Padding="41,9,38,9"
+                       FontSize="{DynamicResource ConsoleButtonText}" Foreground="{DynamicResource ConsoleText}" CaretBrush="{DynamicResource ConsoleAccent}"
                        AutomationProperties.Name="Поиск по библиотеке" TextChanged="SearchChanged" />
+              <Button x:Name="ClearLibrarySearch" Style="{StaticResource ConsolePill}" Width="30" Height="30" Margin="0,0,6,0"
+                      HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed" Padding="0"
+                      Click="ClearLibraryFilter" ToolTip="Очистить поиск" AutomationProperties.Name="Очистить поиск">
+                <Path Width="16" Height="16" StrokeThickness="1.5" Stroke="{DynamicResource ConsoleText}" Data="M3,3 L13,13 M3,13 L13,3"/>
+              </Button>
             </Grid>
           </Border>
           </Grid>
-          <ListBox x:Name="Library" Grid.Row="1" Background="Transparent" BorderThickness="0"
+          <ListBox x:Name="Library" Grid.Row="1" Background="Transparent" Margin="0,0,-9,0" BorderThickness="0" Tag="{Binding ElementName=PlayButton}"
                    Foreground="{DynamicResource ConsoleText}" ItemContainerStyle="{StaticResource ConsoleLibraryRow}"
                    ItemsPanel="{StaticResource ConsoleVerticalList}" ItemTemplate="{StaticResource ConsoleListCover}"
-                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="True"
                    VirtualizingPanel.VirtualizationMode="Recycling" SelectionChanged="SelectionChanged"
-                   PreviewKeyDown="LibraryKeyDown" PreviewMouseWheel="ScrollTelevisionLibrary" MouseDoubleClick="DoubleClickEntry" />
+                   PreviewKeyDown="LibraryKeyDown" PreviewMouseWheel="ScrollTelevisionLibrary" MouseDoubleClick="DoubleClickEntry">
+            <!-- Overlay the scrollbar within the card's existing inset. Filtering
+                 and changing category should never shift titles sideways. -->
+            <ListBox.Template>
+              <ControlTemplate TargetType="ListBox">
+                <ScrollViewer Focusable="False" Background="{TemplateBinding Background}" CanContentScroll="True"
+                              VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
+                              HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}">
+                  <ScrollViewer.Template>
+                    <ControlTemplate TargetType="ScrollViewer">
+                      <Grid Background="{TemplateBinding Background}">
+                        <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" CanContentScroll="{TemplateBinding CanContentScroll}"
+                                                Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+                        <ScrollBar x:Name="PART_VerticalScrollBar" HorizontalAlignment="Right" Width="9" MinWidth="0"
+                                   Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                                   Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" Value="{TemplateBinding VerticalOffset}" />
+                      </Grid>
+                    </ControlTemplate>
+                  </ScrollViewer.Template>
+                  <ItemsPresenter/>
+                </ScrollViewer>
+              </ControlTemplate>
+            </ListBox.Template>
+          </ListBox>
           <TextBlock x:Name="EmptyLibrary" Grid.Row="1" TextWrapping="Wrap" Margin="7,9"
                      Foreground="{DynamicResource ConsoleMuted}" IsHitTestVisible="False" />
         </Grid>
@@ -552,7 +823,7 @@
                           RenderOptions.BitmapScalingMode="HighQuality" Visibility="Collapsed" />
                   <StackPanel VerticalAlignment="Center">
                     <TextBlock x:Name="QueueTransport" Text="Сейчас играет" FontWeight="SemiBold" FontSize="11.5"
-                               Foreground="{DynamicResource ConsoleAccent}" />
+                               Foreground="{DynamicResource ConsoleAccentText}" />
                     <TextBlock x:Name="QueueTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="QueueArtist" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource ConsoleMuted}" />
                   </StackPanel>
@@ -598,7 +869,7 @@
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock Text="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" VerticalAlignment="Center"/>
                 <TextBlock x:Name="GameDirectLabel" Text="Прямая связь" FontSize="14" Margin="7,0,0,0" VerticalAlignment="Center"/>
-                <TextBlock x:Name="GameDirectCount" Foreground="{DynamicResource ConsoleAccent}" FontSize="13"
+                <TextBlock x:Name="GameDirectCount" Foreground="{DynamicResource ConsoleAccentText}" FontSize="13"
                            FontWeight="Bold" Margin="7,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
@@ -650,7 +921,7 @@
               </Border>
               <StackPanel VerticalAlignment="Center" Margin="0,0,2,0">
                 <TextBlock x:Name="ConsoleCallName" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="ConsoleCallDetail" Foreground="{DynamicResource ConsoleAccent}" FontSize="12"
+                <TextBlock x:Name="ConsoleCallDetail" Foreground="{DynamicResource ConsoleAccentText}" FontSize="12"
                            TextTrimming="CharacterEllipsis" />
               </StackPanel>
             </DockPanel>
@@ -699,7 +970,7 @@
                   </Border>
                   <Border DockPanel.Dock="Left" Width="33" Height="33" CornerRadius="9" Margin="0,0,8,0"
                           Background="{DynamicResource ConsolePanel}" VerticalAlignment="Center">
-                    <TextBlock Foreground="{DynamicResource ConsoleAccent}" FontSize="15" FontWeight="SemiBold"
+                    <TextBlock Foreground="{DynamicResource ConsoleAccentText}" FontSize="15" FontWeight="SemiBold"
                                VerticalAlignment="Center" HorizontalAlignment="Center">
                       <TextBlock.Style>
                         <Style TargetType="TextBlock">
@@ -749,7 +1020,7 @@
                     Content="К последним  ↓" Visibility="Collapsed" Style="{StaticResource ConsoleButton}"
                     Background="{DynamicResource ConsoleAccent}" Foreground="{DynamicResource ConsoleInk}"
                     Click="JumpToLatest" Margin="0,0,0,6" />
-            <TextBlock x:Name="ThreadStatus" Grid.Row="1" Foreground="{DynamicResource ConsoleAccent}"
+            <TextBlock x:Name="ThreadStatus" Grid.Row="1" Foreground="{DynamicResource ConsoleAccentText}"
                        TextWrapping="Wrap" Margin="3,4" FontSize="12" Visibility="Collapsed"/>
             <WrapPanel x:Name="ThreadReplies" Grid.Row="2" Margin="0,6,0,5">
               <Button Content="Я готов" FontSize="12" Style="{StaticResource ConsoleButton}" Padding="9,4"
@@ -770,7 +1041,7 @@
                   <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid Width="38" Height="38" ClipToBounds="True">
-                  <TextBlock x:Name="ThreadAttachmentIcon" Text="&#xE8A5;" Foreground="{DynamicResource ConsoleAccent}"
+                  <TextBlock x:Name="ThreadAttachmentIcon" Text="&#xE8A5;" Foreground="{DynamicResource ConsoleAccentText}"
                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="20"
                              HorizontalAlignment="Center" VerticalAlignment="Center" />
                   <Image x:Name="ThreadAttachmentPreview" Stretch="UniformToFill" />
@@ -840,7 +1111,7 @@
                        Foreground="{DynamicResource ConsoleMuted}" HorizontalAlignment="Center" Margin="0,3,0,0"/>
           </StackPanel>
           <StackPanel x:Name="ChatsFooter" Grid.Row="4" Margin="0,7,0,0">
-            <TextBlock x:Name="ConsoleChatStatus" Foreground="{DynamicResource ConsoleAccent}" TextWrapping="Wrap"
+            <TextBlock x:Name="ConsoleChatStatus" Foreground="{DynamicResource ConsoleAccentText}" TextWrapping="Wrap"
                        Margin="1,0,0,5" Visibility="Collapsed" />
             <WrapPanel>
               <Button x:Name="OpenConsoleChatButton" Content="Открыть чат" Style="{StaticResource ConsoleButton}"
@@ -857,7 +1128,7 @@
               Background="{DynamicResource ConsolePanel}" BorderBrush="{DynamicResource ConsoleEdge}" BorderThickness="1">
         <DockPanel>
           <StackPanel x:Name="RunHeading" DockPanel.Dock="Top" Margin="0,0,0,16">
-            <TextBlock Text="ПРОФИЛЬ ЗАПУСКА" Foreground="{DynamicResource ConsoleAccent}" FontSize="12" FontWeight="Bold" />
+            <TextBlock Text="ПРОФИЛЬ ЗАПУСКА" Foreground="{DynamicResource ConsoleAccentText}" FontSize="12" FontWeight="Bold" />
             <TextBlock x:Name="RunEntryTitle" FontSize="{DynamicResource ConsoleSectionSize}" FontWeight="SemiBold"
                        Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
           </StackPanel>
@@ -892,7 +1163,7 @@
               <Button x:Name="ControllerOption" Style="{StaticResource RunOption}" Click="ToggleRunOption">
                 <StackPanel>
                   <TextBlock Text="Меню с геймпада" TextWrapping="Wrap" />
-                  <TextBlock Style="{StaticResource RunExplanation}"><Run Text="View + Menu" FontWeight="SemiBold" Foreground="{DynamicResource ConsoleAccent}"/><Run Text=" на 1 с. Игра тоже получит нажатия."/></TextBlock>
+                  <TextBlock Style="{StaticResource RunExplanation}"><Run Text="View + Menu" FontWeight="SemiBold" Foreground="{DynamicResource ConsoleAccentText}"/><Run Text=" на 1 с. Игра тоже получит нажатия."/></TextBlock>
                 </StackPanel>
               </Button>
               <TextBlock x:Name="RunProfileHint" Style="{StaticResource RunExplanation}" Margin="5,8,5,4" />
@@ -977,7 +1248,7 @@
                     Background="{DynamicResource ConsoleAccent}" Foreground="{DynamicResource ConsoleInk}"
                     Padding="11,5" Margin="6,0,0,0" Click="SaveAppearance" />
             <Button DockPanel.Dock="Right" Content="Отмена" Style="{StaticResource ConsoleButton}" Padding="9,5" Click="CancelAppearance" />
-            <TextBlock Text="Оформление" FontSize="{DynamicResource ConsoleSectionSize}" FontWeight="SemiBold"
+            <TextBlock Text="Настройки" FontSize="{DynamicResource ConsoleSectionSize}" FontWeight="SemiBold"
                        Margin="0,0,5,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
           </DockPanel>
           <UniformGrid x:Name="AppearanceTabs" DockPanel.Dock="Top" Columns="4" Margin="0,0,0,12">
@@ -988,6 +1259,27 @@
           </UniformGrid>
           <ScrollViewer x:Name="AppearanceScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="0,0,3,0">
+              <StackPanel x:Name="ThemeSourcePanel" Margin="0,0,0,12">
+                <UniformGrid x:Name="ThemeSources" Columns="2">
+                  <Button x:Name="OrbitThemeButton" Tag="Orbit" Content="Тема Orbit"
+                          Style="{StaticResource ConsoleAccentOption}" Click="ChooseThemeSource"/>
+                  <Button x:Name="SeparateThemeButton" Tag="Game" Content="Своя тема" Margin="0"
+                          Style="{StaticResource ConsoleAccentOption}" Click="ChooseThemeSource"/>
+                </UniformGrid>
+                <Border x:Name="ThemeSourceSample" Background="{DynamicResource ConsoleBack}" CornerRadius="12"
+                        Margin="0,6,0,0" Padding="12,10">
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                      <Border Width="20" Height="26" CornerRadius="7" Background="{DynamicResource ConsoleControl}"
+                              BorderBrush="{DynamicResource ConsoleEdge}" BorderThickness="1"/>
+                      <Border Width="20" Height="26" CornerRadius="7" Background="{DynamicResource ConsoleText}" Margin="4,0"/>
+                      <Border Width="20" Height="26" CornerRadius="7" Background="{DynamicResource ConsoleAccent}"/>
+                    </StackPanel>
+                    <TextBlock x:Name="ThemeSourceHint" TextWrapping="Wrap" FontSize="13" VerticalAlignment="Center"
+                               Foreground="{DynamicResource ConsoleText}"/>
+                  </DockPanel>
+                </Border>
+              </StackPanel>
               <StackPanel x:Name="AppearanceStyle">
               <UniformGrid x:Name="ThemeChoices" Columns="3" Margin="0,0,-6,5"/>
               <TextBlock Text="Фон и стекло" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,5" />
@@ -1067,7 +1359,7 @@
                             Width="{Binding Width, ElementName=BoardClock}" Height="{DynamicResource ConsoleMeterHeight}" Margin="0,0,8,0">
                       <Viewbox Margin="8,7">
                         <StackPanel>
-                          <TextBlock Text="{Binding Text,ElementName=BoardTime}" FontSize="29" Foreground="{DynamicResource ConsoleAccent}" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                          <TextBlock Text="{Binding Text,ElementName=BoardTime}" FontSize="29" Foreground="{DynamicResource ConsoleAccentText}" FontWeight="SemiBold" HorizontalAlignment="Center"/>
                           <TextBlock Text="{Binding Text,ElementName=BoardDate}" FontSize="13" Foreground="{DynamicResource ConsoleMuted}"/>
                         </StackPanel>
                       </Viewbox>
@@ -1090,7 +1382,7 @@
               </DockPanel>
               <DockPanel x:Name="ClockSizing" Margin="0,2,0,12">
                 <TextBlock Text="Ширина часов" Width="126" VerticalAlignment="Center"/>
-                <TextBlock x:Name="ClockWidthValue" DockPanel.Dock="Right" Width="48" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccent}"/>
+                <TextBlock x:Name="ClockWidthValue" DockPanel.Dock="Right" Width="48" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccentText}"/>
                 <Slider x:Name="ClockWidthSlider" Style="{StaticResource ConsoleSlider}" Minimum="70" Maximum="160" TickFrequency="5"
                         SmallChange="5" LargeChange="10" AutomationProperties.Name="Ширина часов" ValueChanged="AdjustBoardWidth"/>
               </DockPanel>
@@ -1104,7 +1396,7 @@
               <StackPanel x:Name="PhotoSizing" Visibility="Collapsed">
                 <DockPanel Margin="0,8,0,10">
                   <TextBlock Text="Ширина фото" Width="126" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="PhotoWidthValue" DockPanel.Dock="Right" Width="48" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccent}"/>
+                  <TextBlock x:Name="PhotoWidthValue" DockPanel.Dock="Right" Width="48" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccentText}"/>
                   <Slider x:Name="PhotoWidthSlider" Style="{StaticResource ConsoleSlider}" Minimum="60" Maximum="200" TickFrequency="5"
                           SmallChange="5" LargeChange="10" AutomationProperties.Name="Ширина фотографии" ValueChanged="AdjustBoardWidth"/>
                 </DockPanel>
@@ -1141,7 +1433,7 @@
                             BorderBrush="{DynamicResource ConsoleAccent}" BorderThickness="1" Background="{DynamicResource ConsoleEditor}"
                             CornerRadius="17" Padding="12,7">
                       <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="&#xE717;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Foreground="{DynamicResource ConsoleAccent}"/>
+                        <TextBlock Text="&#xE717;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Foreground="{DynamicResource ConsoleAccentText}"/>
                         <TextBlock Text="В звонке · 3" FontWeight="SemiBold" FontSize="13" Margin="10,0,18,0"/>
                         <TextBlock Text="&#xE720;    &#xE137;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"/>
                       </StackPanel>
@@ -1153,7 +1445,7 @@
                           Padding="13,6" FontSize="13" DockPanel.Dock="Right" Click="PreviewIsland"/>
                   <StackPanel>
                     <TextBlock Text="Игровой остров" FontWeight="SemiBold" FontSize="17"/>
-                    <TextBlock x:Name="IslandHint" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource ConsoleAccent}" Margin="0,3,7,0"/>
+                    <TextBlock x:Name="IslandHint" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource ConsoleAccentText}" Margin="0,3,7,0"/>
                   </StackPanel>
                 </DockPanel>
                 <UniformGrid x:Name="IslandEdges" Columns="3" Margin="0,0,-6,13">
@@ -1219,11 +1511,11 @@
                 <TextBlock Text="Плотность стекла" VerticalAlignment="Center"/>
                 <Slider x:Name="GlassDensitySlider" Grid.Column="1" Style="{StaticResource ConsoleSlider}" Minimum="25" Maximum="100"
                         TickFrequency="1" SmallChange="5" LargeChange="10" AutomationProperties.Name="Плотность стекла" ValueChanged="AdjustGlass"/>
-                <TextBlock x:Name="GlassDensityValue" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccent}"/>
+                <TextBlock x:Name="GlassDensityValue" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccentText}"/>
                 <TextBlock Grid.Row="1" Text="Яркость фона" VerticalAlignment="Center"/>
                 <Slider x:Name="SceneLightSlider" Grid.Row="1" Grid.Column="1" Style="{StaticResource ConsoleSlider}" Minimum="0" Maximum="100"
                         TickFrequency="1" SmallChange="5" LargeChange="10" AutomationProperties.Name="Яркость фона" ValueChanged="AdjustGlass"/>
-                <TextBlock x:Name="SceneLightValue" Grid.Row="1" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccent}"/>
+                <TextBlock x:Name="SceneLightValue" Grid.Row="1" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" Foreground="{DynamicResource ConsoleAccentText}"/>
               </Grid>
               <Grid Margin="0,0,0,7">
                 <Grid.ColumnDefinitions>
@@ -1238,19 +1530,19 @@
                 <Slider x:Name="ConsoleGlowSlider" Grid.Column="1" Style="{StaticResource ConsoleSlider}" Minimum="0" Maximum="100"
                         TickFrequency="5" SmallChange="5" LargeChange="15" AutomationProperties.Name="Яркость подсветки"
                         ValueChanged="AdjustAppearance" />
-                <TextBlock x:Name="ConsoleGlowValue" Grid.Column="2" Foreground="{DynamicResource ConsoleAccent}"
+                <TextBlock x:Name="ConsoleGlowValue" Grid.Column="2" Foreground="{DynamicResource ConsoleAccentText}"
                            VerticalAlignment="Center" TextAlignment="Right" />
                 <TextBlock Grid.Row="1" Text="Размер интерфейса" VerticalAlignment="Center" Margin="0,0,9,0" />
                 <Slider x:Name="ConsoleScaleSlider" Grid.Row="1" Grid.Column="1" Style="{StaticResource ConsoleSlider}" Minimum="85" Maximum="140"
                         TickFrequency="5" SmallChange="5" LargeChange="10" AutomationProperties.Name="Размер интерфейса"
                         ValueChanged="AdjustAppearance" />
-                <TextBlock x:Name="ConsoleScaleValue" Grid.Row="1" Grid.Column="2" Foreground="{DynamicResource ConsoleAccent}"
+                <TextBlock x:Name="ConsoleScaleValue" Grid.Row="1" Grid.Column="2" Foreground="{DynamicResource ConsoleAccentText}"
                            VerticalAlignment="Center" TextAlignment="Right" />
                 <TextBlock Grid.Row="2" Text="Отступ от краёв" VerticalAlignment="Center" Margin="0,0,9,0" />
                 <Slider x:Name="ConsoleSafeAreaSlider" Grid.Row="2" Grid.Column="1" Style="{StaticResource ConsoleSlider}" Minimum="0" Maximum="6"
                         TickFrequency="1" SmallChange="1" LargeChange="2" AutomationProperties.Name="Отступ от краёв"
                         ValueChanged="AdjustAppearance" />
-                <TextBlock x:Name="ConsoleSafeAreaValue" Grid.Row="2" Grid.Column="2" Foreground="{DynamicResource ConsoleAccent}"
+                <TextBlock x:Name="ConsoleSafeAreaValue" Grid.Row="2" Grid.Column="2" Foreground="{DynamicResource ConsoleAccentText}"
                            VerticalAlignment="Center" TextAlignment="Right" />
               </Grid>
               <WrapPanel>
@@ -1263,30 +1555,31 @@
         </DockPanel>
       </Border>
     </Grid>
-    <Border x:Name="MusicBar" Grid.Row="2" Margin="0,12,0,0" CornerRadius="15" Padding="10,8"
-            Background="{DynamicResource ConsolePanel}" BorderThickness="1" BorderBrush="{DynamicResource ConsoleGlassEdge}"
+    <Border x:Name="MusicBar" Grid.Row="2" Margin="0,12,0,0" CornerRadius="20" Padding="10,8"
+            Background="{DynamicResource ConsoleDockSurface}" BorderThickness="1" BorderBrush="{DynamicResource ConsoleGlassEdge}"
             Visibility="Collapsed">
       <DockPanel x:Name="MusicContents">
         <StackPanel x:Name="PlayerActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <Button x:Name="PreviousButton" Content="&#xE892;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                  AutomationProperties.Name="Предыдущий трек" ToolTip="Предыдущий трек · LB" Style="{StaticResource ConsoleButton}"
-                  Width="38" Height="37" Padding="3" Margin="0,0,4,0" Click="PreviousTrack" />
+                  AutomationProperties.Name="Предыдущий трек" ToolTip="Предыдущий трек · LB" Style="{StaticResource ConsolePill}"
+                  Width="38" Height="38" Padding="3" Margin="0,0,4,0" Click="PreviousTrack" />
           <Button x:Name="MusicPlayButton" Content="&#xE768;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                  AutomationProperties.Name="Воспроизвести" ToolTip="Воспроизвести" Style="{StaticResource ConsoleButton}"
-                  Width="42" Height="37" Padding="3" Margin="0,0,4,0"
-                  Background="{DynamicResource ConsoleAccent}" Foreground="{DynamicResource ConsoleInk}" Click="ToggleMusic" />
+                  AutomationProperties.Name="Воспроизвести" ToolTip="Воспроизвести" Style="{StaticResource ConsolePill}"
+                  Width="40" Height="40" Padding="3" Margin="0,0,4,0"
+                  Background="{DynamicResource ConsoleLaunchFill}" Foreground="{DynamicResource ConsoleInk}" Click="ToggleMusic" />
           <Button x:Name="NextButton" Content="&#xE893;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                  AutomationProperties.Name="Следующий трек" ToolTip="Следующий трек · RB" Style="{StaticResource ConsoleButton}"
-                  Width="38" Height="37" Padding="3" Margin="0,0,9,0" Click="NextTrack" />
-          <Button x:Name="QueueButton" Content="Очередь" ToolTip="Очередь AURA · Y" Style="{StaticResource ConsoleButton}" Height="37" Padding="10,5"
+                  AutomationProperties.Name="Следующий трек" ToolTip="Следующий трек · RB" Style="{StaticResource ConsolePill}"
+                  Width="38" Height="38" Padding="3" Margin="0,0,9,0" Click="NextTrack" />
+          <Button x:Name="QueueButton" Content="Очередь" ToolTip="Очередь AURA · Y" Style="{StaticResource ConsolePill}"
+                  Background="{DynamicResource ConsoleControl}" Height="38" Padding="13,4"
                   Margin="0,0,4,0" Click="ShowQueue" />
           <Button x:Name="OpenAuraButton" Content="↗" AutomationProperties.Name="Открыть AURA" ToolTip="Открыть AURA"
-                  Style="{StaticResource ConsoleButton}" Height="37" Width="38" Padding="3" Click="OpenAura" />
+                  Style="{StaticResource ConsolePill}" Background="{DynamicResource ConsoleControl}" Height="38" Width="38" Padding="3" Click="OpenAura" />
         </StackPanel>
         <StackPanel x:Name="AuraMixer" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                     Margin="0,0,15,0" PreviewMouseWheel="VolumeWheel" Visibility="Collapsed">
           <Button x:Name="AuraMute" Content="&#xE767;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                  Style="{StaticResource ConsoleButton}" Width="36" Height="36" Padding="1" Click="ToggleAuraMute" />
+                  Style="{StaticResource ConsolePill}" Background="{DynamicResource ConsoleControl}" Width="36" Height="36" Padding="1" Click="ToggleAuraMute" />
           <Slider x:Name="AuraVolume" Margin="7,0,2,0" Width="118" VerticalAlignment="Center"
                   Style="{StaticResource MusicScrubber}" IsSnapToTickEnabled="True" TickFrequency="1"
                   ToolTip="Громкость только AURA · колёсико или ← →" AutomationProperties.Name="Громкость только AURA"
@@ -1295,12 +1588,12 @@
                      FontSize="12" Foreground="{DynamicResource ConsoleMuted}" VerticalAlignment="Center" />
         </StackPanel>
         <DockPanel Margin="0,0,9,0">
-          <Border DockPanel.Dock="Left" Width="42" Height="42" CornerRadius="8" Margin="0,0,9,0"
-                  Background="{DynamicResource ConsoleControl}">
+          <Border DockPanel.Dock="Left" Width="42" Height="42" CornerRadius="12" Margin="0,0,11,0"
+                  Background="{DynamicResource ConsoleRowSelected}">
             <Grid>
               <TextBlock x:Name="MusicGlyph" Text="&#xE8D6;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                         VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{DynamicResource ConsoleAccent}" />
-              <Border x:Name="MusicCover" CornerRadius="8" />
+                         VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{DynamicResource ConsoleAccentText}" />
+              <Border x:Name="MusicCover" CornerRadius="12" />
             </Grid>
           </Border>
           <StackPanel VerticalAlignment="Center">
@@ -1308,7 +1601,7 @@
             <TextBlock x:Name="MusicSubtitle" FontSize="11.5" Foreground="{DynamicResource ConsoleMuted}"
                        TextTrimming="CharacterEllipsis" />
             <ProgressBar x:Name="MusicProgress" Height="3" Margin="0,4,0,0" Background="{DynamicResource ConsoleControl}"
-                         Foreground="{DynamicResource ConsoleAccent}" BorderThickness="0" Visibility="Collapsed"
+                         Foreground="{DynamicResource ConsoleAccentText}" BorderThickness="0" Visibility="Collapsed"
                          Focusable="False" IsHitTestVisible="False" />
           </StackPanel>
         </DockPanel>
@@ -1321,18 +1614,19 @@
       </Grid.RowDefinitions>
       <DockPanel x:Name="MetricsStrip" PreviewMouseWheel="ScrollMeterPages">
         <Border x:Name="BoardPhoto" DockPanel.Dock="Left" Visibility="Collapsed" Width="184" Height="{DynamicResource ConsoleMeterHeight}"
-                CornerRadius="15" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{DynamicResource ConsoleEdge}" />
+                CornerRadius="19" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{DynamicResource ConsoleGlassEdge}" />
         <Border x:Name="BoardClock" DockPanel.Dock="Left" Visibility="Collapsed" Width="158" Height="{DynamicResource ConsoleMeterHeight}"
-                Margin="0,0,8,0" CornerRadius="15" Background="{DynamicResource ConsolePanel}"
-                BorderThickness="1" BorderBrush="{DynamicResource ConsoleEdge}">
+                Margin="0,0,8,0" CornerRadius="19" Background="{DynamicResource ConsoleDockSurface}"
+                BorderThickness="1" BorderBrush="{DynamicResource ConsoleGlassEdge}">
           <Viewbox Margin="8,7">
             <StackPanel>
-              <TextBlock x:Name="BoardTime" Foreground="{DynamicResource ConsoleAccent}" FontSize="29" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+              <TextBlock x:Name="BoardTime" Foreground="{DynamicResource ConsoleAccentText}" FontSize="29" FontWeight="SemiBold" HorizontalAlignment="Center"/>
               <TextBlock x:Name="BoardDate" Foreground="{DynamicResource ConsoleMuted}" FontSize="13"/>
             </StackPanel>
           </Viewbox>
         </Border>
-        <Button x:Name="PresetButton" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}"
+        <Button x:Name="PresetButton" DockPanel.Dock="Right" Style="{StaticResource ConsolePill}"
+                Background="{DynamicResource ConsoleDockSurface}" BorderThickness="1" BorderBrush="{DynamicResource ConsoleGlassEdge}"
                 MinHeight="42" VerticalAlignment="Center" Padding="6,8" Click="OpenMeterEditor">
           <Viewbox StretchDirection="DownOnly">
             <StackPanel Orientation="Horizontal">
@@ -1341,14 +1635,16 @@
             </StackPanel>
           </Viewbox>
         </Button>
-        <Button x:Name="MeterPageButton" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}" Visibility="Collapsed"
+        <Button x:Name="MeterPageButton" DockPanel.Dock="Right" Style="{StaticResource ConsolePill}" Visibility="Collapsed"
+                Background="{DynamicResource ConsoleControl}" BorderThickness="1" BorderBrush="{DynamicResource ConsoleGlassEdge}"
                 VerticalAlignment="Center" MinHeight="42" Width="62" Margin="0,0,6,0" Padding="2,6" FontSize="13"
                 ToolTip="Следующие показатели · можно листать колесом" Click="NextMeterPage" />
         <StackPanel x:Name="Metrics" Orientation="Horizontal" Background="Transparent"/>
       </DockPanel>
       <DockPanel x:Name="ConsoleStatus" Grid.Row="1" Margin="0,7,0,0">
-        <TextBlock x:Name="ExitHint" DockPanel.Dock="Right" Foreground="{DynamicResource ConsoleMuted}" FontSize="11.5" />
-        <TextBlock x:Name="RunLaunchStatus" DockPanel.Dock="Left" Foreground="{DynamicResource ConsoleAccent}" FontSize="11.5"
+        <TextBlock x:Name="ExitHint" DockPanel.Dock="Right" Foreground="{DynamicResource ConsoleMuted}" FontSize="11.5"
+                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+        <TextBlock x:Name="RunLaunchStatus" DockPanel.Dock="Left" Foreground="{DynamicResource ConsoleAccentText}" FontSize="11.5"
                    Margin="0,0,10,0" TextTrimming="CharacterEllipsis" />
         <TextBlock x:Name="StatusLine" Foreground="{DynamicResource ConsoleMuted}" FontSize="11.5"
                    TextTrimming="CharacterEllipsis" />
@@ -1391,6 +1687,12 @@
                 Click="ToggleQuick" Padding="14,9" ToolTip="К библиотеке · Esc / B" AutomationProperties.Name="К библиотеке"/>
         <TextBlock x:Name="QuickTitle" DockPanel.Dock="Left" Margin="15,0,20,0" Text="Быстрый запуск" VerticalAlignment="Center"
                    FontWeight="SemiBold" FontSize="{DynamicResource ConsoleHeaderSize}" />
+        <Button x:Name="QuickThemeButton" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}"
+                Margin="8,0,0,0" Padding="12,8" ToolTip="Настройки игрового режима · Ctrl+,"
+                AutomationProperties.Name="Настройки игрового режима" Click="ToggleAppearance">
+          <Path Width="18" Height="18" Data="{StaticResource ConsoleSettingsGlyph}"
+                Stroke="{DynamicResource ConsoleAccentText}" StrokeThickness="1.6"/>
+        </Button>
         <Button x:Name="QuickHome" DockPanel.Dock="Right" Style="{StaticResource ConsoleButton}" Margin="9,0,0,0"
                 Click="ToggleQuickHome" Padding="14,9">
           <StackPanel Orientation="Horizontal">
@@ -1468,7 +1770,7 @@
                   BorderThickness="0" Click="QuickActionClick"/>
           <Border DockPanel.Dock="Left" CornerRadius="20" Width="40" Height="40" Margin="0,0,12,0" Background="{DynamicResource ConsoleControl}">
             <TextBlock x:Name="QuickActionIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17"
-                       Foreground="{DynamicResource ConsoleAccent}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                       Foreground="{DynamicResource ConsoleAccentText}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
           </Border>
           <StackPanel x:Name="QuickLensText" MinWidth="165" MaxWidth="395" VerticalAlignment="Center">
             <TextBlock x:Name="QuickActionTitle" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />

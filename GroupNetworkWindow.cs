@@ -62,6 +62,7 @@ internal sealed record GroupMember
 
 internal sealed record GroupPending
 {
+    public string PathHint { get; init; } = "";
     public string Ticket { get; init; } = "";
     public string Peer { get; init; } = "";
     public string Session { get; init; } = "";
@@ -84,7 +85,7 @@ internal sealed record GroupHint
     public bool Share { get; init; }
 }
 
-internal sealed partial class GroupNetworkWindow : Window
+internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserControl
 {
     readonly DispatcherTimer meshPoll = new(DispatcherPriority.Background);
     readonly SemaphoreSlim meshGate = new(1, 1);
@@ -101,38 +102,47 @@ internal sealed partial class GroupNetworkWindow : Window
     partial void MeshManual(string action, string peer);
     partial void OpenNetworkCoordination();
 
-    internal GroupNetworkWindow(FontFamily font)
+    internal TransportWindow Host { get; }
+
+    internal GroupNetworkWindow(TransportWindow host)
     {
-        FontFamily = font;
+        Host = host;
+        FontFamily = host.FontFamily;
         BuildMeshWindow();
         meshPoll.Tick += (_, _) => PollMesh();
-        Closed += (_, _) =>
-        {
-            meshClosed = true;
-            meshPoll.Stop();
-            meshHost?.Stop();
-            meshClient.Dispose();
-            MeshStopped();
-            meshEndpoint = null;
-            mesh = new();
-        };
+        IsVisibleChanged += (_, _) => { if (IsVisible && meshLoaded && !meshClosed) DrawMesh(); };
     }
 
-    internal void Present()
+    internal void Close()
     {
         if (meshClosed) return;
-        if (!IsVisible) Show();
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Activate();
+        meshClosed = true;
+        StopDirectory();
+        meshPoll.Stop();
+        meshHost?.Stop();
+        meshClient.Dispose();
+        foreach (var chat in new System.Collections.Generic.List<ThreadPanel>(networkChats.Values)) chat.Dispose();
+        MeshStopped();
+        meshEndpoint = null;
+        mesh = new();
+        Host.NetworkClosed(this);
+    }
+
+    internal void RefreshPanel()
+    {
+        if (meshClosed) return;
         if (meshLoaded) DrawMesh();
         StartHidden();
     }
+
+    internal bool HasProfile => meshLoaded;
+    internal bool Failed => meshHost?.Ended.IsCompleted == true;
 
     // Starting the local coordinator never starts an adapter or opens a window.
     internal async void StartHidden()
     {
         if (meshClosed || meshHost != null) return;
-        var host = meshHost = new TransportSession(group: true);
+        var host = meshHost = new TransportSession(group:true,groupSlot:Host.NetworkPreferences.ActiveNetwork);
         var address = await host.Ready;
         if (meshClosed) return;
         if (address != null)
@@ -145,8 +155,10 @@ internal sealed partial class GroupNetworkWindow : Window
         meshPoll.Stop();
         meshEndpoint = null;
         meshLoaded = false;
+        StopDirectory();
         MeshStopped();
-        MeshUnavailable("Сетевой модуль остановлен. Закройте это окно и откройте сеть заново.");
+        MeshUnavailable("Сетевой модуль остановлен. Отключите сеть и откройте вкладку заново.");
+        Host.NetworkLoaded(this);
     }
 
     async void PollMesh()
@@ -156,7 +168,7 @@ internal sealed partial class GroupNetworkWindow : Window
         if (meshGate.CurrentCount != 0) await MeshCommand("");
         if (meshClosed || meshEndpoint == null) return;
         meshPoll.Interval = TimeSpan.FromMilliseconds(mesh.Pending != null ? 520 :
-            IsVisible && WindowState != WindowState.Minimized ? 1250 : 2400);
+            IsVisible && Host.WindowState != WindowState.Minimized ? 1250 : 2400);
         meshPoll.Start();
     }
 
@@ -197,21 +209,33 @@ internal sealed partial class GroupNetworkWindow : Window
         finally { meshGate.Release(); }
 
         var current = mesh;
-        if (IsVisible && WindowState != WindowState.Minimized) DrawMesh();
+        Host.RememberNetwork(current);
+        if (IsVisible && Host.WindowState != WindowState.Minimized) DrawMesh();
+        Host.NetworkLoaded(this);
         MeshUpdated(current);
+        RefreshDirectoryStatus(current);
         return current;
     }
 
     async void ManualMesh(string action, string code = "", string peer = "", string ticket = "",
-        string session = "", string alias = "", string name = "", bool share = false, string stun = "")
+        string session = "", string alias = "", string name = "", bool share = false, string stun = "",bool publish = false)
     {
         if (!meshLoaded || meshClosed || manualBusy) return;
+        if (action is "answer" or "finish")
+        {
+            if (OrbitJoinCode.Parse(code) is not { Network:true } parsed || parsed.Answer != (action == "finish"))
+            { MeshNotice("Нужен полный код для этого шага."); return; }
+            code = parsed.Value;
+        }
         manualBusy = true;
         meshBody.IsEnabled = false;
         try
         {
             MeshManual(action, peer);
             var result = await MeshCommand(action, code.Trim(), peer, ticket, session, alias.Trim(), name.Trim(), share, stun.Trim());
+            if (!meshClosed && result is { Error.Length:0 } && action=="create" && result.Established)
+                PublishDirectory(publish);
+            if (!meshClosed && result is { Error.Length:0 } && action=="leave") Host.ForgetCurrentSlot();
             if (result != null && result.Error.Length == 0 && action is "create" or "leave" or "answer" or "settings" or "cancel")
                 MeshPage("home");
         }
@@ -219,6 +243,7 @@ internal sealed partial class GroupNetworkWindow : Window
         {
             manualBusy = false;
             meshBody.IsEnabled = true;
+            RefreshDirectory();
         }
     }
 }

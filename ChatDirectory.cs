@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,11 +31,19 @@ sealed class ChatDirectory
     readonly TextBox search;
     readonly ScrollViewer viewport;
     readonly StackPanel list = new() { Name = "ChatDirectory" };
+    readonly TextBlock recent = Heading("Недавние"), contacts = Heading("Другие чаты");
     ChatProfile? profile;
     Dictionary<string, Hit>? matches;
     string? applied;
     bool selectFirst;
     int revision;
+
+    static TextBlock Heading(string title)
+    {
+        var text=Label(title,12,Muted,true);
+        text.Margin=new Thickness(9,8,0,6);
+        return text;
+    }
 
     internal ChatDirectory(DockPanel nav, Brush accent, Action<string, Hit?> open, CancellationToken lifetime)
     {
@@ -49,26 +56,37 @@ sealed class ChatDirectory
         clear.Visibility = Visibility.Collapsed;
         clear.ToolTip = "Очистить поиск";
         AutomationProperties.SetName(clear, "Очистить поиск");
-        var surface = Input(out search, "Поиск", accent, "", glass, clear);
+        var keys = Panel(Chrome(ThemeTone.Control,"#65455470"),7,new Thickness(6,2,6,2));
+        keys.VerticalAlignment=VerticalAlignment.Center;
+        keys.Child=Label("Ctrl + F",10.5,Muted);
+        var surface = Input(out search, "Поиск", accent, "", glass, new Grid { Children = { keys,clear } });
         search.Name = "ChatSearch";
         search.MaxLength = 100;
-        search.FontSize = 13;
+        search.FontSize = 14;
         surface.ToolTip = "Контакты, группы, сообщения и файлы · Ctrl+F";
-        surface.Height = 36;
-        surface.CornerRadius = new CornerRadius(12);
-        surface.Padding = new Thickness(10, 0, 6, 0);
-        surface.Margin = new Thickness(0, 0, 0, 9);
+        surface.Height = 41;
+        surface.CornerRadius = new CornerRadius(14);
+        surface.Padding = new Thickness(12, 0, 6, 0);
+        surface.Margin = new Thickness(0, 0, 0, 5);
+        void KeyHint() => keys.Visibility=surface.ActualWidth>=220 && search.Text.Length==0 &&
+            !search.IsKeyboardFocusWithin ? Visibility.Visible : Visibility.Collapsed;
+        surface.SizeChanged+=(_,_)=>KeyHint();
+        search.IsKeyboardFocusWithinChanged+=(_,_)=>KeyHint();
         DockPanel.SetDock(surface, Dock.Top);
         nav.Children.Add(surface);
         viewport = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+        viewport.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
         nav.Children.Add(viewport);
         empty = Label("", 12, Muted);
         empty.TextWrapping = TextWrapping.Wrap;
-        empty.Margin = new Thickness(6, 8, 4, 0);
+        empty.TextAlignment = TextAlignment.Center;
+        empty.LineHeight = 18;
+        empty.Margin = new Thickness(10, 14, 10, 4);
         search.TextChanged += (_, _) =>
         {
             selectFirst = false;
+            KeyHint();
             clear.Visibility = search.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             viewport.ScrollToTop();
             Filter();
@@ -164,7 +182,8 @@ sealed class ChatDirectory
             row.Detail.Text = row.Match?.Text ?? row.Summary;
             row.Detail.Foreground = row.Match != null ? accent : Muted;
         }
-        empty.Text = query.Length == 0 ? "Добавьте контакт или создайте группу кнопкой +." : "Ничего не найдено";
+        recent.Visibility = contacts.Visibility = query.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        empty.Text = query.Length == 0 ? "Через «+» можно обменяться кодами или найти друга в одной сети Wi-Fi." : "Ничего не найдено";
         empty.Visibility = First() == null ? Visibility.Visible : Visibility.Collapsed;
         if (selectFirst && search.IsKeyboardFocusWithin) OpenFirst();
         selectFirst = false;
@@ -187,44 +206,31 @@ sealed class ChatDirectory
             var latest = last.GetValueOrDefault(id);
             int unread = counts.GetValueOrDefault(id);
             var line = new DockPanel();
-            var badge = new Grid { Width = 34, Height = 34, Margin = new Thickness(0, 0, 9, 0) };
-            var avatar = Panel(Chrome(ThemeTone.Control, "#50476285"), 12);
-            if (group) avatar.Child = Glyph("\uE716", 16, accent);
-            else
-            {
-                var initial = Label(StringInfo.GetNextTextElement(name).ToUpperInvariant(), 15, accent, true);
-                initial.HorizontalAlignment = HorizontalAlignment.Center;
-                avatar.Child = initial;
-            }
-            badge.Children.Add(avatar);
-            if (online)
-            {
-                var dot = Panel(accent, 6, default, Chrome(ThemeTone.Inset, "#7D1B2740"));
-                dot.Width = dot.Height = 10;
-                dot.HorizontalAlignment = HorizontalAlignment.Right;
-                dot.VerticalAlignment = VerticalAlignment.Bottom;
-                badge.Children.Add(dot);
-            }
-            line.Children.Add(badge);
+            line.Children.Add(LocalChatAppearance.Avatar(name, group, online,40));
             var trailing = new StackPanel { Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(trailing, Dock.Right);
             if (latest != null)
             {
                 var time = latest.Stamp.ToLocalTime();
-                trailing.Children.Add(Label(time.ToString(time.Date == DateTime.Today ? "HH:mm" : "dd.MM"), 10, Muted));
+                trailing.Children.Add(Label(time.ToString(time.Date == DateTime.Today ? "HH:mm" : "dd.MM"),
+                    11, unread > 0 ? accent : Muted));
             }
             if (unread > 0)
             {
-                var count = Panel(accent, 8, new Thickness(5, 1, 5, 1));
+                var count = Panel(accent, 10, new Thickness(6, 1, 6, 1));
+                count.MinWidth=count.MinHeight=18;
+                count.Margin = new Thickness(0, 3, 0, 0);
                 count.HorizontalAlignment = HorizontalAlignment.Right;
-                count.Child = Label(unread > 99 ? "99+" : unread.ToString(), 10, Dark, true);
+                var number=Label(unread > 99 ? "99+" : unread.ToString(), 11, Dark, true);
+                number.TextAlignment=TextAlignment.Center;
+                count.Child = number;
                 trailing.Children.Add(count);
             }
             line.Children.Add(trailing);
             string summary = invitation ? "Приглашение в группу" : latest?.Text ?? fallback;
-            var details = new StackPanel();
-            var caption = Label(name, 13, invitation ? accent : Text, unread > 0 || selected);
-            var detail = Label(summary, 11.5, Muted);
+            var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var caption = Label(name, 14, invitation ? accent : Text, true);
+            var detail = Label(summary, 12.5, Muted);
             detail.Margin = new Thickness(0, 2, 0, 0);
             caption.TextTrimming = detail.TextTrimming = TextTrimming.CharacterEllipsis;
             details.Children.Add(caption);
@@ -233,7 +239,8 @@ sealed class ChatDirectory
             var button = Button(line, () =>
             {
                 if (applied == search.Text.Trim() && rows.TryGetValue(id, out var row)) open(id, row.Match);
-            }, selected ? Chrome(ThemeTone.Selected, "#8059758C") : Brushes.Transparent, new Thickness(8));
+            }, selected ? OrbitGlass.Surface(true) : Brushes.Transparent, new Thickness(9, 9, 8, 9));
+            if (selected) button.BorderBrush = OrbitGlass.Rim();
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             button.Tag = id;
             button.Margin = new Thickness(0, 0, 0, 3);
@@ -251,13 +258,21 @@ sealed class ChatDirectory
         }
         foreach (var group in snapshot.Groups.Where(room => room.State != ChatGroupState.Left).OrderBy(room => room.Name))
         {
-            string summary = $"{group.Members.Length} участников";
+            string summary = LocalChatAppearance.MemberCount(group.Members.Length);
             var row = Add(group.Conversation, group.Name, true, false, summary, group.State == ChatGroupState.Invited);
             row.Button.ToolTip = summary;
         }
         list.Children.Clear();
+        bool split=rows.Values.Any(row=>row.Stamp!=default)&&rows.Values.Any(row=>row.Stamp==default);
+        if (split) list.Children.Add(recent);
+        bool firstContact=split;
         foreach (var row in rows.Values.OrderByDescending(row => row.Stamp))
         {
+            if (firstContact && row.Stamp==default)
+            {
+                list.Children.Add(contacts);
+                firstContact=false;
+            }
             if (!reuse && search.Text.Trim().Length != 0) row.Button.Visibility = Visibility.Collapsed;
             list.Children.Add(row.Button);
         }

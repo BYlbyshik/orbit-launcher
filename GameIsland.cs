@@ -143,9 +143,11 @@ sealed partial class GameIsland : Window
         entrance.Start(Plate, 145, left => shift.Y = from * left, quadratic: true);
     }
 
+    internal void FinishMotion() => entrance.FinishAll();
+
     internal void RefreshPalette()
     {
-        foreach (var key in new[] { "Editor", "Control", "Edge", "Hover", "Accent", "Ink", "Text", "Muted", "Focus" })
+        foreach (var key in new[] { "Editor", "Control", "Edge", "Hover", "Accent", "AccentText", "Ink", "Text", "Muted", "Focus" })
             Resources["Console" + key] = host.Resources["Console" + key];
         var glow = ((SolidColorBrush)host.Resources["ConsoleGlow"]).Color;
         Wash.Background = new LinearGradientBrush(glow, Color.FromArgb(0, glow.R, glow.G, glow.B), 6);

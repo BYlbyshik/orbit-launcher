@@ -16,7 +16,7 @@ sealed partial class GameConsoleWindow
     readonly DispatcherTimer musicTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(850) };
     readonly ConsoleSpectrum spectrum = new();
     AuraMusic? consoleTrack;
-    bool queueOpen, musicReading, musicSending, openingAura, auraInstalled;
+    bool queueOpen, musicReading, musicSending, openingAura, auraInstalled, playerControlsActive;
     int playerEpoch, playerActivationEpoch;
     long nextAuraProbe, nextGameMusicCommand;
 
@@ -29,35 +29,42 @@ sealed partial class GameConsoleWindow
 
     void UpdateConsolePlayerActivity()
     {
-        bool active = !closed && (IsConsoleForeground && !compactPanel || gameIsland?.WantsMusic == true);
-        if (musicTimer.IsEnabled != active) SetPlayerActivity(active);
+        bool controls = IsConsoleForeground && !compactPanel;
+        bool active = !closed && (controls || gameIsland?.WantsMusic == true);
+        // The island can outlive the queue when another panel covers the library.
+        // Change cadence and invalidate pending edits even if the timer stays on.
+        if (musicTimer.IsEnabled != active || playerControlsActive != controls)
+            SetPlayerActivity(active, controls);
     }
 
-    void PaintMusicBarVisibility() =>
-        MusicBar.Visibility = !compactPanel && (auraInstalled || consoleTrack is not null) ? Visibility.Visible : Visibility.Collapsed;
+    void PaintMusicBarVisibility()
+    {
+        var state = !compactPanel && (auraInstalled || consoleTrack is not null) ? Visibility.Visible : Visibility.Collapsed;
+        if (MusicBar.Visibility == state) return;
+        MusicBar.Visibility = state;
+        FitMeterStrip();
+    }
 
-    void SetPlayerActivity(bool active)
+    void SetPlayerActivity(bool active, bool controls = false)
     {
         playerEpoch++;
-        if (active)
+        playerControlsActive = controls;
+        if (!controls)
         {
-            SetMusicInterval();
-            musicTimer.Start();
-            ReadPlayer();
-        }
-        else
-        {
-            musicTimer.Stop();
             CancelSeek();
             FollowPlayerVolume(null);
             spectrum.SetFrame(null, Colors.Transparent);
             SpectrumHost.Visibility = Visibility.Collapsed;
         }
+        if (!active) { musicTimer.Stop(); return; }
+        SetMusicInterval();
+        musicTimer.Start();
+        ReadPlayer();
     }
 
     void SetMusicInterval()
     {
-        var interval = TimeSpan.FromMilliseconds(!IsConsoleForeground ? 1200 : queueOpen && consoleTrack?.Track.Playing == true && ConsoleMotion ? 150 : 850);
+        var interval = TimeSpan.FromMilliseconds(!playerControlsActive ? 1200 : queueOpen && consoleTrack?.Track.Playing == true && ConsoleMotion ? 150 : 850);
         if (musicTimer.Interval != interval) musicTimer.Interval = interval;
     }
 
@@ -66,7 +73,7 @@ sealed partial class GameConsoleWindow
         if (!musicTimer.IsEnabled || musicReading || closed) return;
         musicReading = true;
         int epoch = playerEpoch;
-        bool queue = IsConsoleForeground && !compactPanel && queueOpen;
+        bool queue = playerControlsActive && queueOpen;
         bool visual = queue && ConsoleMotion;
         bool probe = !auraInstalled && Environment.TickCount64 >= nextAuraProbe;
         bool installed = auraInstalled;
@@ -82,13 +89,13 @@ sealed partial class GameConsoleWindow
             auraInstalled = sample.available;
             if (!closed && musicTimer.IsEnabled && epoch == playerEpoch)
             {
-                if (IsConsoleForeground && !compactPanel) PaintPlayer(sample.media, sample.available, queue);
+                if (playerControlsActive) PaintPlayer(sample.media, sample.available, queue);
                 else consoleTrack = sample.media;
                 gameIsland?.UpdateState(consoleCall, chatUnread, consoleTrack);
             }
         }
         finally { musicReading = false; }
-        if (!closed && musicTimer.IsEnabled && (epoch != playerEpoch || queue != (IsConsoleForeground && !compactPanel && queueOpen))) ReadPlayer();
+        if (!closed && musicTimer.IsEnabled && (epoch != playerEpoch || queue != (playerControlsActive && queueOpen))) ReadPlayer();
     }
 
     void PaintPlayer(AuraMusic? media, bool canOpen, bool queueRequested)
@@ -156,7 +163,7 @@ sealed partial class GameConsoleWindow
         QueueEmpty.Visibility = previous.Length == 0 && next.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         QueueEmpty.Text = track is null ? "Запусти музыку в AURA, чтобы отобразить очередь." :
             !requested && track.CanNext ? "Читаем очередь…" : "В очереди пока нет других треков.";
-        var frame = SystemParameters.ClientAreaAnimation ? media?.Visual : null;
+        var frame = ConsoleMotion ? media?.Visual : null;
         SpectrumHost.Visibility = frame is null ? Visibility.Collapsed : Visibility.Visible;
         spectrum.SetFrame(frame?.Bands, (TryFindResource("ConsoleAccent") as SolidColorBrush)?.Color ?? Colors.White);
 

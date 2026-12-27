@@ -14,7 +14,7 @@ sealed partial class GameConsoleWindow
 {
     bool GlassEnabled => appearance.Backdrop != GameConsoleBackdrop.Matte && !SystemParameters.HighContrast;
     GameConsoleAppearance SavedConsoleAppearance() =>
-        (settings.GameConsoleAppearance ?? new(Backdrop: GameConsoleBackdrop.Silk)).Normalize();
+        (settings.GameConsoleAppearance ?? new(Backdrop: GameConsoleBackdrop.Silk, FullWidth: true)).Normalize();
 
     CancellationTokenSource? sceneRequest;
     GameConsoleBackdrop? sceneChoice;
@@ -28,7 +28,7 @@ sealed partial class GameConsoleWindow
             !Enum.TryParse<GameConsoleBackdrop>(tag, out var mode)) return;
         if (mode == GameConsoleBackdrop.Desktop) { wallpaper = null; sceneChoice = null; }
         appearance = appearance with { Backdrop = mode };
-        if (mode == GameConsoleBackdrop.Liquid && theme != GameConsoleTheme.Crimson)
+        if (!followOrbit && mode == GameConsoleBackdrop.Liquid && theme != GameConsoleTheme.Crimson)
         {
             StashConsolePaint();
             theme = GameConsoleTheme.Crimson;
@@ -50,7 +50,7 @@ sealed partial class GameConsoleWindow
                 new(WithAlpha(back, Shade(.57)), 0), new(WithAlpha(back, Shade(1)), .40), new(WithAlpha(back, Shade(.52)), 1)
             }, new Point(.5, 0), new Point(.5, 1)));
             var rim = ((SolidColorBrush)Resources["ConsoleGlow"]).Color;
-            Resources["ConsoleGlassEdge"] = paint.Edge != null ? FindResource("ConsoleEdge") :
+            Resources["ConsoleGlassEdge"] = followOrbit || paint.Edge != null ? FindResource("ConsoleEdge") :
                 Frozen(new LinearGradientBrush(new GradientStopCollection
             {
                 new(WithAlpha(Blend(rim, Colors.White, DeepTheme ? .32 : .9), 119), 0),
@@ -127,7 +127,7 @@ sealed partial class GameConsoleWindow
             transitions.Finish(SceneArtwork);
             ScenePrevious.Background = null;
             SceneArtwork.Background = Frozen(new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill });
-            if (appearance.AccentSource == GameConsoleAccent.Scene)
+            if (!followOrbit && appearance.AccentSource == GameConsoleAccent.Scene)
             {
                 if (coverAccents.TryGetValue(bitmap, out _)) ApplyTheme(animate: true);
                 else ReadImageAccent();

@@ -20,6 +20,9 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
+    enum PhonePage { Connection, Panel, Style }
+    PhonePage phonePage;
+    bool phoneLandscape = true;
     MobileHost? mobileHost;
     readonly MobileImLaunches mobileImLaunches = new();
     event Action? MobileOptionsChanged;
@@ -246,7 +249,7 @@ sealed partial class OrbitSession
             mobileHost = host;
             PublishMobileIncomingCall();
             PublishMobileGame();
-            var look = MobileAppearance.Normalize(settings.MobileLook);
+            var look = PhoneLook();
             host.UpdateAppearance(look, MobileWallpaperFor(look), settings.MobileUiScale);
             PublishMobileShortcuts(host);
             host.Changed += OnMobileHostChanged;
@@ -421,6 +424,8 @@ sealed partial class OrbitSession
     FrameworkElement MobileOptions(GameConsoleWindow? console = null)
     {
         var root = new StackPanel();
+        var connection = new StackPanel();
+        root.Children.Add(connection);
         var network = new StackPanel();
         var addresses = ChatIdentity.LocalAddresses().Select(address => (Value: address.ToString(), Label: address.ToString()))
             .DefaultIfEmpty(("", "Нет адреса локальной сети или VPN")).ToArray();
@@ -446,7 +451,7 @@ sealed partial class OrbitSession
         state.TextWrapping = TextWrapping.Wrap;
         state.Margin = new Thickness(0, 4, 0, 0);
         network.Children.Add(state);
-        root.Children.Add(Card("Подключение в LAN или VPN", network));
+        connection.Children.Add(Card("Подключение в LAN или VPN", network));
 
         var grant = new StackPanel();
         var guide = Label("Откройте «Сканировать QR» в Orbit Mobile. После сканирования сверьте шесть цифр на обоих устройствах.",
@@ -489,7 +494,7 @@ sealed partial class OrbitSession
         grantActions.Children.Add(copy);
         grantActions.Children.Add(cancel);
         var grantCard = Card("Код действует 2 минуты", grant);
-        root.Children.Add(grantCard);
+        connection.Children.Add(grantCard);
 
         var confirmation = new StackPanel();
         var confirm = Label("", 16, Text, true);
@@ -523,57 +528,101 @@ sealed partial class OrbitSession
             mobileHost?.CancelInvitation();
         }, Chrome(ThemeTone.Control, "#50476285")));
         var confirmationCard = Card("Подтверждение на ПК", confirmation);
-        root.Children.Add(confirmationCard);
+        connection.Children.Add(confirmationCard);
 
         var roster = new StackPanel();
-        root.Children.Add(Card("Привязанные устройства", roster));
+        connection.Children.Add(Card("Привязанные устройства", roster));
         var shortcutBody = new StackPanel();
+        var boardTitle = Label("Панель запуска", 14, Text, true);
+        boardTitle.Margin = new Thickness(0, 0, 0, 5);
+        shortcutBody.Children.Add(boardTitle);
         var selectedCount = Label("", 11.5, Muted);
+        selectedCount.TextWrapping = TextWrapping.Wrap;
         shortcutBody.Children.Add(selectedCount);
-        var previewOrientation = new MonitorPicker<bool>(new[] { (false, "Вертикальная"), (true, "Горизонтальная") }, console is not null);
+        var previewOrientation = new MonitorPicker<bool>(new[] { (false, "Вертикальная"), (true, "Горизонтальная") },
+            console is not null || phoneLandscape);
         previewOrientation.Control.Margin = new Thickness(0, 7, 0, 6);
-        shortcutBody.Children.Add(previewOrientation.Control);
-        var boardPreview = new MobileBoardPreview(330);
-        shortcutBody.Children.Add(boardPreview);
+        var boardPreview = new MobileBoardPreview(390);
         Action? refreshPick = null;
         Border? picked = null;
+        bool Styling() => console is null && phonePage == PhonePage.Style;
+        var syncLabel = Label("", 12, Text, true);
         void PreviewLayout()
         {
+            if (console is null && phonePage == PhonePage.Connection) return;
             var apps = PhonePreviewCatalog();
             var cells = MobilePanelCell.Normalize(previewOrientation.Value ? settings.MobileLandscape : settings.MobilePortrait, apps.Keys);
-            var look = MobileAppearance.Normalize(settings.MobileLook);
+            var look = PhoneLook();
             boardPreview.Render(previewOrientation.Value, cells, apps, settings.MobileUiScale, look, MobileWallpaperFor(look)?.Preview);
+            if (console is null)
+            {
+                double width = boardPreview.ActualWidth > 0 ? boardPreview.ActualWidth : 640;
+                boardPreview.Height = previewOrientation.Value ? Math.Clamp(width * .52 + 39, 224, 462) : 480;
+            }
             refreshPick?.Invoke();
-            selectedCount.Text = apps.Count == 0 ? "Добавьте приложения, игры или действия ImLauncher." :
-                "На панели телефона · " + apps.Count;
+            int widgets = cells.Count(tile => tile.IsWidget);
+            syncLabel.Text = PhoneFollowsTheme ? "Своя палитра" : "Использовать цвета Orbit";
+            selectedCount.Text = Styling()
+                ? (PhoneFollowsTheme ? "Цвета Orbit" : "Своя палитра") +
+                    $"  ·  Непрозрачность {look.Opacity}%  ·  Масштаб {settings.MobileUiScale}%\nНа телефоне выберите «С компьютера», чтобы видеть изменения."
+                : cells.Length == 0 ? "Выберите приложения или добавьте виджет в редакторе раскладки."
+                : $"Приложения · {cells.Length - widgets}     Виджеты · {widgets}     Масштаб · {settings.MobileUiScale}%";
         }
         BindMobilePreview(boardPreview, PreviewLayout);
-        previewOrientation.Changed += PreviewLayout;
-        boardPreview.Loaded += (_, _) => PreviewLayout();
+        previewOrientation.Changed += () =>
+        {
+            if (console is null) phoneLandscape = previewOrientation.Value;
+            PreviewLayout();
+        };
+        if (console is null)
+            boardPreview.SizeChanged += (_, e) =>
+            {
+                if (e.WidthChanged && previewOrientation.Value)
+                    boardPreview.Height = Math.Clamp(e.NewSize.Width * .52 + 39, 224, 462);
+            };
+        else boardPreview.Loaded += (_, _) => PreviewLayout();
         var choose = Button(Label("Выбрать плитки", 12, Accent, true), null,
             Chrome(ThemeTone.Control, "#50476285"));
-        choose.HorizontalAlignment = HorizontalAlignment.Left;
-        choose.Margin = new Thickness(0, 7, 0, 0);
         var layoutActions = new WrapPanel();
-        choose.Margin = new Thickness(0, 7, 6, 0);
-        layoutActions.Children.Add(choose);
-        var layouts = Button(Label("Настроить раскладку", 12, Accent, true), () => { EditMobileLayouts(); PreviewLayout(); },
-            Chrome(ThemeTone.Control, "#50476285"));
-        layouts.Margin = new Thickness(0, 7, 0, 0);
-        layoutActions.Children.Add(layouts);
-        var appearance = Button(Label("Оформление телефона", 12, Accent, true), () => { EditMobileAppearance(); PreviewLayout(); },
-            Chrome(ThemeTone.Control, "#50476285"));
-        appearance.Margin = new Thickness(6, 7, 0, 0);
-        layoutActions.Children.Add(appearance);
+        var layouts = Button(Label("Раскладка и виджеты", 12, Dark, true),
+            () => { EditMobileLayouts(previewOrientation.Value); PreviewLayout(); }, Accent);
+        var appearance = Button(Label(console is null ? "Палитра и обои" : "Оформление телефона", 12, Dark, true),
+            () => { EditMobileAppearance(previewOrientation.Value); PreviewLayout(); }, Accent);
+        var sync = Button(syncLabel, () => { TogglePhoneColors(); PreviewLayout(); }, Chrome(ThemeTone.Control, "#50476285"));
+        sync.ToolTip = "Переключить между сохранёнными цветами телефона и темой Orbit. Обои и раскладка сохранятся.";
+        foreach (var button in new[] { choose, layouts, appearance, sync })
+        {
+            button.Margin = new Thickness(0, 7, 6, 0);
+            layoutActions.Children.Add(button);
+        }
+        sync.Visibility = Visibility.Collapsed;
         shortcutBody.Children.Add(layoutActions);
-        var panelCard = Card("Панель запуска", shortcutBody);
+        shortcutBody.Children.Add(previewOrientation.Control);
+        shortcutBody.Children.Add(boardPreview);
+        var panelCard = Card("", shortcutBody);
+        Action<PhonePage>? markPage = null;
+        void SelectPhonePage(PhonePage page)
+        {
+            phonePage = page;
+            markPage?.Invoke(page);
+            connection.Visibility = page == PhonePage.Connection ? Visibility.Visible : Visibility.Collapsed;
+            panelCard.Visibility = page == PhonePage.Connection ? Visibility.Collapsed : Visibility.Visible;
+            boardTitle.Text = Styling() ? "Оформление телефона" : "Панель запуска";
+            choose.Visibility = layouts.Visibility = Styling() ? Visibility.Collapsed : Visibility.Visible;
+            sync.Visibility = appearance.Visibility = Styling() ? Visibility.Visible : Visibility.Collapsed;
+            PreviewLayout();
+        }
         if (console is null)
         {
+            root.Children.Insert(0, SettingsTabs(new[] {
+                (PhonePage.Connection, "Подключение"), (PhonePage.Panel, "Панель"), (PhonePage.Style, "Оформление")
+            }, phonePage, SelectPhonePage, out markPage));
             root.Children.Add(panelCard);
             var chats = Button(Label("Открыть чаты на ПК", 12, Accent, true), ChatFromMenu,
                 Chrome(ThemeTone.Control, "#50476285"));
             chats.HorizontalAlignment = HorizontalAlignment.Left;
-            root.Children.Add(Card("Переписка", chats));
+            connection.Children.Add(chats);
+            SelectPhonePage(phonePage);
         }
 
         var expiration = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
@@ -622,8 +671,9 @@ sealed partial class OrbitSession
                 qr.Source = visibleCode.Length == 0 ? null : MobilePairQr.Render(visibleCode);
             }
             confirmationCard.Visibility = pending is null ? Visibility.Collapsed : Visibility.Visible;
-            if (pending?.Id != pendingId)
+            if ((pending?.Id ?? Guid.Empty) != pendingId)
             {
+                if (pending is not null && console is null) SelectPhonePage(PhonePage.Connection);
                 pendingId = pending?.Id ?? Guid.Empty;
                 consent.IsChecked = false;
                 metricsConsent.IsChecked = false;
@@ -635,7 +685,7 @@ sealed partial class OrbitSession
                 musicConsent.IsChecked = false;
             }
             if (pending is not null) confirm.Text = pending.Name + "  ·  " + pending.Comparison;
-            if (available && root.IsVisible && console?.IsConsoleForeground != false) expiration.Start();
+            if (available && connection.IsVisible && console?.IsConsoleForeground != false) expiration.Start();
             else expiration.Stop();
 
             var devices = host?.Devices ?? Array.Empty<MobileDevice>();
@@ -700,8 +750,6 @@ sealed partial class OrbitSession
                 label.Text = online ? "На связи" : "Сейчас вне сети";
                 label.Foreground = online ? Accent : Muted;
             }
-            selectedCount.Text = settings.MobileShortcuts.Count == 0 ? "Добавьте приложения, игры или действия ImLauncher." :
-                "На панели телефона: " + settings.MobileShortcuts.Count;
         }
 
         void Perform(Action action)
@@ -729,7 +777,7 @@ sealed partial class OrbitSession
             if (console is not null) console.ForegroundChanged -= Activity;
             expiration.Stop();
         };
-        root.IsVisibleChanged += (_, _) => { if (!root.IsVisible) expiration.Stop(); else Refresh(); };
+        connection.IsVisibleChanged += (_, _) => { if (!connection.IsVisible) expiration.Stop(); else Refresh(); };
         Refresh();
         if (console is null) return root;
 
@@ -770,9 +818,12 @@ sealed partial class OrbitSession
                 new Thickness(14, 11, 14, 11), Chrome(ThemeTone.Edge, "#334F6483"));
             surface.Margin = new Thickness(0, 0, 4, 7);
             var contents = new StackPanel();
-            var heading = Label(title, 14, Text, true);
-            heading.Margin = new Thickness(0, 0, 0, 6);
-            contents.Children.Add(heading);
+            if (title.Length > 0)
+            {
+                var heading = Label(title, 14, Text, true);
+                heading.Margin = new Thickness(0, 0, 0, 6);
+                contents.Children.Add(heading);
+            }
             contents.Children.Add(body);
             surface.Child = contents;
             return surface;

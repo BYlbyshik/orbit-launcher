@@ -133,6 +133,7 @@ sealed class TransportSession
     static readonly object imageLock = new();
     readonly SemaphoreSlim writer;
     readonly bool group;
+    readonly Guid groupSlot;
     readonly Channel<byte[]> input = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
     {
         SingleReader = true, SingleWriter = true, AllowSynchronousContinuations = false
@@ -141,9 +142,10 @@ sealed class TransportSession
     readonly TaskCompletionSource<TransportAddress?> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task<TransportAddress?> Ready => ready.Task;
     internal Task Ended { get; }
-    internal TransportSession(bool group = false)
+    internal TransportSession(bool group = false, Guid groupSlot = default)
     {
         this.group = group;
+        this.groupSlot = groupSlot;
         writer = group ? groupWriter : directWriter;
         Ended = Task.Run(Run);
     }
@@ -229,7 +231,7 @@ sealed class TransportSession
 
     Process Launch(CancellationToken token)
     {
-        string folder = Path.Combine(Catalog.Data, group ? "group-network" : "Transport");
+        string folder = group ? NetworkSlot.Folder(groupSlot) : Path.Combine(Catalog.Data,"Transport");
         Directory.CreateDirectory(folder);
         using var source = typeof(TransportSession).Assembly.GetManifestResourceStream(Resource) ?? throw new FileNotFoundException();
         using var binary = OpenVerified(Path.Combine(Catalog.Data, "Cache", "Transport"), source);
@@ -300,17 +302,48 @@ sealed partial class OrbitSession
 {
     TransportWindow? transportWindow;
 
+    void OpenCommunicationCenter()
+    {
+        if (exiting || preview) return;
+        if (DirectState.Ringing || DirectState.Unread > 0 && dockUnread == 0) { OpenMessenger(); return; }
+        if (transportWindow is { HasVisitedPage: true } center)
+        {
+            HideLauncherImmediately();
+            center.ReturnToPage();
+        }
+        else ChatFromMenu();
+    }
+
+    void RefreshCenter() => transportWindow?.RefreshCalls(dockUnread, localCall != null);
+
     void OpenMessenger()
     {
         if (!TransportWindow.Available) { ChatFromMenu(); return; }
         if (preview || exiting) return;
         HideLauncherImmediately();
+        ConnectionCenter().Present();
+    }
+
+    TransportWindow ConnectionCenter()
+    {
         if (transportWindow is null)
         {
             transportWindow = new TransportWindow(launcher.FontFamily, ChatFromMenu);
+            ConnectDirectory(transportWindow);
+            transportWindow.AttachCallControls(CallControls());
+            RefreshCenter();
             transportWindow.CanStartMedia = () => localCall is null;
             transportWindow.Changed += DirectLinkChanged;
-            transportWindow.Activated += (_, _) =>
+            transportWindow.Closing += (_, e) =>
+            {
+                if (exiting || transportWindow is not { IsVisible:true } center ||
+                    !(localCall is { InCenter:true } || center.State.HasCall)) return;
+                if (MessageBox.Show(center, "Завершить звонок и закрыть окно? Если выбрать «Нет», разговор продолжится в фоне.",
+                    "Звонок Orbit", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes) return;
+                e.Cancel = true;
+                center.Hide();
+            };
+            transportWindow.DirectFocused += () =>
             {
                 if (DirectState is { Ringing: true } call) DismissDirectNotice(call.Key);
             };
@@ -320,11 +353,11 @@ sealed partial class OrbitSession
                 DirectLinkChanged();
             };
         }
-        transportWindow.Present();
+        return transportWindow;
     }
 }
 
-sealed class TransportWindow : Window
+sealed partial class TransportWindow : Window
 {
     internal static readonly bool Available =
         typeof(TransportSession).Assembly.GetManifestResourceInfo(TransportSession.Resource) != null &&
@@ -369,7 +402,7 @@ sealed class TransportWindow : Window
         Phone.Check(false);
         State=next with { PhoneDevice=Phone.Device };
         if (previous.Key!=State.Key || (noteTag!=null && !CanRecord)) StopNote();
-        if (previous!=State) Changed?.Invoke();
+        if (previous!=State) { DrawTabs(); Changed?.Invoke(); }
     }
 
     // The status packet is metadata only. Phone SDP has a separate, bounded
@@ -395,6 +428,7 @@ sealed class TransportWindow : Window
             (phase is "idle" or "ringing" && canMute) || (phase == "idle" && video)) return;
 
         bool samePair = pair == link;
+        bool refreshPeers = !samePair || State.Verified != verified || State.Paused != paused;
         int unread = !verified || (Showing && IsActive) ? 0 :
             samePair ? State.Unread + (total - received) : total;
         string key = call == generation && samePair ? State.Key : Guid.NewGuid().ToString("N");
@@ -403,6 +437,7 @@ sealed class TransportWindow : Window
         received = total;
         bool phoneReady=(flags & 32)!=0 && verified && !paused && phase=="connected" && canMute;
         UpdateState(new TransportState(key, verified, phase, paused, muted, canMute, video, unread, phoneReady));
+        if (refreshPeers) RefreshNetworkDirectory();
     }
 
     bool Post(string command)
@@ -440,9 +475,39 @@ sealed class TransportWindow : Window
         showCall = !Post("show");
     }
 
+    static System.Drawing.Color PageBackground
+    {
+        get
+        {
+            var c = Chrome(ThemeTone.Window, "#20263F").Color;
+            return System.Drawing.Color.FromArgb(c.R, c.G, c.B);
+        }
+    }
+
+    // Only opaque hex colours and two flags cross the local boundary.
+    // No profile, filesystem, paint strings or wallpaper path are exposed.
+    internal static string PageColors()
+    {
+        static string Tone(ThemeTone role, string fallback) => OrbitSession.Hex(Chrome(role, fallback).Color);
+        return string.Join('|', OrbitPalette.IsLight ? "light" : "dark", OrbitPalette.MotionEnabled ? "1" : "0",
+            Tone(ThemeTone.Window, "#20263F"), Tone(ThemeTone.Surface, "#2C3B55"),
+            Tone(ThemeTone.Control, "#384866"), Tone(ThemeTone.Inset, "#171F34"),
+            Tone(ThemeTone.Text, "#F2F4FF"), Tone(ThemeTone.Muted, "#BCC5DB"),
+            OrbitSession.Hex(OrbitPalette.Accent.Color), Tone(ThemeTone.AccentInk, "#13162A"),
+            Tone(ThemeTone.Edge, "#7489A8"), Tone(ThemeTone.Danger, "#FFABB1"));
+    }
+
+    void SendPalette()
+    {
+        if (!closed && IsLoaded) Native.SetDarkTitle(this, !OrbitPalette.IsLight);
+        if (closed || !ready || view is null) return;
+        Post("palette|" + PageColors());
+    }
+
     void UpdateForeground()
     {
-        bool foreground = Showing && IsActive;
+        bool foreground = DirectActive;
+        if (foreground && State.Ringing) DirectFocused?.Invoke();
         RefreshMediaAccess();
         Post(foreground ? "foreground" : "background");
         if (foreground && State.Unread != 0) UpdateState(State with { Unread = 0 });
@@ -453,7 +518,7 @@ sealed class TransportWindow : Window
         Phone=new DirectPhoneRelay(()=>State,
             json=>Post("phone|"+this.link+"|"+generation+"|"+json),
             ()=>{State=State with {PhoneDevice=Phone?.Device};Changed?.Invoke();});
-        Title = "Прямая связь · Orbit";
+        Title = "Общение · Orbit";
         FontFamily = font;
         Background = Chrome(ThemeTone.Window, "#161421");
         Foreground = Text;
@@ -465,33 +530,7 @@ sealed class TransportWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SourceInitialized += (_, _) => Native.SetDarkTitle(this, !OrbitPalette.IsLight);
 
-        var root = new DockPanel();
-        var bar = new DockPanel { Height = 44, Margin = new Thickness(12, 0, 10, 0) };
-        DockPanel.SetDock(bar, Dock.Top);
-        root.Children.Add(bar);
-        var collapse = Button(Glyph("\uE70D", 14, Muted), Hide, Brushes.Transparent, new Thickness(10, 6, 10, 6));
-        collapse.VerticalAlignment = VerticalAlignment.Center;
-        collapse.ToolTip = "Скрыть, сохранив связь. Вернуться можно из меню Orbit.";
-        AutomationProperties.SetName(collapse, "Скрыть прямую связь");
-        DockPanel.SetDock(collapse, Dock.Right);
-        bar.Children.Add(collapse);
-        var back = Button(Label("Локальные чаты", 12, Text, true), () => { Hide(); local(); },
-            Chrome(ThemeTone.Control, "#372D425F"));
-        back.VerticalAlignment = VerticalAlignment.Center;
-        back.Margin = new Thickness(8, 0, 5, 0);
-        AutomationProperties.SetName(back, "Локальные чаты");
-        DockPanel.SetDock(back, Dock.Right);
-        bar.Children.Add(back);
-        var link = Glyph("\uE968", 16, OrbitPalette.Accent);
-        link.Margin = new Thickness(3, 0, 10, 0);
-        bar.Children.Add(link);
-        var name = Label("Прямая связь", 14, Text, true);
-        name.TextTrimming = TextTrimming.CharacterEllipsis;
-        bar.Children.Add(name);
-
-        stage.Background = Brush("#100E15");
-        root.Children.Add(stage);
-        Content = root;
+        Content = BuildCenter(local);
         prompt.Children.Add(Glyph("\uE968", 31, OrbitPalette.Accent));
         message.Margin = new Thickness(0, 14, 0, 0);
         message.TextWrapping = TextWrapping.Wrap;
@@ -502,23 +541,41 @@ sealed class TransportWindow : Window
         retry.Margin = new Thickness(0, 16, 0, 0);
         prompt.Children.Add(retry);
         stage.Children.Add(prompt);
-        Loaded += (_, _) => { if (!closed && session is null) Open(); };
+        Loaded += (_, _) => { if (!closed && !networkVisible && !localVisible && session is null) Open(); };
+        OrbitPalette.Changed += SendPalette;
         IsVisibleChanged += (_, _) => UpdateVisibility();
         StateChanged += (_, _) => UpdateVisibility();
         Activated += (_, _) => UpdateForeground();
         Deactivated += (_, _) => UpdateForeground();
-        Closed += (_, _) => { closed = true; Stop(); };
+        Closed += (_, _) =>
+        {
+            closed = true;
+            signalLifetime.Cancel();
+            signalLifetime.Dispose();
+            OrbitPalette.Changed -= SendPalette;
+            ClearDraft();
+            network?.Close();
+            Stop();
+        };
     }
 
     internal void Present()
     {
+        SelectPage(false);
+        BringForward();
+    }
+
+    void BringForward()
+    {
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
-        if (ready) view?.Focus();
+        if (!networkVisible && !localVisible && ready) view?.Focus();
     }
 
-    bool Showing => !closed && IsVisible && WindowState != WindowState.Minimized;
+    // The parent's visibility notification can precede inheritance by its children.
+    bool Showing => !closed && IsVisible && !networkVisible && !localVisible &&
+        pages.Visibility == Visibility.Visible && WindowState != WindowState.Minimized;
 
     async void UpdateVisibility()
     {
@@ -545,6 +602,7 @@ sealed class TransportWindow : Window
         received = 0;
         showCall = false;
         UpdateState(TransportState.Empty);
+        RefreshNetworkDirectory();
         if (view is not { } page) return;
         view = null;
         stage.Children.Remove(page);
@@ -554,6 +612,8 @@ sealed class TransportWindow : Window
     void Fail(TransportSession active, string reason)
     {
         if (closed || session != active) return;
+        prepareKind = null;
+        if (pending is { Network: false }) FinishDraft("Не удалось открыть личную связь.");
         Stop();
         stage.Background = Background;
         message.Text = reason;
@@ -583,7 +643,7 @@ sealed class TransportWindow : Window
             options.IsInPrivateModeEnabled = true;
             var page = view = new WebView2CompositionControl
             {
-                DefaultBackgroundColor = System.Drawing.Color.FromArgb(16, 14, 21),
+                DefaultBackgroundColor = PageBackground,
                 AllowExternalDrop = false, IsHitTestVisible = false
             };
             stage.Children.Insert(0, page);
@@ -591,8 +651,12 @@ sealed class TransportWindow : Window
             if (session != active) return;
             using var script = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Bridge")
                 ?? throw new FileNotFoundException());
-            await page.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                script.ReadToEnd().Replace("__ORBIT_PICKER__", active.PickerTag, StringComparison.Ordinal));
+            using var theme = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Theme")
+                ?? throw new FileNotFoundException());
+            string bridge = script.ReadToEnd().Replace("__ORBIT_PICKER__", active.PickerTag, StringComparison.Ordinal)
+                .Replace("__ORBIT_COLORS__", PageColors(), StringComparison.Ordinal)
+                .Replace("/*orbit-theme*/\"\"", JsonSerializer.Serialize(theme.ReadToEnd()), StringComparison.Ordinal);
+            await page.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(bridge);
             if (session != active) return;
             using var composer = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Compose")
                 ?? throw new FileNotFoundException());
@@ -640,6 +704,14 @@ sealed class TransportWindow : Window
             try
             {
                 string? packet = args.TryGetWebMessageAsString();
+                if (packet is {Length: <= 43040} && packet.StartsWith("network1|",StringComparison.Ordinal))
+                {
+                    string prefix="network1|"+link+"|";
+                    if (DirectPeer is {} peer && packet.StartsWith(prefix,StringComparison.Ordinal))
+                        ReceiveSignal(peer,packet[prefix.Length..]);
+                    return;
+                }
+                if (ReceiveDraftStatus(packet)) return;
                 if (packet?.StartsWith("bulk1|", StringComparison.Ordinal) == true)
                 {
                     if (UserHere() && TransportFileChoice.Parse(packet, active.PickerTag) is { } choice)
@@ -685,7 +757,10 @@ sealed class TransportWindow : Window
             }
             ready = true;
             prompt.Visibility = Visibility.Collapsed;
-            stage.Background = Brush("#100E15");
+            stage.Background = Background;
+            SendPalette();
+            SendPreparation();
+            FillDirectDraft();
             page.IsHitTestVisible = true;
             UpdateForeground();
             Post("sync");

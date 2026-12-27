@@ -222,7 +222,7 @@ func (l *ipLink) valid(f frameIP) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.group != nil {
-		return f.owner == l.group.lease && l.group.ctx.Err() == nil
+		return f.owner != nil && f.owner == l.group.lease && l.group.ctx.Err() == nil
 	}
 	if l.port != f.owner || !l.ready() || !l.remoteUp {
 		return false

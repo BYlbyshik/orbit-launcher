@@ -68,7 +68,7 @@ sealed partial class GameConsoleWindow
             ForgetThumbnail(border, null);
             if (border.IsLoaded && border.Background == null) BindThumbnail(border);
         }
-        if (appearance.AccentSource is GameConsoleAccent.Scene or GameConsoleAccent.Cover) ApplyTheme();
+        if (!followOrbit && appearance.AccentSource is (GameConsoleAccent.Scene or GameConsoleAccent.Cover)) ApplyTheme();
         else UpdateScene();
     }
 
