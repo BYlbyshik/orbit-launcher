@@ -23,7 +23,8 @@ sealed partial class OrbitSession
 
     List<IslandTab> IslandTabs()
     {
-        var all = DefaultIslandTabs.Concat(settings.IslandWidgets.Select(widget =>
+        var all = DefaultIslandTabs.Where(tab => tab.Key != "chats" || OrbitComponents.Transport)
+            .Concat(settings.IslandWidgets.Where(OrbitComponents.Includes).Select(widget =>
             new IslandTab(WidgetTile(widget), DisplayWidgetTitle(widget), WidgetGlyph(widget.Kind), widget)))
             .DistinctBy(tab => tab.Key).ToDictionary(tab => tab.Key);
         return settings.IslandOrder.Concat(all.Keys).Distinct().Where(all.ContainsKey).Select(key => all[key]).ToList();

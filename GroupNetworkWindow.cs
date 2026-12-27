@@ -261,6 +261,9 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     bool MayCommand(string action, string peer, string ticket)
     {
         if (mesh.Revoked) return action is "" or "leave" or "stop" or "cancel";
+        if (action is "vpn-on" or "vpn-off" or "forget" or "disconnect")
+            return mesh.Established && Array.Exists(mesh.Members,m=>m.ID==peer && m.Ticket==ticket &&
+                (action=="forget" || m.Approved) && (action!="disconnect" || m.Linked));
         if (action == "recover") return mesh.Established && mesh.Managed && !mesh.NeedsApproval &&
             (mesh.Pending == null || mesh.Pending.Peer==peer && IsReturning(mesh.Pending.Ticket)) &&
             Array.Exists(mesh.Members,m=>m.ID == peer && m.Approved && m.Ticket == ticket);
@@ -333,7 +336,12 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     async void ManualMesh(string action, string code = "", string peer = "", string ticket = "",
         string session = "", string alias = "", string name = "", bool share = false, string stun = "",bool publish = false)
     {
-        if (!meshLoaded || meshClosed || manualBusy || !MayCommand(action, peer, ticket)) return;
+        if (!meshLoaded || meshClosed || manualBusy) return;
+        if (!MayCommand(action, peer, ticket))
+        {
+            MeshNotice("Состояние сети изменилось. Проверьте участника и повторите действие.");
+            return;
+        }
         if (action is "answer" or "finish" || action=="recover" && code.Length>0)
         {
             if (OrbitJoinCode.Parse(code) is not { Network:true } parsed || parsed.Answer != (action == "finish"))
@@ -350,9 +358,12 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
                 var stopped=await MeshCommand("cancel",peer:peer,ticket:prior.Ticket);
                 if (stopped==null || meshClosed || stopped.Room!=room || stopped.Pending!=null || stopped.Error.Length>0) return;
             }
-            if (action != "revoke-member" && !(action=="cancel" && mesh.Pending?.Recovery==true)) MeshManual(action, peer);
+            // Never drop stored bot bindings, keys or messages before the
+            // network module has accepted the matching destructive command.
+            bool remove=action is "leave" or "forget" or "revoke-member";
+            if (!remove && !(action=="cancel" && mesh.Pending?.Recovery==true)) MeshManual(action, peer);
             var result = await MeshCommand(action, code.Trim(), peer, ticket, session, alias.Trim(), name.Trim(), share, stun.Trim());
-            if (!meshClosed && result is { Error.Length:0 } && action=="revoke-member") MeshManual(action, peer);
+            if (!meshClosed && result is { Error.Length:0 } && remove) MeshManual(action, peer);
             if (!meshClosed && result is { Error.Length:0 } && action=="create" && result.Established)
                 PublishDirectory(publish);
             if (!meshClosed && result is { Error.Length:0 } && action=="leave") Host.ForgetCurrentSlot();

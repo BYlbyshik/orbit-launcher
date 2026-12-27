@@ -140,7 +140,8 @@ sealed class DesktopWidgets : IDisposable
                 },
                 () => { settings.Desktop.Remove(pin); save(); Refresh(); });
         }
-        foreach (var entry in settings.DesktopMenuWidgets) ShowResizable(entry);
+        foreach (var entry in settings.DesktopMenuWidgets)
+            if (OrbitComponents.Includes(entry.Widget)) ShowResizable(entry);
     }
 
     void ShowResizable(DesktopMenuWidget entry)

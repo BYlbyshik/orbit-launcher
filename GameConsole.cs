@@ -27,7 +27,7 @@ sealed partial class OrbitSession
 
     void OpenGameConsole()
     {
-        if (exiting) return;
+        if (exiting || !OrbitComponents.Desktop) return;
         CloseDockPicker();
         nint anchor = Native.GetForegroundWindow();
         HideLauncherImmediately();
@@ -46,11 +46,14 @@ sealed partial class OrbitSession
             OpenPlayer = current => OpenConsoleAura(current, AuraAppLauncher.Open)
         };
         gameConsole = console;
-        AttachConsoleChat(console);
+        if (OrbitComponents.Transport)
+        {
+            AttachConsoleChat(console);
+            console.ConnectPhone(() => MobileOptions(console));
+            ConfigurePhoneEntry(console.PhoneButton, console.PhoneIcon, console.PhoneCaption, console);
+        }
         AttachConsoleRun(console);
         ReattachDesktopGame();
-        console.ConnectPhone(() => MobileOptions(console));
-        ConfigurePhoneEntry(console.PhoneButton, console.PhoneIcon, console.PhoneCaption, console);
         console.AppearanceCommitted += () =>
         {
             if (page != "Настройки" || settingsGroup != SettingsGroup.Appearance) return;

@@ -141,7 +141,21 @@ internal sealed partial class GroupNetworkWindow
         var details = MeshText(item.Active ? $"{item.Address}   ·   {status}" : status, 13, Muted);
         details.Margin = default;
         var identity = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
-        identity.Children.Add(MeshEmblem("\uE7F4", 37, item.Linked));
+        var avatar=Panel(MeshControl,16,stroke:MeshRule);
+        avatar.Width=avatar.Height=44;
+        var trimmed=item.Name.Trim();
+        var initial=trimmed.Length==0 ? "?" : System.Globalization.StringInfo.GetNextTextElement(trimmed).ToUpperInvariant();
+        var letter=Label(initial,18,item.Linked ? OrbitPalette.Accent : Muted,true);
+        letter.HorizontalAlignment=HorizontalAlignment.Center;
+        avatar.Child=letter;
+        var dot=Panel(item.Linked ? OrbitPalette.Accent : Muted,7,stroke:MeshBackground);
+        dot.Width=dot.Height=13;
+        dot.BorderThickness=new Thickness(2);
+        dot.HorizontalAlignment=HorizontalAlignment.Right;
+        dot.VerticalAlignment=VerticalAlignment.Bottom;
+        dot.Margin=new Thickness(0,0,-1,-1);
+        identity.Children.Add(new Grid { Margin=new Thickness(0,0,13,0),VerticalAlignment=VerticalAlignment.Center,
+            Children={avatar,dot} });
         identity.Children.Add(MeshStack(name, details));
         var card = MeshTile(false, MeshActionLine(identity, actions, 724));
         card.Padding = new Thickness(16, 12, 8, 12);
@@ -188,7 +202,10 @@ internal sealed partial class GroupNetworkWindow
         meshLight.Width = meshLight.Height = 8;
         meshLight.Margin = new Thickness(2, 0, 9, 0);
         meshSubhead.Margin = default;
-        var status = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Children = { meshLight, meshSubhead } };
+        var status = Panel(MeshControl,15,new Thickness(11,7,13,7));
+        status.VerticalAlignment = VerticalAlignment.Center;
+        status.HorizontalAlignment = HorizontalAlignment.Left;
+        status.Child = new DockPanel { Children = { meshLight, meshSubhead } };
         meshCoordination = MeshButton("Координация", () => OpenNetworkCoordination());
         meshCoordination.IsEnabled = false;
         meshCoordination.ToolTip = "Дополнительно · приглашения и повторное подключение через Telegram";
@@ -374,7 +391,7 @@ internal sealed partial class GroupNetworkWindow
         int linked = s.Members.Count(m => m.Linked);
         meshLight.Background = linked > 0 ? OrbitPalette.Accent : Muted;
         meshSubhead.Text = s.Revoked ? "Доступ отозван" : s.NeedsApproval ? "Ожидает подтверждения" : s.Starting ? "Включаем VPN…" :
-            s.Established ? $"На связи со мной   ·   {linked}" : "Сети Orbit";
+            s.Established ? s.Members.Length==0 ? "Нет подключений" : $"На связи   {linked} из {s.Members.Length}" : "Сети Orbit";
         if (pending != null) meshTime.Text = pending.Seconds > 0 ?
             $"Код действует ещё {pending.Seconds / 60}:{pending.Seconds % 60:00}" : "Ожидаем соединения…";
         ulong tx = 0, rx = 0;
@@ -461,11 +478,13 @@ internal sealed partial class GroupNetworkWindow
             Host.DrawTabs();
         };
         var welcome = MeshTile(false,
+            MeshText("ЧАТ И ЗВОНКИ", 12, OrbitPalette.Accent, true),
             MeshText("Только Orbit", 22, Text, true),
-            MeshText("Друг появится в «Чатах». Можно сразу позвонить, показать экран и отправить файлы без VPN.", 14, Muted),
+            MeshText("Друг появится в «Чатах». Можно позвонить, показать экран и отправить файлы.", 14, Muted),
             MeshRow(connect),
             new Border { Background = MeshRule, Height = 1, Margin = new Thickness(0, 17, 0, 17) },
-            MeshText("Общая сеть", 20, Text, true),
+            MeshText("ИГРЫ И ПРИЛОЖЕНИЯ", 12, OrbitPalette.Accent, true),
+            MeshText("Общая сеть", 21, Text, true),
             MeshText("Создайте сеть или вступите в сеть друга. Для игр и других программ выберите «Полноценный VPN». Каждый сам решает, кому дать доступ.", 14, Muted),
             MeshRow(MeshButton("Создать сеть", () => MeshPage("create")),
                 MeshButton("Войти по коду", () => MeshPage("join"))));
@@ -554,6 +573,34 @@ internal sealed partial class GroupNetworkWindow
         System.Windows.Automation.AutomationProperties.SetName(button,title);
     }
 
+    // Keep the network identity and adapter mode side by side on desktop.
+    // Reflow the existing controls on resize without losing keyboard focus.
+    static Grid MeshOverview(FrameworkElement overview,FrameworkElement access)
+    {
+        var grid=new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
+        grid.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
+        overview.VerticalAlignment=VerticalAlignment.Center;
+        grid.Children.Add(overview);
+        grid.Children.Add(access);
+        void Fit(bool wide)
+        {
+            grid.ColumnDefinitions[1].Width=new GridLength(wide ? 1 : 0,GridUnitType.Star);
+            Grid.SetColumn(access,wide ? 1 : 0);
+            Grid.SetRow(access,wide ? 0 : 1);
+            access.Margin=wide ? new Thickness(12,0,0,0) : new Thickness(0,12,0,0);
+        }
+        Fit(false);
+        grid.SizeChanged+=(_,e)=>
+        {
+            bool wide=e.NewSize.Width>=808;
+            if (e.WidthChanged && wide!=(Grid.GetColumn(access)==1)) Fit(wide);
+        };
+        return grid;
+    }
+
     void MeshDashboard()
     {
         var s = mesh;
@@ -568,17 +615,34 @@ internal sealed partial class GroupNetworkWindow
             () => { if (s.Active || s.Starting) ManualMesh("stop"); },
             () => { if (!s.Active && !s.Starting && s.Ready) ManualMesh("start"); },
             hint, s.Active || s.Starting, !s.Starting && (s.Active || s.Ready));
-        var summary = MeshStack(MeshActionLine(info, MeshRow(settings), 520), modes, MeshText(hint, 13, Muted));
+        var route=MeshText(s.Stun!="" ? "Через интернет" : "Локальная сеть",13,Text,true);
+        route.Margin=default;
+        var icon=Glyph(s.Stun!="" ? "\uE774" : "\uE839",15,OrbitPalette.Accent);
+        icon.Margin=new Thickness(0,0,7,0);
+        var routeLine=new DockPanel {VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,17,0),
+            Children={icon,route}};
+        var controls=MeshRow(settings,routeLine);
+        controls.Margin=new Thickness(0,10,0,0);
+        var summary=MeshStack(info,controls);
+        var title=MeshText("Доступ к этому ПК",14,Text,true);
+        title.Margin=default;
+        var note=MeshText(hint,13,Muted);
+        note.Margin=default;
+        note.LineHeight=18;
+        var access=Panel(Chrome(ThemeTone.Inset,"#7D152031"),17,new Thickness(16,12,16,14),MeshRule);
+        access.Child=MeshStack(title,modes,note);
+        var board=MeshStack(MeshOverview(summary,access));
         if (s.Active)
         {
             var address = MeshText(s.Address, 18, Text, true);
             address.FontFamily = new FontFamily("Cascadia Mono, Consolas");
             var hostTile = MeshStack(MeshText("Ваш IP в сети", 12, Muted), address);
             hostTile.Margin = new Thickness(0, 0, 15, 0);
-            summary.Children.Add(MeshRow(hostTile, MeshButton("Копировать IP", () => CopyMesh(s.Address))));
-            summary.Children.Add(meshMeter);
+            board.Children.Add(new Border { Background=MeshRule, Height=1, Margin=new Thickness(0,14,0,12) });
+            board.Children.Add(MeshRow(hostTile, MeshButton("Копировать IP", () => CopyMesh(s.Address))));
+            board.Children.Add(meshMeter);
         }
-        meshBody.Children.Add(MeshTile(true, summary));
+        meshBody.Children.Add(MeshTile(true, board));
         MembershipPanel(s);
     }
 
@@ -807,7 +871,7 @@ internal sealed partial class GroupNetworkWindow
                     var go = MeshButton("Соединиться", () => Act("finish", reply.Text), true);
                     go.IsEnabled = false;
                     reply.TextChanged += (_, _) => go.IsEnabled = OrbitJoinCode.Parse(reply.Text) is { Network:true, Answer:true };
-                    card.Children.Add(MeshRow(go, MeshButton("Открыть TXT", () => LoadMesh(reply))));
+                    card.Children.Add(MeshRow(go, MeshButton("Открыть TXT", () => LoadMesh(reply,answer:true))));
                 }
                 break;
             case "verify":
@@ -889,7 +953,7 @@ internal sealed partial class GroupNetworkWindow
         { MeshNotice("Не удалось сохранить файл."); }
     }
 
-    void LoadMesh(TextBox field)
+    void LoadMesh(TextBox field, bool answer=false)
     {
         var open = new OpenFileDialog { Filter = "Текстовый файл (*.txt)|*.txt", CheckFileExists = true };
         try
@@ -900,7 +964,7 @@ internal sealed partial class GroupNetworkWindow
             using var reader = new StreamReader(file, Encoding.UTF8, true);
             var buffer = new char[30001];
             string value = new string(buffer, 0, reader.ReadBlock(buffer, 0, buffer.Length)).Trim();
-            if (OrbitJoinCode.Parse(value) is not { Network:true } parsed || parsed.Answer != (mesh.Pending?.Stage == "offer"))
+            if (OrbitJoinCode.Parse(value) is not { Network:true } parsed || parsed.Answer != answer)
             { MeshNotice("Нужен код сети Orbit для текущего шага."); return; }
             if (!string.IsNullOrWhiteSpace(field.Text) && field.Text != parsed.Value)
             { MeshNotice("Очистите поле перед заменой кода."); return; }

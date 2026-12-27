@@ -24,6 +24,20 @@ internal sealed partial class GroupNetworkWindow
 
     bool LocalPause(string member) => Host.CurrentSlot?.Paused?.Contains(member)==true;
 
+    // The local contact and the paired bot are two routes to one person.
+    // Keep both pause flags in sync, whichever screen initiated the action.
+    void SetReconnectPause(string member,bool pause)
+    {
+        if (meshClosed || !mesh.Established || mesh.Revoked ||
+            !mesh.Members.Any(m=>m.ID==member && m.Approved)) return;
+        if (coordinator?.Peer(member)!=null)
+        {
+            if (pause) coordinator.Manual("disconnect",member);
+            else coordinator.Resume(member);
+        }
+        PauseLocal(member,pause);
+    }
+
     void PauseLocal(string member,bool pause)
     {
         if (!CoordinationPeer.ValidId(member,24) || LocalPause(member)==pause) return;

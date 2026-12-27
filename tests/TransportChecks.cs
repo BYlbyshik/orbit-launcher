@@ -644,6 +644,12 @@ sealed partial class TransportWindow
             Verify(Shows(receiver,"Привязки сохранены") && Shows(receiver,"@MiraOrbitBot · автосвязь включена"));
             Verify(Shows(sender,"Привязки сохранены") && Shows(sender,"@LevOrbitBot · автосвязь включена"));
             CaptureWindow(receiver,"coordination-ready");
+            Step("Pausing and resuming in coordination changes both LAN and bot recovery");
+            Press(receiver,"Пауза");
+            Verify(guest.Host.CurrentSlot!.Paused.Contains(source) && right.Peer(source)!.Paused);
+            Press(receiver,"Возобновить");
+            Verify(!guest.Host.CurrentSlot!.Paused.Contains(source) && !right.Peer(source)!.Paused);
+            Verify(host.ChatOnlySample && guest.ChatOnlySample);
             var edit=ShowFixture(host.MakeBotProxyDialog());
             Press(edit,"Напрямую");
             Press(edit,"Отмена");
@@ -1261,6 +1267,11 @@ internal sealed partial class GroupNetworkWindow
         Verify(mesh.OwnerID==(owner ? mesh.Self : other.ID));
         Verify(!MayCommand("revoke-member",mesh.Self,""));
         Verify(!MayCommand("revoke-member",other.ID,"outdated-ticket"));
+        foreach (var action in new[]{"vpn-on","vpn-off","disconnect","forget"})
+        {
+            Verify(!MayCommand(action,other.ID,"outdated-ticket") && MayCommand(action,other.ID,other.Ticket));
+            Verify(await MeshCommand(action,peer:other.ID,ticket:"outdated-ticket")==null);
+        }
         Verify(MayCommand("revoke-member",other.ID,other.Ticket)==owner);
         if (!owner)
         {

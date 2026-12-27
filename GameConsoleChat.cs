@@ -108,7 +108,7 @@ sealed partial class GameConsoleWindow
 
     void ToggleChatPanel()
     {
-        if (meterEditorOpen || appearanceOpen || runEditorOpen) return;
+        if (!OrbitComponents.Transport || meterEditorOpen || appearanceOpen || runEditorOpen) return;
         if (chatPanelOpen) { CloseChatPanel(); return; }
         CloseQueue(returnFocus: false);
         chatPanelOpen = true;

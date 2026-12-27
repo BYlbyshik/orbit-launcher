@@ -13,14 +13,14 @@ using System.Windows.Forms;
 static partial class Setup
 {
     static readonly bool HighContrast = SystemInformation.HighContrast;
-    static readonly Color Canvas = HighContrast ? SystemColors.Window : Color.FromArgb(17, 24, 37);
-    static readonly Color Surface = HighContrast ? SystemColors.Window : Color.FromArgb(25, 36, 54);
-    static readonly Color Field = HighContrast ? SystemColors.Window : Color.FromArgb(13, 21, 33);
-    static readonly Color Edge = HighContrast ? SystemColors.WindowText : Color.FromArgb(52, 70, 91);
-    static readonly Color Ink = HighContrast ? SystemColors.WindowText : Color.FromArgb(242, 247, 252);
-    static readonly Color Muted = HighContrast ? SystemColors.WindowText : Color.FromArgb(170, 190, 207);
-    static readonly Color Mint = HighContrast ? SystemColors.Highlight : Color.FromArgb(184, 244, 214);
-    static readonly Color MintInk = HighContrast ? SystemColors.HighlightText : Color.FromArgb(15, 42, 37);
+    static readonly Color Canvas = HighContrast ? SystemColors.Window : Color.FromArgb(20, 19, 32);
+    static readonly Color Surface = HighContrast ? SystemColors.Window : Color.FromArgb(34, 32, 52);
+    static readonly Color Field = HighContrast ? SystemColors.Window : Color.FromArgb(25, 24, 40);
+    static readonly Color Edge = HighContrast ? SystemColors.WindowText : Color.FromArgb(88, 82, 116);
+    static readonly Color Ink = HighContrast ? SystemColors.WindowText : Color.FromArgb(248, 246, 255);
+    static readonly Color Muted = HighContrast ? SystemColors.WindowText : Color.FromArgb(187, 184, 210);
+    static readonly Color Mint = HighContrast ? SystemColors.Highlight : Color.FromArgb(196, 174, 255);
+    static readonly Color MintInk = HighContrast ? SystemColors.HighlightText : Color.FromArgb(34, 23, 55);
     static readonly Color ErrorInk = HighContrast ? SystemColors.WindowText : Color.FromArgb(255, 174, 178);
 
     sealed class SetupWindow : Form
@@ -36,6 +36,17 @@ static partial class Setup
         readonly Label percent;
         readonly CheckBox startup;
         readonly CheckBox desktop;
+        readonly CheckBox aura;
+        readonly CheckBox launcher;
+        readonly ComponentCard full;
+        readonly ComponentCard orbit;
+        readonly ComponentCard transport;
+        readonly TableLayoutPanel components;
+        readonly TableLayoutPanel recommendations;
+        readonly TableLayoutPanel stack;
+        readonly Panel content;
+        readonly Panel footer;
+        readonly HeaderArt header;
         readonly TextBox folder;
         readonly SetupButton browse;
         readonly SetupButton primary;
@@ -58,7 +69,7 @@ static partial class Setup
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(620, removing ? 407 : 478);
+            ClientSize = new Size(680, removing ? 375 : 603);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = true;
@@ -68,11 +79,11 @@ static partial class Setup
             ShowIcon = Icon != null;
             validation = new ErrorProvider { ContainerControl = this, BlinkStyle = ErrorBlinkStyle.NeverBlink };
 
-            var header = new HeaderArt { Dock = DockStyle.Top, Height = 128 };
+            header = new HeaderArt { Dock = DockStyle.Top, Height = 99 };
             var headerContent = new FlowLayoutPanel
             {
                 Dock = DockStyle.Left, Width = 440, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-                Padding = new Padding(25, 22, 0, 0), BackColor = Color.Transparent
+                Padding = new Padding(23, 12, 0, 0), BackColor = Color.Transparent
             };
             heading = Copy(removing ? "Удаление Orbit" : updating ? "Обновление Orbit" : "Установка Orbit", Ink, 23F, true);
             heading.AutoSize = true;
@@ -81,56 +92,84 @@ static partial class Setup
             version = Copy(updating && !removing && current.Length > 0 && current != offered
                 ? current + "  →  " + offered : offered.Length == 0 ? "" : "Версия " + offered, Muted, 10.5F);
             version.AutoSize = true;
-            version.Margin = new Padding(4, 6, 0, 0);
+            version.Margin = new Padding(4, 2, 0, 0);
             headerContent.Controls.Add(heading);
             headerContent.Controls.Add(version);
             header.Controls.Add(headerContent);
 
-            var content = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(25, 17, 25, 0) };
-            var stack = new TableLayoutPanel
+            content = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(25, 14, 25, 0) };
+            stack = new TableLayoutPanel
             {
-                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 4,
+                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 6,
                 GrowStyle = TableLayoutPanelGrowStyle.FixedSize
             };
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 79));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 73));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 48 : 30));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 135));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 40));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 85));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
 
             description = Copy(removing ? "Профиль, закрепления и настройки останутся доступны для переустановки."
-                : updating ? "Orbit обновится в текущей папке. Настройки и закрепления сохранятся."
-                : "Установка для вашей учётной записи. Ярлык появится в меню «Пуск».", Muted, 10.5F);
+                : updating ? "Состав Orbit можно изменить. Настройки и закрепления сохранятся."
+                : "Выберите, как использовать Orbit", Ink, 11F, true);
             description.Dock = DockStyle.Fill;
             description.Margin = new Padding(0, 0, 0, 3);
             stack.Controls.Add(description, 0, 0);
 
+            components = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 0, 0, 12),
+                Visible = !removing, TabIndex = 0
+            };
+            for (int i = 0; i < 3; i++) components.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3F));
+            components.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+#if LOCAL_CHAT_ONLY
+            full = new ComponentCard(0, "Orbit + чаты", "Док, виджеты и игры\nс локальным чатом");
+            transport = new ComponentCard(2, "Только чаты", "Локальные чаты и звонки\nбез дока и виджетов");
+#else
+            full = new ComponentCard(0, "Orbit + Transport", "Док, виджеты, игры,\nчаты, звонки и VPN");
+            transport = new ComponentCard(2, "Только Transport", "Чаты, звонки и VPN\nбез дока и виджетов");
+#endif
+            orbit = new ComponentCard(1, "Только Orbit", "Док, виджеты и игры\nбез чатов, звонков и VPN");
+            components.Controls.Add(full, 0, 0);
+            components.Controls.Add(orbit, 1, 0);
+            components.Controls.Add(transport, 2, 0);
+            stack.Controls.Add(components, 0, 1);
+            if (!removing)
+            {
+                string selection;
+                try { selection = ReadSelection(paths); }
+                catch (InvalidDataException) { selection = "orbit"; }
+                SelectComponents(selection);
+            }
+
             var target = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 0, 0, 10),
-                Padding = new Padding(12, 7, 10, 7), BackColor = Surface
+                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 0, 0, 7), TabIndex = 1
             };
             target.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             target.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
-            target.RowStyles.Add(new RowStyle(SizeType.Absolute, 19));
+            target.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             target.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            var folderTitle = Copy("Папка установки", Ink, 9.5F, true);
+            var folderTitle = Copy("Папка установки", Ink, 10F, true);
             folderTitle.Dock = DockStyle.Fill;
             target.Controls.Add(folderTitle, 0, 0);
             target.SetColumnSpan(folderTitle, 2);
-            var folderField = new Panel
+            var folderField = new FolderPanel
             {
-                Dock = DockStyle.Fill, BackColor = Field, Padding = new Padding(8, 6, 8, 4), Margin = new Padding(0, 2, 10, 0)
+                Dock = DockStyle.Fill, BackColor = Surface, Padding = new Padding(10, 9, 10, 4), Margin = new Padding(0, 2, 10, 0)
             };
             folder = new TextBox
             {
                 Text = paths.Root, ReadOnly = updating || removing, BorderStyle = BorderStyle.None, Dock = DockStyle.Fill,
-                BackColor = Field, ForeColor = Ink, AccessibleName = "Папка установки", TabIndex = 0
+                BackColor = Surface, ForeColor = Ink, AccessibleName = "Папка установки", TabIndex = 0
             };
             folder.TextChanged += delegate
             {
                 validation.SetError(folder, "");
-                if (!busy && !finished) ShowStatus("", false);
+                if (!busy && !finished) ShowStatus(SelectionHint, false);
             };
             folderField.Controls.Add(folder);
             target.Controls.Add(folderField, 0, 1);
@@ -138,25 +177,48 @@ static partial class Setup
             { Dock = DockStyle.Fill, Margin = new Padding(0, 1, 0, 0), TabIndex = 1 };
             browse.Click += delegate { Browse(); };
             target.Controls.Add(browse, 1, 1);
-            stack.Controls.Add(target, 0, 1);
+            stack.Controls.Add(target, 0, 2);
 
             options = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0, 0, 0, 8),
-                Padding = new Padding(10, 4, 10, 4), BackColor = Surface, Visible = !removing
+                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 0, 0, 8),
+                Visible = !removing, TabIndex = 2
             };
-            options.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
-            options.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+            options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             startup = Check("Запускать при входе в Windows", originalStartup);
             desktop = Check("Создать ярлык на рабочем столе", !removing && updating && OwnDesktopShortcut(paths));
             desktop.Enabled = !string.IsNullOrEmpty(paths.DesktopFolder);
             options.Controls.Add(startup, 0, 0);
-            options.Controls.Add(desktop, 0, 1);
-            stack.Controls.Add(options, 0, 2);
+            options.Controls.Add(desktop, 1, 0);
+            stack.Controls.Add(options, 0, 3);
+
+            recommendations = new RecommendationPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Margin = new Padding(0, 0, 0, 0),
+                Padding = new Padding(12, 8, 12, 4), BackColor = Surface, Visible = !removing, TabIndex = 3
+            };
+            recommendations.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            recommendations.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            recommendations.RowStyles.Add(new RowStyle(SizeType.Absolute, 21));
+            recommendations.RowStyles.Add(new RowStyle(SizeType.Absolute, 21));
+            recommendations.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            var caption = Copy("Также рекомендуем", Ink, 10F, true);
+            var hint = Copy("После установки откроем страницы выбранных приложений на GitHub.", Muted, 9.5F);
+            caption.Dock = hint.Dock = DockStyle.Fill;
+            recommendations.Controls.Add(caption, 0, 0);
+            recommendations.Controls.Add(hint, 0, 1);
+            recommendations.SetColumnSpan(caption, 2);
+            recommendations.SetColumnSpan(hint, 2);
+            aura = Check("AURA  ·  музыкальный плеер", false);
+            launcher = Check("ImLauncher  ·  запуск сборок", false);
+            recommendations.Controls.Add(aura, 0, 2);
+            recommendations.Controls.Add(launcher, 1, 2);
+            stack.Controls.Add(recommendations, 0, 4);
 
             var feedback = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0)
+                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 5, 0, 0)
             };
             feedback.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             feedback.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
@@ -165,7 +227,7 @@ static partial class Setup
             progress = new Meter { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 1), Visible = false };
             feedback.Controls.Add(progress, 0, 0);
             feedback.SetColumnSpan(progress, 2);
-            status = Copy("", Muted, 10F);
+            status = Copy(SelectionHint, Muted, 9.5F);
             status.Dock = DockStyle.Fill;
             status.Margin = new Padding(0, 5, 5, 0);
             feedback.Controls.Add(status, 0, 1);
@@ -174,10 +236,10 @@ static partial class Setup
             percent.Margin = new Padding(0, 5, 0, 0);
             percent.TextAlign = ContentAlignment.TopRight;
             feedback.Controls.Add(percent, 1, 1);
-            stack.Controls.Add(feedback, 0, 3);
+            stack.Controls.Add(feedback, 0, 5);
             content.Controls.Add(stack);
 
-            var footer = new Panel { Dock = DockStyle.Bottom, Height = 72, BackColor = Surface, Padding = new Padding(19, 13, 25, 12) };
+            footer = new Panel { Dock = DockStyle.Bottom, Height = 72, BackColor = Surface, Padding = new Padding(19, 13, 25, 12) };
             var buttons = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false
@@ -198,6 +260,27 @@ static partial class Setup
             CancelButton = secondary;
             ActiveControl = removing ? secondary : primary;
             FormClosing += (sender, args) => { if (busy) args.Cancel = true; };
+        }
+
+        void SelectComponents(string selection)
+        {
+            if (selection == "transport") transport.Checked = true;
+            else if (selection == "orbit") orbit.Checked = true;
+            else full.Checked = true;
+        }
+
+        string SelectedComponents { get { return transport.Checked ? "transport" : orbit.Checked ? "orbit" : "all"; } }
+        string SelectionHint { get { return removing ? "" : "Чтобы изменить состав Orbit, запустите установщик ещё раз."; } }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            Rectangle work = Screen.FromControl(this).WorkingArea;
+            if (Height > work.Height || Width > work.Width)
+            {
+                Size = new Size(Math.Min(Width, work.Width), Math.Min(Height, work.Height));
+                if (StartPosition == FormStartPosition.CenterScreen) CenterToScreen();
+            }
         }
 
         string ActionTitle { get { return removing ? "Удалить" : updating ? "Обновить" : "Установить"; } }
@@ -311,6 +394,7 @@ static partial class Setup
 
             bool launchAtSignIn = startup.Checked;
             bool startDesktopShortcut = desktop.Checked;
+            string selection = SelectedComponents;
             busy = true;
             SetBusy();
             var updates = new Progress<SetupProgress>(item =>
@@ -327,7 +411,7 @@ static partial class Setup
                         if (removing) Remove(paths, updates);
                         else
                         {
-                            Install(paths, updates);
+                            Install(paths, updates, selection);
                             Progress(updates, 95, "Сохраняем выбранные параметры");
                             if (launchAtSignIn != originalStartup) SetStartup(paths, launchAtSignIn);
                             else if (updating) MigrateStartup(paths);
@@ -342,6 +426,7 @@ static partial class Setup
             {
                 primary.Text = ActionTitle;
                 primary.Enabled = secondary.Enabled = folder.Enabled = browse.Enabled = startup.Enabled = true;
+                components.Enabled = recommendations.Enabled = true;
                 desktop.Enabled = !string.IsNullOrEmpty(paths.DesktopFolder);
                 progress.Visible = false;
                 percent.Text = "";
@@ -349,14 +434,40 @@ static partial class Setup
                 return;
             }
             Finish(paths);
+            if (!removing)
+            {
+                if (aura.Checked) OpenReleasePage("AURA");
+                if (launcher.Checked) OpenReleasePage("ImLauncher");
+            }
+        }
+
+        void OpenReleasePage(string project)
+        {
+            string url = "https://github.com/BYlbyshik/" + project + "/releases";
+            try
+            {
+#if TEST_PATHS
+                File.AppendAllText(Path.Combine(Path.GetDirectoryName(original.DefaultRoot), "recommendations.txt"),
+                    url + Environment.NewLine);
+#else
+                using (Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
+#endif
+            }
+            catch (Exception ex)
+            {
+                if (!(ex is Win32Exception) && !IsPathError(ex)) throw;
+                ShowStatus("Orbit установлен. Не удалось открыть " + url, true);
+            }
         }
 
         void SetBusy()
         {
             primary.Text = removing ? "Удаление…" : updating ? "Обновление…" : "Установка…";
             primary.Enabled = secondary.Enabled = folder.Enabled = browse.Enabled = startup.Enabled = desktop.Enabled = false;
+            components.Enabled = recommendations.Enabled = false;
             validation.SetError(folder, "");
             ReportProgress(2, updating || removing ? "Готовим Orbit к завершению работы" : "Подготавливаем установку");
+            content.ScrollControlIntoView(status);
         }
 
         void ReportProgress(int value, string caption)
@@ -371,6 +482,7 @@ static partial class Setup
         {
             status.ForeColor = error ? ErrorInk : Muted;
             status.Text = message;
+            if (error) content.ScrollControlIntoView(status);
         }
 
         void Finish(InstallPaths paths)
@@ -379,14 +491,26 @@ static partial class Setup
             completedPaths = paths;
             heading.Text = removing ? "Orbit удалён" : "Orbit готов";
             description.Text = removing ? "Настройки и закрепления сохранены для переустановки."
-                : "Orbit можно запустить сейчас или позже из меню «Пуск».";
+                : transport.Checked ? "При запуске Orbit откроются чаты без дока и виджетов."
+                : orbit.Checked ? "Orbit запустится без чатов, звонков и VPN."
+                : "Можно запустить Orbit сейчас или позже из меню «Пуск».";
             folder.Text = paths.Root;
             folder.ReadOnly = true;
             folder.Enabled = !removing;
             browse.Text = "Открыть";
             browse.Enabled = !removing;
             options.Visible = false;
-            primary.Text = removing ? "Готово" : "Открыть Orbit";
+            components.Visible = recommendations.Visible = false;
+            stack.RowStyles[1].Height = stack.RowStyles[3].Height = stack.RowStyles[4].Height = 0;
+            if (!removing)
+            {
+                int oldHeight = Height;
+                stack.PerformLayout();
+                ClientSize = new Size(ClientSize.Width, Math.Min(ClientSize.Height, header.Height + footer.Height +
+                    stack.Height + content.Padding.Vertical + 12));
+                Top += (oldHeight - Height) / 2;
+            }
+            primary.Text = removing ? "Готово" : transport.Checked ? "Открыть чаты" : "Открыть Orbit";
             primary.Danger = false;
             primary.Enabled = true;
             secondary.Text = "Закрыть";
@@ -402,6 +526,33 @@ static partial class Setup
         }
 
 #if TEST_PATHS
+        internal int TestSelection(string expected, string choice, bool music, bool games)
+        {
+            if (!IsSelection(choice) || SelectedComponents != expected || aura.Checked || launcher.Checked) return 2;
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(-2600, -2600);
+            ShowInTaskbar = false;
+            int result = 3;
+            Shown += async delegate
+            {
+                var button = choice == "all" ? full : choice == "transport" ? transport : orbit;
+                button.PerformClick();
+                if (!button.Checked || SelectedComponents != choice ||
+                    (full.Checked ? 1 : 0) + (orbit.Checked ? 1 : 0) + (transport.Checked ? 1 : 0) != 1)
+                {
+                    Close();
+                    return;
+                }
+                aura.Checked = music;
+                launcher.Checked = games;
+                await PerformAction();
+                result = finished && ReadSelection(completedPaths) == choice ? 0 : 4;
+                Close();
+            };
+            Application.Run(this);
+            return result;
+        }
+
         internal void SavePreview(string path)
         {
             StartPosition = FormStartPosition.Manual;
@@ -409,11 +560,13 @@ static partial class Setup
             ShowInTaskbar = false;
             Show();
             string state = Environment.GetEnvironmentVariable("ORBIT_SETUP_TEST_SCREEN");
+            string selection = Environment.GetEnvironmentVariable("ORBIT_SETUP_TEST_COMPONENTS");
+            if (!removing && IsSelection(selection)) SelectComponents(selection);
             if (state == "success") Finish(original);
             else if (state == "progress") { busy = true; SetBusy(); ReportProgress(64, "Копируем файлы Orbit"); }
-            else if (state == "error") ShowStatus("В папке уже есть файлы. Выберите пустую папку или укажите новую.", true);
             string samplePath = Environment.GetEnvironmentVariable("ORBIT_SETUP_TEST_PREVIEW_PATH");
             if (!string.IsNullOrEmpty(samplePath)) folder.Text = samplePath;
+            if (state == "error") ShowStatus("В папке уже есть файлы. Выберите пустую папку или укажите новую.", true);
             Application.DoEvents();
             using (var bitmap = new Bitmap(Width, Height))
             {
@@ -426,6 +579,30 @@ static partial class Setup
 #endif
     }
 
+    static void PaintSurface(Graphics g, Rectangle area, int radius)
+    {
+        g.Clear(Canvas);
+        if (area.Width < 4 || area.Height < 4) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var shape = Rounded(Rectangle.Inflate(area,-1,-1), (int)(radius*g.DpiX/96F)))
+        using (var fill = new SolidBrush(Surface))
+        using (var border = new Pen(HighContrast ? Edge : Color.FromArgb(46,45,68)))
+        {
+            g.FillPath(fill,shape);
+            g.DrawPath(border,shape);
+        }
+    }
+
+    sealed class FolderPanel : Panel
+    {
+        protected override void OnPaintBackground(PaintEventArgs e) { PaintSurface(e.Graphics, ClientRectangle, 10); }
+    }
+
+    sealed class RecommendationPanel : TableLayoutPanel
+    {
+        protected override void OnPaintBackground(PaintEventArgs e) { PaintSurface(e.Graphics, ClientRectangle, 14); }
+    }
+
     sealed class HeaderArt : Panel
     {
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -433,27 +610,149 @@ static partial class Setup
             if (ClientSize.Width < 1 || ClientSize.Height < 1) return;
             Graphics g = e.Graphics;
             if (HighContrast) { g.Clear(Canvas); return; }
-            using (var background = new LinearGradientBrush(ClientRectangle, Color.FromArgb(25, 33, 54),
-                Color.FromArgb(21, 51, 56), LinearGradientMode.Horizontal))
+            using (var background = new LinearGradientBrush(ClientRectangle, Color.FromArgb(31, 29, 49),
+                Color.FromArgb(56, 46, 90), LinearGradientMode.Horizontal))
                 g.FillRectangle(background, ClientRectangle);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var state = g.Save();
-            float unit = Height / 128F;
-            g.TranslateTransform(Width - 86 * unit, Height / 2F);
+            float unit = Height / 100F;
+            g.TranslateTransform(Width - 118 * unit, Height / 2F);
             g.ScaleTransform(unit, unit);
-            using (var outer = new Pen(Color.FromArgb(110, 150, 221, 193), 1.15F))
-            using (var inner = new Pen(Color.FromArgb(175, 184, 244, 214), 1.5F))
+            var stars = new Random(9);
+            for (int i = 0; i < 45; i++)
             {
-                g.RotateTransform(-29);
-                g.DrawEllipse(outer, -70, -33, 140, 66);
-                g.DrawEllipse(inner, -54, -23, 108, 46);
-                using (var ball = new SolidBrush(Mint)) g.FillEllipse(ball, 48, -5, 10, 10);
-                g.RotateTransform(29);
-                using (var orb = new LinearGradientBrush(new Rectangle(-19, -19, 38, 38),
-                    Color.FromArgb(202, 244, 230), Color.FromArgb(80, 146, 133), 55F))
-                    g.FillEllipse(orb, -19, -19, 38, 38);
+                float radius = i % 4 == 0 ? 1.8F : 1F;
+                using (var light = new SolidBrush(Color.FromArgb(stars.Next(45,180), Ink)))
+                    g.FillEllipse(light, stars.Next(-200, 118), stars.Next(-50, 50), radius, radius);
+            }
+            using (var halo = new GraphicsPath())
+            {
+                halo.AddEllipse(-125,-100,250,200);
+                using (var glow = new PathGradientBrush(halo))
+                {
+                    glow.CenterColor = Color.FromArgb(140,153,119,255);
+                    glow.SurroundColors = new [] { Color.Transparent };
+                    g.FillPath(glow,halo);
+                }
+            }
+            using (var outer = new Pen(Color.FromArgb(95, 209, 195, 255), 1F))
+            using (var inner = new Pen(Color.FromArgb(190, 218, 210, 255), 1.35F))
+            {
+                g.RotateTransform(-20);
+                g.DrawEllipse(outer, -108, -26, 216, 52);
+                g.DrawEllipse(inner, -79, -19, 158, 38);
+                using (var ball = new SolidBrush(Ink)) g.FillEllipse(ball, 74, -5, 10, 10);
+                using (var ball = new SolidBrush(Mint)) g.FillEllipse(ball, -102, -12, 6, 6);
+                using (var sphere = new GraphicsPath())
+                {
+                    sphere.AddEllipse(-31,-31,62,62);
+                    using (var orb = new PathGradientBrush(sphere))
+                    {
+                        orb.CenterPoint = new PointF(-11,-17);
+                        orb.CenterColor = Color.FromArgb(251,243,255);
+                        orb.SurroundColors = new [] { Color.FromArgb(103,64,178) };
+                        g.FillPath(orb,sphere);
+                    }
+                    g.DrawPath(outer,sphere);
+                }
+                g.DrawArc(inner, -79, -19, 158, 38, 0, 180);
             }
             g.Restore(state);
+        }
+    }
+
+    // Keep RadioButton semantics so keyboard navigation and screen readers
+    // follow the same mutually exclusive selection as mouse users.
+    sealed class ComponentCard : RadioButton
+    {
+        readonly string detail;
+        readonly Font titleFont;
+        readonly Font detailFont;
+        bool hover;
+
+        internal ComponentCard(int index, string title, string detail)
+        {
+            this.detail = detail;
+            TabIndex = index;
+            AccessibleName = Text = title;
+            AccessibleDescription = detail.Replace("\n"," ");
+            titleFont = new Font("Segoe UI", 10.5F, FontStyle.Bold);
+            detailFont = new Font("Segoe UI", 9.5F);
+            Dock = DockStyle.Fill;
+            Margin = new Padding(index * 3, 0, (2 - index) * 3, 0);
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+        protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Canvas);
+            if (Width < 16 || Height < 16) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float scale = g.DpiX / 96F;
+            bool active = Enabled && (hover || Focused && ShowFocusCues);
+            Color accent = Checked || active ? Mint : Muted;
+            Color fill = HighContrast ? Surface : Checked ? Color.FromArgb(60, 49, 88)
+                : active ? Color.FromArgb(44, 41, 66) : Surface;
+            using (var area = Rounded(Rectangle.Inflate(ClientRectangle, -2,-2), (int)(15*scale)))
+            using (var face = new LinearGradientBrush(ClientRectangle,fill,
+                !HighContrast && Checked ? Color.FromArgb(44,39,67) : fill, 60F))
+            using (var edge = new Pen(Checked || active ? Mint : Edge, scale * (Checked ? 1.5F : 1F)))
+            {
+                g.FillPath(face,area);
+                g.DrawPath(edge,area);
+            }
+            var state = g.Save();
+            g.ScaleTransform(scale, scale);
+            float mark = Width / scale - 23;
+            using (var pen = new Pen(accent, 1.65F))
+            using (var dot = new SolidBrush(accent))
+            {
+                g.DrawEllipse(pen, mark-7, 16, 14, 14);
+                if (Checked) g.FillEllipse(dot, mark-4, 19, 8, 8);
+                if (TabIndex == 2)
+                {
+                    g.DrawEllipse(pen,24,13,7,7);
+                    g.DrawEllipse(pen,16,27,7,7);
+                    g.DrawEllipse(pen,32,27,7,7);
+                    g.DrawLine(pen,26,20,21,27);
+                    g.DrawLine(pen,29,20,34,27);
+                    g.DrawLine(pen,23,30,32,30);
+                }
+                else if (TabIndex == 1)
+                {
+                    using (var screen = Rounded(new Rectangle(16, 14, 23, 16), 3)) g.DrawPath(pen,screen);
+                    g.DrawLine(pen,22,34,33,34);
+                    g.DrawLine(pen,23,26,32,26);
+                }
+                else
+                {
+                    g.TranslateTransform(28,24);
+                    g.RotateTransform(-28);
+                    g.DrawEllipse(pen,-13,-5,26,10);
+                    g.DrawEllipse(pen,-8,-8,16,16);
+                    g.FillEllipse(dot,10,-2.5F,5,5);
+                }
+            }
+            g.Restore(state);
+            int pad = (int)Math.Round(14*scale);
+            int y = (int)Math.Round(43*scale);
+            int h = (int)Math.Round(24*scale);
+            var flags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+            TextRenderer.DrawText(g,Text,titleFont,new Rectangle(pad,y,Width-2*pad,h),Enabled ? Ink : Muted,flags);
+            TextRenderer.DrawText(g,detail,detailFont,new Rectangle(pad,y+h,Width-2*pad,Height-y-h-4),Muted,flags);
+            if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(ClientRectangle,-8,-8),Ink,fill);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { titleFont.Dispose(); detailFont.Dispose(); }
+            base.Dispose(disposing);
         }
     }
 
@@ -496,8 +795,8 @@ static partial class Setup
             if (Enabled && !HighContrast && (pressed || hovered))
             {
                 if (danger) fill = pressed ? Color.FromArgb(224, 144, 151) : Color.FromArgb(255, 202, 202);
-                else fill = emphasized ? (pressed ? Color.FromArgb(139, 214, 180) : Color.FromArgb(208, 251, 230))
-                                       : Color.FromArgb(39, 61, 77);
+                else fill = emphasized ? (pressed ? Color.FromArgb(166, 143, 226) : Color.FromArgb(217, 204, 255))
+                                       : Color.FromArgb(58, 52, 83);
             }
             using (var shape = Rounded(area, Math.Min(area.Height / 2, Math.Max(5, (int)Math.Round(e.Graphics.DpiX / 10F)))))
             using (var face = new SolidBrush(fill))

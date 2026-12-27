@@ -268,12 +268,14 @@ sealed partial class OrbitSession
         var content = new StackPanel();
         var title = Label("Где использовать тему", 14, Text, true);
         content.Children.Add(title);
-        var hint = Label("Меню, док, облачко, чаты и звонки всегда используют цвета Orbit.", 12, Muted);
+        var hint = Label(OrbitComponents.TransportOnly ? "Чаты, звонки и сети используют общую палитру." :
+            OrbitComponents.Transport ? "Меню, док, облачко, чаты и звонки используют цвета Orbit." :
+            "Меню, док и облачко используют цвета Orbit.", 12, Muted);
         hint.TextWrapping = TextWrapping.Wrap;
         hint.Margin = new Thickness(0, 4, 0, 9);
         content.Children.Add(hint);
         var links = new UniformGrid { Columns = 2, Margin = new Thickness(-3, 0, -3, 0) };
-        links.SizeChanged += (_, e) => links.Columns = e.NewSize.Width < 360 ? 1 : 2;
+        links.SizeChanged += (_, e) => links.Columns = e.NewSize.Width < 360 || links.Children.Count < 2 ? 1 : 2;
         void Link(string icon, string label, bool linked, string tooltip, Action action)
         {
             var row = new DockPanel();
@@ -295,9 +297,9 @@ sealed partial class OrbitSession
             AutomationProperties.SetName(button, label + (linked ? " · Цвета Orbit" : " · Свои цвета"));
             links.Children.Add(button);
         }
-        Link("\uE7FC", "Игровой режим", settings.GameFollowTheme,
+        if (OrbitComponents.Desktop) Link("\uE7FC", "Игровой режим", settings.GameFollowTheme,
             "Переключить между общей темой и сохранённой палитрой игр. Раскладка и виджеты сохранятся.", LinkGameColors);
-        Link("\uE8EA", "Телефон", PhoneFollowsTheme,
+        if (OrbitComponents.Transport) Link("\uE8EA", "Телефон", PhoneFollowsTheme,
             "На телефоне выбери «С компьютера». Свою палитру и обои можно настроить в разделе «Телефон».",
             () => { TogglePhoneColors(); BuildLauncher(); });
         content.Children.Add(links);

@@ -65,11 +65,11 @@ internal sealed partial class GroupNetworkWindow
         tag.Margin = new Thickness(0, 0, 9, 0);
         tag.Child = Label(s.Admin ? "Администратор" : s.NeedsApproval ? "Нужна сверка" : "Участник",
             12.5, OrbitPalette.Accent, true);
-        var detail = MeshText(s.Alias + "   ·   " + (s.Stun != "" ? "Через интернет" : "Локальная сеть") + "   ·   Мой ID " + DeviceTag(s.Self), 13, Muted);
+        var detail = MeshText(s.Alias + "   ·   Мой ID " + DeviceTag(s.Self), 13, Muted);
         detail.VerticalAlignment = VerticalAlignment.Center;
         detail.Margin = default;
-        var overview = MeshStack(MeshText(s.Name, 22, Text, true), MeshRow(tag, detail));
-        return new DockPanel { Children = { MeshEmblem(s.Admin ? "\uEA18" : "\uE968", 48), overview } };
+        var overview = MeshStack(MeshText(s.Name, 23, Text, true), MeshRow(tag, detail));
+        return new DockPanel { Children = { MeshEmblem(s.Admin ? "\uEA18" : "\uE968", 52), overview } };
     }
 
     void ShowRevocation(GroupStatus s)
@@ -131,7 +131,7 @@ internal sealed partial class GroupNetworkWindow
         var people = s.Members.Concat(s.Forgotten).OrderByDescending(m=>m.Founder)
             .ThenByDescending(m=>m.Linked).ThenBy(m=>m.Name).ToArray();
         var owner = people.FirstOrDefault(m=>m.Founder);
-        var role = s.Admin ? "Вы управляете составом сети. Каждый сам решает, кому открыть VPN на своём ПК."
+        var role = s.Admin ? "Вы управляете составом сети. Каждый сам выбирает, кому открыть VPN."
             : owner?.Linked == true ? "Администратор в сети. Доступ к своему ПК настраиваете только вы."
             : "Администратор не на связи. Подтверждённые соединения между участниками продолжают работать.";
         var title = MeshActionLine(MeshStack(MeshText($"Участники   ·   {people.Length+1}", 18, Text, true),
@@ -183,15 +183,15 @@ internal sealed partial class GroupNetworkWindow
             {
                 if (item.Approved && coordinator?.Peer(item.ID) is { } paired && coordinator.Connected)
                 {
-                    if (paired.Paused) actions.Children.Add(MeshButton("Возобновить",()=>{PauseLocal(item.ID,false);Coordinator.Resume(item.ID);}));
+                    if (paired.Paused) actions.Children.Add(MeshButton("Возобновить",()=>SetReconnectPause(item.ID,false)));
                     else actions.Children.Add(MeshButton("Повторить",()=>
                     {
                         if (Coordinator.Peer(item.ID) is {Paused:false} current && current==paired)
-                            Coordinator.Resume(item.ID);
+                            SetReconnectPause(item.ID,false);
                     }));
                 }
                 else if (item.Approved && LocalPause(item.ID))
-                    actions.Children.Add(MeshButton("Возобновить",()=>{PauseLocal(item.ID,false);Coordinator.Resume(item.ID);}));
+                    actions.Children.Add(MeshButton("Возобновить",()=>SetReconnectPause(item.ID,false)));
                 else actions.Children.Add(MeshButton("Связаться", () => ManualMesh("offer",peer:item.ID)));
             }
             var details = new ContextMenu();
@@ -199,13 +199,13 @@ internal sealed partial class GroupNetworkWindow
                 OrbitSession.AddMenu(details,"Код восстановления…",()=>RecoverMember(s,item));
             if (item.Approved && coordinator?.Peer(item.ID) is {} peer)
             {
-                if (!peer.Paused) OrbitSession.AddMenu(details,"Приостановить автосвязь",()=>Coordinator.Manual("disconnect",item.ID));
-                else if (item.Linked) OrbitSession.AddMenu(details,"Возобновить автосвязь",()=>Coordinator.Resume(item.ID));
+                if (!peer.Paused) OrbitSession.AddMenu(details,"Приостановить автосвязь",()=>SetReconnectPause(item.ID,true));
+                else if (item.Linked) OrbitSession.AddMenu(details,"Возобновить автосвязь",()=>SetReconnectPause(item.ID,false));
             }
             if (!forgotten && item.Approved && coordinator?.Peer(item.ID)==null)
             {
                 OrbitSession.AddMenu(details,LocalPause(item.ID)?"Возобновить автосвязь":"Приостановить автосвязь",
-                    ()=>PauseLocal(item.ID,!LocalPause(item.ID)));
+                    ()=>SetReconnectPause(item.ID,!LocalPause(item.ID)));
                 OrbitSession.AddMenu(details,"Настроить автосвязь…",OpenNetworkCoordination);
             }
             if (item.Active) OrbitSession.AddMenu(details,"Копировать IP",()=>CopyMesh(item.Address));

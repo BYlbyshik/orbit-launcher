@@ -107,8 +107,8 @@ sealed partial class OrbitSession
             string query = search.Text.Trim();
             rows.Children.Clear();
             foreach (var (kind, description) in WidgetCatalog)
-                if (WidgetTitle(kind).Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
-                    description.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+                if (OrbitComponents.Includes(kind) && (WidgetTitle(kind).Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+                    description.Contains(query, StringComparison.CurrentCultureIgnoreCase)))
                     rows.Children.Add(CreateCard(kind, WidgetTitle(kind), description, () => add(kind)));
             if (addCustom is not null)
                 foreach (var item in custom)

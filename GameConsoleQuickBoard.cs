@@ -56,7 +56,7 @@ sealed partial class GameConsoleWindow
 
     void ShowQuickChat(object sender, RoutedEventArgs e)
     {
-        if (!QuickOpen) return;
+        if (!OrbitComponents.Transport || !QuickOpen) return;
         LeaveQuickFor(QuickDestination.Chat);
         ToggleChatPanel();
     }

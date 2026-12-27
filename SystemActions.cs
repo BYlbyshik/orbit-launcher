@@ -51,10 +51,13 @@ sealed partial class OrbitSession
             return (button, icon, label);
         }
 
-        var chat = AddAction("\uE8BD", Ui("Чаты", "Chats"), Ui("Открыть чаты", "Open chats"), OpenChatsOrCall);
-        ConfigureChatEntry(chat.Button, chat.Icon, chat.Caption);
-        var phone = AddAction("\uE8EA", Ui("Телефон", "Phone"), Ui("Подключение телефона", "Phone connection"), OpenPhoneSettings);
-        ConfigurePhoneEntry(phone.Button, phone.Icon, phone.Caption);
+        if (OrbitComponents.Transport)
+        {
+            var chat = AddAction("\uE8BD", Ui("Чаты", "Chats"), Ui("Открыть чаты", "Open chats"), OpenChatsOrCall);
+            ConfigureChatEntry(chat.Button, chat.Icon, chat.Caption);
+            var phone = AddAction("\uE8EA", Ui("Телефон", "Phone"), Ui("Подключение телефона", "Phone connection"), OpenPhoneSettings);
+            ConfigurePhoneEntry(phone.Button, phone.Icon, phone.Caption);
+        }
         AddAction("\uE7FC", Ui("Игры", "Games"), Ui("Игровой режим · Бета", "Game mode · Beta") +
             (desktopGameShortcut is null ? "" : " · " + desktopGameShortcut), OpenGameConsole);
         AddAction("\uE713", "Windows", Ui("Открыть настройки Windows", "Open Windows Settings"),
@@ -85,7 +88,7 @@ sealed partial class OrbitSession
         surface.SizeChanged += (_, e) =>
         {
             foreach (var caption in captions)
-                caption.Visibility = e.NewSize.Width >= 585 ? Visibility.Visible : Visibility.Collapsed;
+                caption.Visibility = e.NewSize.Width >= (OrbitComponents.Transport ? 620 : 470) ? Visibility.Visible : Visibility.Collapsed;
         };
         return surface;
     }

@@ -63,10 +63,13 @@ sealed partial class OrbitSession
         yield return new(SettingsGroup.Mobile, "Оформление телефона", "обои цвет тема прозрачность размер масштаб", Phone: PhonePage.Style);
         yield return new(SettingsGroup.Updates, "Версия Orbit", "github релизы проверить автообновления установка");
         if (!desktopPreview) yield return new(SettingsGroup.System, "Запуск вместе с Windows", "автозапуск вход");
-        yield return new(SettingsGroup.System, "Постоянный мониторинг", "нагрузка история графики показатели");
-        yield return new(SettingsGroup.System, "Горячая клавиша чатов", "бинд сочетание hotkey");
-        yield return new(SettingsGroup.System, "Входящие звонки", "уведомления чат");
-        yield return new(SettingsGroup.System, "Звонки поверх полноэкранных окон", "уведомления чат игры");
+        if (OrbitComponents.Desktop) yield return new(SettingsGroup.System, "Постоянный мониторинг", "нагрузка история графики показатели");
+        if (OrbitComponents.Transport)
+        {
+            yield return new(SettingsGroup.System, "Горячая клавиша чатов", "бинд сочетание hotkey");
+            yield return new(SettingsGroup.System, "Входящие звонки", "уведомления чат");
+            yield return new(SettingsGroup.System, "Звонки поверх полноэкранных окон", "уведомления чат игры");
+        }
         if (!desktopPreview) yield return new(SettingsGroup.System, "Удалить Orbit", "деинсталлятор удалить удаление");
     }
 
@@ -119,7 +122,9 @@ sealed partial class OrbitSession
         stage.Children.Add(results);
         static string Fold(string value) => value.ToLowerInvariant().Replace('ё', 'е');
         var names = sections.ToDictionary(section => section.Group);
-        var index = SettingsIndex().Select(item => (Item: item, Name: Fold(item.Title),
+        var index = SettingsIndex().Where(item => names.ContainsKey(item.Group) &&
+            (!OrbitComponents.TransportOnly || item.Group != SettingsGroup.Appearance || item.Appearance == AppearancePage.Theme))
+            .Select(item => (Item: item, Name: Fold(item.Title),
             Words: Fold(item.Title + " " + names[item.Group].Title + " " + item.Keywords))).ToArray();
         void OpenResult(SettingResult target)
         {

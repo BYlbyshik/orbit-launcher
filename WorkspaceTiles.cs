@@ -28,7 +28,7 @@ sealed partial class OrbitSession
         var items = section?.Items ?? favorites;
         var widgets = section?.Widgets ?? settings.FavoriteWidgets;
         var stored = section?.TileOrder ?? settings.FavoriteTileOrder;
-        if (widgets.Count > 0)
+        if (widgets.Any(OrbitComponents.Includes))
         {
             var shelfTitle = Visuals.Label(Ui("Полка виджетов", "Widget shelf"), 15, bold: true);
             var shelf = Visuals.Panel(Visuals.Chrome(ThemeTone.Inset, "#21304366"), 14, new Thickness(12, 8, 12, 3));
@@ -37,7 +37,7 @@ sealed partial class OrbitSession
             shelf.Child = rows;
             shelfTitle.Margin = new Thickness(0, 0, 0, 7);
             rows.Children.Add(shelfTitle);
-            if (widgets.Any(widget => !widget.InAppGrid))
+            if (widgets.Any(widget => !widget.InAppGrid && OrbitComponents.Includes(widget)))
                 AddWorkspaceGrid(rows, section, items, widgets, stored, shelf: true);
             else
                 rows.Children.Add(Visuals.Label(Ui("Перетащите виджет сюда, чтобы вернуть его на полку.", "Drop a widget here to return it to the shelf."), 12, Visuals.Muted));
@@ -76,7 +76,7 @@ sealed partial class OrbitSession
     {
         var apps = items.Where(item => !shelf && !Hidden(item)).GroupBy(AppTile, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
-        var widgetsById = widgets.Where(widget => widget.InAppGrid != shelf).GroupBy(WidgetTile)
+        var widgetsById = widgets.Where(widget => widget.InAppGrid != shelf && OrbitComponents.Includes(widget)).GroupBy(WidgetTile)
             .ToDictionary(group => group.Key, group => group.First());
         int columns = Math.Clamp((int)((launcher.Width - 48) / 176), 1, 10);
         var sizes = new Dictionary<string, WorkspaceSlot>(StringComparer.OrdinalIgnoreCase);
@@ -88,7 +88,7 @@ sealed partial class OrbitSession
 
         if (sizes.Count == 0)
         {
-            if (!shelf && widgets.Count > 0)
+            if (!shelf && widgets.Any(OrbitComponents.Includes))
             {
                 var drop = Visuals.Panel(Visuals.Chrome(ThemeTone.Inset, "#21304366"), 12, new Thickness(12, 8, 12, 8));
                 drop.Child = Visuals.Label(Ui("Перетащите виджет сюда, чтобы разместить его среди приложений.", "Drop a widget here to place it among the apps."), 12, Visuals.Muted);

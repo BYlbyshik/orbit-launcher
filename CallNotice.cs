@@ -32,7 +32,8 @@ sealed partial class OrbitSession
             transportWindow?.DirectActive != true;
         bool show = (localRinging || directRinging) && !exiting && !preview &&
             gameConsole?.IsConsoleForeground != true && settings.CallNotifications &&
-            (!fullscreen || settings.CallNotificationsInFullscreen);
+            (settings.CallNotificationsInFullscreen || !(OrbitComponents.TransportOnly
+                ? Native.IsFullscreenWindow(Native.GetForegroundWindow()) : fullscreen));
         if (!show || noticeOwner != DisplayedCall)
         {
             var notice = incomingCallNotice;

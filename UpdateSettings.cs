@@ -37,13 +37,14 @@ sealed partial class OrbitSession
         return new SemanticVersion(number.Major, number.Minor, number.Build);
     }
 
-    static bool InstalledBySetup =>
-        Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory).Equals(
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Orbit"),
-            StringComparison.OrdinalIgnoreCase) &&
-        File.Exists(Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe"));
+    static bool InstalledBySetup => OrbitInstallation.IsCurrent();
 
-    bool BusyWithMenu => DesktopWorkPaused || launcher.IsVisible || modal || dragging is not null || draggingWidget is not null || MenuTheme.IsMenuOpen;
+    // Checked before the download and again just before starting setup.
+    // A hidden window can still own a call, file transfer or VPN adapter.
+    bool BusyWithMenu => DesktopWorkPaused || launcher.IsVisible || modal || dragging is not null ||
+        draggingWidget is not null || MenuTheme.IsMenuOpen || transportSettings?.IsVisible == true ||
+        localCall != null || localChat?.Transferring == true || transportWindow?.BusyForUpdate == true ||
+        chatWindow is { IsVisible:true, WindowState:not WindowState.Minimized };
 
     async void UpdateTick()
     {
@@ -105,12 +106,13 @@ sealed partial class OrbitSession
             }
             SetUpdateMessage("Проверяем установщик перед запуском…");
             Process process;
-            bool applyInstalled = InstalledBySetup;
+            bool applyInstalled;
             using (var installer = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 if (!await GitHubUpdates.Matches(installer, release, updateLifetime.Token))
                     throw new InvalidDataException("Проверка SHA-256 не пройдена. Установщик не запущен.");
-                if (exiting || automatic && (!settings.AutoInstallUpdates || BusyWithMenu)) return;
+                applyInstalled = InstalledBySetup;
+                if (exiting || automatic && (!settings.AutoInstallUpdates || !applyInstalled || BusyWithMenu)) return;
                 var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true };
                 if (applyInstalled) start.ArgumentList.Add("--update");
                 if (automatic) start.ArgumentList.Add("--quiet");
@@ -209,7 +211,9 @@ sealed partial class OrbitSession
         automatic.IsEnabled = InstalledBySetup;
         list.Children.Add(automatic);
         var help = Label(InstalledBySetup
-            ? "Автоустановка запускается, когда меню закрыто. Настройки и закрепления сохраняются."
+            ? OrbitComponents.Transport
+                ? "Автоустановка подождёт, пока вы закроете меню и свернёте чаты, завершатся звонки и передачи файлов и отключится VPN. Выбор компонентов сохранится."
+                : "Обновление установится при закрытом меню. Настройки и выбор компонентов сохранятся."
             : "Автоустановка доступна после установки Orbit через Orbit Setup.", 12, Muted);
         help.Margin = new Thickness(12, 3, 0, 0);
         help.TextWrapping = TextWrapping.Wrap;
@@ -217,4 +221,16 @@ sealed partial class OrbitSession
         UpdateButtons();
         return list;
     }
+}
+
+sealed partial class TransportWindow
+{
+    internal bool BusyForUpdate => IsVisible && WindowState != WindowState.Minimized ||
+        DisplayState.HasCall || network?.BusyForUpdate == true;
+}
+
+internal sealed partial class GroupNetworkWindow
+{
+    internal bool BusyForUpdate => !meshClosed && (mesh.Active || mesh.Starting || mesh.Joining ||
+        mesh.Pending != null || manualBusy || coordinator?.Busy == true);
 }

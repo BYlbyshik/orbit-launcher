@@ -143,6 +143,7 @@ sealed partial class GameConsoleWindow
 
     internal void RevealIslandChats()
     {
+        if (!OrbitComponents.Transport) return;
         if (closed) return;
         gameIsland?.Close();
         CloseWindows(false);

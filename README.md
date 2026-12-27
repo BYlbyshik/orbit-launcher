@@ -4,7 +4,7 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.12** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.12/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
+**Windows · 3.0.13** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.13/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
 
 **Android · 3.0.11 Preview 1** — [Get the APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.11-preview.1/Orbit-Mobile-3.0.11-Preview.1.apk) or [set up reconnection and SOCKS5](docs/mobile-3.0.8.md). Install over the previous Preview to keep its profile. Stable Android has a separate app and update channel.
 
@@ -13,6 +13,18 @@ See who's in a group call before joining. When a connection drops, Orbit tries a
 ## Install
 
 Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlbyshik/orbit-launcher/releases/latest) and run it on Windows 10 version 2004 or later, or Windows 11 x64. The installer includes the .NET Desktop Runtime and installs for the current user. Choose an installation folder and optional desktop shortcut on the setup screen. You can enable launch at sign-in during setup or through **Settings → System → Launch with Windows**. Running setup again upgrades Orbit in the registered folder and keeps your settings. Starting with 1.5.2, **Settings → Updates** checks versioned GitHub Releases, including previews and offers manual installation or optional automatic installation. Orbit verifies the downloaded installer against the SHA-256 digest published by GitHub before launching it.
+
+### Choose what starts
+
+| Setup option | Enabled features |
+| --- | --- |
+| Orbit + Transport | Desktop, Game Mode, messaging, calls, screen sharing, phone pairing and networks. Existing installations keep this default. |
+| Только Orbit | The dock, launcher, widgets and Game Mode. Chat, calls, discovery, phone pairing and Orbit VPN stay off. Updates and optional online widgets can still use the internet. |
+| Только Transport | Chats, calls, file sharing, phone pairing and networks. The Windows shell and Win key stay unchanged. Use the tray icon to reopen chats or exit. |
+
+Run setup again to switch modes. The three modes share one executable and profile. Setup records the selection in `Orbit.components` beside the executable and preserves it on update. Hidden widgets return when you enable their component again. The optional AURA and ImLauncher checkboxes open their GitHub releases after installation. Both start unchecked.
+
+[Setup preview](docs/screenshots/setup-3.0.13.png) · [Group chat](docs/screenshots/group-3.0.13.png) · [Network controls](docs/screenshots/network-3.0.13.png)
 
 ## Make it yours
 

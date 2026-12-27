@@ -163,7 +163,46 @@ static class LocalChatAppearance
         return ribbon;
     }
 
-    internal static FrameworkElement Empty(string symbol, string title, string hint, Button? action = null)
+    internal static StackPanel Start(Action? internet, Action enterCode, Action nearby, bool lan, bool narrow)
+    {
+        var choices = new StackPanel { MaxWidth = 390, Margin = new Thickness(narrow ? 2 : 8, 4, narrow ? 2 : 8, 8) };
+        if (!narrow)
+            choices.Children.Add(Empty("\uE8BD", "Начните беседу",
+                "Добавьте друга, чтобы переписываться, звонить и показывать экран."));
+        void Route(string glyph, string title, string detail, Action choose, bool primary = false)
+        {
+            var line = new DockPanel();
+            var symbol = Panel(primary ? OrbitPalette.Accent : OrbitGlass.Surface(true), 13);
+            symbol.Width = symbol.Height = narrow ? 34 : 40;
+            symbol.Margin = new Thickness(0,0,12,0);
+            symbol.VerticalAlignment = VerticalAlignment.Center;
+            symbol.Child = Glyph(glyph, 17, primary ? Dark : OrbitPalette.Accent);
+            line.Children.Add(symbol);
+            var next = Glyph("\uE76C", 12, Muted);
+            next.Margin = new Thickness(10,0,1,0);
+            DockPanel.SetDock(next, Dock.Right);
+            line.Children.Add(next);
+            var caption = Label(title, 14, Text, true);
+            var hint = Label(detail, 12, Muted);
+            hint.TextWrapping = TextWrapping.Wrap;
+            hint.Margin = new Thickness(0,2,0,0);
+            line.Children.Add(new StackPanel { VerticalAlignment=VerticalAlignment.Center, Children={caption,hint} });
+            var item = Button(line, choose, primary ? OrbitGlass.Surface(true) : OrbitGlass.Surface(), new Thickness(12,10,14,10));
+            item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            item.BorderBrush = OrbitGlass.Rim();
+            item.Margin = new Thickness(0,6,0,0);
+            AutomationProperties.SetName(item, title);
+            AutomationProperties.SetHelpText(item, detail);
+            choices.Children.Add(item);
+        }
+        if (internet != null) Route("\uE968", "Через интернет", "Создать приглашение Orbit без VPN", internet, true);
+        Route("\uE8C8", "Ввести код", "Код друга или приглашение Orbit", enterCode, internet == null);
+        Route("\uE701", "Контакты рядом",
+            lan ? "Поиск в вашей локальной сети" : "Включить LAN и открыть поиск в одной сети", nearby);
+        return choices;
+    }
+
+    internal static FrameworkElement Empty(string symbol, string title, string hint)
     {
         var box = new StackPanel { MaxWidth = 325, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 10, 12, 10) };
@@ -189,12 +228,6 @@ static class LocalChatAppearance
         explanation.TextWrapping = TextWrapping.Wrap;
         explanation.LineHeight = 21;
         box.Children.Add(explanation);
-        if (action != null)
-        {
-            action.HorizontalAlignment=HorizontalAlignment.Center;
-            action.Margin=new Thickness(0,18,0,0);
-            box.Children.Add(action);
-        }
         return box;
     }
 }

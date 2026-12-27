@@ -98,6 +98,7 @@ sealed partial class GameIsland : Window
         this.gameName = gameName;
         this.options = options;
         InitializeComponent();
+        if (!OrbitComponents.Transport) Chats.Visibility = Visibility.Collapsed;
         RefreshPalette();
         double scale = options.Scale / 100d;
         Width = 560 * scale;

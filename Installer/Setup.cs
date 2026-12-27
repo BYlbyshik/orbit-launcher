@@ -15,6 +15,7 @@ static partial class Setup
     const string StopEvent = @"Local\OrbitLauncher.Shutdown";
     const string UninstallExe = "OrbitUninstall.exe";
     const string AppExe = "Orbit.exe";
+    const string ComponentFile = "Orbit.components";
     const string Marker = "orbit-install.txt";
     const string Identity = "Orbit Launcher for Windows";
     const string RealKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OrbitLauncher";
@@ -113,6 +114,7 @@ static partial class Setup
         }
 
         public string App { get { return Path.Combine(Root, AppExe); } }
+        public string Components { get { return Path.Combine(Root, ComponentFile); } }
         public string Uninstaller { get { return Path.Combine(Root, UninstallExe); } }
         public string Shortcut { get { return Path.Combine(ShortcutFolder, "Orbit.lnk"); } }
         public string DesktopShortcut { get { return Path.Combine(DesktopFolder, "Orbit.lnk"); } }
@@ -126,6 +128,43 @@ static partial class Setup
             return File.Exists(marker) && (File.GetAttributes(marker) & FileAttributes.ReparsePoint) == 0 &&
                 new FileInfo(marker).Length <= 256 && File.ReadAllText(marker) == Identity;
         }
+    }
+
+    // The launcher, Start menu shortcut and login task share this one selection.
+    // Updating an older installation without a component file keeps all features.
+    static bool IsSelection(string value)
+    {
+        return value == "all" || value == "orbit" || value == "transport";
+    }
+
+    static string ReadSelection(InstallPaths paths)
+    {
+        if (!paths.IsInstalled) return "all";
+        FileAttributes flags;
+        try { flags = File.GetAttributes(paths.Components); }
+        catch (FileNotFoundException) { return "all"; }
+        if ((flags & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new IOException("Файл выбора компонентов недоступен. Проверьте Orbit.components в папке установки.");
+        if (new FileInfo(paths.Components).Length <= 64)
+        {
+            string value = File.ReadAllText(paths.Components).Trim();
+            if (IsSelection(value)) return value;
+        }
+        throw new InvalidDataException("Выберите компоненты заново в установщике Orbit.");
+    }
+
+    static void SaveSelection(InstallPaths paths, string value)
+    {
+        if (!IsSelection(value)) throw new InvalidOperationException("Неизвестный набор компонентов.");
+        var staging = paths.Components + "." + Guid.NewGuid().ToString("N") + ".pending";
+        try
+        {
+            using (var stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                writer.Write(value);
+            CommitFile(staging, paths.Components);
+        }
+        finally { File.Delete(staging); }
     }
 
     sealed class SetupProgress
@@ -170,6 +209,13 @@ static partial class Setup
                     window.SavePreview(args[preview + 1]);
                 return 0;
             }
+            int fixture = Array.IndexOf(args, "--test-select");
+            if (fixture >= 0)
+            {
+                using (var window = new SetupWindow(paths, false))
+                    return window.TestSelection(args[fixture+1], args[fixture+2],
+                        Array.IndexOf(args, "--test-aura") >= 0, Array.IndexOf(args, "--test-launcher") >= 0);
+            }
 #endif
 #if UNINSTALL
             int pid;
@@ -195,13 +241,21 @@ static partial class Setup
             bool update = Array.IndexOf(args, "--update") >= 0;
             bool startAtLogin = Array.IndexOf(args, "--autostart") >= 0;
             bool desktopShortcut = Array.IndexOf(args, "--desktop-shortcut") >= 0;
+            int componentIndex = Array.IndexOf(args, "--components");
+            string selection = null;
+            if (componentIndex >= 0)
+            {
+                if (update || !quiet || componentIndex + 1 >= args.Length || !IsSelection(args[componentIndex + 1]))
+                    throw new InvalidOperationException("Для тихой установки укажите --quiet --components all, orbit или transport.");
+                selection = args[componentIndex + 1];
+            }
             Action install = delegate
             {
                 if (desktopShortcut) ValidateDesktopShortcut(paths);
-                Install(paths, null);
+                Install(paths, null, selection ?? ReadSelection(paths));
                 if (startAtLogin) SetStartup(paths, true);
                 else MigrateStartup(paths);
-                if (desktopShortcut) SetDesktopShortcut(paths, true);
+                if (desktopShortcut || OwnDesktopShortcut(paths)) SetDesktopShortcut(paths, true);
             };
             if (update)
             {
@@ -274,15 +328,20 @@ static partial class Setup
             throw new IOException("В папке уже есть файлы. Выберите пустую папку или укажите новую.");
     }
 
-    static void Install(InstallPaths paths, IProgress<SetupProgress> progress)
+    static void Install(InstallPaths paths, IProgress<SetupProgress> progress, string selection)
     {
         Progress(progress, 10, "Проверяем папку установки");
         ValidateTarget(paths);
         Directory.CreateDirectory(paths.Root);
         if (!paths.IsInstalled) File.WriteAllText(paths.Ownership, Identity);
 
+        // A fresh binary defaults to all features. Commit its choice first.
+        // Existing choices are kept until both new executables are in place.
+        bool newApp = !File.Exists(paths.App);
+        if (newApp) SaveSelection(paths, selection);
         Extract(AppExe, paths.App, progress, 16, 75, "Копируем файлы Orbit");
         Extract(UninstallExe, paths.Uninstaller, progress, 75, 82, "Устанавливаем деинсталлятор");
+        if (!newApp) SaveSelection(paths, selection);
         Progress(progress, 85, "Создаём ярлык в меню «Пуск»");
         RequireOrdinaryFolder(paths.ShortcutFolder);
         Directory.CreateDirectory(paths.ShortcutFolder);
@@ -333,18 +392,23 @@ static partial class Setup
                 }
             }
 
-            RetryFile(delegate
-            {
-                if (File.Exists(destination))
-                {
-                    if ((File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
-                        throw new InvalidOperationException("Файл Orbit является перенаправлением.");
-                    File.Replace(staging, destination, null);
-                }
-                else File.Move(staging, destination);
-            });
+            CommitFile(staging, destination);
         }
         finally { File.Delete(staging); }
+    }
+
+    static void CommitFile(string staging, string destination)
+    {
+        RetryFile(delegate
+        {
+            if (File.Exists(destination))
+            {
+                if ((File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Файл Orbit является перенаправлением.");
+                File.Replace(staging, destination, null);
+            }
+            else File.Move(staging, destination);
+        });
     }
 
     static void CreateShortcut(InstallPaths paths, string shortcutPath)
@@ -352,8 +416,9 @@ static partial class Setup
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
         dynamic shortcut = shell.CreateShortcut(shortcutPath);
         shortcut.TargetPath = paths.App;
+        shortcut.Arguments = "";
         shortcut.WorkingDirectory = paths.Root;
-        shortcut.Description = "Orbit";
+        shortcut.Description = ReadSelection(paths) == "transport" ? "Orbit · Чаты и звонки" : "Orbit";
         shortcut.Save();
     }
 
@@ -409,6 +474,7 @@ static partial class Setup
         SetDesktopShortcut(paths, false);
         Progress(progress, 86, "Завершаем удаление");
         RetryFile(delegate { File.Delete(paths.Uninstaller); });
+        File.Delete(paths.Components);
         File.Delete(paths.Ownership);
         Registry.CurrentUser.DeleteSubKeyTree(paths.RegistryKey, false);
         RemoveEmpty(paths.Root);

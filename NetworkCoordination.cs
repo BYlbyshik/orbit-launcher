@@ -393,11 +393,16 @@ sealed partial class NetworkCoordination : IDisposable
         wakePoll?.Cancel();
         if (Save()) Show("Автосвязь с участником отключена.");
     }
-    internal void Manual(string action, string member)
+    internal void Manual(string action, string member, bool cancelReturn=false)
     {
         if (action=="leave") { ClearText(""); Disable(true);return; }
         if (action is "forget" or "revoke-member") ClearText(member);
-        if (action=="cancel" && visit?.Ticket==state.Pending?.Ticket) StopVisit(false);
+        if (action=="cancel")
+        {
+            if (visit!=null && visit.Ticket==state.Pending?.Ticket) StopVisit(false);
+            // Cancelling a manual invitation must not pause future reconnects.
+            if (!cancelReturn) return;
+        }
         if (visit!=null && action is "offer" or "offer-member" or "answer" or "recover" or "finish" or "create") StopVisit(false);
         if ((action is "forget" or "revoke-member") && Peer(member)!=null) { Forget(member);return; }
         if (action is "cancel" or "disconnect")

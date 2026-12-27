@@ -79,6 +79,9 @@ try {
         $uninstallDefine = '/define:UNINSTALL;TEST_PATHS'
         $setupDefine = @('/define:TEST_PATHS')
     }
+    if (!$WithTransport -and !$ApplicationPayload) {
+        $setupDefine += '/define:LOCAL_CHAT_ONLY'
+    }
 
     if ($OutputPath) {
         $setup = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)

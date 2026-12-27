@@ -423,6 +423,12 @@ static partial class CoordinationChecks
         await Until(()=>a.Coordinator.Peer(sb)!=null&&b.Coordinator.Peer(sa)!=null);
         Stage("Switch Telegram transport while connected, keep pairing, direct ticket and VPN preferences");
         var prior=a.Coordinator.Peer(sb)!;
+        a.Coordinator.Manual("cancel",sb);
+        Check(!prior.Paused && a.Coordinator.Peer(sb)==prior);
+        a.Coordinator.Manual("cancel",sb,cancelReturn:true);
+        Check(prior.Paused);
+        a.Coordinator.Resume(sb);
+        Check(!prior.Paused);
         string sameTicket=a.Status.Members.Single().Ticket;
         var viaSocks=new NetworkBotProxy {Mode="socks5",Address="socks5://127.0.0.1:1080",User="demo",Password="fixture-pass-socks5"};
         Check(a.Coordinator.SetProxy(viaSocks)=="");

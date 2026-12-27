@@ -14,7 +14,7 @@ sealed partial class OrbitSession
         var row = new StackPanel();
         var toggle = new CheckBox { Content = "Запускать при входе", Foreground = Text, FontSize = 13,
             VerticalContentAlignment = VerticalAlignment.Center };
-        var showMenu = Option("Открывать меню Orbit сразу", settings.OpenLauncherAtLogin);
+        var showMenu = Option(OrbitComponents.TransportOnly ? "Открывать чаты сразу" : "Открывать меню Orbit сразу", settings.OpenLauncherAtLogin);
         var detail = Label("", 11, Muted);
         detail.TextWrapping = TextWrapping.Wrap;
         detail.MaxWidth = 250;

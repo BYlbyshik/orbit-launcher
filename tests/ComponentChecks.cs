@@ -1,0 +1,123 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace Orbit;
+
+internal static class ComponentChecks
+{
+    [STAThread]
+    static int Main(string[] args)
+    {
+        string mode = args.Single();
+        try
+        {
+            string expected = mode switch { "legacy" => "all", "invalid" => "orbit", _ => mode };
+            if (OrbitComponents.Mode != expected || OrbitComponents.Desktop != (expected != "transport") ||
+                OrbitComponents.Transport != (expected != "orbit") || TransportWindow.Available != OrbitComponents.Transport)
+                throw new Exception("Unexpected components");
+            typeof(Catalog).GetProperty("Data", System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Static)!.SetValue(null, Path.GetFullPath("fixture-" + mode));
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            System.Threading.SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(app.Dispatcher));
+            MenuTheme.Install(app);
+            using (var session = new OrbitSession(app, preview:true))
+                session.VerifyComponents(mode);
+            if (mode == "transport")
+            {
+                using var background = new OrbitSession(app, preview:false);
+                background.VerifyTransportStartup();
+            }
+            File.WriteAllText(mode + ".txt", "PASS " + mode + " -> " + expected + " UI, settings, widgets, game mode and update guards");
+            return 0;
+        }
+        catch (Exception ex) { File.WriteAllText(mode + ".txt",ex.ToString()); return 1; }
+    }
+}
+
+sealed partial class OrbitSession
+{
+    internal void VerifyTransportStartup()
+    {
+        settings.ChatHotkey = "";
+        settings.OpenLauncherAtLogin = settings.AutoCheckUpdates = false;
+        Start(null, null, login:true);
+        if (!tray.Visible || !updateTimer.IsEnabled || dockSource is null ||
+            dock.IsVisible || launcher.IsVisible || desktopReady || monitor.IsEnabled || steamTimer.IsEnabled ||
+            proximity.IsEnabled || widgetTimer.IsEnabled || desktopGameShortcut != null ||
+            windowsKey != null || hotkeyRegistered || appsLoading || gameConsole != null ||
+            chatLoading != null || mobileHost != null)
+            throw new Exception("Standalone background login must leave the Windows shell alone");
+    }
+
+    internal void VerifyComponents(string mode)
+    {
+        static void Check(bool value, string name) { if (!value) throw new Exception(name); }
+        static void Capture(FrameworkElement element, string name, int width, int height)
+        {
+            var size = new Size(width, height);
+            element.Measure(size);
+            element.Arrange(new Rect(size));
+            element.UpdateLayout();
+            SavePreview(element, name + ".png", width, height);
+        }
+        bool network = OrbitComponents.Transport;
+        settings.UseWindowsAccent = false;
+        settings.FavoriteWidgets.Add(new MenuWidget {Kind=MenuWidgetKind.LocalChat});
+        settings.IslandWidgets.Add(new MenuWidget {Kind=MenuWidgetKind.LocalCall});
+        Check(MenuTabs().Any(tab => tab.Id == LocalChatPage) == network,"chat tab");
+        Check(IslandTabs().Any(tab => tab.Key == "chats") == network,"island chat");
+        Check(IslandTabs().Any(tab => tab.Widget?.Kind == MenuWidgetKind.LocalCall) == network,"island call");
+        Check(SettingsIndex().Any(setting => setting.Title == "Горячая клавиша чатов") == network,"chat shortcut");
+        Check(settings.IslandWidgets.Count == 1 && settings.FavoriteWidgets.Count == 1,"widgets retained");
+        if (!network)
+        {
+            settings.MobileEnabled = true;
+            ResumeLocalChat();
+            RestoreMobileNetwork();
+            RestoreGroupNetwork();
+            Check(!mobileNetworkWatching && !mobileStarting && mobileHost == null && chatLoading == null &&
+                localChat == null && transportWindow == null, "desktop started a communication service");
+        }
+        if (OrbitComponents.Desktop)
+        {
+            var game = new GameConsoleWindow(0,settings,(_,_)=>throw new Exception("unexpected launch"),
+                _=>throw new Exception("unexpected chat"),()=>{},()=>{});
+            Check((game.ChatButton.Visibility == Visibility.Visible) == network &&
+                (game.QuickChat.Visibility == Visibility.Visible) == network, "game chat buttons");
+            game.Close();
+        }
+        if (mode is "all" or "orbit" or "transport")
+        {
+            settingsGroup = SettingsGroup.System;
+            var frame = new Border { Background=Visuals.Chrome(ThemeTone.Window, "#182137"),
+                Padding=new Thickness(18), Child=SettingsPage() };
+            Capture(frame,mode+"-settings",955,645);
+            Capture(frame,mode+"-compact",468,528);
+        }
+        if (network)
+        {
+            var host = new TransportWindow(launcher.FontFamily,()=>{});
+            var panel = host.EnsureNetwork();
+            panel.VerifyUpdateGuards();
+            host.Close();
+        }
+    }
+}
+
+internal sealed partial class GroupNetworkWindow
+{
+    internal void VerifyUpdateGuards()
+    {
+        mesh = new GroupStatus { Active=true };
+        if (!Host.BusyForUpdate) throw new Exception("VPN must defer automatic installation");
+        mesh = new GroupStatus { Starting=true };
+        if (!Host.BusyForUpdate) throw new Exception("VPN startup must defer automatic installation");
+        mesh = new GroupStatus();
+        if (Host.BusyForUpdate) throw new Exception("Idle transport must allow updates");
+    }
+}

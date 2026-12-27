@@ -24,7 +24,8 @@ sealed partial class OrbitSession
         yield return (FavoritesPage, Ui(FavoritesPage, "Favorites"), null);
         foreach (var section in settings.Sections) yield return (SectionPage(section), section.Title, section);
         yield return ("Steam", Ui("Steam", "Game Library"), null);
-        yield return (LocalChatPage, TransportWindow.Available ? Ui("Связь и сеть", "Connections") : Ui("Чаты", "Chats"), null);
+        if (OrbitComponents.Transport)
+            yield return (LocalChatPage, TransportWindow.Available ? Ui("Связь и сеть", "Connections") : Ui("Чаты", "Chats"), null);
     }
 
     (Window Dialog, StackPanel Body) CreateEditor(string title, double width = 490)
@@ -267,10 +268,10 @@ sealed partial class OrbitSession
 
     void AddWidgets(StackPanel target, List<MenuWidget> widgets)
     {
-        if (widgets.Count == 0) return;
+        if (!widgets.Any(OrbitComponents.Includes)) return;
         var grid = new UniformGrid { Columns = Math.Clamp((int)((launcher.Width - 48) / 235), 1, 6),
             Margin = new Thickness(0, 0, 1, 16) };
-        foreach (var widget in widgets) grid.Children.Add(BuildWidget(widgets, widget));
+        foreach (var widget in widgets.Where(OrbitComponents.Includes)) grid.Children.Add(BuildWidget(widgets, widget));
         target.Children.Add(grid);
     }
 

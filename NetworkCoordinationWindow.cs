@@ -36,8 +36,9 @@ internal sealed partial class GroupNetworkWindow
 
     partial void MeshManual(string action,string peer)
     {
+        bool cancelReturn=action=="cancel" && mesh.Pending is {} pending && IsReturning(pending.Ticket);
         ManualReturn(action,peer??"");
-        coordinator?.Manual(action,peer??"");
+        coordinator?.Manual(action,peer??"",cancelReturn);
     }
 
     partial void MeshStopped()
@@ -114,17 +115,17 @@ internal sealed partial class GroupNetworkWindow
                 note.Visibility=string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
             };
         }
-        var heading=new DockPanel { Margin=new Thickness(1,0,0,13) };
         var proxyButton=MeshButton("Прокси",()=>MakeBotProxyDialog().ShowDialog());
         AutomationProperties.SetName(proxyButton,"Прокси Telegram");
         proxyButton.VerticalAlignment=VerticalAlignment.Center;
-        DockPanel.SetDock(proxyButton,Dock.Right);
-        heading.Children.Add(proxyButton);
-        heading.Children.Add(MeshEmblem("\uE72E",49));
-        heading.Children.Add(MeshStack(Label("Координация",23,Text,true),Label("Сеть Orbit  ·  Telegram",13,Muted)));
+        var title=new DockPanel { Children={
+            MeshEmblem("\uE72E",49),
+            MeshStack(Label("Координация",23,Text,true),Label("Сеть Orbit  ·  Telegram",13,Muted)) }};
+        var heading=MeshActionLine(title,MeshRow(proxyButton),465);
+        heading.Margin=new Thickness(1,0,0,13);
         body.Children.Add(heading);
         var settings=Card(out _,true);
-        var status=Line(settings,control.Status,16,true,Text);
+        var status=Line(settings,control.Status,18,true,Text);
         var identity=Line(settings,"");
         identity.Margin=new Thickness(0,0,0,6);
         var health=MeshStack();
@@ -171,8 +172,10 @@ internal sealed partial class GroupNetworkWindow
             elapsed.Stop();
             banner.Visibility=stage==0?Visibility.Collapsed:Visibility.Visible;
             if (stage==0) return;
+            steps.Visibility=stage<=4 ? Visibility.Visible : Visibility.Collapsed;
             detailHead.Text=(stage<=4 ? "Шаг "+stage+" из 4  ·  ":"")+check.Title;
-            detailHead.Foreground=check.Failed?warning:Text;
+            detailHead.Foreground=check.Failed ? warning : stage==5 ? coordinationAccent : Text;
+            banner.BorderBrush=check.Failed ? warning : MeshRule;
             detailBody.Text=check.Detail;
             for(int i=0;i<track.Length;i++)
             {
@@ -185,7 +188,7 @@ internal sealed partial class GroupNetworkWindow
             if (check.RetryAt>0 || control.Busy && !check.Failed) elapsed.Start();
         }
         var tokenEdge=Chrome(ThemeTone.Edge,"#617D96BC");
-        var tokenPanel=Panel(Chrome(ThemeTone.Inset,"#CD11182B"),14,new Thickness(1),tokenEdge);
+        var tokenPanel=Panel(Chrome(ThemeTone.Inset,"#CD11182B"),14,new Thickness(13,1,1,1),tokenEdge);
         tokenPanel.Margin=new Thickness(0,0,3,7);
         var token=new PasswordBox
         {
@@ -231,7 +234,7 @@ internal sealed partial class GroupNetworkWindow
         instructions.HorizontalAlignment=HorizontalAlignment.Left;
         instructions.Visibility=Visibility.Collapsed;
         account.Children.Add(instructions);
-        tokenPanel.Child=token;
+        tokenPanel.Child=new DockPanel { Children={Glyph("\uE8D7",16,coordinationAccent),token} };
         token.GotKeyboardFocus+=(_,_)=>tokenPanel.BorderBrush=coordinationAccent;
         token.LostKeyboardFocus+=(_,_)=>tokenPanel.BorderBrush=tokenEdge;
         account.Children.Add(tokenPanel);
@@ -302,9 +305,10 @@ internal sealed partial class GroupNetworkWindow
         var progress=new System.Collections.Generic.Dictionary<string,Action<string>>();
         peers.Children.Add(list);
         body.Children.Add(visits);
-        var privacy=Line(body,"После привязки боты помогают восстановить прямую связь даже без администратора. Telegram видит время и объём обмена. Звонки, файлы и игровой трафик идут напрямую.",12.5);
-        privacy.Margin=new Thickness(3,3,3,11);
-        var close=ActionButton(body,"Готово",dialog.Close);
+        var privacy=MeshText("Боты помогают восстановить связь. Telegram видит время и объём обмена. Звонки, файлы и игровой трафик идут напрямую.",12.5,Muted);
+        privacy.Margin=new Thickness(3,3,3,0);
+        var close=MeshButton("Готово",dialog.Close);
+        body.Children.Add(MeshActionLine(privacy,MeshRow(close),450));
         close.HorizontalAlignment=HorizontalAlignment.Right;
         string? last=null;
         bool? showingSetup=null;
@@ -451,14 +455,14 @@ internal sealed partial class GroupNetworkWindow
                 }
                 else
                 {
-                    if (peer.Paused) ActionButton(buttons,"Возобновить",()=>control.Resume(member.ID),true).IsEnabled=control.Connected;
+                    if (peer.Paused) ActionButton(buttons,"Возобновить",()=>SetReconnectPause(member.ID,false),true);
                     else
                     {
                         if (!member.Linked && member.Approved) ActionButton(buttons,"Повторить сейчас",()=>
                         {
-                            if (control.Peer(member.ID) is { Paused:false } same && same==peer) control.Resume(member.ID);
+                            if (control.Peer(member.ID) is { Paused:false } same && same==peer) SetReconnectPause(member.ID,false);
                         },true).IsEnabled=control.Connected;
-                        ActionButton(buttons,"Пауза",()=>control.Manual("disconnect",member.ID));
+                        ActionButton(buttons,"Пауза",()=>SetReconnectPause(member.ID,true));
                     }
                     ActionButton(buttons,"Отвязать",()=>
                     {

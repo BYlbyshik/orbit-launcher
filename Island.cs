@@ -141,7 +141,7 @@ sealed partial class OrbitSession
         row.Children.Add(hover);
         row.Children.Add(fullscreenOption);
         row.Children.Add(keepMedia);
-        row.Children.Add(prioritizeCalls);
+        if (OrbitComponents.Transport) row.Children.Add(prioritizeCalls);
         row.Children.Add(Button(Label("Собрать облачко", 12, Accent, true), EditIslandLayout, Chrome(ThemeTone.Control, "#39495880")));
         row.Children.Add(Button(Label("Настроить плеер", 12), () =>
         {

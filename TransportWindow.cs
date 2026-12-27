@@ -236,6 +236,7 @@ sealed class TransportSession
 
     Process Launch(CancellationToken token)
     {
+        if (!OrbitComponents.Transport) throw new InvalidOperationException("Transport отключён в установщике.");
         string folder = group ? NetworkSlot.Folder(groupSlot) : Path.Combine(Catalog.Data,"Transport");
         Directory.CreateDirectory(folder);
         using var source = typeof(TransportSession).Assembly.GetManifestResourceStream(Resource) ?? throw new FileNotFoundException();
@@ -309,7 +310,7 @@ sealed partial class OrbitSession
 
     void OpenCommunicationCenter()
     {
-        if (exiting || preview) return;
+        if (exiting || preview || !OrbitComponents.Transport) return;
         if (DirectState.Ringing || DirectState.Unread > 0 && dockUnread == 0) { OpenMessenger(); return; }
         if (transportWindow is { HasVisitedPage: true } center)
         {
@@ -323,6 +324,7 @@ sealed partial class OrbitSession
 
     void OpenMessenger()
     {
+        if (!OrbitComponents.Transport) return;
         if (!TransportWindow.Available) { ChatFromMenu(); return; }
         if (preview || exiting) return;
         HideLauncherImmediately();
@@ -334,6 +336,7 @@ sealed partial class OrbitSession
         if (transportWindow is null)
         {
             transportWindow = new TransportWindow(launcher.FontFamily, ChatFromMenu);
+            transportWindow.SettingsRequested = OpenTransportSettings;
             ConnectDirectory(transportWindow);
             transportWindow.AttachCallControls(CallControls());
             RefreshCenter();
@@ -341,10 +344,13 @@ sealed partial class OrbitSession
             transportWindow.Changed += DirectLinkChanged;
             transportWindow.Closing += (_, e) =>
             {
-                if (exiting || transportWindow is not { IsVisible:true } center ||
-                    !(localCall is { InCenter:true } || center.DisplayState.HasCall)) return;
-                if (MessageBox.Show(center, "Завершить звонок и закрыть окно? Если выбрать «Нет», разговор продолжится в фоне.",
-                    "Звонок Orbit", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes) return;
+                if (exiting || transportWindow is not { IsVisible:true } center) return;
+                if (localCall is { InCenter:true } || center.DisplayState.HasCall)
+                {
+                    if (MessageBox.Show(center, "Завершить звонок и закрыть окно? Если выбрать «Нет», разговор продолжится в фоне.",
+                        "Звонок Orbit", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes) return;
+                }
+                else if (!OrbitComponents.TransportOnly) return;
                 e.Cancel = true;
                 center.Hide();
             };
@@ -365,6 +371,7 @@ sealed partial class OrbitSession
 sealed partial class TransportWindow : Window
 {
     internal static readonly bool Available =
+        OrbitComponents.Transport &&
         typeof(TransportSession).Assembly.GetManifestResourceInfo(TransportSession.Resource) != null &&
         typeof(TransportWindow).Assembly.GetManifestResourceInfo("Orbit.Transport.Bridge") != null;
 
@@ -550,7 +557,7 @@ sealed partial class TransportWindow : Window
         Phone=new DirectPhoneRelay(()=>State,
             json=>Post("phone|"+this.link+"|"+generation+"|"+json),
             ()=>{State=State with {PhoneDevice=Phone?.Device};Changed?.Invoke();});
-        Title = "Общение · Orbit";
+        Title = OrbitComponents.TransportOnly ? "Orbit Transport" : "Общение · Orbit";
         FontFamily = font;
         Background = Chrome(ThemeTone.Window, "#161421");
         Foreground = Text;

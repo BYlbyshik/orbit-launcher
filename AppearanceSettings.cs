@@ -28,12 +28,19 @@ sealed partial class OrbitSession
             (SettingsGroup.Desktop, "Рабочий стол", "\uE7F4", "Часы, обои и закреплённые виджеты"),
             (SettingsGroup.Mobile, "Телефон", "\uE8EA", "Orbit Mobile · режим ассистента"),
             (SettingsGroup.Updates, "Обновления", "\uE895", "Версия Orbit и проверка релизов"),
-            (SettingsGroup.System, "Система", "\uE713", "Автозапуск и удаление Orbit")
+            (SettingsGroup.System, "Система", "\uE713", OrbitComponents.Transport ? "Автозапуск, горячие клавиши и звонки" : "Автозапуск и мониторинг")
         };
+        sections = sections.Where(s => s.Group switch
+        {
+            SettingsGroup.Mobile => OrbitComponents.Transport,
+            SettingsGroup.Appearance or SettingsGroup.System or SettingsGroup.Updates => true,
+            _ => OrbitComponents.Desktop
+        }).ToArray();
+        if (!sections.Any(s => s.Group == settingsGroup)) settingsGroup = SettingsGroup.System;
         var layout = new DockPanel();
-        var navigation = Panel(Chrome(ThemeTone.Inset, "#7D1B2740"), 16,
-            new Thickness(7), Chrome(ThemeTone.Edge, "#334F6483"));
-        navigation.Width = 155;
+        var navigation = Panel(Chrome(ThemeTone.Inset, "#7D1B2740"), 19,
+            new Thickness(6, 8, 6, 8), Chrome(ThemeTone.Edge, "#334F6483"));
+        navigation.Width = 170;
         navigation.Margin = new Thickness(0, 0, 15, 0);
         DockPanel.SetDock(navigation, Dock.Left);
         layout.Children.Add(navigation);
@@ -44,7 +51,15 @@ sealed partial class OrbitSession
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         navigationScroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
-        navigation.Child = navigationScroll;
+        var rail = new DockPanel();
+        navigation.Child = rail;
+        var mode = Label(OrbitComponents.TransportOnly ? "Transport" : OrbitComponents.Transport ? "Orbit + Transport" : "Только Orbit",
+            11, Muted, true);
+        mode.Margin = new Thickness(9, 8, 3, 4);
+        mode.ToolTip = "Компоненты можно изменить в установщике без сброса профиля";
+        DockPanel.SetDock(mode, Dock.Bottom);
+        rail.Children.Add(mode);
+        rail.Children.Add(navigationScroll);
 
         var pageArea = new DockPanel();
         layout.Children.Add(pageArea);
@@ -73,7 +88,7 @@ sealed partial class OrbitSession
         var stage = new Grid();
         pageArea.Children.Add(stage);
         stage.Children.Add(scroll);
-        var items = new System.Collections.Generic.Dictionary<SettingsGroup, (Button Button, TextBlock Title, TextBlock Icon)>();
+        var items = new Dictionary<SettingsGroup, (Button Button, TextBlock Title, TextBlock Icon, Border Mark)>();
 
         void Select(SettingsGroup group)
         {
@@ -82,10 +97,11 @@ sealed partial class OrbitSession
             {
                 bool active = section.Group == group;
                 var tab = items[section.Group];
-                tab.Button.Background = active ? Chrome(ThemeTone.Selected, "#A756678C") : Brushes.Transparent;
-                tab.Button.BorderBrush = active ? Chrome(ThemeTone.Edge, "#526D86A5") : Brushes.Transparent;
+                tab.Button.Background = active ? OrbitGlass.Surface(true) : Brushes.Transparent;
+                tab.Button.BorderBrush = active ? OrbitGlass.Rim() : Brushes.Transparent;
                 tab.Title.Foreground = active ? Text : Muted;
                 tab.Icon.Foreground = active ? Accent : Muted;
+                tab.Mark.Background = active ? Chrome(ThemeTone.Inset, "#66263651") : Brushes.Transparent;
                 if (active)
                 {
                     title.Text = section.Title;
@@ -122,30 +138,36 @@ sealed partial class OrbitSession
         {
             var row = new DockPanel();
             var icon = Glyph(section.Icon, 14, Muted);
-            icon.Margin = new Thickness(0, 0, 8, 0);
-            row.Children.Add(icon);
-            var caption = Label(section.Title, 12, Muted, true);
+            var mark = Panel(Brushes.Transparent, 9);
+            mark.Width = mark.Height = 27;
+            mark.Child = icon;
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(mark);
+            var caption = Label(section.Title, 12.5, Muted, true);
+            caption.Margin = new Thickness(6, 0, 0, 0);
+            caption.VerticalAlignment = VerticalAlignment.Center;
             caption.TextTrimming = TextTrimming.CharacterEllipsis;
             row.Children.Add(caption);
             var tab = Button(row, () => { clearFilter(); if (section.Group != settingsGroup) Select(section.Group); },
-                padding: new Thickness(9, 8, 9, 8));
+                padding: new Thickness(5, 5, 7, 5));
             tab.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             tab.ToolTip = section.Title;
             System.Windows.Automation.AutomationProperties.SetName(tab, section.Title);
             tab.Margin = new Thickness(0, 0, 0, 2);
             tabs.Children.Add(tab);
-            items.Add(section.Group, (tab, caption, icon));
+            items.Add(section.Group, (tab, caption, icon, mark));
         }
         layout.SizeChanged += (_, e) =>
         {
-            bool compact = e.NewSize.Width < 540;
-            double width = compact ? 54 : 155;
+            bool compact = e.NewSize.Width < 585;
+            double width = compact ? 58 : 170;
+            mode.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             if (navigation.Width == width) return;
             navigation.Width = width;
             foreach (var item in items.Values)
             {
                 item.Title.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-                item.Icon.Margin = new Thickness(0, 0, compact ? 0 : 8, 0);
                 item.Button.HorizontalContentAlignment = compact ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
             }
         };
@@ -250,9 +272,9 @@ sealed partial class OrbitSession
         }, settings.InterfaceMotion ? Accent : Chrome(ThemeTone.Control, "#394B70"));
         System.Windows.Automation.AutomationProperties.SetName(motion, "Анимации интерфейса");
         add("Анимации", SystemParameters.ClientAreaAnimation ?
-            "Переходы меню, дока, прямой связи и игрового режима." :
+            "Плавные переходы между экранами Orbit." :
             "Сейчас анимации отключены в параметрах Windows.", motion);
-        if (!settings.GameFollowTheme && !PhoneFollowsTheme && selected?.Shared is { } shared)
+        if (OrbitComponents.Desktop && OrbitComponents.Transport && !settings.GameFollowTheme && !PhoneFollowsTheme && selected?.Shared is { } shared)
         {
             var look = MobileAppearance.Normalize(settings.MobileLook);
             bool already = settings.GameConsoleTheme == shared && look == look.WithTheme(shared) &&

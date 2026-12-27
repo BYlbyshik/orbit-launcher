@@ -23,6 +23,21 @@ sealed class ChatDirectory
     }
 
     internal Func<IEnumerable<OrbitThread>>? OrbitRows;
+    internal Func<FrameworkElement>? Welcome;
+    readonly Border compactStart = new();
+    bool compact, lan, listening;
+    internal bool Compact
+    {
+        set
+        {
+            if (value==compact) return;
+            compact=value;
+            ShowEmpty();
+        }
+    }
+    OrbitThread[] routes = [];
+    (bool Blocked, bool Online, string Status)[] presence = [];
+    string? selection;
     readonly Dictionary<string,string> extraNames = new(StringComparer.Ordinal);
     readonly Brush accent;
     readonly Action<string, Hit?> open;
@@ -186,14 +201,41 @@ sealed class ChatDirectory
             row.Detail.Foreground = row.Match != null ? accent : Muted;
         }
         recent.Visibility = contacts.Visibility = query.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        empty.Text = query.Length == 0 ? "Через «+» можно обменяться кодами или найти друга в одной сети Wi-Fi." : "Ничего не найдено";
-        empty.Visibility = First() == null ? Visibility.Visible : Visibility.Collapsed;
+        ShowEmpty();
         if (selectFirst && search.IsKeyboardFocusWithin) OpenFirst();
         selectFirst = false;
     }
 
+    void ShowEmpty()
+    {
+        bool noRows = First() == null;
+        bool start = noRows && compact && search.Text.Trim().Length == 0 && Welcome != null;
+        if (start && compactStart.Child == null) compactStart.Child = Welcome!();
+        compactStart.Visibility = start ? Visibility.Visible : Visibility.Collapsed;
+        empty.Text = search.Text.Trim().Length == 0 ? "Здесь появятся контакты и группы." : "Ничего не найдено";
+        empty.Visibility = noRows && !start ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     internal void Refresh(LocalMessenger service, ChatProfile snapshot, string? active, Func<ChatContact, ContextMenu> menu)
     {
+        var peers = (OrbitRows?.Invoke() ?? Array.Empty<OrbitThread>()).ToArray();
+        var states = snapshot.Contacts.Select(person =>
+        {
+            bool blocked = service.IsBlocked(person.Id);
+            bool online = !blocked && service.Listening && service.Online(person.Id);
+            string state = blocked ? "Заблокирован" : online ? service.ChatPath(person.Id) : "Не в сети";
+            return (Blocked:blocked, Online:online, Status:state);
+        }).ToArray();
+        // A presence sweep or call update should not rebuild a directory of
+        // unchanged WPF buttons, drop keyboard focus or restart a running search.
+        if (ReferenceEquals(profile, snapshot) && active==selection && lan==service.LanListening && listening==service.Listening &&
+            routes.SequenceEqual(peers) && presence.SequenceEqual(states)) return;
+        if (lan!=service.LanListening || snapshot.Contacts.Length!=0) compactStart.Child = null;
+        lan = service.LanListening;
+        listening = service.Listening;
+        routes = peers;
+        presence = states;
+        selection = active;
         var last = Lookup(snapshot, "");
         // Selection changes and presence notifications often reuse the same
         // immutable history. Keep its filtered list visible across those renders.
@@ -251,7 +293,6 @@ sealed class ChatDirectory
             AutomationProperties.SetName(button, name + (unread == 0 ? "" : $" · непрочитанных {unread}"));
             return rows[id] = new Row(id, button, detail, summary, latest?.Stamp ?? default);
         }
-        var peers = (OrbitRows?.Invoke() ?? Array.Empty<OrbitThread>()).ToArray();
         // Only a mutually authenticated contact may be merged. Names and IPs
         // alone are never evidence that two conversations have the same peer.
         foreach (var remote in peers)
@@ -265,13 +306,10 @@ sealed class ChatDirectory
             var row = Add(remote.Key, remote.Name, false, remote.Online, remote.Route, unreadOverride: remote.Unread);
             row.Button.ToolTip = remote.Route;
         }
-        foreach (var person in snapshot.Contacts.OrderBy(person => person.DisplayName))
+        foreach (var (person, state) in snapshot.Contacts.Zip(states).OrderBy(pair => pair.First.DisplayName))
         {
-            bool blocked = service.IsBlocked(person.Id);
-            bool online = !blocked && service.Listening && service.Online(person.Id);
-            string state = blocked ? "Заблокирован" : online ? service.ChatPath(person.Id) : "Не в сети";
-            var row = Add(person.Id, person.DisplayName, false, online, state);
-            row.Button.ToolTip = person.Alias is null ? state : state + "\nИмя в профиле · " + person.Name;
+            var row = Add(person.Id, person.DisplayName, false, state.Online, state.Status);
+            row.Button.ToolTip = person.Alias is null ? state.Status : state.Status + "\nИмя в профиле · " + person.Name;
             row.Button.ContextMenu = menu(person);
         }
         foreach (var group in snapshot.Groups.Where(room => room.State != ChatGroupState.Left).OrderBy(room => room.Name))
@@ -295,6 +333,7 @@ sealed class ChatDirectory
             list.Children.Add(row.Button);
         }
         list.Children.Add(empty);
+        if (rows.Count==0) list.Children.Add(compactStart);
         if (reuse) Apply(applied!, matches);
         else Filter(debounce: false);
     }

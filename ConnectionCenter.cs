@@ -124,6 +124,7 @@ sealed partial class TransportWindow
     readonly Border callStrip = Panel(Chrome(ThemeTone.Selected, "#AD314964"), 14, new Thickness(10,4,10,4));
     FrameworkElement? localPage;
     Button chatsTab = null!;
+    internal Action? SettingsRequested { get; set; }
     bool localVisible, prepareGroup, localCallActive;
     int localUnread;
     string? prepareKind;
@@ -225,6 +226,11 @@ sealed partial class TransportWindow
         var hide = Tool("\uE70D", "Свернуть в фон", Hide, out var hideText);
         hideText.Visibility = Visibility.Collapsed;
         hide.ToolTip = "Скрыть окно и оставить соединения активными";
+        if (OrbitComponents.TransportOnly)
+        {
+            Tool("\uE713", "Настройки Transport", () => SettingsRequested?.Invoke(), out var settingsCaption);
+            settingsCaption.Visibility = Visibility.Collapsed;
+        }
         var help = Tool("\uE897", "Как подключиться", ToggleGuide, out var helpText);
         help.ToolTip = "Как подключиться · F1";
         help.Margin = new Thickness(5,0,3,0);
@@ -267,15 +273,16 @@ sealed partial class TransportWindow
         top.SizeChanged += (_, e) =>
         {
             if (!e.WidthChanged) return;
-            double width = e.NewSize.Width;
+            double width = e.NewSize.Width - (OrbitComponents.TransportOnly ? 40 : 0);
             helpText.Visibility = width < 790 ? Visibility.Collapsed : Visibility.Visible;
             peerText.Visibility = width < 640 ? Visibility.Collapsed : Visibility.Visible;
             codeText.Visibility = backText.Visibility = width < 540 ? Visibility.Collapsed : Visibility.Visible;
             foreach (var b in new[] { chatsTab, groupTab })
             {
                 var cells = ((StackPanel)b.Content).Children;
-                cells[1].Visibility = width < 355 ? Visibility.Collapsed : Visibility.Visible;
-                ((TextBlock)cells[0]).Margin = new Thickness(0,0,width < 355 ? 0 : 7,0);
+                bool iconsOnly = width < 317;
+                cells[1].Visibility = iconsOnly ? Visibility.Collapsed : Visibility.Visible;
+                ((TextBlock)cells[0]).Margin = new Thickness(0,0,iconsOnly ? 0 : 7,0);
                 b.Padding = new Thickness(width < 590 ? 7 : 12, 8, width < 590 ? 7 : 12, 8);
             }
         };
@@ -416,6 +423,18 @@ sealed partial class TransportWindow
         stack.Children.Add(actions);
         ReadDraft();
         return shell;
+    }
+
+    // Let the user review a network invitation pasted into the chat contact
+    // form. Selecting a route or sending the code still requires confirmation.
+    internal void PrefillCode(string value)
+    {
+        if (closed || OrbitJoinCode.Parse(value) is not { } code) return;
+        guide.Visibility = Visibility.Collapsed;
+        entryBar.Visibility = Visibility.Visible;
+        entry.Text = code.Value;
+        ReadDraft();
+        entry.Focus();
     }
 
     void ToggleDraft()

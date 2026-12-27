@@ -124,7 +124,7 @@ sealed partial class OrbitSession
 
     void RestoreMobileNetwork()
     {
-        if (!settings.MobileEnabled || preview || exiting) return;
+        if (!OrbitComponents.Transport || !settings.MobileEnabled || preview || exiting) return;
         WatchMobileNetwork(true);
         var route = FindMobileRoute(ChatIdentity.LocalInterfaceAddresses(), settings.MobileAddress, settings.MobileAdapter);
         if (route is { } current) _ = EnableMobile(current.Address.ToString());
@@ -218,7 +218,7 @@ sealed partial class OrbitSession
 
     async Task EnableMobile(string selectedAddress)
     {
-        if (preview || exiting || mobileHost is not null || mobileStarting) return;
+        if (!OrbitComponents.Transport || preview || exiting || mobileHost is not null || mobileStarting) return;
         int revision = ++mobileEnableRevision;
         mobileStarting = true;
         mobileStatus = "Открываем подключение…";
@@ -835,9 +835,10 @@ sealed partial class OrbitSession
         var selected = settings.MobileShortcuts.Where(tile => !Hidden(tile.App))
             .DistinctBy(tile => tile.App.Target, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(tile => tile.App.Target, StringComparer.OrdinalIgnoreCase);
-        var items = favorites.Concat(settings.Pins).Concat(apps).Concat(games).Concat(consoleSteam)
+        Item[] ReadItems() => favorites.Concat(settings.Pins).Concat(apps).Concat(games).Concat(consoleSteam)
             .Where(item => !Hidden(item) && !string.IsNullOrWhiteSpace(item.Target))
             .DistinctBy(item => item.Target, StringComparer.OrdinalIgnoreCase).ToArray();
+        var items = ReadItems();
         var packs = consolePacks;
         var (dialog, body) = CreateEditor("Плитки на телефоне", 510);
         var input = Input(out var search, "Программа, сборка или сервер", Accent, "");
@@ -931,6 +932,14 @@ sealed partial class OrbitSession
             button.Click += (_, _) => { filter = key; Refresh(); };
         dialog.Loaded += async (_, _) =>
         {
+            if (OrbitComponents.TransportOnly)
+            {
+                // Only enumerate programs if the user opens the phone tile editor.
+                await Task.WhenAll(LoadApps(), LoadSteam());
+                if (!dialog.IsVisible) return;
+                items = ReadItems();
+                Refresh();
+            }
             var catalog = await Task.Run(ImLauncherIntegration.Read);
             if (!dialog.IsVisible) return;
             packs = catalog == null ? Array.Empty<ImLauncherTarget>() : ImLauncherIntegration.Targets(catalog).ToArray();

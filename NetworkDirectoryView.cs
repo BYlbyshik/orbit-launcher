@@ -56,8 +56,15 @@ internal sealed partial class GroupNetworkWindow
             var details=advertising!=null
                 ? "Друзья из «Чатов» видят название и могут запросить вход."
                 : "Объявление выключено. Вы можете пригласить участника по коду или через бота.";
-            directory.Children.Add(MeshTile(false,MeshActionLine(
-                MeshStack(MeshText(state,16,Text,true),MeshText(details,13,Muted)),MeshRow(visibility),625)));
+            var title=MeshText(state,15,Text,true);
+            title.Margin=new Thickness(0,0,0,3);
+            var note=MeshText(details,13,Muted);
+            note.Margin=default;
+            var identity=new DockPanel {VerticalAlignment=VerticalAlignment.Center,Children={
+                MeshEmblem(advertising==null ? "\uE72E" : "\uE716",36,false),MeshStack(title,note)}};
+            var tile=MeshTile(false,MeshActionLine(identity,MeshRow(visibility),625));
+            tile.Padding=new Thickness(17,10,9,10);
+            directory.Children.Add(tile);
         }
 
         var offers=Host.VisibleNetworks().Where(x=>!connectedNames.TryGetValue(x.Peer,out string? id)
@@ -129,8 +136,9 @@ internal sealed partial class GroupNetworkWindow
     {
         var visible = mesh.Hints.Where(h => h.Share && !mesh.Offers.Any(o => o.Peer == h.ID)).ToArray();
         if (visible.Length == 0 && !mesh.Members.Any(m => m.Linked)) return;
-        var list = MeshStack(MeshText("Через общих друзей", 18, Text, true),
-            MeshText("Подключитесь к другу и сверьте код. Для восстановления связи без администратора привяжите оба ПК в «Координации».", 14, Muted));
+        var title=MeshText("Через общих друзей",16,Text,true);
+        title.Margin=new Thickness(0,0,0,3);
+        var list=MeshStack();
         if (!mesh.Share)
         {
             var enable = MeshButton("Разрешить знакомства", () =>
@@ -141,11 +149,17 @@ internal sealed partial class GroupNetworkWindow
                 if (CanJoin && current.Room == mesh.Room && current.Self == mesh.Self && !mesh.Share)
                     ManualMesh("settings", alias:mesh.Alias, share:true, stun:mesh.Stun);
             });
-            list.Children.Add(MeshActionLine(MeshText("Чтобы передавать приглашения через общего друга, оба собеседника должны разрешить знакомства.", 13, Muted),
-                MeshRow(enable), 650));
+            var note=MeshText("Чтобы обменяться приглашениями через друга, разрешите знакомства на обоих ПК.",13,Muted);
+            note.Margin=default;
+            list.Children.Add(MeshActionLine(MeshStack(title,note),MeshRow(enable),650));
         }
-        else if (visible.Length == 0)
-            list.Children.Add(MeshText("Здесь появятся другие участники, когда они разрешат знакомства.", 13, Muted));
+        else
+        {
+            list.Children.Add(title);
+            list.Children.Add(MeshText(visible.Length==0 ?
+                "Здесь появятся другие участники, когда они разрешат знакомства." :
+                "Подключитесь и сверьте код. Для автосвязи привяжите устройства в «Координации».",13,Muted));
+        }
         foreach (var hint in visible)
         {
             bool online = CanIntroduce(hint.Via, hint.Ticket);
@@ -166,7 +180,9 @@ internal sealed partial class GroupNetworkWindow
             row.Margin = new Thickness(0,5,0,2);
             list.Children.Add(row);
         }
-        meshBody.Children.Add(MeshTile(false,list));
+        var tile=MeshTile(false,list);
+        tile.Padding=new Thickness(17,13,9,13);
+        meshBody.Children.Add(tile);
     }
 
     void RequestForm()

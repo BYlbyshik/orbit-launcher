@@ -54,6 +54,7 @@ sealed partial class LocalMessenger
     readonly SemaphoreSlim outboundFiles = new(2, 2);
     readonly ConcurrentDictionary<Guid, CancellationTokenSource> receivingFiles = new();
     readonly ConcurrentDictionary<Guid, CancellationTokenSource> sendingFiles = new();
+    internal bool Transferring => !sendingFiles.IsEmpty || !receivingFiles.IsEmpty;
     readonly ConcurrentDictionary<Guid, long> fileProgress = new();
     // Guarded by profileLock. A receipt is only useful for this pending ID and network session.
     readonly Dictionary<Guid, CancellationTokenSource> confirmedOffers = new();

@@ -72,6 +72,7 @@ sealed partial class GameConsoleWindow : Window
         musicBridge = music ?? new();
         auraAudio = audio ?? new AppAudioSession(AuraAppLauncher.FindExecutable);
         InitializeComponent();
+        if (!OrbitComponents.Transport) ChatButton.Visibility = QuickChat.Visibility = Visibility.Collapsed;
         consolePress = new CallPress(ConsoleCallFrame);
         ConfigureAppearanceEditor();
         ApplyTheme();
@@ -135,13 +136,13 @@ sealed partial class GameConsoleWindow : Window
                 return;
             }
             if (HandleQuickKeyboard(e)) { e.Handled = true; return; }
-            if (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Control)
+            if (OrbitComponents.Transport && e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 e.Handled = true;
                 if (!e.IsRepeat) TogglePhone(this, e);
                 return;
             }
-            if (e.Key == Key.T && Keyboard.Modifiers == ModifierKeys.Control)
+            if (OrbitComponents.Transport && e.Key == Key.T && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 e.Handled = true;
                 if (!e.IsRepeat) { LeaveQuickFor(QuickDestination.Chat); ClosePhone(); ToggleChatPanel(); }
@@ -266,14 +267,17 @@ sealed partial class GameConsoleWindow : Window
         source = HwndSource.FromHwnd(handle);
         source?.AddHook(WindowMessage);
         RegisterExitShortcut(handle, Native.RegisterHotKey);
-        foreach (var (modifiers, key, label) in new[] { (0x4003u, Key.F10, "Ctrl+Alt+F10"),
-            (0x4007u, Key.F10, "Ctrl+Alt+Shift+F10") })
+        if (OrbitComponents.Transport)
         {
-            if (!Native.RegisterHotKey(handle, ChatHotkey, modifiers, (uint)KeyInterop.VirtualKeyFromKey(key))) continue;
-            gameChatHotkey = true;
-            consoleChatShortcut = label;
-            ExitHint.Text = $"Чаты  {label}   ·   {ExitHint.Text}";
-            break;
+            foreach (var (modifiers, key, label) in new[] { (0x4003u, Key.F10, "Ctrl+Alt+F10"),
+                (0x4007u, Key.F10, "Ctrl+Alt+Shift+F10") })
+            {
+                if (!Native.RegisterHotKey(handle, ChatHotkey, modifiers, (uint)KeyInterop.VirtualKeyFromKey(key))) continue;
+                gameChatHotkey = true;
+                consoleChatShortcut = label;
+                ExitHint.Text = $"Чаты  {label}   ·   {ExitHint.Text}";
+                break;
+            }
         }
         if (DesktopShortcut is not null) resumeShortcut = DesktopShortcut;
         else foreach (var (modifiers, label) in GameShortcuts)

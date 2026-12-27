@@ -50,8 +50,16 @@ static class Program
         string mutex = mobilePreview ? @"Local\OrbitLauncher.MobilePreview" :
             gamePreview ? @"Local\OrbitLauncher.GamePreview" :
             networkPreview ? @"Local\OrbitLauncher.NetworkPreview" : @"Local\OrbitLauncher";
+        // Create the activation event before taking the mutex. A second launch
+        // during sign-in can signal it while the first instance loads its profile.
+        using var activate = OrbitComponents.TransportOnly && !preview && !mobilePreview && !networkPreview && !gamePreview
+            ? new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OrbitLauncher.ShowTransport") : null;
         using var instance = new Mutex(true, mutex, out var first);
-        if (!first && !preview) return;
+        if (!first && !preview)
+        {
+            if (args.Length == 0) activate?.Set();
+            return;
+        }
         try
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -66,21 +74,26 @@ static class Program
             var wait = shutdown is null ? null : ThreadPool.RegisterWaitForSingleObject(shutdown,
                 (_, _) => app.Dispatcher.BeginInvoke(orbit.RequestExit), null, Timeout.Infinite, true);
             bool login = args is [LoginStartup.LoginArgument];
+            var activation = activate == null ? null : ThreadPool.RegisterWaitForSingleObject(activate,
+                (_, _) => app.Dispatcher.BeginInvoke(orbit.PresentTransport), null, Timeout.Infinite, false);
             app.Startup += (_, _) =>
             {
-                if (mobilePreview) orbit.StartMobilePreview();
+                if ((!OrbitComponents.Transport && (mobilePreview || networkPreview)) || (!OrbitComponents.Desktop && gamePreview))
+                    app.Shutdown();
+                else if (mobilePreview) orbit.StartMobilePreview();
                 else if (gamePreview) orbit.StartGamePreview();
                 else if (networkPreview) orbit.StartNetworkPreview();
                 else orbit.Start(preview ? args[1] : null, preview && args.Length > 2 ? args[2] : null, login);
             };
             try { app.Run(); }
-            finally { wait?.Unregister(null); }
+            finally { wait?.Unregister(null); activation?.Unregister(null); }
         }
         finally
         {
             if (first) instance.ReleaseMutex();
         }
     }
+
 }
 
 sealed partial class OrbitSession : IDisposable
@@ -168,9 +181,12 @@ sealed partial class OrbitSession : IDisposable
             dockSource?.AddHook(WindowMessage);
             if (!preview && !networkPreview)
             {
-                ConfigureLauncherKey();
-                ConfigureChatHotkey();
-                BindGameShortcut();
+                if (OrbitComponents.Desktop)
+                {
+                    ConfigureLauncherKey();
+                    BindGameShortcut();
+                }
+                if (OrbitComponents.Transport) ConfigureChatHotkey();
             }
         };
         launcher.Topmost = true;
@@ -215,6 +231,11 @@ sealed partial class OrbitSession : IDisposable
 
     public async void Start(string? previewPath, string? previewMode, bool login)
     {
+        if (!preview && OrbitComponents.TransportOnly)
+        {
+            StartTransport(login);
+            return;
+        }
         if (previewPath is not null && previewMode == "docs-local-chat")
         {
             PreviewLocalChat(previewPath);
@@ -258,13 +279,16 @@ sealed partial class OrbitSession : IDisposable
             StartForegroundMonitor();
             MenuTheme.MenuClosed += OnContextMenuClosed;
             SetupTray();
-            ResumeLocalChat();
-            RestoreMobileNetwork();
+            if (OrbitComponents.Transport)
+            {
+                ResumeLocalChat();
+                RestoreMobileNetwork();
+                RestoreGroupNetwork();
+            }
             monitor.Start();
             ScheduleWidgetTimer(paused: false);
             if (!desktopPreview) updateTimer.Start();
             steamTimer.Start();
-            RestoreGroupNetwork();
             MaintainWindows();
             if (DesktopWorkPaused) desktop.SetSuspended(true);
             desktop.Refresh();
@@ -534,6 +558,7 @@ sealed partial class OrbitSession : IDisposable
 
     void LayoutWindows()
     {
+        if (!OrbitComponents.Desktop) return;
         if (!DesktopWorkPaused)
         {
             if (!desktopPreview && settings.CompactTaskbar) compact = taskbar.TryCompact(settings.AutoHideTray ? trayReveal : 1);
@@ -639,6 +664,7 @@ sealed partial class OrbitSession : IDisposable
 
     void BuildDock()
     {
+        if (!OrbitComponents.Desktop && !preview) return;
         CloseDockPicker();
         SetButtonTheme(settings.ThemeButtons, settings.ButtonOpacity);
         var row = new Grid();
@@ -758,6 +784,12 @@ sealed partial class OrbitSession : IDisposable
 
     void Open(string tab = FavoritesPage, double pullDistance = 0)
     {
+        if (OrbitComponents.TransportOnly)
+        {
+            if (tab == "Настройки") OpenTransportSettings();
+            else PresentTransport();
+            return;
+        }
         CloseDockPicker();
         RefreshFullscreen();
         bool needsBuild = builtPage != tab || query.Length != 0;
@@ -969,6 +1001,11 @@ sealed partial class OrbitSession : IDisposable
 
     void BuildLauncher()
     {
+        if (OrbitComponents.TransportOnly && !preview)
+        {
+            if (transportSettings is { } dialog) dialog.Content = TransportSettingsContent();
+            return;
+        }
         builtPage = page;
         resultGeneration++;
         CancelSearch();
@@ -996,9 +1033,9 @@ sealed partial class OrbitSession : IDisposable
         bool inSettings = page == "Настройки";
         bool inHidden = page == HiddenPage;
         var settingsButton = Button(Glyph(inSettings || inHidden ? "\uE72B" : "\uE713", 17),
-            () => Open(inHidden ? "Настройки" : inSettings ? FavoritesPage : "Настройки"), Brush("#21CFDBFF"));
-        settingsButton.Width = 51;
-        settingsButton.Height = 50;
+            () => Open(inHidden ? "Настройки" : inSettings ? FavoritesPage : "Настройки"), OrbitGlass.Surface());
+        settingsButton.BorderBrush = OrbitGlass.Rim();
+        settingsButton.Width = settingsButton.Height = 50;
         settingsButton.Margin = new Thickness(10, 0, 0, 0);
         settingsButton.ToolTip = inHidden ? "К настройкам" : inSettings ? "К избранному" : "Настройки";
         System.Windows.Automation.AutomationProperties.SetName(settingsButton, (string)settingsButton.ToolTip);
@@ -1069,7 +1106,7 @@ sealed partial class OrbitSession : IDisposable
             await LaunchSearchResult();
         };
 
-        var navigation = new DockPanel { Margin = new Thickness(0, 0, 0, 17) };
+        var navigation = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
         DockPanel.SetDock(navigation, Dock.Top);
         body.Children.Add(navigation);
         var activeSection = ActiveSection;
@@ -1092,7 +1129,11 @@ sealed partial class OrbitSession : IDisposable
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false
         };
         tabScroller.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
-        navigation.Children.Add(tabScroller);
+        var rail = Panel(Chrome(ThemeTone.Inset, "#64172436"), 19, new Thickness(4), OrbitGlass.Rim());
+        rail.HorizontalAlignment = HorizontalAlignment.Left;
+        rail.Margin = new Thickness(0, 0, 9, 0);
+        rail.Child = tabScroller;
+        navigation.Children.Add(rail);
         foreach (var (id, title, section) in MenuTabs())
         {
             bool current = page == id;
@@ -1115,10 +1156,10 @@ sealed partial class OrbitSession : IDisposable
                 BuildLauncher();
                 search?.Focus();
                 AnimateResults();
-            }, current ? Chrome(ThemeTone.Selected, "#634B6084") : Brushes.Transparent, new Thickness(13, 7, 13, 7));
-            button.BorderBrush = current ? Chrome(ThemeTone.Edge, "#587F99B6") : Brushes.Transparent;
+            }, current ? OrbitGlass.Surface(true) : Brushes.Transparent, new Thickness(12, 7, 12, 7));
+            button.BorderBrush = current ? OrbitGlass.Rim() : Brushes.Transparent;
             System.Windows.Automation.AutomationProperties.SetName(button, title);
-            button.Margin = new Thickness(0, 0, 5, 5);
+            button.Margin = new Thickness(1);
             button.ToolTip = title;
             if (section is not null) button.ContextMenu = SectionMenu(section);
             if (id == FavoritesPage || section is not null) EnableDrop(button, item =>
@@ -1194,7 +1235,7 @@ sealed partial class OrbitSession : IDisposable
             var section = ActiveSection;
             var widgets = section?.Widgets ?? settings.FavoriteWidgets;
             AddWorkspace(list, section);
-            if (firstResult is null && widgets.Count == 0) list.Children.Add(Empty("Здесь пока пусто",
+            if (firstResult is null && !widgets.Any(OrbitComponents.Includes)) list.Children.Add(Empty("Здесь пока пусто",
                 "Перетащите приложение, файл или ссылку либо добавьте карточку и виджет через кнопку «Добавить»."));
         }
 
@@ -1347,14 +1388,13 @@ sealed partial class OrbitSession : IDisposable
         return card;
     }
 
-        Panel SettingsGroupPage()
+    Panel SettingsGroupPage()
     {
         if (settingsGroup == SettingsGroup.Updates) return desktopPreview ? DesktopPreviewInfo() : UpdatePage();
         var panel = new StackPanel();
         void Section(string title, string detail, FrameworkElement control)
         {
-            var block = Panel(Chrome(ThemeTone.Surface, "#A72C3B55"), 13,
-                new Thickness(15, 11, 15, 11), Chrome(ThemeTone.Edge, "#334F6483"));
+            var block = Panel(OrbitGlass.Surface(), 16, new Thickness(15, 12, 15, 12), OrbitGlass.Rim());
             block.Margin = new Thickness(0, 0, 5, 6);
             var row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1521,8 +1561,8 @@ sealed partial class OrbitSession : IDisposable
             }
             case SettingsGroup.Appearance:
             {
-                panel.Children.Add(AppearanceNavigation());
-                if (appearancePage == AppearancePage.Theme)
+                if (OrbitComponents.Desktop) panel.Children.Add(AppearanceNavigation());
+                if (!OrbitComponents.Desktop || appearancePage == AppearancePage.Theme)
                 {
                     AddThemeSettings(panel, Section);
                     break;
@@ -1598,22 +1638,26 @@ sealed partial class OrbitSession : IDisposable
             {
                 if (!desktopPreview) Section("Запуск вместе с Windows", "Orbit открывается при входе в вашу учётную запись.",
                         StartupControl());
-                Section("Постоянный мониторинг", "Собирать историю графиков при скрытом меню, в том числе в играх. В выключенном режиме доступны числа и шкалы.",
-                    Switch(settings.ContinuousMonitoring, ChangeMonitoringMode));
-                Section("Горячая клавиша чатов", "Нажмите кнопку и введите сочетание. Delete отключает, Esc отменяет.",
-                    ChatHotkeyEditor());
-                Section("Входящие звонки", "Показывать сообщение с кнопками ответа при закрытом меню.",
-                    Switch(settings.CallNotifications, () =>
-                    {
-                        settings.CallNotifications = !settings.CallNotifications;
-                        RefreshIncomingCallNotice();
-                    }));
-                Section("Звонки поверх полноэкранных окон", "Также показывать сообщение поверх полноэкранных приложений.",
-                    Switch(settings.CallNotificationsInFullscreen, () =>
-                    {
-                        settings.CallNotificationsInFullscreen = !settings.CallNotificationsInFullscreen;
-                        RefreshIncomingCallNotice();
-                    }));
+                if (OrbitComponents.Desktop)
+                    Section("Постоянный мониторинг", "Собирать историю графиков при скрытом меню, в том числе в играх. В выключенном режиме доступны числа и шкалы.",
+                        Switch(settings.ContinuousMonitoring, ChangeMonitoringMode));
+                if (OrbitComponents.Transport)
+                {
+                    Section("Горячая клавиша чатов", "Нажмите кнопку и введите сочетание. Delete отключает, Esc отменяет.",
+                        ChatHotkeyEditor());
+                    Section("Входящие звонки", "Показывать сообщение с кнопками ответа при закрытом меню.",
+                        Switch(settings.CallNotifications, () =>
+                        {
+                            settings.CallNotifications = !settings.CallNotifications;
+                            RefreshIncomingCallNotice();
+                        }));
+                    Section("Звонки поверх полноэкранных окон", "Также показывать сообщение поверх полноэкранных приложений.",
+                        Switch(settings.CallNotificationsInFullscreen, () =>
+                        {
+                            settings.CallNotificationsInFullscreen = !settings.CallNotificationsInFullscreen;
+                            RefreshIncomingCallNotice();
+                        }));
+                }
 
                 if (desktopPreview)
                 {
@@ -1623,11 +1667,17 @@ sealed partial class OrbitSession : IDisposable
                 var remover = Path.Combine(AppContext.BaseDirectory, "OrbitUninstall.exe");
                 var uninstall = Button(Label("Удалить", 12, Chrome(ThemeTone.Danger, "#FFC1C7"), true), () =>
                 {
-                    try { Process.Start(new ProcessStartInfo(remover) { UseShellExecute = true }); }
+                    if (!InstalledBySetup)
+                    {
+                        MessageBox.Show("Установка Orbit изменилась. Откройте список установленных приложений Windows.",
+                            "Удаление Orbit", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                    try { Process.Start(new ProcessStartInfo(remover) { UseShellExecute = false }); }
                     catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-                    { Report("Не удалось запустить удаление. " + ex.Message); }
+                    { MessageBox.Show("Не удалось запустить удаление. " + ex.Message, "Orbit", MessageBoxButton.OK, MessageBoxImage.Error); }
                 }, Brush("#4C3A4B"));
-                uninstall.IsEnabled = File.Exists(remover);
+                uninstall.IsEnabled = InstalledBySetup;
                 System.Windows.Automation.AutomationProperties.SetName(uninstall, "Удалить Orbit");
                 Section("Удалить Orbit", uninstall.IsEnabled
                     ? "Открывает деинсталлятор Windows-версии Orbit."
