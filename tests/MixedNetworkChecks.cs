@@ -53,6 +53,7 @@ static class MixedNetworkChecks
             using var c = Client("Orbit", IPAddress.Parse("127.0.0.2"));
             await a.CheckMixedIdentity(b, c, timeout.Token);
             await CheckGroup(a, b, c, timeout.Token);
+            await CheckUnified(timeout.Token);
             return 0;
         }
         catch (Exception ex)
@@ -62,10 +63,109 @@ static class MixedNetworkChecks
         }
     }
 
-    static async Task CheckGroup(LocalMessenger a, LocalMessenger b, LocalMessenger c, CancellationToken token)
+    sealed class Wire(string binding) : IOrbitChatWire
     {
-        b.AddContact(c.ContactCode());
-        c.AddContact(b.ContactCode());
+        internal readonly System.Threading.Channels.Channel<byte[]> Inbox = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+        internal Wire Other = null!;
+        internal bool LoseReceipt;
+        public Task<string?> Binding(CancellationToken token) => Task.FromResult<string?>(binding);
+        public Task<bool> Send(byte[] packet, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (LoseReceipt && packet[0] == 3) return Task.FromResult(true);
+            return Task.FromResult(Other.Inbox.Writer.TryWrite(packet));
+        }
+        public async Task<byte[]?> Receive(CancellationToken token) => await Inbox.Reader.ReadAsync(token);
+        public Task<OrbitIceServer?> Ice(CancellationToken token) => Task.FromResult<OrbitIceServer?>(new("loop","u","p","self","peer"));
+    }
+
+    static async Task CheckUnified(CancellationToken token)
+    {
+        using var a = Client("First",IPAddress.Loopback);
+        using var b = Client("Second",IPAddress.Loopback);
+        using var c = Client("Third",IPAddress.Loopback);
+        b.Rename("Sam");
+        c.Rename("Sam");
+        a.AddContact(b.ContactCode());
+        b.AddContact(a.ContactCode());
+        a.SetContactAlias(b.Id,"Friend");
+        async Task Wait(Func<bool> done)
+        {
+            while (!done()) await Task.Delay(20,token);
+        }
+        async Task Text(LocalMessenger sender,LocalMessenger receiver,string body)
+        {
+            var next = sender.QueueMessage(receiver.Id,body);
+            await Wait(()=>sender.Profile.Messages.Any(m=>m.Id == next.Id && m.Delivered));
+            Require(receiver.Profile.Messages.Count(m=>m.Id == next.Id && m.Peer == sender.Id && !m.Outgoing) == 1, "Exactly one copy of " + body);
+        }
+        async Task<(OrbitChatPipe Left,OrbitChatPipe Right, Wire Back)> Join(LocalMessenger x, LocalMessenger y, string group)
+        {
+            var binding = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            var p = new Wire(binding);
+            var q = new Wire(binding);
+            p.Other = q;
+            q.Other = p;
+            var l = new OrbitChatPipe(x,p,group,y.Id,()=>{});
+            var r = new OrbitChatPipe(y,q,group,x.Id,()=>{});
+            l.Start();
+            r.Start();
+            await Wait(()=>l.Current && r.Current && x.HasOrbitRoute(y.Id) && y.HasOrbitRoute(x.Id));
+            return (l,r,q);
+        }
+        await Text(a,b,"LAN");
+        string testBinding = new string('1',64);
+        Require(a.ConfirmOrbitProof(b.OrbitProof(testBinding),new string('2',64),"r","b",token)==null,"Reject stale session proof");
+        Require(a.ConfirmOrbitProof(a.OrbitProof(testBinding),testBinding,"r","a",token)==null,"Reject reflected identity");
+        var ab = await Join(a,b,"room");
+        var ac = await Join(a,c,"room");
+        Require(a.Profile.Contacts.Length == 2 && a.Profile.Contacts.Single(x=>x.Id==b.Id).Alias == "Friend" &&
+            a.SavedOrbitContact("room",b.Id) == b.Id && a.SavedOrbitContact("room",c.Id)==c.Id, "Same nickname has two different identities");
+        Require(a.ConfirmOrbitProof(c.OrbitProof(testBinding),testBinding,"room",b.Id,token)==null,"No reassignment");
+        Pass("Signed session identity, two same-name contacts, preserving an alias, no remapping");
+        Require(await a.OrbitIce(b.Id,token)==null,"Authenticated LAN preferred");
+        b.Enable(false);
+        Require(await a.OrbitIce(b.Id,token)!=null,"Fail over from a stale LAN route before making the call");
+        a.Enable(false);
+        c.Enable(false);
+        await Text(a,b,"Orbit");
+        await Text(b,a,"Return");
+        var bc = await Join(b,c,"room");
+        Require(a.Listening && b.Listening && c.Listening && !a.LanListening && !b.LanListening && !c.LanListening,
+            "No LAN listeners and no VPN");
+        await CheckGroup(a,b,c,token,true);
+        a.Enable(true);
+        b.Enable(true);
+        a.AddContact(b.ContactCode());
+        b.AddContact(a.ContactCode());
+        ab.Back.LoseReceipt = true;
+        await Text(a,b,"Retry");
+        ab.Back.LoseReceipt = false;
+        Require(a.Profile.Contacts.Length==2 && b.Profile.Messages.Count(m=>m.Peer==a.Id && m.GroupId==null)==4,
+            "Lost direct receipt, same frame retried via TLS exactly once");
+        Pass("LAN to Orbit and back, duplicate suppression across competing paths");
+        a.SetContactBlocked(b.Id,true);
+        Require(!a.HasOrbitRoute(b.Id) && !await a.Ping(b.Id,token),"Block overrides native route");
+        a.SetContactBlocked(b.Id,false);
+        a.Enable(false);
+        b.Enable(false);
+        foreach (var route in new[]{ab,ac,bc}) {route.Left.Stop(); route.Right.Stop();}
+        await Wait(()=>!a.Listening && !b.Listening && !c.Listening);
+        var saved=ChatProfileStorage.Load(Path.Combine(Catalog.Data,"First","profile.json"));
+        Require(saved.RoomLinks.Any(x=>x.Room=="room" && x.Contact==b.Id) &&
+            saved.Messages.Count(x=>x.Peer==b.Id && x.GroupId==null)==4,"Saved unified history and membership");
+        var offline = a.QueueMessage(b.Id,"offline");
+        var direct = await Join(a,b,"");
+        await Wait(()=>a.Profile.Messages.Any(m=>m.Id==offline.Id && m.Delivered));
+        Require(b.Profile.Messages.Count(m=>m.Id==offline.Id)==1 && a.Profile.Contacts.Length==2,"Outbox drained to same identity on direct pair");
+        direct.Left.Stop();
+        direct.Right.Stop();
+        Pass("History retained offline, block enforced and outbox resumed through another path");
+    }
+
+    static async Task CheckGroup(LocalMessenger a, LocalMessenger b, LocalMessenger c, CancellationToken token, bool orbit = false)
+    {
+        if (!orbit) { b.AddContact(c.ContactCode()); c.AddContact(b.ContactCode()); }
         var room = a.CreateGroup("Mixed", [b.Id, c.Id]);
         Require(await a.InviteGroup(room.Id, token) == 2, "Two invitations");
         b.DecideGroup(room.Id, true);
@@ -117,14 +217,15 @@ static class MixedNetworkChecks
         }
         var lan = await a.CallAddresses(b.Id, token);
         var vpn = await a.CallAddresses(c.Id, token);
-        Require(lan.Contains("127.0.0.1") && vpn.Contains("127.0.0.2") && !vpn.Contains("127.0.0.1"),
+        if (orbit) Require(lan.Length == 0 && vpn.Length == 0 && await a.OrbitIce(b.Id,token) != null, "Orbit-only media route");
+        else Require(lan.Contains("127.0.0.1") && vpn.Contains("127.0.0.2") && !vpn.Contains("127.0.0.1"),
             "Authenticated addresses supplied to WebRTC, excluding the stale address");
         Pass("Shared call ID, joins and offer/answer on three edges, correct per-peer WebRTC addresses");
 
         await Signal(a,b,ChatCallAction.End);
         await Signal(a,c,ChatCallAction.End);
         a.RetireGroupCall(session);
-        a.Enable(false);
+        if (!orbit) a.Enable(false);
         Require(await b.FindGroupCall(room, token) == session, "Call survives group creator leaving");
         await Signal(b,c,ChatCallAction.End);
         await Signal(c,b,ChatCallAction.End);

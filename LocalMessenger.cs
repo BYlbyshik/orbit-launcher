@@ -59,7 +59,8 @@ sealed partial class LocalMessenger : IDisposable
 
     internal string Id { get; }
     internal ChatProfile Profile => Volatile.Read(ref profile);
-    internal bool Listening => Volatile.Read(ref routes).Length != 0;
+    internal bool LanListening => Volatile.Read(ref routes).Length != 0;
+    internal bool Listening => LanListening || !orbitRoutes.IsEmpty;
     internal event Action? Changed;
 
     internal static LocalMessenger Open(string folder, int port = Port)
@@ -133,7 +134,8 @@ sealed partial class LocalMessenger : IDisposable
     }
 
     internal bool Online(string id) =>
-        Listening && !IsBlocked(id) && seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000;
+        !IsBlocked(id) && (HasOrbitRoute(id) ||
+            LanListening && seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000);
 
     internal void MarkRead(string conversation, IReadOnlySet<(Guid Id, string Peer)> displayed)
     {
@@ -267,12 +269,17 @@ sealed partial class LocalMessenger : IDisposable
         deliveryDelays.Clear();
         announcedNames.Clear();
         StopDiscovery();
-        listening?.Cancel();
-        listening?.Dispose();
-        listening = null;
+        if (disposed || orbitRoutes.IsEmpty) StopChatBudget();
         foreach (var binding in listeners.Values) binding.Dispose();
         listeners.Clear();
         seen.Clear();
+    }
+
+    void StopChatBudget()
+    {
+        listening?.Cancel();
+        listening?.Dispose();
+        listening = null;
     }
 
     async Task Accept(TcpListener listener, CancellationToken token)
@@ -326,13 +333,7 @@ sealed partial class LocalMessenger : IDisposable
                     finally { inboundFiles.Release(); }
                     return;
                 }
-                Frame? reply = frame.Kind switch
-                {
-                    "group-call-state" => GroupCallReply(peer, frame),
-                    "direct-call-state" => DirectCallReply(peer, frame),
-                    "file-offer" or "file-cancel" => ReceiveFileControl(peer, frame),
-                    _ => ReceiveFrame(peer, frame) is { } result ? new Frame(1, result, frame.Id) : null
-                };
+                Frame? reply = ProcessChatFrame(peer,frame);
                 if (reply is null || Contact(peer) is null || token.IsCancellationRequested) return;
                 RememberRouteHints(peer, frame);
                 RememberName(peer, frame);
@@ -345,6 +346,14 @@ sealed partial class LocalMessenger : IDisposable
             finally { if (controlSlot) clients.Release(); }
         }
     }
+
+    Frame? ProcessChatFrame(string peer, Frame frame) => frame.Kind switch
+    {
+        "group-call-state" => GroupCallReply(peer, frame),
+        "direct-call-state" => DirectCallReply(peer, frame),
+        "file-offer" or "file-cancel" => ReceiveFileControl(peer, frame),
+        _ => ReceiveFrame(peer, frame) is { } result ? new Frame(1, result, frame.Id) : null
+    };
 
     internal Task<bool> Ping(string peer, CancellationToken token) => Contact(peer) is { } contact
         ? Exchange(contact, new Frame(1, "ping", Guid.NewGuid()), token) : Task.FromResult(false);
@@ -369,18 +378,11 @@ sealed partial class LocalMessenger : IDisposable
         if (budget is null) return null;
         try
         {
-            var result = request.Kind is "text" or "group-text" or "ping" or "group-call-state" or "direct-call-state" or "file-offer" or "file-cancel" or RepeatableCall
-                ? await FirstReceipt(contact, request, budget.Token).ConfigureAwait(false)
-                : await ExchangeOnRoute(Fastest(contact, budget.Token), request, budget.Token,
-                    request.Kind == NetworkSignalKind ? (_, _) => Task.FromResult(Contact(contact.Id) is not null) : null)
-                    .ConfigureAwait(false);
-            if (result is null || budget.IsCancellationRequested) return null;
-            seen[contact.Id] = Environment.TickCount64;
-            RememberRoute(contact.Id, result.Route);
-            if (result.Reply.ListenPort == result.Route.Port) RememberRouteHints(contact.Id, result.Reply);
-            RememberName(contact.Id, result.Reply);
+            var reply = await DeliverChatFrame(contact,request,budget.Token).ConfigureAwait(false);
+            if (reply == null || budget.IsCancellationRequested) return null;
+            RememberName(contact.Id,reply);
             Changed?.Invoke();
-            return result.Reply;
+            return reply;
         }
         catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return null; }
     }
@@ -484,6 +486,7 @@ sealed partial class LocalMessenger : IDisposable
 
     IEnumerable<Task<RouteConnection?>> ConnectCandidates(ChatContact contact, CancellationToken token)
     {
+        if (!LanListening) yield break;
         foreach (var route in CandidateRoutes(contact)) yield return Connect(route, contact.Id, token);
         if (ChatTailnet.Normalize(contact.TailnetName) is { } host) yield return ConnectTailnet(host, contact, token);
     }
@@ -514,7 +517,7 @@ sealed partial class LocalMessenger : IDisposable
         {
             await Task.Delay(250, token).ConfigureAwait(false);
             var addresses = await ChatTailnet.Resolve(host, token).ConfigureAwait(false);
-            int port = contact.Routes.FirstOrDefault(route => route.Ip is { } ip && ChatTailnet.IsAddress(ip))?.Port ?? contact.Routes[0].Port;
+            int port = contact.Routes.FirstOrDefault(route => route.Ip is { } ip && ChatTailnet.IsAddress(ip))?.Port ?? contact.Routes.FirstOrDefault()?.Port ?? Port;
             foreach (var address in addresses)
                 if (await Connect(new ChatRoute(address.ToString(), port), contact.Id, token).ConfigureAwait(false) is { } connected)
                     return connected;
@@ -648,6 +651,8 @@ sealed partial class LocalMessenger : IDisposable
         {
             if (disposed) return;
             disposed = true;
+            foreach (var route in orbitRoutes.Keys) route.Stop();
+            orbitRoutes.Clear();
             if (networkRefresh is not null)
             {
                 NetworkChange.NetworkAddressChanged -= OnAddressesChanged;

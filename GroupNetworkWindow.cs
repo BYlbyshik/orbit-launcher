@@ -140,6 +140,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     {
         if (meshClosed) return;
         meshClosed = true;
+        Host.TrimChats(true);
         RefreshOrbitLan(null);
         StopDirectory();
         meshPoll.Stop();
@@ -179,6 +180,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         meshPoll.Stop();
         meshEndpoint = null;
         meshLoaded = false;
+        Host.TrimChats(true);
         RefreshOrbitLan(null);
         StopDirectory();
         MeshStopped();
@@ -241,6 +243,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         Host.NetworkLoaded(this);
         MeshUpdated(current);
         RefreshOrbitLan(current);
+        RefreshNativeThreads();
         Host.SetNetworkBadge();
         Host.UpdateRoomThreads(this);
         RefreshDirectoryStatus(current);

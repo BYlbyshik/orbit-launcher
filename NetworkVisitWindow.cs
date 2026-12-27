@@ -25,7 +25,7 @@ internal sealed partial class GroupNetworkWindow
             {
                 foreach (var id in meshChatButtons.Keys) RefreshChatLabel(id);
             }
-            else RefreshChatLabel(member);
+            else { RefreshChatLabel(member); ImportRoomText(member); }
         };
         control.IncomingVisit+=()=>Dispatcher.InvokeAsync(()=>
         {

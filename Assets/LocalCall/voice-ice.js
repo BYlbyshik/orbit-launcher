@@ -31,11 +31,56 @@ function audioPeerSdp(sdp, address, video = false, screen = false, screenAudio =
   return lines.join('\r\n');
 }
 
-function gatherVoiceIce(peer, timeout = 2000) {
+// Only the desktop host can supply this peer's in-process Orbit gateway.
+// Never read server URLs, passwords or allowed relay endpoints from SDP.
+function orbitIceConfiguration(ice) {
+  const endpoint = /^turn:127\.0\.0\.1:([1-9]\d{0,4})\?transport=udp$/.exec(ice.Url);
+  const validIp = address => typeof address === 'string' && /^198\.(?:18|19)\.\d{1,3}\.\d{1,3}$/.test(address) &&
+    address.split('.').every(part => Number(part) <= 255 && String(Number(part)) === part);
+  const validSecret = value => typeof value === 'string' && value.length > 0 && value.length <= 512;
+  if (!endpoint || Number(endpoint[1]) > 65535 || !validIp(ice.LocalIP) || !validIp(ice.PeerIP) ||
+      ice.LocalIP === ice.PeerIP || !validSecret(ice.Username) || !validSecret(ice.Credential))
+    throw new Error('Invalid Orbit media route');
+  return {
+    iceServers: [{ urls: ice.Url, username: ice.Username, credential: ice.Credential }],
+    iceTransportPolicy: 'relay', bundlePolicy: 'max-bundle'
+  };
+}
+
+function orbitCandidate(line, address) {
+  const fields = line.split(' ');
+  const port = Number(fields[5]);
+  return /^a=candidate:[\w+/.-]+$/i.test(fields[0]) && fields[1] === '1' && fields[2]?.toLowerCase() === 'udp' &&
+    /^\d{1,10}$/.test(fields[3]) && fields[4] === address && /^\d{5}$/.test(fields[5]) &&
+    port >= 49152 && port <= 65535 && fields[6] === 'typ' && fields[7] === 'relay'
+      ? fields.slice(0, 8).join(' ') : null;
+}
+
+function orbitRelaySdp(sdp, address) {
+  // BUNDLE uses one UDP allocation. Drop host candidates, related addresses,
+  // expired allocations from other routes and remote-candidates attributes.
+  let routed = false;
+  const lines = sdp.split(/\r\n|\r|\n/).flatMap(line => {
+    if (/^a=remote-candidates:/i.test(line)) return [];
+    if (!/^a=candidate:/i.test(line)) return [line];
+    const candidate = orbitCandidate(line, address);
+    if (!candidate) return [];
+    routed = true;
+    return [candidate];
+  });
+  if (!routed) throw new Error('No matching Orbit media route');
+  return lines.join('\r\n');
+}
+
+function gatherVoiceIce(peer, timeout = 2000, relayIP = null) {
   // During an ICE restart Chromium can still report the previous generation as
   // complete while the new local description contains no candidates at all.
-  const routed = () => /^a=candidate:\S+ 1 udp \d+ \S+ \d+ typ host\b/im.test(peer.localDescription?.sdp || '');
-  const ready = () => peer.iceGatheringState === 'complete' && routed();
+  const routed = () => {
+    const sdp = peer.localDescription?.sdp || '';
+    return relayIP ? sdp.split(/\r\n|\r|\n/).some(line => line.startsWith('a=candidate:') && orbitCandidate(line, relayIP))
+      : /^a=candidate:\S+ 1 udp \d+ \S+ \d+ typ host\b/im.test(sdp);
+  };
+  const ready = () => (relayIP || peer.iceGatheringState === 'complete') && routed();
   if (ready()) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const finish = () => {
@@ -53,4 +98,4 @@ function gatherVoiceIce(peer, timeout = 2000) {
   });
 }
 
-if (typeof module !== 'undefined') module.exports = { audioPeerSdp, gatherVoiceIce };
+if (typeof module !== 'undefined') module.exports = { audioPeerSdp, gatherVoiceIce, orbitIceConfiguration, orbitRelaySdp };

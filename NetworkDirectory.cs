@@ -64,6 +64,7 @@ sealed partial class OrbitSession
     void ConnectDirectory(TransportWindow center)
     {
         center.LocalService=()=>localChat;
+        center.PrepareContacts=()=>PrepareOrbitContacts(center);
         center.NetworkPreferences=settings;
         settings.Networks??=new();
         center.SaveNetworks=Save;
@@ -94,7 +95,7 @@ sealed partial class TransportWindow
 
     internal IEnumerable<string> NetworkPeers()
     {
-        if (DirectPeer is {} direct) yield return direct;
+        if (DirectPeer is {} direct && NativePeer(DirectThread) == null) yield return direct;
         if (LocalService?.Invoke() is {Listening:true} service)
             foreach (var friend in service.Profile.Contacts)
                 if (service.Online(friend.Id)) yield return friend.Id;
@@ -149,7 +150,8 @@ sealed partial class TransportWindow
     }
 
     internal IEnumerable<(string Peer,RoomSignal Room)> VisibleNetworks() =>
-        cards.Where(c=>c.Value.Expiry>Environment.TickCount64 && NetworkPeerName(c.Key)!=null)
+        cards.Where(c=>c.Value.Expiry>Environment.TickCount64 && NetworkPeerName(c.Key)!=null &&
+             (c.Key != DirectPeer || NativePeer(DirectThread) == null))
              .Select(c=>(c.Key,c.Value.Signal));
 
     internal void SetNetworkBadge()

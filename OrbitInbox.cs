@@ -7,8 +7,8 @@ using System.Windows.Threading;
 
 namespace Orbit;
 
-// These keys only identify live conversations within the center. Never write
-// invitations, transport tickets or network identities to the LAN address book.
+// The room key belongs to a transient connection. Only a verified certificate
+// ID can own a conversation. Invitations and tickets never become contacts.
 internal sealed record OrbitThread(string Key, string Name, string Route, bool Online, int Unread, string? LocalContact = null);
 
 internal sealed partial class GroupNetworkWindow
@@ -24,10 +24,15 @@ internal sealed partial class GroupNetworkWindow
         foreach (var m in RemoteMembers)
         {
             bool online = m.Linked && m.Ticket.Length != 0;
+            string? contact = ChatIdentityFor(m);
+            // Old releases kept silent offline roster members in Chats even
+            // when the user had never exchanged a message with them.
+            if (contact == null && !online && (coordinator?.TextLines(m.ID).Count ?? 0) == 0) continue;
+            if (contact == null && Host.ChatStarting(ThreadKey(m.ID)) && !m.IncomingCall && !m.IncomingFile) continue;
             string state = !online ? "Не в сети" : m.IncomingCall ? "Входящий звонок" :
                 m.IncomingFile ? "Входящий файл" : mesh.Active && m.Active ? "Orbit + VPN" : "Orbit";
             yield return new(ThreadKey(m.ID), m.Name, state + "  ·  " + mesh.Name, online,
-                coordinator?.UnreadText(m.ID) ?? 0, ConfirmedContact(m.ID));
+                contact == null ? coordinator?.UnreadText(m.ID) ?? 0 : 0, contact);
         }
     }
 }
@@ -38,7 +43,7 @@ sealed partial class TransportWindow
     internal event Action? ChatListChanged;
     internal Action<bool>? LayoutInbox;
     internal string? SelectedThread { get; private set; }
-    string? requestedThread, pairedName;
+    string? requestedThread, pairedName, pairedContact;
     string DirectThread => "orbit/pair/" + link;
     internal bool RemoteSelected => SelectedThread != null;
     internal bool ReadingRoom => RemoteSelected && networkVisible && IsVisible && WindowState != WindowState.Minimized;
@@ -48,11 +53,11 @@ sealed partial class TransportWindow
 
     internal IEnumerable<OrbitThread> ThreadRows()
     {
-        if (State.Verified)
+        if (State.Verified && (!ChatStarting(DirectThread) || State.HasCall || State.Unread > 0))
         {
             string status = State.Paused ? "Восстанавливаем связь" : State.Ringing ? "Входящий звонок" :
                 State.HasCall ? "Звонок Orbit" : "На связи  ·  Orbit";
-            yield return new(DirectThread, pairedName ?? "Друг в Orbit", status, !State.Paused, State.Unread);
+            yield return new(DirectThread, pairedName ?? "Друг в Orbit", status, !State.Paused, State.Unread,NativePeer(DirectThread) ?? pairedContact);
         }
         if (network != null)
             foreach (var row in network.RoomThreads().OrderByDescending(t => t.Online).ThenBy(t => t.Name))
@@ -126,6 +131,14 @@ sealed partial class TransportWindow
         {
             requestedThread = key;
             requestChats();
+            return;
+        }
+        var known = NativePeer(key) ?? (member != null ? network?.ChatIdentityFor(member) : null);
+        if (known != null && LocalService?.Invoke()?.KnowsOrbitContact(known) == true &&
+            OpenContact != null && member?.IncomingCall != true && member?.IncomingFile != true &&
+            !State.HasCall && !roomPages.Values.Any(page=>page.Key==key && page.Status.HasCall))
+        {
+            OpenContact(known);
             return;
         }
         if (pages.Visibility == Visibility.Collapsed) CollapseCall();

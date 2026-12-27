@@ -91,7 +91,7 @@ sealed partial class LocalCall
         }
         link.Revision++;
         link.WaitingForRepairAnswer = true;
-        browser?.Post(new { type = "repair-offer", peer = link.Peer.Id, revision = link.Revision, generation = link.Generation });
+        _ = ApplyDescription(link, "repair-offer", null, link.Revision);
     }
 
     static void RetryRepairSoon(Link link, DateTime now)

@@ -553,6 +553,7 @@ sealed partial class OrbitSession
         if (inboxHost != null)
         {
             directory.OrbitRows = inboxHost.ThreadRows;
+            inboxHost.OpenContact = Select;
             inboxHost.ChatListChanged += RefreshInbox;
             inboxHost.LayoutInbox = showList =>
             {
@@ -564,7 +565,7 @@ sealed partial class OrbitSession
                 }
                 LayoutChat();
             };
-            window.Closed += (_,_) => { inboxHost.ChatListChanged -= RefreshInbox; inboxHost.LayoutInbox = null; };
+            window.Closed += (_,_) => { inboxHost.ChatListChanged -= RefreshInbox; inboxHost.LayoutInbox = null; inboxHost.OpenContact = null; };
         }
         void RefreshInbox()
         {
@@ -1292,7 +1293,8 @@ sealed partial class OrbitSession
             var group = profile.Groups.FirstOrDefault(item => item.Conversation == active && item.State != ChatGroupState.Left);
             active = contact?.Id ?? group?.Conversation;
             if (recordingFor is { } recording && !CanCompose(recording)) _ = FinishRecording(keep: false);
-            string networkStatus = service.Listening ? "в локальной сети" : profile.Enabled ? "ожидание сети" : "чаты выключены";
+            string networkStatus = service.LanListening ? "в локальной сети" : service.Listening ? "на связи · Orbit" :
+                profile.Enabled ? "ожидание сети" : "нет соединения";
             station.Text = $"{profile.Name} · {networkStatus}";
             stationLight.Background=service.Listening ? Chrome(ThemeTone.Data,"#61D8AF") : Muted;
             station.ToolTip=station.Text;
@@ -1300,8 +1302,8 @@ sealed partial class OrbitSession
             System.Windows.Automation.AutomationProperties.SetName(toggle,toggleCaption.Text);
             toggle.ToolTip = "Локальные сообщения и звонки. Режим VPN управляется отдельно в «Сетях».";
             toggle.IsEnabled = !changingNetwork;
-            copy.IsEnabled = service.Listening;
-            findNearby.IsEnabled = service.Listening;
+            copy.IsEnabled = service.LanListening;
+            findNearby.IsEnabled = service.LanListening;
             blockedMenu.IsEnabled = profile.BlockedContacts.Length != 0;
             bool blocked = contact is not null && service.IsBlocked(contact.Id);
             blockedNotice.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
@@ -1323,8 +1325,8 @@ sealed partial class OrbitSession
             }
             top.Visibility = divider.Visibility = active == null ? Visibility.Collapsed : Visibility.Visible;
             chatDetail.Text = group != null ? "Группа · " + LocalChatAppearance.MemberCount(group.Members.Length) :
-                contact == null ? "" : blocked ? "Заблокирован" : connected ? "На связи" :
-                service.Listening ? "Личный чат" : "Локальные чаты выключены";
+                contact == null ? "" : blocked ? "Заблокирован" : connected ? service.ChatPath(contact.Id) :
+                "Не в сети";
             chatDetail.Foreground = connected ? Accent : Muted;
             chatDetail.Visibility = chatDetail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             groupOptions.Visibility = group is { State: ChatGroupState.Joined } ? Visibility.Visible : Visibility.Collapsed;
@@ -1333,8 +1335,10 @@ sealed partial class OrbitSession
             {
                 var ids = group.Members.Select(id => (Id:id, Name:id == service.Id ? profile.Name :
                     profile.Contacts.FirstOrDefault(c=>c.Id == id)?.DisplayName ?? id[..Math.Min(id.Length,8)],
-                    Online:service.Listening && (id == service.Id || service.Online(id)), Owner:id == group.Owner)).ToArray();
-                if (roster.Tag is not (string Id,string Name,bool Online,bool Owner)[] old || !old.SequenceEqual(ids))
+                    Online:service.Listening && (id == service.Id || service.Online(id)), Owner:id == group.Owner,
+                    State:id == service.Id ? "Вы" : service.Online(id) ? service.ChatPath(id) :
+                    profile.Contacts.Any(c=>c.Id==id) ? "Не в сети" : "Нет контакта")).ToArray();
+                if (roster.Tag is not (string Id,string Name,bool Online,bool Owner,string State)[] old || !old.SequenceEqual(ids))
                 {
                     roster.Tag = ids;
                     roster.Children.Clear();
@@ -1345,6 +1349,13 @@ sealed partial class OrbitSession
                     head.Children.Add(countPlate);
                     head.Children.Add(Label("Участники",16, Text, true));
                     roster.Children.Add(head);
+                    if (ids.Any(member=>member.State == "Нет контакта"))
+                    {
+                        var hint = Label("Для звонка подтвердите связь с участниками через «Сети» или добавьте их по коду.",12,Muted);
+                        hint.TextWrapping=TextWrapping.Wrap;
+                        hint.Margin=new Thickness(4,0,4,8);
+                        roster.Children.Add(hint);
+                    }
                     bool hadOnline=ids.Any(member=>member.Online);
                     bool divided=false;
                     foreach (var member in ids.OrderByDescending(row=>row.Online).ThenBy(row=>row.Name))
@@ -1358,7 +1369,7 @@ sealed partial class OrbitSession
                         line.Children.Add(LocalChatAppearance.Avatar(member.Name,false,member.Online,36));
                         var nameLabel = Label(member.Name,14,Text,true);
                         nameLabel.TextTrimming = TextTrimming.CharacterEllipsis;
-                        var role = member.Id == service.Id ? "Вы" : member.Online ? "На связи" : "Не в сети";
+                        var role = member.State;
                         var roleLabel=Label(member.Owner ? role+" · Создатель" : role,11.5,member.Owner ? Accent : Muted);
                         roleLabel.TextTrimming=TextTrimming.CharacterEllipsis;
                         line.Children.Add(new StackPanel { VerticalAlignment=VerticalAlignment.Center, Children={nameLabel,roleLabel} });
@@ -1368,7 +1379,7 @@ sealed partial class OrbitSession
             }
             groupActions.Items.Clear();
             invitation.Children.Clear();
-            if (TransportWindow.Available && contact!=null && !blocked && service.Listening && !connected)
+            if (TransportWindow.Available && contact!=null && !blocked && !connected)
             {
                 var bridge=Button(Label("Друг в другой сети? Подключить через Orbit",12,Accent,true),OpenGroupNetwork);
                 bridge.ToolTip="Для общения через интернет обменяйтесь приглашением и ответом. VPN для этого не нужен.";
@@ -1604,7 +1615,7 @@ sealed partial class OrbitSession
 
         async Task Invite(ChatGroup group)
         {
-            if (!service.Listening) { status.Text = "Включите локальную сеть, чтобы отправить приглашения."; return; }
+            if (!service.Listening) { status.Text = "Для приглашения подключитесь к другу в Orbit или включите LAN."; return; }
             int count = await service.InviteGroup(group.Id, token);
             if (!token.IsCancellationRequested)
                 status.Text = $"Приглашения получены на {count} из {group.Members.Length - 1} устройств.";
@@ -1744,7 +1755,7 @@ sealed partial class OrbitSession
         {
             try
             {
-                if (ChooseNewChatGroup(service.Profile.Contacts.Where(item => !service.IsBlocked(item.Id)).ToArray()) is not { } chosen) return;
+                if (ChooseNewChatGroup(service,service.Profile.Contacts.Where(item => !service.IsBlocked(item.Id)).ToArray()) is not { } chosen) return;
                 var group = await Task.Run(() => service.CreateGroup(chosen.Name, chosen.Members));
                 if (token.IsCancellationRequested) return;
                 Select(group.Conversation);

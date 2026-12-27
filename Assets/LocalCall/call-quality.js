@@ -220,7 +220,7 @@ function bindCallQuality(button, panel, list, capture, empty, copy, copyStatus, 
 
       const network = [];
       if (route?.type === 'direct') network.push('Прямое соединение');
-      if (route?.type === 'relay') network.push('Через ретранслятор');
+      if (route?.type === 'relay') network.push(peer.orbitPeerIP ? 'Через Orbit' : 'Через ретранслятор');
       if (route?.protocol) network.push(route.protocol);
       if (route?.rtt != null) network.push('Задержка ' + route.rtt + ' мс');
       if (data?.loss != null) network.push('Потери ' + lossFormat.format(data.loss) + ' %');

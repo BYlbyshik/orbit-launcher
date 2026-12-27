@@ -254,11 +254,13 @@ sealed class ChatDirectory
         var peers = (OrbitRows?.Invoke() ?? Array.Empty<OrbitThread>()).ToArray();
         // Only a mutually authenticated contact may be merged. Names and IPs
         // alone are never evidence that two conversations have the same peer.
-        var linked = new Dictionary<string,OrbitThread>(StringComparer.Ordinal);
         foreach (var remote in peers)
         {
-            if (remote.LocalContact is string known && snapshot.Contacts.Any(p=>p.Id == known) &&
-                !service.IsBlocked(known) && linked.TryAdd(known, remote)) continue;
+            if (remote.LocalContact is string known && snapshot.Contacts.Any(p=>p.Id == known))
+            {
+                extraNames[known] = remote.Name + " " + remote.Route;
+                continue;
+            }
             extraNames[remote.Key] = remote.Name + " " + remote.Route;
             var row = Add(remote.Key, remote.Name, false, remote.Online, remote.Route, unreadOverride: remote.Unread);
             row.Button.ToolTip = remote.Route;
@@ -267,25 +269,7 @@ sealed class ChatDirectory
         {
             bool blocked = service.IsBlocked(person.Id);
             bool online = !blocked && service.Listening && service.Online(person.Id);
-            string state = blocked ? "Заблокирован" : online ? "На связи" : "Личный чат";
-            if (linked.TryGetValue(person.Id, out var peer))
-            {
-                string key = active == peer.Key || peer.Unread > 0 ? peer.Key : person.Id;
-                extraNames[key] = person.Name + " " + person.DisplayName + " " + peer.Route;
-                var joined = Add(key, person.DisplayName, false, true, peer.Route,
-                    unreadOverride: counts.GetValueOrDefault(person.Id) + peer.Unread);
-                joined.Button.ToolTip = peer.Route + " · Контакт подтверждён";
-                var options = menu(person);
-                var local = new MenuItem { Header = "Открыть историю контакта" };
-                local.Click += (_,_) => open(person.Id,null);
-                var orbit = new MenuItem { Header = "Открыть беседу в сети Orbit" };
-                orbit.Click += (_,_) => open(peer.Key,null);
-                options.Items.Insert(0,new Separator());
-                options.Items.Insert(0,orbit);
-                options.Items.Insert(0,local);
-                joined.Button.ContextMenu = options;
-                continue;
-            }
+            string state = blocked ? "Заблокирован" : online ? service.ChatPath(person.Id) : "Не в сети";
             var row = Add(person.Id, person.DisplayName, false, online, state);
             row.Button.ToolTip = person.Alias is null ? state : state + "\nИмя в профиле · " + person.Name;
             row.Button.ContextMenu = menu(person);
@@ -300,9 +284,9 @@ sealed class ChatDirectory
         bool split=rows.Values.Any(row=>row.Stamp!=default)&&rows.Values.Any(row=>row.Stamp==default);
         if (split) list.Children.Add(recent);
         bool firstContact=split;
-        foreach (var row in rows.Values.OrderByDescending(row => extraNames.ContainsKey(row.Id)).ThenByDescending(row => row.Stamp))
+        foreach (var row in rows.Values.OrderByDescending(row => row.Stamp))
         {
-            if (firstContact && row.Stamp==default && !extraNames.ContainsKey(row.Id))
+            if (firstContact && row.Stamp==default)
             {
                 list.Children.Add(contacts);
                 firstContact=false;

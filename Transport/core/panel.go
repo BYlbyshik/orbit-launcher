@@ -173,6 +173,10 @@ func servePanel(dir, device string, groupOnly bool, pinnedGroup *groupService, t
 			return
 		}
 		if pinnedGroup != nil {
+			if nativePath(path) {
+				http.NotFound(w, r)
+				return
+			}
 			pinnedGroup.serveMedia(ticket, path, page, w, r)
 			return
 		}
@@ -189,6 +193,10 @@ func servePanel(dir, device string, groupOnly bool, pinnedGroup *groupService, t
 			} else {
 				http.NotFound(w, r)
 			}
+			return
+		}
+		if nativePath(path) {
+			p.nativeHTTP(path, w, r)
 			return
 		}
 		session := r.Header.Get("X-Orbit-Session")

@@ -83,9 +83,12 @@ sealed record ChatMessage(Guid Id, string Peer, string Text, DateTimeOffset Stam
     internal string Conversation => GroupId is Guid group ? "group:" + group.ToString("N") : Peer;
 }
 sealed record ChatReceipt(Guid Id, string Peer, Guid? GroupId);
+// A verified room membership can disappear without losing the chat identity.
+sealed record ChatRoomLink(string Room, string Member, string Contact);
 sealed record BlockedChatContact(string Id, string Name);
 sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, ChatMessage[] Messages)
 {
+    public ChatRoomLink[] RoomLinks { get; init; } = Array.Empty<ChatRoomLink>();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public long NameRevision { get; init; }
     public ChatGroup[] Groups { get; init; } = Array.Empty<ChatGroup>();

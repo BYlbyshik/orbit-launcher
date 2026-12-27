@@ -39,6 +39,7 @@ type extensionPort struct {
 	rx      chan extensionEvent
 	stream  fragmentStream
 	signals networkSignals
+	native  *nativePort
 }
 type fragmentStream struct {
 	id          string

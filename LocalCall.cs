@@ -468,10 +468,35 @@ sealed partial class LocalCall
 
     async Task ApplyDescription(Link link, string command, string? sdp, int revision)
     {
-        var addresses = await messenger.CallAddresses(link.Peer.Id, token);
-        if (!ended && links.TryGetValue(link.Peer.Id, out var current) && current == link && link.Revision == revision)
-            browser!.Post(new { type = command, peer = link.Peer.Id, name = link.Peer.DisplayName, sdp, addresses, revision,
-                generation = link.Generation, screenAudio = link.ScreenAudio });
+        bool Current() => !ended && links.TryGetValue(link.Peer.Id, out var current) &&
+            current == link && link.Revision == revision && !messenger.IsBlocked(link.Peer.Id);
+        // The offer selects the path for this pair only. A host offer stays on LAN/VPN even
+        // when this side also has an Orbit route. An ICE restart negotiates a fresh route.
+        bool offering = command is "offer" or "repair-offer";
+        bool answering = command is "answer" or "repair-answer";
+        bool relay = sdp?.Contains(" typ relay", StringComparison.OrdinalIgnoreCase) == true;
+        try
+        {
+            var ice = offering || answering && relay
+                ? await messenger.OrbitIce(link.Peer.Id, token, answering)
+                : null;
+            if (!Current()) return;
+            if (answering && relay && ice == null)
+            {
+                if (!link.Established) LinkFailed(link);
+                return;
+            }
+            var addresses = offering || relay ? Array.Empty<string>() : await messenger.CallAddresses(link.Peer.Id, token);
+            if (Current())
+                browser!.Post(new { type = command, peer = link.Peer.Id, name = link.Peer.DisplayName, sdp, addresses, revision,
+                    generation = link.Generation, screenAudio = link.ScreenAudio, ice });
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or System.Net.Http.HttpRequestException or
+            System.IO.IOException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            // Established calls have a bounded retry timer. Do not log gateway credentials.
+            if (Current() && !link.Established) LinkFailed(link);
+        }
     }
 
     void RetireLink(Link link)
@@ -515,8 +540,7 @@ sealed partial class LocalCall
     void Offer(Link link)
     {
         link.Phase = Phase.WaitingAnswer;
-        browser!.Post(new { type = "offer", peer = link.Peer.Id, name = link.Peer.DisplayName, generation = link.Generation,
-            screenAudio = link.ScreenAudio });
+        _ = ApplyDescription(link, "offer", null, link.Revision);
     }
 
     void StartMedia()

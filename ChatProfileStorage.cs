@@ -74,6 +74,7 @@ internal static class ChatProfileStorage
             is { Name: not null, Contacts: not null, Messages: not null, Groups: not null, Receipts: not null,
                 BlockedContacts: not null, Attachments: not null, FileCancellations: not null, RemovedFileCancellations: not null,
                 RemovedFileReceipts: not null, DeletedSubmissions: not null, HistoryRevision: >= 0 } loaded &&
+        loaded.RoomLinks is { Length: <= 512 } && loaded.RoomLinks.All(x => x is { Room: not null, Member: not null, Contact: not null }) &&
         loaded.Contacts.All(c => c is { Id: not null, Name: not null, Routes: not null } &&
             c.Routes.All(r => r is { Address: not null })) &&
         loaded.Messages.All(m => m is { Peer: not null, Text: not null, PendingRecipients: not null } &&

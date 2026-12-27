@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -42,6 +43,9 @@ func (m *peerMedia) start(p *groupPeer) {
 	m.other = p.remote.ID
 	m.inbox.notify = make(chan struct{}, 1)
 	p.pipe.media = &m.inbox
+	if e.ext.native != nil {
+		context.AfterFunc(p.pipe.ctx, e.ext.native.close)
+	}
 }
 
 func (m *peerMedia) status(p *groupPeer, row *groupMemberView) {
@@ -165,6 +169,17 @@ func (m *peerMedia) exchange(e *Engine) []byte {
 }
 
 func (g *groupService) serveMedia(ticket, path string, page []byte, w http.ResponseWriter, r *http.Request) {
+	if nativePath(path) {
+		g.mu.Lock()
+		p := g.mediaPeer(ticket)
+		g.mu.Unlock()
+		if p == nil {
+			http.NotFound(w, r)
+			return
+		}
+		p.engine.nativeHTTP(path, w, r)
+		return
+	}
 	session := r.Header.Get("X-Orbit-Session")
 	var body []byte
 	if r.Method == http.MethodPost {

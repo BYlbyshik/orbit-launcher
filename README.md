@@ -4,7 +4,7 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.5** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.5/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.5.md). Installed users can check for updates in **Настройки → Обновления**.
+**Windows · 3.0.6** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.6/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.6.md). Installed users can check for updates in **Настройки → Обновления**.
 
 **Android · 3.0.5 Preview 1** — [Get the APK](https://github.com/BYlbyshik/orbit-launcher/releases/tag/android-3.0.5-preview.1) or [read the Android testing notes](docs/connections-3.0.5.md#android). The preview uses its own profile alongside the stable app.
 
@@ -38,13 +38,13 @@ The screenshots use fictional shortcuts, original artwork, and synthetic perform
 
 ## Chats and networks
 
-**Чаты** lists your local contacts and connected Orbit friends together. Open a conversation to send messages, offer a file, call or share a screen. Open **Сети** to connect to a friend or create a network.
+**Чаты** keeps one conversation for each verified Windows chat identity. Orbit picks an available route for each friend and keeps the conversation when a connection changes. Open a conversation to send messages, offer a file, call or share a screen. Open **Сети** to connect to a friend or create a network.
 
-- **Только Orbit** keeps communication inside Orbit with the virtual adapter off.
+- **Только Orbit** supports individual and group calls, screen sharing and file offers with the virtual adapter off. For group calls, update each Windows PC to 3.0.6 and connect each pair of participants over Orbit or LAN.
 - **Полноценный VPN** adds private IPv4 routes to the participants you approve. Both people must enable VPN access. Connect a game to the other player's Orbit address.
 - **Через общих друзей** helps two people in the same network establish their own connection. After both confirm, the mutual friend can disconnect.
 
-[Connection guide and screenshots](docs/connections-3.0.5.md) · [Windows chat storage and migration](docs/local-chat.md) · [Transport internals](Transport/README.md)
+[Connection guide and screenshots](docs/connections-3.0.6.md) · [Windows chat storage and migration](docs/local-chat.md) · [Transport internals](Transport/README.md)
 
 ## Orbit Mobile
 

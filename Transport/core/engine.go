@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -403,6 +406,23 @@ e.lan = nil; e.bulk=nil
 		return nil
 	}
 	challenge := unique(12)
+	var native *nativePort
+	var nativeRequests <-chan *nativeRequest
+	var nativePackets <-chan turnPacket
+	if enabled && runtime.GOOS == "windows" {
+		native = newNative(ctx, side)
+		ext.native = native
+		nativeRequests, nativePackets = native.requests, native.packets
+		defer native.close()
+	}
+	nativeReady := func() bool {
+		if native == nil || native.binding == "" || native.ctx.Err() != nil {
+			return false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.ext == ext && ext.ready() && groupCodeMatches(e)
+	}
 	lastHello, lastPacket, lastPing := time.Time{}, time.Now(), time.Now()
 	seen := map[string]bool{}
 	withStats := r.RunTag != ""
@@ -449,11 +469,22 @@ e.lan = nil; e.bulk=nil
 var bulkData,bulkControls <-chan bulkMessage
         if enabled && !up.IsZero() && pausedAt.IsZero() && ext.ready() {
             bulkControls=bulk.ctrl
-            if len(activeOut)==0 && len(extra)==0 && len(link.outbound)==0 &&
+            if len(activeOut)==0 && len(extra)==0 && len(link.outbound)==0 && len(nativeRequests)==0 && len(nativePackets)==0 &&
                 (w.buffered==nil || w.buffered()<192*1024) {bulkData=bulk.data}
         }
 		select {
 
+		case q := <-nativeRequests:
+			allow := nativeReady() && pausedAt.IsZero() && (w.buffered == nil || w.buffered() < 192*1024)
+			if err := native.transmit(q, allow, send); err != nil {
+				return finish(err)
+			}
+		case frame := <-nativePackets:
+			if nativeReady() && pausedAt.IsZero() && frame.valid() && (w.buffered == nil || w.buffered() < 96*1024) {
+				if err := send("native-udp1", p.ID, base64.RawStdEncoding.EncodeToString(frame.data)); err != nil {
+					return finish(err)
+				}
+			}
         case ctl := <-bulkControls:
             if err:=send("file2",ctl.id,ctl.body);err!=nil {return finish(err)}
         case payload := <-bulkData:
@@ -567,6 +598,28 @@ case "file2":
                 link.receive(v.Text,ext.ready())
             }
         
+			case "native-cap1":
+				if native != nil && v.ID == p.ID && ext.Capable {
+					e.mu.Lock()
+					native.bind(secret, p.ID, challenge, v.Text)
+					e.mu.Unlock()
+				}
+			case "native1":
+				if nativeReady() {
+					err = native.receive(v, send)
+				}
+			case "native-ack1":
+				if nativeReady() && (v.Text == "ok" || v.Text == "busy") {
+					if v.Text == "ok" {
+						native.receipt(v.ID, http.StatusNoContent)
+					} else {
+						native.receipt(v.ID, http.StatusTooManyRequests)
+					}
+				}
+			case "native-udp1":
+				if nativeReady() && v.ID == p.ID {
+					native.datagram(v.Text)
+				}
 			case "cap3":
 				if enabled && v.ID == p.ID && v.Text == "F1+C1" {
 					e.mu.Lock()
@@ -632,6 +685,9 @@ e.lan = link; link.online = up; e.bulk=bulk
 				note(fmt.Sprintf("Пара %s • %.2f мс", peer, r.ConnectMS))
 				if enabled {
 					err = send("cap3", p.ID, "F1+C1")
+					if err == nil && native != nil {
+						err = send("native-cap1", p.ID, challenge)
+					}
 if err == nil {err = send("lan1",p.ID,"cap")}; if err==nil {err=send("file2",p.ID,"cap")}
 				}
 			case "ping":

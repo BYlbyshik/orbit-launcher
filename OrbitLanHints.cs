@@ -107,14 +107,20 @@ internal sealed partial class GroupNetworkWindow
             if (match is { } confirmed && service.KnowsOrbitContact(confirmed.Id))
             {
                 hint.FailureCount = 0;
+                if (service.Profile.Contacts.FirstOrDefault(c=>c.Id == confirmed.Id) is not { } peer) return;
+                var room = mesh.Room;
+                if (!await Task.Run(()=>service.BindOrbitContact(peer.Id,peer.Name,room,member,cancel)) ||
+                    cancel.IsCancellationRequested || room != mesh.Room || meshClosed) return;
                 service.UseOrbitRoute(confirmed.Id, confirmed.Route);
                 if (hint.Contact != confirmed.Id)
                 {
                     hint.Contact = confirmed.Id;
+                    ImportRoomText(member);
                     Host.InboxChanged();
                 }
             }
         }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or CryptographicException or OperationCanceledException) { }
         finally
         {
             hint.Checking = false;

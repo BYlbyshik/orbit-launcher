@@ -9,7 +9,7 @@ namespace Orbit;
 
 sealed partial class OrbitSession
 {
-    (string Name, string[] Members)? ChooseNewChatGroup(ChatContact[] contacts)
+    (string Name, string[] Members)? ChooseNewChatGroup(LocalMessenger service, ChatContact[] contacts)
     {
         if (contacts.Length < 2) throw new InvalidOperationException("Добавьте хотя бы два контакта для группы.");
         var (dialog, body) = CreateEditor("Новая группа", 420);
@@ -19,6 +19,10 @@ sealed partial class OrbitSession
         var caption = Label($"Участники · от 2 до {LocalMessenger.GroupMemberLimit - 1}", 12, Muted, true);
         caption.Margin = new Thickness(3, 14, 0, 0);
         body.Children.Add(caption);
+        var hint = Label("VPN не нужен. Для общего звонка каждый должен быть на связи с остальными через Orbit или LAN.",12,Muted);
+        hint.TextWrapping=TextWrapping.Wrap;
+        hint.Margin=new Thickness(3,5,4,0);
+        body.Children.Add(hint);
         var rows = new StackPanel();
         var viewport = new ScrollViewer
         {
@@ -33,13 +37,15 @@ sealed partial class OrbitSession
         confirm.IsDefault = true;
         void Update() => confirm.IsEnabled = selection.Count is >= 2 and < LocalMessenger.GroupMemberLimit &&
             !string.IsNullOrWhiteSpace(name.Text);
-        foreach (var contact in contacts.OrderBy(contact => contact.DisplayName))
+        foreach (var contact in contacts.OrderByDescending(c => service.Online(c.Id)).ThenBy(contact => contact.DisplayName))
         {
             var line = new DockPanel { Margin = new Thickness(9, 0, 0, 0) };
-            line.Children.Add(LocalChatAppearance.Avatar(contact.DisplayName, group: false, online: false, size: 32));
+            bool online = service.Online(contact.Id);
+            line.Children.Add(LocalChatAppearance.Avatar(contact.DisplayName, group: false, online: online, size: 32));
             var title = Label(contact.DisplayName, 13.5, Text, true);
             title.TextTrimming = TextTrimming.CharacterEllipsis;
-            line.Children.Add(title);
+            var route = Label(online ? service.ChatPath(contact.Id) : "Не в сети",11,online ? Accent : Muted);
+            line.Children.Add(new StackPanel { Children = { title, route } });
             var check = new CheckBox { Content = line, Margin = new Thickness(2),
                 VerticalContentAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             System.Windows.Automation.AutomationProperties.SetName(check, contact.DisplayName);

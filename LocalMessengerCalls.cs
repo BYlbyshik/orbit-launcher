@@ -155,6 +155,7 @@ sealed partial class LocalMessenger
 
     internal async Task<string[]> CallAddresses(string peer, CancellationToken token)
     {
+        if (!LanListening) return [];
         var contact = Contact(peer);
         using var budget = NetworkBudget(token, 1000);
         if (contact is null || budget is null) return Array.Empty<string>();

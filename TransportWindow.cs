@@ -456,9 +456,10 @@ sealed partial class TransportWindow : Window
         bool phoneReady=(flags & 32)!=0 && verified && !paused && phase=="connected" && canMute;
         UpdateState(new TransportState(key, verified, phase, paused, muted, canMute, video, unread, phoneReady));
         if (!samePair) pairedName = null;
+        if (!samePair || !verified) pairedContact = null;
         if (!samePair || State.Verified != priorState.Verified || (verified && priorState.Paused && !paused))
             DirectConversationChanged();
-        if (refreshPeers) RefreshNetworkDirectory();
+        if (refreshPeers) { RefreshPairChat(); RefreshNetworkDirectory(); }
     }
 
     bool Post(string command)
@@ -626,6 +627,8 @@ sealed partial class TransportWindow : Window
 
     void Stop()
     {
+        TrimChats(false);
+        pairedContact = null;
         ready = false;
         noteTag=null;
         session?.Stop();

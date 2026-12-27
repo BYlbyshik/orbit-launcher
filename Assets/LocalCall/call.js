@@ -580,7 +580,7 @@ document.addEventListener('keydown', event => {
 const localScreenViewer = screenViewer(byId('localScreenFrame'), byId('localScreen'));
 
 class CallPeer {
-  constructor(id, name, generation) {
+  constructor(id, name, generation, ice) {
     this.id = id;
     this.name = name;
     this.generation = generation;
@@ -592,7 +592,7 @@ class CallPeer {
     this.repairDescriptionReady = true;
     this.connected = false;
     this.reportedOnline = false;
-    this.connection = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
+    this.connection = new RTCPeerConnection(this.mediaRoute(ice));
     this.connection.onconnectionstatechange = () => this.connectionChanged();
     this.connection.oniceconnectionstatechange = () => this.connectionChanged();
     this.connection.ontrack = event => this.receiveTrack(event);
@@ -652,6 +652,26 @@ class CallPeer {
     this.meter = context.createAnalyser();
     this.meter.fftSize = 512;
     this.refresh();
+  }
+
+  mediaRoute(ice) {
+    const config = ice ? orbitIceConfiguration(ice)
+      : { iceServers: [], iceTransportPolicy: 'all', bundlePolicy: 'max-bundle' };
+    this.orbitLocalIP = ice?.LocalIP;
+    this.orbitPeerIP = ice?.PeerIP;
+    return config;
+  }
+
+  remoteSdp(command) {
+    if (this.orbitPeerIP) return orbitRelaySdp(command.sdp, this.orbitPeerIP);
+    if (/^a=candidate:.*\btyp relay\b/im.test(command.sdp)) throw new Error('Unexpected relay route');
+    return directHostCandidates(command.sdp, command.addresses);
+  }
+
+  async localSdp() {
+    await gatherVoiceIce(this.connection, 4500, this.orbitLocalIP);
+    const sdp = this.connection.localDescription.sdp;
+    return this.orbitLocalIP ? orbitRelaySdp(sdp, this.orbitLocalIP) : sdp;
   }
 
   videoSlot(kind, label) {
@@ -1038,13 +1058,13 @@ async function negotiate(command) {
   if (command.type === 'connect') {
     const peer = peers.get(command.peer);
     if (peer?.generation === generation)
-      await peer.connection.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.addresses) });
+      await peer.connection.setRemoteDescription({ type: 'answer', sdp: peer.remoteSdp(command) });
     return;
   }
   if (peers.has(command.peer) || peers.size >= 7) return;
   await readyMedia();
   if (disposed || peers.size >= 7) return;
-  const peer = new CallPeer(command.peer, command.name, generation);
+  const peer = new CallPeer(command.peer, command.name, generation, command.ice);
   peers.set(command.peer, peer);
   refreshStage();
   const pc = peer.connection;
@@ -1053,7 +1073,7 @@ async function negotiate(command) {
     for (const kind of media) pc.addTransceiver(kind, { direction: 'sendrecv' });
     peer.setControl(pc.createDataChannel('orbit-media-state'));
   } else {
-    await pc.setRemoteDescription({ type: 'offer', sdp: directHostCandidates(command.sdp, command.addresses) });
+    await pc.setRemoteDescription({ type: 'offer', sdp: peer.remoteSdp(command) });
     const tracks = pc.getTransceivers();
     const media = tracks.map(track => track.receiver.track.kind).join(',');
     if (media !== 'audio,video,video' && !(command.screenAudio === true && media === 'audio,video,video,audio'))
@@ -1072,8 +1092,8 @@ async function negotiate(command) {
   ]);
   const local = command.type === 'offer' ? await pc.createOffer() : await pc.createAnswer();
   await pc.setLocalDescription(local);
-  await gatherVoiceIce(pc, 4500);
-  if (!disposed && peers.get(command.peer) === peer) send(local.type, { peer: command.peer, sdp: pc.localDescription.sdp, generation });
+  const sdp = await peer.localSdp();
+  if (!disposed && peers.get(command.peer) === peer) send(local.type, { peer: command.peer, sdp, generation });
 }
 
 async function repair(command) {
@@ -1083,7 +1103,7 @@ async function repair(command) {
   const pc = peer.connection;
   if (command.type === 'repair-connect') {
     if (revision !== peer.revision || pc.signalingState !== 'have-local-offer') return;
-    await pc.setRemoteDescription({ type: 'answer', sdp: directHostCandidates(command.sdp, command.addresses) });
+    await pc.setRemoteDescription({ type: 'answer', sdp: peer.remoteSdp(command) });
     peer.repairDescriptionReady = true;
     peer.connectionChanged();
     return;
@@ -1093,18 +1113,19 @@ async function repair(command) {
   peer.revision = revision;
   peer.repairDescriptionReady = false;
   peer.markRecovering();
+  if (pc.signalingState === 'have-local-offer') await pc.setLocalDescription({ type: 'rollback' });
+  if (command.ice || peer.orbitPeerIP) pc.setConfiguration(peer.mediaRoute(command.ice));
   let local;
   if (command.type === 'repair-offer') {
-    if (pc.signalingState === 'have-local-offer') await pc.setLocalDescription({ type: 'rollback' });
     local = await pc.createOffer({ iceRestart: true });
   } else {
-    await pc.setRemoteDescription({ type: 'offer', sdp: directHostCandidates(command.sdp, command.addresses) });
+    await pc.setRemoteDescription({ type: 'offer', sdp: peer.remoteSdp(command) });
     local = await pc.createAnswer();
   }
   await pc.setLocalDescription(local);
-  await gatherVoiceIce(pc, 4500);
+  const sdp = await peer.localSdp();
   if (!disposed && peers.get(command.peer) === peer) {
-    send('repair-' + local.type, { peer: command.peer, revision, sdp: pc.localDescription.sdp, generation: peer.generation });
+    send('repair-' + local.type, { peer: command.peer, revision, sdp, generation: peer.generation });
     if (local.type === 'answer') {
       peer.repairDescriptionReady = true;
       peer.connectionChanged();

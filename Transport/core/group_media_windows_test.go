@@ -93,6 +93,7 @@ func TestGroupMediaOnChatOnlyLink(t *testing.T) {
 		return got
 	}
 	request(left, "", "", 404)
+	request(left+"native", "", "", 404)
 	for _, p := range []*panel{a, b} {
 		v := wait(p, "verify")
 		action(p, groupRequest{Action: "confirm", Ticket: v.Ticket, Session: v.Session})
@@ -108,6 +109,7 @@ func TestGroupMediaOnChatOnlyLink(t *testing.T) {
 			return v.Pending == nil && len(v.Members) == 1 && v.Members[0].MediaReady
 		})
 	}
+	t.Run("NativeWithoutAdapter", func(t *testing.T) { exerciseNativePair(t, left, right) })
 	if !bytes.Contains(request(left, "", "", 200), []byte("orbitCall")) {
 		t.Fatal("chat page unavailable")
 	}

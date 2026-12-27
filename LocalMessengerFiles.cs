@@ -720,8 +720,17 @@ sealed partial class LocalMessenger
                 return;
             }
             using var source = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 131072, useAsync: true);
-            using var link = await Fastest(peer, budget.Token).ConfigureAwait(false);
-            if (link is null) return;
+            // Prefer a nearby TCP path for bulk data. A stale LAN address must not
+            // stall the verified Orbit channel for an entire connection timeout.
+            using var dial = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+            if (HasOrbitRoute(peer.Id)) dial.CancelAfter(550);
+            using var link = LanListening ? await Fastest(peer, dial.Token).ConfigureAwait(false) : null;
+            if (link is null)
+            {
+                if (HasOrbitRoute(peer.Id))
+                    await UploadOrbitFile(item, source, budget, OrbitFileRequest).ConfigureAwait(false);
+                return;
+            }
             budget.CancelAfter(TransferTimeout);
             var request = new Frame(1, "file-upload", Guid.NewGuid(), GroupId: item.GroupId, File: new FilePacket(item.Id));
             await Write(link.Stream, WithRouteHints(request, link.LocalListenPort), budget.Token).ConfigureAwait(false);
@@ -761,11 +770,9 @@ sealed partial class LocalMessenger
             budget.CancelAfter(TransferTimeout);
             if (!File.Exists(part))
             {
-                var recovered = File.Exists(incoming.Path) &&
-                    await MatchesDigest(incoming.Path, incoming, budget.Token).ConfigureAwait(false)
-                    ? ChatFileState.Complete : ChatFileState.Failed;
-                if (UpdateFileState(incoming, recovered))
-                    await Write(stream, FileResult(request, recovered), budget.Token).ConfigureAwait(false);
+                var recovered = await RecoverReceivedFile(incoming, budget.Token).ConfigureAwait(false);
+                if (recovered.HasValue)
+                    await Write(stream, FileResult(request, recovered.Value), budget.Token).ConfigureAwait(false);
                 return;
             }
 
@@ -783,22 +790,7 @@ sealed partial class LocalMessenger
                 await CopyAttachment(stream, target, incoming, offset, budget).ConfigureAwait(false);
                 await target.FlushAsync(budget.Token).ConfigureAwait(false);
             }
-            budget.CancelAfter(TimeSpan.FromMinutes(2));
-            if (!await MatchesDigest(part, incoming, budget.Token).ConfigureAwait(false))
-            {
-                UpdateFileState(incoming, ChatFileState.Failed);
-                DeletePart(part);
-                await Write(stream, FileResult(request, ChatFileState.Failed), budget.Token).ConfigureAwait(false);
-                return;
-            }
-            var result = ChatFileState.Complete;
-            Change(profile =>
-            {
-                if (!CanTransferFile(profile, incoming) || !profile.Attachments.Contains(incoming)) throw new OperationCanceledException();
-                try { File.Move(part, incoming.Path); }
-                catch (IOException) when (File.Exists(incoming.Path)) { result = ChatFileState.Failed; }
-                return ReplaceAttachment(profile, incoming with { State = result });
-            });
+            var result = await CommitReceivedFile(incoming, budget).ConfigureAwait(false);
             await Write(stream, FileResult(request, result), budget.Token).ConfigureAwait(false);
         }
         finally
@@ -810,6 +802,37 @@ sealed partial class LocalMessenger
             }
             receivingFiles.TryRemove(incoming.Id, out _);
         }
+    }
+
+    async Task<ChatFileState?> RecoverReceivedFile(ChatAttachment incoming, CancellationToken token)
+    {
+        var recovered = File.Exists(incoming.Path) &&
+            await MatchesDigest(incoming.Path!, incoming, token).ConfigureAwait(false)
+            ? ChatFileState.Complete : ChatFileState.Failed;
+        return UpdateFileState(incoming, recovered) ? recovered : null;
+    }
+
+    // Both transports share consent, final validation, and no-overwrite publication.
+    async Task<ChatFileState> CommitReceivedFile(ChatAttachment incoming, CancellationTokenSource budget)
+    {
+        string part = PartPath(incoming);
+        budget.CancelAfter(TimeSpan.FromMinutes(2));
+        if (!await MatchesDigest(part, incoming, budget.Token).ConfigureAwait(false))
+        {
+            UpdateFileState(incoming, ChatFileState.Failed);
+            DeletePart(part);
+            return ChatFileState.Failed;
+        }
+        var result = ChatFileState.Complete;
+        Change(profile =>
+        {
+            budget.Token.ThrowIfCancellationRequested();
+            if (!CanTransferFile(profile, incoming) || !profile.Attachments.Contains(incoming)) throw new OperationCanceledException();
+            try { File.Move(part, incoming.Path!); }
+            catch (IOException) when (File.Exists(incoming.Path)) { result = ChatFileState.Failed; }
+            return ReplaceAttachment(profile, incoming with { State = result });
+        });
+        return result;
     }
 
     async Task CopyAttachment(Stream input, Stream output, ChatAttachment item, long offset, CancellationTokenSource budget)
