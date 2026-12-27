@@ -138,6 +138,10 @@ public final class MainActivity extends Activity {
         assistantIncoming = new AssistantIncoming(this);
         musicRemote = new MobileMusicRemote(this);
         NetworkDiscovery.onLanVisibility(this::onNetworkDirectoryChanged);
+        if (directAvailable) {
+            NetworkSession.get(this).restore();
+            onNetworkDirectoryChanged();
+        }
         device = store.device();
         nameDraft = Build.MODEL == null ? "Телефон" : Build.MODEL.substring(0, Math.min(48, Build.MODEL.length()));
         busy = true;
@@ -639,18 +643,27 @@ public final class MainActivity extends Activity {
     private void drawPairForm(ScrollView scroll) {
         var sections = column();
         scroll.addView(sections);
+        boolean split = directAvailable && rawDp(getResources().getConfiguration().screenWidthDp) >= dp(720);
+        var navigation = split ? column() : sections;
+        if (split) {
+            sections.setOrientation(LinearLayout.HORIZONTAL);
+            sections.setGravity(Gravity.TOP);
+            var left = new LinearLayout.LayoutParams(0,-2,.87f);
+            left.setMarginEnd(dp(13));
+            sections.addView(navigation,left);
+        }
         if (directAvailable) {
-            add(sections, MobileConnections.lanes(this, false, !busy && !localOpening, this::openLocalChats), 6);
-            var hint = label("Для чатов, звонков и сетей подключать ПК не нужно.", 12, MUTED, false);
-            paintHeader(hint, MUTED);
-            hint.setGravity(Gravity.CENTER);
-            add(sections, hint, 7);
+            add(navigation, MobileConnections.home(this, !busy && !localOpening, this::openLocalChats), 6);
         }
         var card = card();
         card.setBackground(MobileConnections.glass(this, appearance.style(), 22, false));
-        add(sections, card, directAvailable ? 16 : 0);
-        add(card, label("Подключить телефон к ПК", 21, PAPER, true), 0);
-        add(card, label("В меню Orbit на ПК нажмите «Телефон» и создайте код. После подключения сверьте цифры на двух экранах.", 14, MUTED, false), 7);
+        if (split) {
+            var right = new LinearLayout.LayoutParams(0,-2,1);
+            right.topMargin = dp(6);
+            sections.addView(card,right);
+        } else add(sections, card, directAvailable ? 12 : 0);
+        add(card, label("Пульт для ПК", 20, PAPER, true), 0);
+        add(card, label("Откройте «Телефон» в Orbit на ПК и создайте код. После подключения сверьте цифры.", 14, MUTED, false), 6);
         var name = field("Имя этого телефона", nameDraft, 48, false);
         add(card, name, 15);
         watch(name, value -> nameDraft = value);
@@ -684,7 +697,7 @@ public final class MainActivity extends Activity {
             local.setEnabled(!busy && !localOpening);
             add(sections, local, 12);
         }
-        add(sections, button("Обновления", false, view -> showUpdates()), 10);
+        add(navigation, button("Обновления", false, view -> showUpdates()), 10);
     }
 
     @SuppressWarnings("deprecation")

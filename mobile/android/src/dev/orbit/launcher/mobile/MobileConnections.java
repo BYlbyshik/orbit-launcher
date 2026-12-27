@@ -180,6 +180,116 @@ final class MobileConnections {
         return row;
     }
 
+    static LinearLayout home(MainActivity host, boolean enabled, Runnable chats) {
+        var look = theme(host);
+        var box = host.column();
+        box.setBackground(glass(host, look, 23, false));
+        box.setPadding(host.dp(9),host.dp(7),host.dp(9),host.dp(9));
+        var info = new LinearLayout(host);
+        info.setGravity(Gravity.CENTER_VERTICAL);
+        info.setPadding(host.dp(8),host.dp(4),host.dp(5),host.dp(10));
+        var text = host.column();
+        var title = host.label("", 20, MainActivity.PAPER, true);
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        var subtitle = host.label("", 13, MainActivity.MUTED, false);
+        subtitle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        host.add(text,title,0);
+        host.add(text,subtitle,4);
+        info.addView(text,new LinearLayout.LayoutParams(0,-2,1));
+        var mark = new OrbitMark(host, look);
+        info.addView(mark,host.dp(128),host.dp(84));
+        info.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            int show = r-l >= host.dp(315) ? View.VISIBLE : View.GONE;
+            if (show != mark.getVisibility()) mark.setVisibility(show);
+        });
+        Runnable sync = () -> {
+            var group = NetworkSession.current();
+            var s = group == null ? null : group.state();
+            String name = "Общение без ПК", detail = "Переписка, звонки и файлы";
+            if (s != null && !s.optString("Room").isEmpty() && !s.optBoolean("Joining")) {
+                name = s.optString("Name", "Сеть Orbit");
+                var members = s.optJSONArray("Members");
+                int count = 0;
+                for (int i=0; members!=null && i<members.length(); i++) {
+                    var member = members.optJSONObject(i);
+                    if (member!=null && member.optBoolean("Linked")) count++;
+                }
+                detail = s.optBoolean("Revoked") ? "Участие завершено" :
+                        s.optBoolean("NeedsApproval") ? "Ожидает подтверждения" :
+                        "На связи · " + count + (s.optBoolean("Active") ? "   /   VPN включён" : "   /   VPN выключен");
+            } else if (OrbitChatPeers.paired()) detail = "Друг на связи";
+            if (!name.contentEquals(title.getText())) title.setText(name);
+            if (!detail.contentEquals(subtitle.getText())) subtitle.setText(detail);
+        };
+        box.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { OrbitChatPeers.preview(sync,true); sync.run(); }
+            @Override public void onViewDetachedFromWindow(View v) { OrbitChatPeers.preview(sync,false); }
+        });
+        sync.run();
+        box.addView(info,-1,-2);
+        var tabs = lanes(host,false,enabled,chats);
+        tabs.setBackground(null);
+        tabs.setPadding(0,0,0,0);
+        box.addView(tabs,-1,-2);
+        return box;
+    }
+
+    /** A single entrance animation, with no background frame callbacks. */
+    private static final class OrbitMark extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int tint;
+        private final android.graphics.Shader glow, planet;
+
+        OrbitMark(Activity host, MobileAppearance look) {
+            super(host);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            tint = look.accentOn(look.surface);
+            glow = new android.graphics.RadialGradient(0,0,46,
+                    MobileAppearance.alpha(tint,38), MobileAppearance.alpha(tint,0),android.graphics.Shader.TileMode.CLAMP);
+            planet = new android.graphics.RadialGradient(-9,-12,41,new int[]{
+                    MobileAppearance.blend(tint,Color.WHITE,.91),tint,
+                    MobileAppearance.blend(tint, look.surface,.66),look.surface},
+                    new float[]{0,.39f,.8f,1},android.graphics.Shader.TileMode.CLAMP);
+        }
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                setRotation(13); setAlpha(.15f);
+                animate().rotation(0).alpha(1).setDuration(460).start();
+            }
+        }
+        @Override protected void onDraw(Canvas c) {
+            float scale = Math.min(getWidth()/128f, getHeight()/84f);
+            c.translate(getWidth()/2f,getHeight()/2f);
+            c.scale(scale,scale);
+            c.rotate(-21);
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(glow);
+            c.drawCircle(0,0,46,p);
+            p.setShader(null);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(.85f);
+            for(int i=0;i<3;i++) {
+                p.setColor(MobileAppearance.alpha(tint,64-i*18));
+                c.drawOval(-43-i*9,-13-i*4,43+i*9,13+i*4,p);
+            }
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Color.WHITE);
+            p.setShader(planet);
+            c.drawCircle(0,0,24,p);
+            p.setShader(null);
+            p.setStyle(Paint.Style.STROKE);
+            p.setColor(MobileAppearance.alpha(tint,85));
+            c.drawArc(-43,-13,43,13,0,180,false,p);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(tint);
+            c.drawCircle(42,-3,4,p);
+            c.drawCircle(-51,3,2.7f,p);
+            c.drawCircle(28,19,1.8f,p);
+        }
+    }
+
     /** Vector line icons sized in a 24-unit view box, no font symbol dependencies. */
     private static final class Symbol extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

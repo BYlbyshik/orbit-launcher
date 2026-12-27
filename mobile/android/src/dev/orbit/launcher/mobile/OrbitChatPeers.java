@@ -12,6 +12,7 @@ final class OrbitChatPeers {
     private static String direct = "";
     private static int directUnread;
     private static Runnable listener;
+    private static Runnable overview;
 
     static void connect(String session) {
         direct = session;
@@ -31,7 +32,17 @@ final class OrbitChatPeers {
     }
 
     static boolean paired() { return !direct.isEmpty(); }
-    static void changed() { if (listener != null) listener.run(); }
+    static void changed() {
+        if (listener != null) listener.run();
+        if (overview != null) overview.run();
+    }
+
+    // The launcher only observes existing snapshots. It must not turn on the
+    // more frequent foreground-chat polling while nobody is reading a chat.
+    static void preview(Runnable target, boolean enable) {
+        if (enable) overview = target;
+        else if (overview == target) overview = null;
+    }
 
     static void watch(Runnable target, boolean enable) {
         if (enable) listener = target;

@@ -39,6 +39,7 @@ final class MobileUpdates implements AutoCloseable {
     private final SharedPreferences preferences;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final String version;
+    private final boolean preview;
     private volatile boolean closed;
     private boolean foreground, busy, ready;
     private MobileRelease next;
@@ -53,11 +54,13 @@ final class MobileUpdates implements AutoCloseable {
         try { current = owner.getPackageManager().getPackageInfo(owner.getPackageName(), 0).versionName; }
         catch (PackageManager.NameNotFoundException failure) { current = ""; }
         version = current;
+        preview = owner.getPackageName().endsWith(".preview");
+        if (preview) detail = "Канал Preview. Обновления из GitHub устанавливаются с вашего подтверждения.";
     }
 
     void foreground(boolean visible) {
         foreground = visible;
-        if (!visible || owner.getPackageName().endsWith(".preview")) return;
+        if (!visible) return;
         paint();
         long elapsed = System.currentTimeMillis() - preferences.getLong("attempt", 0);
         if (preferences.getBoolean("daily", true) && (elapsed >= DAY || elapsed < 0)) check(false);
@@ -65,11 +68,6 @@ final class MobileUpdates implements AutoCloseable {
 
     void show() {
         if (closed || sheet != null) return;
-        if (owner.getPackageName().endsWith(".preview")) {
-            android.widget.Toast.makeText(owner, "Orbit Preview · " + version +
-                    "\nПробные сборки обновляются вручную.", android.widget.Toast.LENGTH_LONG).show();
-            return;
-        }
         var dialog = new Dialog(owner);
         sheet = dialog;
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -77,10 +75,10 @@ final class MobileUpdates implements AutoCloseable {
         int pad = owner.dp(18);
         page.setPadding(pad, pad, pad, pad);
         var scroll = new ScrollView(owner);
-        scroll.setBackground(owner.shape(0xFF142C34, 24, MainActivity.STROKE));
+        scroll.setBackground(MobileConnections.glass(owner, owner.connectionTheme(), 24, false));
         scroll.addView(page);
         page.addView(owner.label("Обновления", 22, MainActivity.PAPER, true));
-        owner.add(page, owner.label("Orbit Mobile  ·  " + version, 14, MainActivity.MINT, true), 6);
+        owner.add(page, owner.label((preview ? "Orbit Preview  ·  " : "Orbit Mobile  ·  ") + version, 14, MainActivity.MINT, true), 6);
         status = owner.label("", 14, MainActivity.PAPER, false);
         owner.add(page, status, 16);
         action = owner.button("", true, v -> {
@@ -199,21 +197,26 @@ final class MobileUpdates implements AutoCloseable {
             releases = new JSONArray(data.toString("UTF-8"));
         } finally { http.disconnect(); }
         MobileRelease best = null;
-        String installed = version.contains("-") ? "0.0.0" : version;
+        String installed = !preview && version.contains("-") ? "0.0.0" : version;
         boolean found = false;
         for (int i = 0; i < releases.length(); i++) {
             var item = releases.getJSONObject(i);
-            if (item.optBoolean("draft", true) || item.optBoolean("prerelease", true)) continue;
+            if (item.optBoolean("draft", true) || item.optBoolean("prerelease", !preview) != preview) continue;
+            String tag = item.optString("tag_name");
+            String name = preview ? MobileRelease.previewFile(tag) : MobileRelease.ASSET;
+            if (name == null) continue;
             var assets = item.optJSONArray("assets");
             if (assets == null) continue;
             for (int a = 0; a < assets.length(); a++) {
                 var asset = assets.getJSONObject(a);
-                if (!MobileRelease.ASSET.equals(asset.optString("name")) || !"uploaded".equals(asset.optString("state"))) continue;
-                var release = MobileRelease.parse(item.optString("tag_name"), asset.optString("browser_download_url"),
-                        asset.optString("digest"), asset.optLong("size"));
+                if (!name.equals(asset.optString("name")) || !"uploaded".equals(asset.optString("state"))) continue;
+                String url = asset.optString("browser_download_url"), digest = asset.optString("digest");
+                long size = asset.optLong("size");
+                var release = preview ? MobileRelease.parsePreview(tag, url, digest, size)
+                        : MobileRelease.parse(tag, url, digest, size);
                 if (release == null) throw new IOException();
                 found = true;
-                if (MobileRelease.compare(release.version, best == null ? installed : best.version) > 0) best = release;
+                if (MobileRelease.compare(release.version, best == null ? installed : best.version, preview) > 0) best = release;
             }
         }
         if (!found) throw new IOException();

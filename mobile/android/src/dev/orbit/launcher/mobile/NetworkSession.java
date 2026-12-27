@@ -69,6 +69,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
     private String slot, directory;
     private JSONObject latest = new JSONObject();
     NetworkDiscovery discovery;
+    MobileCoordination coordination;
     boolean ready, sending, failed;
 
     private NetworkSession(Context app) {
@@ -95,6 +96,28 @@ final class NetworkSession implements NetworkDiscovery.Host {
         return send(command(action, "Code", code, "Ticket", ticket, "Alias", alias, "Stun", stun), done);
     }
 
+    @Override public boolean watchingContacts() { return coordination != null && coordination.watchingContacts(); }
+    @Override public void receiveResume(String contact, NetworkSignal signal) {
+        if (coordination != null) coordination.receive(contact, signal);
+    }
+    @Override public void linkedContact(String contact, String member, String ticket) {
+        if (coordination != null) coordination.linked(contact, member, ticket);
+    }
+
+    // Restore only the last saved room. Opening a transport does not request
+    // Android VPN consent, install routes, create a room or start discovery.
+    void restore() {
+        if (slot != null) return;
+        String id = prefs.getString("last", null);
+        if (validSlot(id) && prefs.contains(id) && prefs.getBoolean("restore." + id, true)
+                && !prefs.getBoolean("offline." + id, false)
+                && prefs.getString("room." + id, "").matches("[0-9a-f]{24}")) open(id);
+    }
+    boolean automatic() { return slot != null && prefs.getBoolean("restore." + slot, true); }
+    void automatic(boolean on) {
+        if (slot != null) prefs.edit().putBoolean("restore." + slot, on).apply();
+    }
+
     static String fresh() { return UUID.randomUUID().toString(); }
     private static boolean validSlot(String id) { return id != null && id.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"); }
     @Override public String profileFor(String room) {
@@ -115,7 +138,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
         screen = activity;
         if (slot == null) {
             String last = prefs.getString("last", null);
-            open(validSlot(last) ? last : fresh());
+            open(validSlot(last) && !prefs.getBoolean("offline." + last,false) ? last : fresh());
         } else {
             if (discovery != null) discovery.update();
             refresh();
@@ -131,11 +154,18 @@ final class NetworkSession implements NetworkDiscovery.Host {
     }
 
     void close() {
+        if (slot != null) prefs.edit().putBoolean("offline." + slot, true).apply();
+        release();
+    }
+
+    private void release() {
         if (slot == null) return;
         revision++;
         ready = false;  // A VPN shutdown callback must not re-poll the old slot.
         ui.removeCallbacks(timer);
         NetworkVpnService.end(app);
+        if (coordination != null) coordination.close();
+        coordination = null;
         if (discovery != null) discovery.close();
         discovery = null;
         String old = directory;
@@ -155,9 +185,11 @@ final class NetworkSession implements NetworkDiscovery.Host {
     void open(String id) {
         // Only a locally generated UUID may select an on-disk directory.
         if (!validSlot(id)) return;
-        close();
+        release();
         slot = id;
-        prefs.edit().putString("last", id).apply();
+        // Opening an empty "Add network" form must not replace the room
+        // restored on the next launch. Remember a slot only after joining.
+        if (prefs.contains(id)) prefs.edit().putString("last",id).remove("offline." + id).apply();
         directory = new File(profiles, id).getAbsolutePath();
         run(null, null);
         refresh();
@@ -168,7 +200,8 @@ final class NetworkSession implements NetworkDiscovery.Host {
         if (!ready || slot == null || failed || sending || reading) return;
         boolean pending = latest.optJSONObject("Pending") != null;
         boolean chatting = inboxOpen && array(latest, "Members").length() > 0;
-        if (screen != null || chatting || pending || discovery.busy() || discovery.isPublishing() || NetworkVpnService.inUse())
+        if (screen != null || chatting || pending || discovery.busy() || discovery.isPublishing() || NetworkVpnService.inUse()
+                || coordination != null && coordination.active())
             ui.postDelayed(timer, screen != null || chatting ? pending ? 510 : 1050 : pending || NetworkVpnService.inUse() ? 1300 : 4000);
     }
 
@@ -190,9 +223,21 @@ final class NetworkSession implements NetworkDiscovery.Host {
             notice("Состояние сети меняется. Повторите действие.");
             return false;
         }
+        if (coordination != null && !coordination.manual(request)) return false;
+        run(request.toString(), () -> {
+            if (coordination != null && latest.optString("Error").isEmpty()) coordination.applied(request);
+            if (done != null) done.run();
+        });
+        return true;
+    }
+
+    boolean coordinate(JSONObject request, Runnable done) {
+        if (!ready || sending || reading || !latest.optString("Room").equals(request.optString("Room"))) return false;
         run(request.toString(), done);
         return true;
     }
+
+    boolean idle() { return ready && !sending && !reading && discovery != null && !discovery.busy(); }
 
     private void run(String body, Runnable done) {
         ui.removeCallbacks(timer);
@@ -217,6 +262,8 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 if (value == null || !value.has("Room")) {
                     failed = true;
                     ready = false;
+                    if (coordination != null) coordination.close();
+                    coordination = null;
                     OrbitChatPeers.changed();
                     NetworkVpnService.end(app);
                     refresh();
@@ -228,13 +275,17 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 String room = latest.optString("Room");
                 if (!room.isEmpty() && !latest.optBoolean("Joining") && !latest.optString("Self").isEmpty() &&
                     (!room.equals(prefs.getString("room." + slot, "")) || !latest.optString("Name").equals(prefs.getString(slot, "")))) {
-                    prefs.edit().putString(slot, latest.optString("Name")).putString("room." + slot, room).apply();
+                    prefs.edit().putString(slot, latest.optString("Name")).putString("room." + slot, room)
+                            .putString("last",slot).remove("offline." + slot).apply();
                 }
                 if (discovery == null) discovery = new NetworkDiscovery(this);
+                if (coordination == null && MobileCoordination.managed(latest))
+                    coordination = new MobileCoordination(this, slot, room, latest.optString("Self"));
                 collect();
                 NetworkVpnService.observe(latest);
                 if (done != null) done.run();
                 if (previous != revision) return;
+                if (coordination != null) coordination.update();
                 discovery.update();
                 if (screen != null) screen.update(false);
                 OrbitChatPeers.changed();
@@ -244,7 +295,8 @@ final class NetworkSession implements NetworkDiscovery.Host {
     }
 
     void left() {
-        prefs.edit().remove(slot).remove("room." + slot).apply();
+        if (coordination != null) coordination.erase();
+        prefs.edit().remove(slot).remove("room." + slot).remove("restore." + slot).remove("offline." + slot).apply();
         open(fresh());
     }
 

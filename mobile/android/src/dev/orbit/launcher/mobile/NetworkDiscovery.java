@@ -31,6 +31,9 @@ final class NetworkDiscovery {
         String profileFor(String room);
         JSONObject state();
         boolean action(String verb,String code,String ticket,String alias,String stun,Runnable done);
+        void linkedContact(String contact,String member,String ticket);
+        void receiveResume(String contact,NetworkSignal signal);
+        boolean watchingContacts();
         void switchToRoom(String room);
         void refresh();
         void notice(String message);
@@ -149,6 +152,18 @@ final class NetworkDiscovery {
     }
     private void send(String peer,NetworkSignal signal) { send(peer,signal,ok->{}); }
 
+    private static final java.util.regex.Pattern CONTACT=java.util.regex.Pattern.compile("[0-9A-F]{64}");
+    boolean trusted(String peer) {
+        var lan=messenger;
+        return peer!=null && CONTACT.matcher(peer).matches() && current==this &&
+            lan!=null && lan.listening() && lan.callContact(peer)!=null;
+    }
+
+    void resume(String peer,String member,String data,Consumer<Boolean> done) {
+        if(!trusted(peer)) { done.accept(false); return; }
+        send(peer,NetworkSignal.resume(host.state().optString("Room"),member,data),done);
+    }
+
     private void withdraw() {
         if(advert!=null) {
             for(String peer:new ArrayList<>(sent.keySet())) send(peer,advert.withdraw());
@@ -169,12 +184,15 @@ final class NetworkDiscovery {
     private static boolean established(JSONObject s) {
         return !s.optString("Room").isEmpty() && !s.optString("Self").isEmpty() && !s.optBoolean("Joining");
     }
+    private static boolean mayAdvertise(JSONObject s) {
+        return established(s) && s.optBoolean("CanInvite") && !s.optBoolean("Revoked") && !s.optBoolean("NeedsApproval");
+    }
     boolean isPublishing() { return advert!=null; }
     void setVisible(boolean value) {
         if(current!=this) return;
         var s=host.state();
         var edit=preferences.edit();
-        if(value && established(s)) edit.putString(key,s.optString("Room"));
+        if(value && mayAdvertise(s)) edit.putString(key,s.optString("Room"));
         else edit.remove(key);
         edit.apply();
         update();
@@ -194,7 +212,7 @@ final class NetworkDiscovery {
         if(current!=this) return;
         var s=host.state();
         String room=s.optString("Room");
-        NetworkSignal ad=established(s) && room.equals(preferences.getString(key,""))
+        NetworkSignal ad=mayAdvertise(s) && room.equals(preferences.getString(key,""))
             ? NetworkSignal.show(room,s.optString("Name"),!s.optString("Stun").isEmpty()):null;
         boolean changed=advert==null ? ad!=null : !advert.sameRoom(ad);
         if(changed) {
@@ -202,7 +220,7 @@ final class NetworkDiscovery {
             advert=ad;
             nextPoll=0;
         }
-        watch(host.activity()!=null || flow!=null || advert!=null);
+        watch(host.activity()!=null || flow!=null || advert!=null || host.watchingContacts());
         long now=SystemClock.elapsedRealtime();
         if(now>=nextPoll || (!direct.isEmpty() && !queried.containsKey(direct) && host.activity()!=null)) {
             nextPoll=now+3500;
@@ -240,7 +258,10 @@ final class NetworkDiscovery {
             return;
         }
         if(pending==null || !f.ticket.equals(pending.optString("Ticket"))) {
-            if(!f.member.isEmpty() && linked(f.member)) connected.put(f.peer,f.member);
+            if(!f.member.isEmpty() && linked(f.member)) {
+                connected.put(f.peer,f.member);
+                if(trusted(f.peer)) host.linkedContact(f.peer,f.member,f.ticket);
+            }
             finish(f,"");
             return;
         }
@@ -270,6 +291,9 @@ final class NetworkDiscovery {
         if(msg==null) return;
         long now=SystemClock.elapsedRealtime();
         switch(msg.type) {
+            case "resume":
+                if(trusted(peer)) host.receiveResume(peer,msg);
+                return;
             case "query":
                 if(advert!=null && now+37000>=sent.getOrDefault(peer,0L)) {
                     sent.put(peer,now+40000);

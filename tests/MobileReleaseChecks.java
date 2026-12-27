@@ -23,6 +23,17 @@ public final class MobileReleaseChecks {
         String link = MobileRelease.HOME + "/releases/download/" + tag + "/Orbit-Mobile.apk";
         String sha = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         check(MobileRelease.compare("3.0.10", "3.0.9") > 0);
+        String testTag = "android-3.0.8-preview.1";
+        String testUrl = MobileRelease.HOME + "/releases/download/" + testTag + "/Orbit-Mobile-3.0.8-Preview.1.apk";
+        check(MobileRelease.parsePreview(testTag, testUrl, sha, 3).version.equals("3.0.8-preview.1"));
+        check(MobileRelease.compare("3.0.8-preview.10", "3.0.8-preview.9", true) > 0);
+        check(MobileRelease.compare("3.0.8-preview.1", "3.0.9-preview.1", true) < 0);
+        check(MobileRelease.parse(testTag, testUrl, sha, 3) == null);
+        check(MobileRelease.parsePreview(tag, link, sha, 3) == null);
+        check(MobileRelease.parsePreview(testTag, testUrl + "?x", sha, 3) == null);
+        check(MobileRelease.parsePreview(testTag, testUrl, "", 3) == null);
+        check(MobileRelease.previewFile("android-3.0.8-preview.01") == null);
+        check(MobileRelease.previewFile("android-3.0.8-preview.0") == null);
         check(MobileRelease.compare("3.0.0", "3.0.0") == 0);
         check(MobileRelease.compare("3.3.50", "4.0.0") < 0);
         check(MobileRelease.parse(tag + "-rc1", link, sha, 3) == null);

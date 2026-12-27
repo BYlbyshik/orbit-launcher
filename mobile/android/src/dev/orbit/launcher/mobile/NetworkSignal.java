@@ -28,6 +28,9 @@ final class NetworkSignal {
     static NetworkSignal show(String room,String name,boolean internet) {
         return new NetworkSignal("show",room,name,internet,"","");
     }
+    static NetworkSignal resume(String room,String member,String payload) {
+        return new NetworkSignal("resume",room,"",false,member,payload);
+    }
     NetworkSignal withdraw() { return new NetworkSignal("withdraw",room,"",false,"",""); }
     NetworkSignal ask() { return new NetworkSignal("ask",room,name,internet,UUID.randomUUID().toString().replace("-",""),""); }
     NetworkSignal reply(String verb,String value) { return new NetworkSignal(verb,room,name,internet,run,value); }
@@ -64,6 +67,8 @@ final class NetworkSignal {
             if(type.equals("query")) return room.isEmpty() && name.isEmpty() && !internet && run.isEmpty() && code.isEmpty() ? QUERY : null;
             if(!ROOM.matcher(room).matches()) return null;
             NetworkSignal msg=new NetworkSignal(type,room,name,internet,run,code);
+            if(type.equals("resume")) return name.isEmpty() && !internet && ROOM.matcher(run).matches() &&
+                !code.isEmpty() && code.length()<=30000 ? msg : null;
             if(type.equals("withdraw")) return name.isEmpty() && !internet && run.isEmpty() && code.isEmpty() ? msg : null;
             if(name.isEmpty() || name.length()>60 || !name.equals(name.trim())
                 || name.codePoints().anyMatch(c->Character.isISOControl(c)||Character.getType(c)==Character.FORMAT)) return null;
