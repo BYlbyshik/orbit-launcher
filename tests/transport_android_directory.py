@@ -37,6 +37,10 @@ def check(phone,binary):
         page=start(stack,binary,True)
         page.evaluate("()=>{window.roomMessages=[];window.orbitNetworkReceive=(s,p)=>window.roomMessages.push([s,p])}")
         pair(page,phone)
+        phone.tap("Чаты")
+        phone.locate("Собеседник Orbit")
+        phone.tap("Собеседник Orbit")
+        phone.locate("Видео")
         phone.tap("Сети")
         phone.locate("OrbitFixture")
         session,ad=receive(page,'show')
@@ -75,7 +79,7 @@ if __name__=="__main__":
     parser.add_argument("--port",required=True,type=int)
     parser.add_argument("--serial",required=True)
     args=parser.parse_args()
-    guest=Mobile(args.adb,args.port,args.serial,True,"3.0.4-preview.2")
+    guest=Mobile(args.adb,args.port,args.serial,True,"3.0.5-preview.1")
     try:
         check(guest,args.binary)
     except Exception as error:

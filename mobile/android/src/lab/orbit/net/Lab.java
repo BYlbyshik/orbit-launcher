@@ -30,6 +30,10 @@ public final class Lab {
     public static native String groupOpen(String directory);
     public static native String groupCommand(String directory, String json);
     public static native void groupClose(String directory);
+    /** A loopback media page scoped to a verified member in the active profile. */
+    public static native String groupPeerOpen(String directory, String ticket);
+    public static native void groupPeerClose(String ticket);
+    public static native String groupPeerBulkInfo(String ticket);
     /** Always takes ownership of the detached fd. The ticket is for this exact route snapshot. */
     public static native boolean groupVpnStart(int fd, String session);
     public static native void groupVpnStop(String session);

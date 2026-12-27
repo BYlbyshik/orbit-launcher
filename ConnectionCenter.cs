@@ -19,7 +19,7 @@ internal sealed class OrbitJoinCode
     internal string Value { get; }
     internal bool Network { get; }
     internal bool Answer { get; }
-    internal string Label => (Network ? "Сеть VPN" : "Прямая связь") +
+    internal string Label => (Network ? "Сеть Orbit" : "Подключение друга") +
         (Answer ? "  ·  ответ на приглашение" : "  ·  приглашение");
 
     OrbitJoinCode(string value, bool network, bool answer) =>
@@ -145,6 +145,7 @@ sealed partial class TransportWindow
         prepareKind = null;
         prepareGroup = false;
         if (localPage == null) { localPage = page; pages.Children.Add(page); }
+        HideRemote();
         HasVisitedPage = localVisible = true;
         networkVisible = false;
         stage.Visibility = Visibility.Collapsed;
@@ -152,6 +153,11 @@ sealed partial class TransportWindow
         localPage.Visibility = Visibility.Visible;
         DrawTabs();
         UpdateVisibility();
+        if (requestedThread is { } queued)
+        {
+            requestedThread = null;
+            SelectThread(queued);
+        }
         if (raise) BringForward();
     }
 
@@ -182,12 +188,11 @@ sealed partial class TransportWindow
         Post("prepare|" + prepareKind);
         prepareKind = null;
     }
-    readonly TextBlock personalText = Label("Прямая связь", 13, Text, true);
+    Button peerSetup = null!, inputCode = null!, backToChats = null!;
     readonly TextBlock groupText = Label("Сети", 13, Text, true);
-    readonly TextBlock personalBadge = Label("", 11, OrbitPalette.Accent, true);
     readonly TextBlock groupBadge = Label("", 11, OrbitPalette.Accent, true);
     readonly TextBlock codeHint = Label("", 12, Muted);
-    Button personalTab = null!, groupTab = null!, fill = null!;
+    Button groupTab = null!, fill = null!;
     Border entryBar = null!;
     TextBox entry = null!;
     OrbitJoinCode? pending;
@@ -216,6 +221,7 @@ sealed partial class TransportWindow
             top.Children.Add(b);
             return b;
         }
+        requestChats = local;
         var hide = Tool("\uE70D", "Свернуть в фон", Hide, out var hideText);
         hideText.Visibility = Visibility.Collapsed;
         hide.ToolTip = "Скрыть окно и оставить соединения активными";
@@ -229,12 +235,15 @@ sealed partial class TransportWindow
             { guide.Visibility=Visibility.Collapsed; ToggleDraft(); e.Handled=true; }
             else if (e.Key == Key.Escape && guide.IsVisible) { ToggleGuide(); e.Handled=true; }
         };
+        inputCode = Tool("\uE8C8", "Ввести код", () => { guide.Visibility=Visibility.Collapsed; ToggleDraft(); }, out var codeText);
+        peerSetup = Tool("\uE8FA", "Подключить друга", Present, out var peerText);
+        backToChats = Tool("\uE72B", "К беседам", ReturnToChats, out var backText);
         var tabs = Panel(OrbitGlass.Surface(), 21, new Thickness(5), OrbitGlass.Rim());
         tabs.HorizontalAlignment = HorizontalAlignment.Left;
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         tabs.Child = row;
         top.Children.Add(tabs);
-        Button Tab(string symbol, TextBlock caption, TextBlock badge, bool? group)
+        Button Tab(string symbol, TextBlock caption, TextBlock badge, bool group)
         {
             var icon = Glyph(symbol, 15, OrbitPalette.Accent);
             icon.Margin = new Thickness(0, 0, 8, 0);
@@ -243,30 +252,30 @@ sealed partial class TransportWindow
             var b = Button(strip, () =>
             {
                 guide.Visibility = entryBar.Visibility = Visibility.Collapsed;
-                if (group == null) { if (!localVisible) local(); return; }
-                if (!localVisible && group == networkVisible) return;
+                if (!group) { ReturnToChats(); return; }
                 CancelPending();
-                SelectPage(group.Value);
+                SelectPage(true);
             }, padding: new Thickness(14, 8, 14, 8));
-            AutomationProperties.SetName(b, group == null ? "Чаты" : group.Value ? "Сеть Orbit" : "Прямая связь");
-            b.ToolTip = group == null ? "Общение в одной локальной сети по кодам контактов" : group.Value ? "Сети друзей и управление VPN" :
-                "Чат и звонки через интернет без VPN";
+            AutomationProperties.SetName(b, group ? "Сети" : "Чаты");
+            b.ToolTip = group ? "Подключить друга, создать сеть или включить VPN" :
+                "Все беседы, звонки и демонстрации экрана";
             row.Children.Add(b);
             return b;
         }
-        chatsTab = Tab("\uE8BD", chatsText, chatsBadge, null);
-        personalTab = Tab("\uE717", personalText, personalBadge, false);
+        chatsTab = Tab("\uE8BD", chatsText, chatsBadge, false);
         groupTab = Tab("\uE968", groupText, groupBadge, true);
         top.SizeChanged += (_, e) =>
         {
             if (!e.WidthChanged) return;
             double width = e.NewSize.Width;
-            helpText.Visibility = width < 600 ? Visibility.Collapsed : Visibility.Visible;
-            foreach (var b in new[] { chatsTab, personalTab, groupTab })
+            helpText.Visibility = width < 790 ? Visibility.Collapsed : Visibility.Visible;
+            peerText.Visibility = width < 640 ? Visibility.Collapsed : Visibility.Visible;
+            codeText.Visibility = backText.Visibility = width < 540 ? Visibility.Collapsed : Visibility.Visible;
+            foreach (var b in new[] { chatsTab, groupTab })
             {
                 var cells = ((StackPanel)b.Content).Children;
-                cells[1].Visibility = width < 440 ? Visibility.Collapsed : Visibility.Visible;
-                ((TextBlock)cells[0]).Margin = new Thickness(0,0,width < 440 ? 0 : 7,0);
+                cells[1].Visibility = width < 355 ? Visibility.Collapsed : Visibility.Visible;
+                ((TextBlock)cells[0]).Margin = new Thickness(0,0,width < 355 ? 0 : 7,0);
                 b.Padding = new Thickness(width < 590 ? 7 : 12, 8, width < 590 ? 7 : 12, 8);
             }
         };
@@ -299,6 +308,7 @@ sealed partial class TransportWindow
         DockPanel.SetDock(entryBar, Dock.Top);
         root.Children.Add(entryBar);
         stage.Background = Background;
+        System.Windows.Controls.Panel.SetZIndex(stage, 3);
         pages.Children.Add(stage);
         workspace.ColumnDefinitions.Add(new ColumnDefinition());
         workspace.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(0) });
@@ -311,7 +321,7 @@ sealed partial class TransportWindow
         return root;
     }
 
-    void DrawTabs()
+    internal void DrawTabs()
     {
         if (closed) return;
         void Paint(Button b, TextBlock label, TextBlock badge, bool selected, string status)
@@ -323,13 +333,19 @@ sealed partial class TransportWindow
             badge.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             AutomationProperties.SetItemStatus(b, selected ? "Открыто" : status);
         }
-        callStrip.Visibility = localCallActive || State.HasCall && (networkVisible || localVisible)
+        bool chats = localVisible || RemoteSelected;
+        bool inCall = DisplayState.HasCall;
+        int allUnread = localUnread + State.Unread + networkUnread;
+        callStrip.Visibility = localCallActive || inCall && !ActiveMediaShowing
             ? Visibility.Visible : Visibility.Collapsed;
-        Paint(chatsTab, chatsText, chatsBadge, localVisible, localCallActive ? "●" :
-            localUnread > 0 ? Math.Min(99,localUnread).ToString() : "");
-        Paint(personalTab, personalText, personalBadge, !networkVisible && !localVisible, State.HasCall ? "●" :
-            State.Unread > 0 ? Math.Min(99, State.Unread).ToString() : "");
-        Paint(groupTab, groupText, groupBadge, networkVisible, invitationWaiting || networkUpdates ? "●" : "");
+        peerSetup.Visibility = networkVisible && !RemoteSelected && network?.ShowsConnectButton != true ? Visibility.Visible : Visibility.Collapsed;
+        ((TextBlock)((StackPanel)peerSetup.Content).Children[1]).Text = State.Verified ? "Открыть беседу" : "Подключить друга";
+        peerSetup.ToolTip = State.Verified ? "Уже подключённый друг" : "Пригласить друга в Orbit";
+        inputCode.Visibility = chats ? Visibility.Collapsed : Visibility.Visible;
+        backToChats.Visibility = RemoteSelected ? Visibility.Visible : Visibility.Collapsed;
+        Paint(chatsTab, chatsText, chatsBadge, chats, localCallActive || inCall ? "●" :
+            allUnread > 0 ? Math.Min(99, allUnread).ToString() : "");
+        Paint(groupTab, groupText, groupBadge, !chats, invitationWaiting || networkUpdates ? "●" : "");
     }
 
     readonly Border guide = Panel(OrbitGlass.Surface(), 20, new Thickness(16,12,16,12), OrbitGlass.Rim());
@@ -345,9 +361,9 @@ sealed partial class TransportWindow
         guide.Margin = new Thickness(14,0,14,9);
         var list = new StackPanel();
         foreach (var (symbol,title,info) in new[] {
-            ("\uE8BD","Чаты","В одной локальной сети откройте «+» и обменяйтесь кодами контактов. У каждого свой код."),
-            ("\uE717","Прямая связь","Для звонка или переписки через интернет один создаёт приглашение, второй присылает ответ. VPN не нужен."),
-            ("\uE968","Сети","Для игр по локальной сети выберите сеть друга или создайте свою. Каждый сам включает VPN и выбирает, кому открыть доступ.") })
+            ("\uE8BD","Чаты","Здесь собраны собеседники из локальной сети и все подключённые друзья. Через «+» можно добавить контакт или открыть сети."),
+            ("\uE717","Только Orbit","В «Сетях» подключите друга по коду. После сверки в беседе доступны сообщения, файлы, звонки и показ экрана без VPN."),
+            ("\uE968","Полноценный VPN","Добавляет доступ к играм и сетевым службам по IP. Выберите участников и включите VPN на обоих устройствах.") })
         {
             var label = Label(info,13,Muted);
             label.TextWrapping = TextWrapping.Wrap;
@@ -481,7 +497,7 @@ sealed partial class TransportWindow
     {
         if (!ready || networkVisible || pending is not { Network: false } code) return;
         if (!Post(FormattableString.Invariant($"draft|{requestId}|{code.Value}")))
-            FinishDraft("Прямая связь недоступна. Повторите попытку.");
+            FinishDraft("Канал Orbit недоступен. Повторите попытку.");
     }
 
     bool ReceiveDraftStatus(string? packet)

@@ -47,7 +47,7 @@ final class TransportPhoto {
         this.host = host;
         this.ticket = ticket;
         this.session = session();
-        streaming = TransportBulk.supported(session);
+        streaming = host.streaming(session);
         style = new PhotoControls(activity);
     }
 

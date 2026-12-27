@@ -15,6 +15,7 @@ static jstring orbitGroupString(JNIEnv *env,const jchar *input,jsize n) {
 import "C"
 
 import (
+	"encoding/base64"
 	"os"
 	"syscall"
 	"unicode/utf16"
@@ -46,6 +47,33 @@ func groupOutput(env *C.JNIEnv, value string) C.jstring {
 	}
 	buf := utf16.Encode([]rune(value))
 	return C.orbitGroupString(env, (*C.jchar)(unsafe.Pointer(&buf[0])), C.jsize(len(buf)))
+}
+
+//export Java_lab_orbit_net_Lab_groupPeerOpen
+func Java_lab_orbit_net_Lab_groupPeerOpen(env *C.JNIEnv, cls C.jobject, path, peer C.jstring) C.jstring {
+	folder, ok := groupInput(env, path, 4096)
+	ticket, valid := groupInput(env, peer, 24)
+	if !ok || !valid || !validGroupID(ticket) {
+		return jOut(env, "")
+	}
+	return jOut(env, androidGroup.openPeer(folder, ticket))
+}
+
+//export Java_lab_orbit_net_Lab_groupPeerClose
+func Java_lab_orbit_net_Lab_groupPeerClose(env *C.JNIEnv, cls C.jobject, peer C.jstring) {
+	if ticket, ok := groupInput(env, peer, 24); ok && validGroupID(ticket) {
+		androidGroup.closePeer(ticket)
+	}
+}
+
+//export Java_lab_orbit_net_Lab_groupPeerBulkInfo
+func Java_lab_orbit_net_Lab_groupPeerBulkInfo(env *C.JNIEnv, cls C.jobject, peer C.jstring) C.jstring {
+	if ticket, ok := groupInput(env, peer, 24); ok && validGroupID(ticket) {
+		if e := androidGroup.peerEngine(ticket, ""); e != nil {
+			return jOut(env, base64.StdEncoding.EncodeToString(pack(e.bulkInfo())))
+		}
+	}
+	return jOut(env, "")
 }
 
 //export Java_lab_orbit_net_Lab_groupOpen

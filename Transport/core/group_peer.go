@@ -11,6 +11,7 @@ import (
 // Each pair is established and approved separately. Its member ID is a
 // routing hint, never a credential. A confirmed call/chat cannot join here.
 type groupNotice struct {
+	Bridge               bool `json:",omitempty"`
 	Kind, Room, From, To string
 	Who                  *groupIdentity
 	Binding              string
@@ -66,7 +67,7 @@ func (g *groupService) bind(p *groupPeer, l *ipLink) {
 		return
 	}
 	ctx, cancel := context.WithCancel(l.ctx)
-	q := &groupPipe{ctx: ctx, stop: cancel, control: make(chan string, 16), data: make(chan frameIP, 32), texts: make(chan string, groupTextBurst)}
+	q := &groupPipe{ctx: ctx, stop: cancel, signals: p.engine.ext.rx, control: make(chan string, 16), data: make(chan frameIP, 32), texts: make(chan string, groupTextBurst)}
 	p.pipe = q
 	p.link = l
 	l.group = q
@@ -97,6 +98,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 		var notice groupNotice
 		var frame frameIP
 		var textFrame string
+		var signal extensionEvent
 		var tick bool
 		select {
 		case <-q.ctx.Done():
@@ -106,6 +108,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			}
 		case frame = <-q.data:
 		case textFrame = <-q.texts:
+		case signal = <-q.signals:
 		case <-pulse.C:
 			tick = true
 		}
@@ -131,6 +134,8 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			if !p.connected() && time.Since(p.born) > 10*time.Minute {
 				g.drop(p)
 			}
+		case signal.Lane == "network":
+			g.receiveBridge(p, signal)
 		case textFrame != "":
 			g.receiveText(p, textFrame)
 		case frame.owner != nil:
@@ -165,7 +170,7 @@ func (p *groupPeer) send(kind string, id *groupIdentity) bool {
 	return p.enqueue(groupNotice{Kind: kind, Who: id})
 }
 func (g *groupService) greet(p *groupPeer, kind string) {
-	p.enqueue(groupNotice{Kind: kind, Room: g.profile.Room, Who: &g.profile.Self})
+	p.enqueue(groupNotice{Kind: kind, Room: g.profile.Room, Who: &g.profile.Self, Bridge: true})
 }
 func (g *groupService) notice(p *groupPeer, n groupNotice) {
 	if !validGroupID(n.From) || p.other != "" && p.other != n.From {
@@ -178,6 +183,7 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 			return
 		}
 		p.other = n.From
+		p.bridgeCapable = n.Bridge
 		p.hello = true
 		if n.Kind == "hello" {
 			g.greet(p, "welcome")
@@ -196,6 +202,8 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 		return
 	}
 	switch n.Kind {
+	case "text-ack":
+		p.media.ack(n.Binding)
 	case "coord1":
 		if validGroupBinding(n.Binding) {
 			p.binding = n.Binding
@@ -210,6 +218,11 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 		if n.Who != nil && n.Who.valid() && p.remote.ID == n.Who.ID && p.remote.Slot == n.Who.Slot && p.remote != *n.Who {
 			p.remote = *n.Who
 			g.remember(p)
+			g.shareHint(p, p.remote.Share)
+		}
+	case "unhint":
+		if n.Who != nil && g.hints[n.Who.ID].viaTicket == p.id {
+			delete(g.hints, n.Who.ID)
 		}
 	case "hint":
 		// Only consented, directly known neighbours are advertised, never
@@ -220,7 +233,7 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 					return
 				}
 			}
-			g.hints[n.Who.ID] = *n.Who
+			g.hints[n.Who.ID] = groupHint{groupIdentity: *n.Who, viaTicket: p.id, capable: p.bridgeCapable && n.Bridge}
 		}
 	}
 }
@@ -233,16 +246,17 @@ func (g *groupService) consent(p *groupPeer) {
 		return
 	}
 	g.pending = nil
+	p.media.start(p)
 	g.publishVPN(p)
 	for _, other := range g.peers {
 		if other == p || !other.connected() {
 			continue
 		}
 		if p.remote.Share {
-			other.send("hint", &p.remote)
+			other.enqueue(groupNotice{Kind: "hint", Who: &p.remote, Bridge: p.bridgeCapable})
 		}
 		if other.remote.Share {
-			p.send("hint", &other.remote)
+			p.enqueue(groupNotice{Kind: "hint", Who: &other.remote, Bridge: other.bridgeCapable})
 		}
 	}
 }
@@ -314,9 +328,12 @@ func (g *groupService) view() groupView {
 	var pending *groupPending
 	if g.pending != nil {
 		pending = g.progress(g.pending)
+		if pending != nil {
+			g.progressBridge(pending)
+		}
 	}
 	profile := g.profile
-	v := groupView{Messages: append([]groupText{}, g.messages...), Stun: profile.Stun, Room: profile.Room, Self: profile.Self.ID, Name: profile.Name, Alias: profile.Self.Alias, Share: profile.Self.Share, Error: g.issue,
+	v := groupView{Messages: append([]groupText{}, g.messages...), SentMessages: append([]groupText{}, g.sentMessages...), Stun: profile.Stun, Room: profile.Room, Self: profile.Self.ID, Name: profile.Name, Alias: profile.Self.Alias, Share: profile.Self.Share, Error: g.issue,
 		Founder: profile.Room != "" && profile.Self.ID == profile.Founder, Joining: g.joining, Pending: pending}
 	if profile.Room == "" {
 		return v
@@ -326,7 +343,8 @@ func (g *groupService) view() groupView {
 		v.Starting = !v.Active
 	}
 	v.Members = []groupMemberView{}
-	v.Hints = []groupIdentity{}
+	v.Hints = []groupHint{}
+	v.Offers = g.bridgeOffers()
 	v.Address = groupIP(profile.Subnet, profile.Self.Slot).String()
 	for _, m := range profile.Members {
 		row := groupMemberView{ID: m.ID, Name: m.Alias, Address: groupIP(profile.Subnet, m.Slot).String(), Phase: "offline", Founder: m.ID == profile.Founder}
@@ -336,6 +354,7 @@ func (g *groupService) view() groupView {
 			row.Binding = p.binding
 			row.Phase = "linked"
 			row.Linked = true
+			p.media.status(p, &row)
 			row.Remote = p.up
 			row.Active = p.routed
 			row.Tx = p.tx
@@ -346,7 +365,7 @@ func (g *groupService) view() groupView {
 	}
 	for _, hint := range g.hints {
 		if g.member(hint.ID) == nil {
-			v.Hints = append(v.Hints, hint)
+			v.Hints = append(v.Hints, g.visibleHint(hint))
 		}
 	}
 	sort.Slice(v.Hints, func(i, j int) bool { return v.Hints[i].ID < v.Hints[j].ID })

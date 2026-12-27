@@ -139,6 +139,15 @@ sealed partial class NetworkCoordination
             }
         }
         if (changed) TextChanged?.Invoke("");
+        if (group.SentMessages is { Length: > 0 } sent)
+            foreach (var line in sent.TakeLast(32))
+            {
+                if (line == null || string.IsNullOrEmpty(line.Peer) || string.IsNullOrEmpty(line.Ticket) ||
+                    !textRoster.TryGetValue(line.Peer, out var author) || line.Ticket != author.Ticket ||
+                    !CoordinationPeer.ValidId(line.ID, 32) || !ValidText(line.Text)) continue;
+                var chat = ConversationFor(line.Peer);
+                if (chat.Remember(line.ID)) AppendText(line.Peer,chat,new NetworkTextLine(line.ID,line.Text,true,false));
+            }
         if (group.Messages is not { Length: > 0 } batch) return;
         for (int i = Math.Max(0, batch.Length - 32); i < batch.Length; ++i)
         {

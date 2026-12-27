@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"os"
 )
@@ -28,7 +29,14 @@ func main() {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 4096), 256*1024)
 	for scanner.Scan() {
-		if !groupOnly {
+		if groupOnly {
+			var input pickerInput
+			if json.Unmarshal(scanner.Bytes(), &input) == nil {
+				if e := p.group.picker(input.Session); e != nil {
+					e.pickedFile(scanner.Bytes())
+				}
+			}
+		} else {
 			p.pickedFile(scanner.Bytes())
 		}
 	}

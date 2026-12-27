@@ -29,6 +29,19 @@ func currentMobilePanel() *panel {
 	return mobile.p
 }
 
+func mobileBulkEngine(session string) *Engine {
+	if !validGroupID(session) {
+		return nil
+	}
+	if e := androidGroup.peerEngine("", session); e != nil {
+		return e
+	}
+	if p := currentMobilePanel(); p != nil {
+		return p.Engine
+	}
+	return nil
+}
+
 // Android SAF documents are regular files or streams. Set nonblocking mode
 // for pipes so that cancelling the transfer can interrupt blocked I/O.
 func mobileDocument(fd C.jint) *os.File {
@@ -78,7 +91,7 @@ func Java_lab_orbit_net_Lab_bulkChoose(env *C.JNIEnv, cls C.jobject, token, enco
 		return 0
 	}
 	name, err := base64.StdEncoding.DecodeString(jIn(env, encoded))
-	p := currentMobilePanel()
+	p := mobileBulkEngine(jIn(env, token))
 	if err != nil || len(name) == 0 || len(name) > 1024 || size < 0 || p == nil {
 		source.Close()
 		return 0
@@ -100,7 +113,7 @@ func Java_lab_orbit_net_Lab_bulkAccept(env *C.JNIEnv, cls C.jobject, token, id C
 	if target == nil {
 		return 0
 	}
-	p := currentMobilePanel()
+	p := mobileBulkEngine(jIn(env, token))
 	if p == nil || sink == 0 {
 		target.Close()
 		return 0

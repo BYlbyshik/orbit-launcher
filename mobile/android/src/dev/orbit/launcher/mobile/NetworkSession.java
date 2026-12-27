@@ -26,6 +26,32 @@ import lab.orbit.net.Lab;
  * a user copies an invitation to another app or returns through the notification. */
 final class NetworkSession implements NetworkDiscovery.Host {
     private static NetworkSession instance;
+    private static boolean inboxOpen;
+    static NetworkSession current() { return instance; }
+    static void inbox(boolean open) {
+        if (open == inboxOpen) return;
+        inboxOpen = open;
+        if (instance == null) return;
+        if (open) instance.poll();
+        else instance.schedule();
+    }
+
+    boolean hasPeer(String profile, String id, String ticket, boolean media) {
+        if (!ready || slot == null || !slot.equals(profile) || id == null || id.isEmpty() || ticket == null) return false;
+        var members = array(latest, "Members");
+        for (int i = 0; i < members.length(); i++) {
+            var row = members.optJSONObject(i);
+            if (row == null || !id.equals(row.optString("ID")) || !ticket.equals(row.optString("Ticket"))) continue;
+            if (media) return row.optBoolean("Linked") && row.optBoolean("MediaReady") && ticket.matches("[0-9a-f]{24}");
+            return row.optBoolean("Linked") || messages.containsKey(id);
+        }
+        return false;
+    }
+
+    String mediaDirectory(String profile, String id, String ticket) {
+        return hasPeer(profile, id, ticket, true) ? directory : null;
+    }
+
     static NetworkSession get(Context activity) {
         if (instance == null) instance = new NetworkSession(activity.getApplicationContext());
         return instance;
@@ -123,6 +149,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
         messages.clear();
         received.clear();
         unread.clear();
+        OrbitChatPeers.changed();
     }
 
     void open(String id) {
@@ -140,8 +167,9 @@ final class NetworkSession implements NetworkDiscovery.Host {
         ui.removeCallbacks(timer);
         if (!ready || slot == null || failed || sending || reading) return;
         boolean pending = latest.optJSONObject("Pending") != null;
-        if (screen != null || pending || discovery.busy() || discovery.isPublishing() || NetworkVpnService.inUse())
-            ui.postDelayed(timer, screen != null ? pending ? 510 : 1050 : pending || NetworkVpnService.inUse() ? 1300 : 4000);
+        boolean chatting = inboxOpen && array(latest, "Members").length() > 0;
+        if (screen != null || chatting || pending || discovery.busy() || discovery.isPublishing() || NetworkVpnService.inUse())
+            ui.postDelayed(timer, screen != null || chatting ? pending ? 510 : 1050 : pending || NetworkVpnService.inUse() ? 1300 : 4000);
     }
 
     void poll() {
@@ -189,6 +217,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 if (value == null || !value.has("Room")) {
                     failed = true;
                     ready = false;
+                    OrbitChatPeers.changed();
                     NetworkVpnService.end(app);
                     refresh();
                     return;
@@ -208,6 +237,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 if (previous != revision) return;
                 discovery.update();
                 if (screen != null) screen.update(false);
+                OrbitChatPeers.changed();
                 schedule();
             });
         });
@@ -243,14 +273,19 @@ final class NetworkSession implements NetworkDiscovery.Host {
     }
 
     private void collect() {
-        var incoming = array(latest, "Messages");
+        collect("Messages", false);
+        collect("SentMessages", true);
+    }
+
+    private void collect(String field, boolean self) {
+        var incoming = array(latest, field);
         for (int i = 0; i < incoming.length(); i++) {
             var line = incoming.optJSONObject(i);
             if (line == null) continue;
-            String id = line.optString("Peer"), key = id + "/" + line.optString("ID");
+            String id = line.optString("Peer"), key = field + "/" + id + "/" + line.optString("ID");
             if (received.put(key, true) != null) continue;
-            if (received.size() > 96) received.remove(received.keySet().iterator().next());
-            append(id, line.optString("Text"), false);
+            if (received.size() > 256) received.remove(received.keySet().iterator().next());
+            append(id, line.optString("Text"), self);
         }
     }
 }

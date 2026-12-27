@@ -17,7 +17,7 @@ internal sealed partial class GroupNetworkWindow
         internal readonly RoomSignal Request=ad;
         internal readonly bool Owner=owner;
         internal string? Ticket,Member;
-        internal bool Sent, Busy;
+        internal bool Sent, Busy, Share;
         internal readonly long Started=Environment.TickCount64;
         internal string Alias="",Route="";
         internal bool Matches(string sender,RoomSignal msg) =>
@@ -31,7 +31,7 @@ internal sealed partial class GroupNetworkWindow
     RoomSignal? advertising;
     Joining? joining;
     bool watchDirectory;
-    internal bool HasRequests => applications.Count>0;
+    internal bool HasRequests => applications.Count>0 || meshLoaded && mesh.Offers.Length>0;
     bool CanJoin => !manualBusy && meshLoaded && mesh.Pending==null && !mesh.Joining &&
         coordinator?.Visiting!=true && joining==null && !meshClosed;
     bool ViaDirectory(GroupPending p) => joining is {} flow &&
@@ -202,7 +202,7 @@ internal sealed partial class GroupNetworkWindow
         flow.Busy=true;
         RefreshDirectory();
         MeshManual(action,"");
-        var result=await MeshCommand(action,code:code,ticket:flow.Ticket??"",alias:flow.Alias,stun:flow.Route);
+        var result=await MeshCommand(action,code:code,ticket:flow.Ticket??"",alias:flow.Alias,stun:flow.Route,share:flow.Share);
         flow.Busy=false;
         if (meshClosed || joining!=flow) return;
         if (result?.Pending is not {} ticket || result.Error!="" || flow.Ticket!=null && flow.Ticket!=ticket.Ticket)
@@ -215,12 +215,12 @@ internal sealed partial class GroupNetworkWindow
         RefreshDirectoryStatus(result);
     }
 
-    async Task RequestAccess(string peer,RoomSignal ad,string alias,string route)
+    async Task RequestAccess(string peer,RoomSignal ad,string alias,string route,bool share=false)
     {
         if (!CanJoin || !Host.VisibleNetworks().Contains((peer,ad)) ||
             mesh.Established && (mesh.Room!=ad.Room || mesh.Stun!=route) || ad.Internet!=(route!="")) return;
         var request=ad with {Type="ask",Run=Guid.NewGuid().ToString("N")};
-        var flow=joining=new Joining(peer,request,false){Alias=alias,Route=route};
+        var flow=joining=new Joining(peer,request,false){Alias=alias,Route=route,Share=share};
         MeshPage("home");
         if (!await Host.SendSignal(peer,request))
             EndRequest(flow,"Не удалось отправить заявку. Проверьте, что у друга открыт Orbit.");

@@ -38,15 +38,15 @@ final class TransportBulk {
         resolver = owner.getContentResolver();
     }
 
-    private static JSONObject state(String session) {
+    private JSONObject state(String session) {
         if (session == null || session.isEmpty() || session.length() > 256) return null;
         try {
-            var json = new JSONObject(new String(Base64.decode(Lab.bulkInfo(), Base64.DEFAULT), StandardCharsets.UTF_8));
+            var json = new JSONObject(new String(Base64.decode(owner.bulkInfo(), Base64.DEFAULT), StandardCharsets.UTF_8));
             return session.equals(json.optString("Session")) && json.optBoolean("Capable") ? json : null;
         } catch (Exception | LinkageError unavailable) { return null; }
     }
 
-    static boolean supported(String session) { return state(session) != null; }
+    boolean supported(String session) { return state(session) != null; }
 
     private static boolean ready(JSONObject state, String id) {
         if (state == null || !state.optBoolean("Ready")) return false;

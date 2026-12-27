@@ -4,9 +4,9 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.4** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.4/Orbit-Setup-x64.exe) or [explore Game Mode, chats and networks](docs/windows-3.0.4.md). Installed users can check for updates in **Настройки → Обновления**.
+**Windows · 3.0.5** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.5/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.5.md). Installed users can check for updates in **Настройки → Обновления**.
 
-**Android · 3.0.4 Preview 2** — [Download the separate Android app](https://github.com/BYlbyshik/orbit-launcher/releases/tag/android-3.0.4-preview.2) or [see how to connect to a friend](docs/orbit-mobile-3.0.4-preview.md). You can keep the stable app installed.
+**Android · 3.0.5 Preview 1** — [Get the APK](https://github.com/BYlbyshik/orbit-launcher/releases/tag/android-3.0.5-preview.1) or [read the Android testing notes](docs/connections-3.0.5.md#android). The preview uses its own profile alongside the stable app.
 
 ## Install
 
@@ -36,11 +36,15 @@ Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlb
 
 The screenshots use fictional shortcuts, original artwork, and synthetic performance data. They are rendered from a separate English documentation preview. The current application UI uses Russian.
 
-## Direct chat and Orbit Network
+## Chats and networks
 
-On Windows 3.0.4, open **Чаты** to talk over an existing LAN or VPN. Choose **Прямая связь** for a private invitation and response. Compare the three verification groups with your friend before you confirm. Messaging, voice and video calls, and file transfers work without enabling a virtual adapter.
+**Чаты** lists your local contacts and connected Orbit friends together. Open a conversation to send messages, offer a file, call or share a screen. Open **Сети** to connect to a friend or create a network.
 
-Open **Сети** to create a network, join by invitation or request access to a network shared by a connected friend. Choose chat or VPN access for each participant. Optional Telegram bots on Windows can coordinate invitations and reconnection. Backup text needs separate approval from each participant. Android 3.0.3 supports two-device connections. Group networks are available in [Android Preview 2](docs/orbit-mobile-3.0.4-preview.md). [Read the connection and privacy guide](Transport/README.md).
+- **Только Orbit** keeps communication inside Orbit with the virtual adapter off.
+- **Полноценный VPN** adds private IPv4 routes to the participants you approve. Both people must enable VPN access. Connect a game to the other player's Orbit address.
+- **Через общих друзей** helps two people in the same network establish their own connection. After both confirm, the mutual friend can disconnect.
+
+[Connection guide and screenshots](docs/connections-3.0.5.md) · [Windows chat storage and migration](docs/local-chat.md) · [Transport internals](Transport/README.md)
 
 ## Orbit Mobile
 

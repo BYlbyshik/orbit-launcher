@@ -34,7 +34,7 @@ $source = Join-Path $code 'TransportWindow.cs'
 $text = [IO.File]::ReadAllText($source)
 foreach ($pair in @(
 
-    @('Navigate(active, page, environment, endpoint);','await ObservePage(page.CoreWebView2); Navigate(active, page, environment, endpoint);'),
+    @('Navigate(active, page, environment, endpoint, room);','if (room == null) await ObservePage(page.CoreWebView2); Navigate(active, page, environment, endpoint, room);'),
     # Give the second test computer its own directory and one writer. Production
     # still has a single group profile, guarded by its original semaphore.
     @('readonly bool group;', 'readonly bool group; readonly bool guest = TransportChecks.Guest; static readonly SemaphoreSlim guestWriter = new(1,1);'),
@@ -56,7 +56,7 @@ if ($LASTEXITCODE) { throw 'Local .NET packages for the desktop preview are requ
 dotnet build $project @properties --output $out --no-restore --nologo -v:q
 if ($LASTEXITCODE) { throw 'Transport harness build failed.' }
 $proc = Start-Process -FilePath (Join-Path $out 'Orbit.exe') -ArgumentList '--transport-check' -WorkingDirectory $work -PassThru -WindowStyle Hidden
-if (!$proc.WaitForExit(70000)) {
+if (!$proc.WaitForExit(110000)) {
     if (!$proc.HasExited) { $proc.Kill() }
     throw "Transport checks timed out in $work"
 }

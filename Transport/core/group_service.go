@@ -30,7 +30,8 @@ type groupProfile struct {
 	Members             []groupIdentity
 }
 type groupCard struct {
-	Extended            bool `json:",omitempty"`
+	Target              string `json:",omitempty"`
+	Extended            bool   `json:",omitempty"`
 	Room, Name, Founder string
 	Subnet              byte
 	Sender              groupIdentity
@@ -45,31 +46,36 @@ type groupRequest struct {
 type groupMemberView struct {
 	ID, Ticket, Name, Address, Phase, Binding string
 	Founder, Allowed, Remote, Linked, Active  bool
+	MediaReady, IncomingCall, IncomingFile    bool
 	Tx, Rx                                    uint64
 }
 type groupPending struct {
+	Bridged                                          bool
+	ViaName                                          string
 	PathHint                                         string
 	Ticket, Peer, Session, Code, Verify, Name, Stage string
 	Seconds                                          int
 	Local, Remote, Capable                           bool
 }
 type groupView struct {
-	Messages                                         []groupText
+	Messages, SentMessages                           []groupText
 	Stun                                             string
 	Room, Self, Name, Alias, Address, Error          string
 	Share, Founder, Starting, Active, Ready, Joining bool
 	Members                                          []groupMemberView
-	Hints                                            []groupIdentity
+	Hints                                            []groupHint
+	Offers                                           []bridgeOffer
 	Pending                                          *groupPending
 }
 type groupService struct {
-	messages                        []groupText
+	messages, sentMessages          []groupText
 	mu                              sync.Mutex
 	closed, loaded, joining, broken bool
 	folder                          string
 	profile                         groupProfile
 	peers                           map[string]*groupPeer
-	hints                           map[string]groupIdentity
+	hints                           map[string]groupHint
+	bridge                          bridgeDirectory
 	pending                         *groupPeer
 	device                          *groupDevice
 	issue                           string
@@ -77,8 +83,12 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	expectedSlot                    byte
+	bridgeCapable                   bool
+	bridge                          *bridgeProgress
 	access                          string
 	sentText, receivedText          groupTextWindow
+	media                           peerMedia
 	binding                         string
 	id, expected                    string
 	remote                          groupIdentity
@@ -197,7 +207,7 @@ func (g *groupService) load() {
 		g.open = platformGroupAdapter
 	}
 	g.peers = make(map[string]*groupPeer)
-	g.hints = make(map[string]groupIdentity)
+	g.hints = make(map[string]groupHint)
 	b, err := os.ReadFile(filepath.Join(g.folder, "mesh.json"))
 	if os.IsNotExist(err) {
 		return
@@ -242,7 +252,8 @@ func (g *groupService) close() {
 	g.disconnect()
 }
 func (g *groupService) disconnect() {
-	g.messages = nil
+	g.messages, g.sentMessages = nil, nil
+	g.bridge = bridgeDirectory{}
 	g.stopDevice()
 	for _, p := range g.peers {
 		g.drop(p)
@@ -250,6 +261,7 @@ func (g *groupService) disconnect() {
 	g.pending = nil
 }
 func (g *groupService) drop(p *groupPeer) {
+	g.removeBridge(p)
 	g.unbind(p)
 	delete(g.peers, p.id)
 	if p == g.pending {
@@ -312,6 +324,9 @@ func (g *groupService) card(raw string) string {
 	}
 	p := g.profile
 	c := groupCard{Room: p.Room, Name: p.Name, Founder: p.Founder, Subnet: p.Subnet, Sender: p.Self, Code: raw, Extended: p.Stun != ""}
+	if g.pending != nil {
+		c.Target = g.pending.expected
+	}
 	var used [256]bool
 	for _, m := range p.Members {
 		used[m.Slot] = true
@@ -350,7 +365,7 @@ func readGroupCard(raw string, offer bool) (groupCard, bool) {
 }
 func (g *groupService) compatible(c groupCard) bool {
 	p := g.profile
-	if p.Room != c.Room || p.Subnet != c.Subnet || p.Founder != c.Founder || !g.memberAllowed(c.Sender) || g.member(c.Sender.ID) != nil {
+	if (c.Target != "" && c.Target != p.Self.ID) || p.Room != c.Room || p.Subnet != c.Subnet || p.Founder != c.Founder || !g.memberAllowed(c.Sender) || g.member(c.Sender.ID) != nil {
 		g.issue = "Проверьте сеть и адрес. Нельзя заменить активного участника или занять уже известный адрес."
 		return false
 	}
@@ -363,12 +378,22 @@ func (g *groupService) startPeer(r groupRequest) bool {
 	}
 	var id groupIdentity
 	var msg string
-	if r.Peer != "" && (!g.profile.knownMember(r.Peer) || g.member(r.Peer) != nil) {
-		return false
+	var slot byte
+	if r.Peer != "" {
+		if g.member(r.Peer) != nil {
+			return false
+		}
+		if !g.profile.knownMember(r.Peer) {
+			hint, ok := g.hints[r.Peer]
+			if !ok || !hint.Share || !g.memberAllowed(hint.groupIdentity) {
+				return false
+			}
+			slot = hint.Slot
+		}
 	}
 	if r.Action == "answer" {
 		c, ok := readGroupCard(r.Code, true)
-		if !ok || (r.Peer != "" && c.Sender.ID != r.Peer) {
+		if !ok || (r.Peer != "" && c.Sender.ID != r.Peer) || (slot != 0 && slot != c.Sender.Slot) || (c.Target != "" && c.Target != g.profile.Self.ID) {
 			g.issue = errInvalidCard.Error()
 			return false
 		}
@@ -410,7 +435,7 @@ func (g *groupService) startPeer(r groupRequest) bool {
 	} else if g.profile.Room == "" {
 		return false
 	}
-	p := &groupPeer{id: unique(12), expected: r.Peer, engine: newEngine(unique(8)), born: time.Now(), remote: id}
+	p := &groupPeer{id: unique(12), expected: r.Peer, expectedSlot: slot, engine: newEngine(unique(8)), born: time.Now(), remote: id}
 	cfg := g.profile.config(r.Action == "answer")
 	if err := p.engine.command(r.Action, cfg, msg); err != nil {
 		g.issue = commandIssue(r.Action, err)
@@ -444,6 +469,8 @@ func (g *groupService) action(r groupRequest) bool {
 		return false
 	}
 	switch r.Action {
+	case "bridge-offer", "bridge-answer", "bridge-manual", "bridge-decline":
+		return g.bridgeAction(r)
 	case "create":
 		if g.profile.Room != "" || !groupLabel(r.Name) || !groupLabel(r.Alias) {
 			return false
@@ -465,7 +492,7 @@ func (g *groupService) action(r groupRequest) bool {
 			g.issue = errInvalidCard.Error()
 			return false
 		}
-		if c.Room != g.profile.Room || (r.Peer != "" && r.Peer != c.Sender.ID) || (p.expected != "" && p.expected != c.Sender.ID) {
+		if c.Room != g.profile.Room || (r.Peer != "" && r.Peer != c.Sender.ID) || (p.expected != "" && p.expected != c.Sender.ID) || (p.expectedSlot != 0 && p.expectedSlot != c.Sender.Slot) {
 			g.issue = errWrongOffer.Error()
 			return false
 		}
@@ -586,7 +613,7 @@ func (g *groupService) action(r groupRequest) bool {
 			return false
 		}
 		g.profile = groupProfile{}
-		g.hints = make(map[string]groupIdentity)
+		g.hints = make(map[string]groupHint)
 		return true
 	}
 	return false

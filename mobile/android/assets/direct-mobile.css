@@ -63,3 +63,56 @@ summary { user-select:none }
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation:none!important; transition:none!important }
 }
+
+/* The verified group route only hosts this member's chat and media.
+   Identity, disconnect and VPN controls belong to the native network page. */
+html[data-orbit-group=true] :is(#home,#openNetwork,#network,#hangup,#clear,#exchange,#verifyCard) {
+  display:none!important
+}
+#connectionModes button { min-width:0; padding:10px; white-space:normal; overflow-wrap:anywhere; font-size:14px }
+
+/* One conversation surface, with contextual controls for an actual call,
+   consent request or transfer. Compact width keeps the send action visible. */
+header .brand small { display:none }
+.mobileConversation main { width:min(820px,100%); padding:6px 12px 12px }
+.mobileConversation header { margin:0 0 6px; min-height:32px; justify-content:space-between }
+.mobileConversation .brand,.mobileConversation #chatPanel>.row:first-child,
+.mobileConversation #pathHint,.mobileConversation #diagnostics { display:none }
+.mobileConversation header>.row { width:100%; justify-content:space-between }
+.mobileConversation #live.active {
+  display:flex; flex-direction:column; gap:7px; padding:9px; border-radius:22px;
+  background:var(--surface); border:1px solid var(--line); min-width:0;
+}
+.mobileConversation #orbitTools:not(.hide) {display:contents}
+.mobileConversation #live.active :is(#chatPanel,#orbitFiles,#bulkPanel,#orbitCall) {
+  border:none; box-shadow:none; background:none; padding:0; width:100%; min-width:0;
+}
+.mobileConversation #live.active #chatPanel { gap:8px }
+.mobileConversation #live.active #orbitCall[data-state=idle] .ocTitle,
+.mobileConversation #live.active #orbitCall[data-state=idle]:has(#callAudio:not(:disabled)) #callStatus,
+.mobileConversation #live.active #orbitCall[data-state=idle] #callStats { display:none }
+.mobileConversation #orbitCall[data-state=idle] .ocButtons { width:100%; display:flex; gap:8px }
+.mobileConversation #orbitCall[data-state=idle] button { flex:1; color:var(--accent); padding:8px }
+.mobileConversation #live.active #orbitCall:not([data-state=idle]) { background:var(--inset); padding:10px }
+.mobileConversation #live.active:not(.showAttachments) #orbitFiles:has(#ofChoose:not([hidden])),
+.mobileConversation #live.active:not(.showAttachments) #bulkLegacy,
+.mobileConversation #live.active:not(.showAttachments) #bulkPanel:is([data-phase=idle],[data-phase=sent],[data-phase=received],[data-phase=cancelled]),
+.mobileConversation #live.active:not(.showAttachments) #orbitFiles .ofHead,
+.mobileConversation #live.active:not(.showAttachments) #bulkPanel details { display:none!important }
+.mobileConversation #live.active :is(#orbitFiles,#bulkPanel):not(.hide) {
+  background:var(--inset); border-radius:16px; padding:10px;
+}
+.mobileConversation #messages { min-height:70px; max-height:47vh; max-height:47dvh }
+.mobileConversation #compose { position:sticky; bottom:4px; display:flex; align-items:center; gap:2px }
+.mobileConversation #compose #msg { flex:1; min-width:0; width:0 }
+#compose #mobileAttach {
+  background:none; color:var(--accent); border:0; width:41px; height:45px; min-height:0;
+  display:none; flex:none; padding:7px; border-radius:15px;
+}
+#live.active #compose #mobileAttach { display:grid; place-items:center }
+#compose #mobileAttach[aria-expanded=true] { background:var(--tint) }
+#mobileAttach svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round }
+@media(max-height:440px) {
+  .mobileConversation #chatPanel #empty { min-height:56px; padding:6px }
+  .mobileConversation #empty :is(svg,h3) {display:none}
+}

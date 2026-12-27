@@ -26,8 +26,10 @@ internal sealed record GroupStatus
     public bool Ready { get; init; }
     public bool Joining { get; init; }
     public GroupMember[] Members { get; init; } = [];
+    public GroupText[] SentMessages { get; init; } = [];
     public GroupText[] Messages { get; init; } = [];
     public GroupHint[] Hints { get; init; } = [];
+    public GroupBridgeOffer[] Offers { get; init; } = [];
     public GroupPending? Pending { get; init; }
     public bool Established => Room.Length != 0 && Self.Length != 0 && !Joining;
     public override string ToString() => nameof(GroupStatus);
@@ -54,6 +56,9 @@ internal sealed record GroupMember
     public bool Allowed { get; init; }
     public bool Remote { get; init; }
     public bool Linked { get; init; }
+    public bool MediaReady { get; init; }
+    public bool IncomingCall { get; init; }
+    public bool IncomingFile { get; init; }
     public bool Active { get; init; }
     public ulong Tx { get; init; }
     public ulong Rx { get; init; }
@@ -74,6 +79,8 @@ internal sealed record GroupPending
     public bool Local { get; init; }
     public bool Remote { get; init; }
     public bool Capable { get; init; }
+    public bool Bridged { get; init; }
+    public string ViaName { get; init; } = "";
     public override string ToString() => nameof(GroupPending);
 }
 
@@ -83,6 +90,22 @@ internal sealed record GroupHint
     public string Alias { get; init; } = "";
     public byte Slot { get; init; }
     public bool Share { get; init; }
+    public string Via { get; init; } = "";
+    public string ViaName { get; init; } = "";
+    public string Ticket { get; init; } = "";
+    public override string ToString() => nameof(GroupHint);
+}
+
+internal sealed record GroupBridgeOffer
+{
+    public string Peer { get; init; } = "";
+    public string Alias { get; init; } = "";
+    public string Via { get; init; } = "";
+    public string ViaName { get; init; } = "";
+    public string Ticket { get; init; } = "";
+    public string Run { get; init; } = "";
+    public bool Internet { get; init; }
+    public override string ToString() => nameof(GroupBridgeOffer);
 }
 
 internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserControl
@@ -117,6 +140,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     {
         if (meshClosed) return;
         meshClosed = true;
+        RefreshOrbitLan(null);
         StopDirectory();
         meshPoll.Stop();
         meshHost?.Stop();
@@ -155,8 +179,10 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         meshPoll.Stop();
         meshEndpoint = null;
         meshLoaded = false;
+        RefreshOrbitLan(null);
         StopDirectory();
         MeshStopped();
+        Host.DropRoomViews();
         MeshUnavailable("Сетевой модуль остановлен. Отключите сеть и откройте вкладку заново.");
         Host.NetworkLoaded(this);
     }
@@ -168,6 +194,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         if (meshGate.CurrentCount != 0) await MeshCommand("");
         if (meshClosed || meshEndpoint == null) return;
         meshPoll.Interval = TimeSpan.FromMilliseconds(mesh.Pending != null ? 520 :
+            Host.ReadingRoom ? 740 :
             IsVisible && Host.WindowState != WindowState.Minimized ? 1250 : 2400);
         meshPoll.Start();
     }
@@ -198,7 +225,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
             response.EnsureSuccessStatusCode();
             var state = JsonSerializer.Deserialize<GroupStatus>(await response.Content.ReadAsByteArrayAsync());
             if (meshClosed || meshEndpoint == null || state == null) return null;
-            mesh = state with { Members = state.Members ?? [], Hints = state.Hints ?? [], Messages = state.Messages ?? [] };
+            mesh = state with { Members = state.Members ?? [], Hints = state.Hints ?? [], Offers = state.Offers ?? [], Messages = state.Messages ?? [] };
             meshLoaded = true;
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException or ObjectDisposedException)
@@ -213,6 +240,9 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         if (IsVisible && Host.WindowState != WindowState.Minimized) DrawMesh();
         Host.NetworkLoaded(this);
         MeshUpdated(current);
+        RefreshOrbitLan(current);
+        Host.SetNetworkBadge();
+        Host.UpdateRoomThreads(this);
         RefreshDirectoryStatus(current);
         return current;
     }

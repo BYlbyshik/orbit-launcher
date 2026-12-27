@@ -1,6 +1,6 @@
 """Isolated API 34 OrbitDirect35 with -no-audio and two emulated cameras.
 Use a private SDK adb server and an empty disposable profile, never a personal device.
-Install 3.0.3 (or Preview 2 with --preview) with -g on a 720x1280, density 240 ATD.
+Install 3.0.3 (or 3.0.5 Preview 1 with --preview) with -g on a 720x1280, density 240 ATD.
 Requires Pillow and Playwright's Chromium. Use --video to include the live call.
 For a focused ICE check use --video-only --caller both. Keep --host-candidates
 off for normal browser behaviour, and opt in only for a separate NAT control.
@@ -34,7 +34,7 @@ class Mobile:
         if any(self.run("shell", "getprop", name).strip() != value for name, value in expected.items()):
             raise RuntimeError("Not the disposable API 34 phone")
         info = self.run("shell", "dumpsys", "package", self.package)
-        version = apk_version or ("3.0.4-preview.2" if preview else "3.0.3")
+        version = apk_version or ("3.0.5-preview.1" if preview else "3.0.3")
         if not any(line.strip() == "versionName=" + version for line in info.splitlines()):
             raise RuntimeError("Unexpected installed version")
         if not all("android.permission." + p + ": granted=true" in info for p in ("CAMERA", "RECORD_AUDIO")):
@@ -85,7 +85,11 @@ class Mobile:
     def launch(self):
         self.run("shell", "am", "force-stop", self.package)
         self.run("shell", "am", "start", "-n", self.package + "/.MainActivity")
-        self.tap("Прямая связь")
+        if self.package.endswith(".preview"):
+            self.tap("Сети")
+            self.tap("Обменяться кодами")
+        else:
+            self.tap("Прямая связь")
         self.locate("Приглашение друга")
 
     def reveal(self, label):
@@ -337,14 +341,14 @@ def run(args):
             for caller in (("desktop", "android") if args.caller == "both" else (args.caller,)):
                 video(page, phone, caller)
         if args.video_only:
-            phone.tap("Вернуться в Orbit")
+            phone.tap("Чаты" if args.preview else "Вернуться в Orbit")
             return
         record(page, phone)
         return_voice(page, phone)
         phone.tap("Убрать из памяти")
         phone.run("shell", "input", "swipe", "290", "305", "290", "1080", "470")
         photo(page, phone)
-        phone.tap("Вернуться в Orbit")
+        phone.tap("Чаты" if args.preview else "Вернуться в Orbit")
 
 
 if __name__ == "__main__":

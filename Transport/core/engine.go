@@ -588,6 +588,7 @@ case "file2":
 						continue
 					}
 					if obj, ok := ext.stream.read(v); ok {
+						if link.receiveMedia(obj) { continue }
 						select {
 						case ext.rx <- obj:
 							e.mu.Lock()

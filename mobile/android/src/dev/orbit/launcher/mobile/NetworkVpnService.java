@@ -92,7 +92,7 @@ public final class NetworkVpnService extends VpnService {
             return;
         }
         if (TransportVpnService.inUse()) {
-            owner.notice("Сначала отключите IP-подключение в прямой связи.");
+            owner.notice("Сначала отключите VPN в чате с другом.");
             return;
         }
         approved = grant;

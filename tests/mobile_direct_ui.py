@@ -45,6 +45,7 @@ window.OrbitExport = {};
 window.eventsForTest = [];
 window.OrbitMobileDirectory = {
   session: id => eventsForTest.push(['session',id]),
+  unread: (id,n) => eventsForTest.push(['unread',id,n]),
   receive: (id,data) => eventsForTest.push(['receive',id,data])
 };
 window.fetch=async (path,options) => {
@@ -66,7 +67,9 @@ def check(directory):
     if directory:
         directory.mkdir(parents=True, exist_ok=True)
     html = assemble()
-    styles = read(src / "desktop-theme.css") + read(mobile / "direct-mobile.css") + palette
+    theme, marker, _ = read(src / "desktop-theme.css").partition("/* A confirmed session lives")
+    assert marker
+    styles = theme + read(mobile / "direct-mobile.css") + palette
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, args=["--disable-background-networking"])
         page = browser.new_page(is_mobile=True, has_touch=True, viewport={"width": 360, "height": 574})
@@ -84,7 +87,10 @@ def check(directory):
         page.locator("#invite").wait_for()
         assert page.locator("#beginText").inner_text() == "Подготовить ответ"
         assert not page.locator("#routeButtons").is_visible()
-        assert not page.locator("#connectionModes").is_visible()
+        assert page.locator("#connectionModes").is_visible()
+        assert page.locator("#chatMode").inner_text().strip() == "Только Orbit"
+        assert page.locator("#networkMode").inner_text().strip() == "Полноценный VPN"
+        assert page.locator("#chatMode").get_attribute("aria-pressed") == "true"
         for width, height in [(320, 480), (360, 574), (420, 810), (740, 300), (940, 490)]:
             page.set_viewport_size({"width": width, "height": height})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
@@ -130,6 +136,48 @@ def check(directory):
         assert observed == [["session", token], ["receive", token, "ok"], ["send", "ok"],
                             ["session", ""], ["session", token], ["session", ""]]
         assert not errors, errors
+        # Repeated snapshots and sent messages must not inflate the inbox.
+        observed = page.evaluate("""
+        () => {
+          window.eventsForTest.length = 0;
+          const session='a'.repeat(24);
+          const packet={Ext:{Session:session,Verify:'test',Capable:true,LocalOK:true,RemoteOK:true}};
+          Object.defineProperty(document,'hidden',{value:true,configurable:true});
+          function update(chat) { orbitBridge({Online:true,Verify:'test',Device:'mine',Chat:chat},packet); }
+          update([]);
+          const data=[{From:'peer',ID:'1'},{From:'peer',ID:'1'},{From:'mine',ID:'2'}];
+          update(data);
+          update(data);
+          Reflect.deleteProperty(document, "hidden");
+          OrbitMobilePanel.seen();
+          orbitBridge({},{});
+          return eventsForTest;
+        }
+        """)
+        assert observed == [["session", token], ["unread", token, 1], ["unread", token, 0], ["session", ""]]
+        # Exercise the verified mobile composition. Incoming offers must remain
+        # visible without opening attachments or starting a transfer.
+        page.evaluate("""
+        () => {
+          window.fetch=()=>new Promise(()=>{});
+          document.getElementById('home').classList.add('hide');
+          document.getElementById('live').classList.add('active');
+          for (const id of ['orbitTools','orbitCall','chatPanel','bulkPanel'])
+              document.getElementById(id).classList.remove('hide');
+          document.getElementById('bulkPanel').dataset.phase='idle';
+        }
+        """)
+        page.locator('#mobileAttach').wait_for()
+        assert not page.locator('#bulkPanel').is_visible()
+        page.locator('#mobileAttach').click()
+        assert page.locator('#bulkPanel').is_visible()
+        page.locator('#mobileAttach').click()
+        page.evaluate("document.getElementById('bulkPanel').dataset.phase='incoming'")
+        assert page.locator('#bulkPanel').is_visible()
+        for width, height in [(320,480), (420,810), (740,300)]:
+            page.set_viewport_size({"width":width,"height":height})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+        assert not errors, errors
         # Simulate the layout change after explicit acceptance and opening.
         # The former button sits at the viewport edge. The replacement photo
         # must retain its own aspect ratio and be fully visible after decode.
@@ -155,6 +203,8 @@ def check(directory):
               img.src=data.toDataURL();
               panel.replaceChildren(img);
               await img.decode();
+              // Allow WebView's load listener to finish after the viewport change.
+              await new Promise(resolve=>setTimeout(resolve,100));
               await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
               const {left,top,right,bottom}=img.getBoundingClientRect();
               return [left,top,right,bottom];

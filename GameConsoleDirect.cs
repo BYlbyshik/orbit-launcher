@@ -61,7 +61,7 @@ sealed partial class GameConsoleWindow
             directUnread = count;
             GameDirectCount.Text = count > 99 ? "99+" : count.ToString();
             GameDirectCount.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            string label = count > 0 ? $"Прямая связь · непрочитанных {count}" : "Прямая связь";
+            string label = count > 0 ? $"Orbit · непрочитанных {count}" : "Чаты Orbit";
             GameDirectButton.ToolTip = label;
             AutomationProperties.SetName(GameDirectButton, label);
         }

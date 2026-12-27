@@ -177,3 +177,61 @@ input[type=checkbox]::before { border-color:var(--ink) }
 html[data-motion="0"] *,html[data-motion="0"] *::before,html[data-motion="0"] *::after {
   transition:none!important; animation:none!important; scroll-behavior:auto!important;
 }
+
+/* A confirmed session lives in the same conversation pane as a LAN chat.
+   Leave the consent, transfer and capture controls in their original DOM. */
+html[data-orbit] main:has(#live.active #chatPanel:not(.hide)) {
+  width:100%; max-width:none; padding:10px 12px 12px 1px;
+}
+main:has(#live.active #chatPanel:not(.hide)) > :is(header,#pathHint,#licenses,#diagnostics) { display:none }
+#live.active:has(#chatPanel:not(.hide)) {
+  display:flex; flex-direction:column; align-items:stretch; gap:9px;
+  min-height:calc(100dvh - 22px); height:calc(100dvh - 22px);
+  padding:clamp(10px,2.1vw,20px); margin:0; border-radius:21px;
+  border:1px solid var(--line); background:linear-gradient(140deg,#ffffff06,transparent 58%),var(--surface);
+}
+#live.active #chatPanel:not(.hide) {display:contents}
+#live.active #chatPanel>div:first-child, #live.active #chatPanel>details:not([open]) {display:none}
+#live.active #chatPanel>details[open] {order:-1; max-height:40vh; overflow:auto; background:var(--inset);padding:11px 14px;border-radius:14px}
+#live.active #orbitTools:not(.hide) { flex:none; gap:8px; max-height:52vh; overflow:auto; min-width:0; scrollbar-width:thin }
+#live.active #orbitCall { background:none; box-shadow:none; padding:0 0 11px; border:none; border-radius:0; border-bottom:1px solid var(--line) }
+#live.active #orbitCall[data-state=idle] {gap:0}
+#orbitCall[data-state=idle] #callStatus:not([data-alert]),#orbitCall[data-state=idle] .ocTitle {display:none}
+#orbitCall #callStatus[data-alert] { color:var(--amber); font-size:12px; margin-top:6px; white-space:normal; overflow-wrap:anywhere }
+#orbitCall .ocHead { gap:8px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap }
+#orbitCall .ocHead .ocButtons {gap:5px;margin-left:auto}
+#orbitCall .ocHead .ocButtons button,#threadOptions { padding:7px; width:36px; min-height:36px; height:36px; border:1px solid var(--line); background:var(--control); border-radius:13px; color:var(--text); flex:none }
+#orbitCall .ocHead .ocButtons button:hover,#threadOptions:hover { color:var(--accent); background:var(--tint) }
+#threadOptions { font-size:16px; font-weight:700; letter-spacing:1px }
+#threadPeer {flex:1; display:flex; align-items:center; min-width:95px; gap:10px}
+#threadPeer>i {display:grid;place-items:center; width:40px;height:40px;flex:none; border-radius:15px; background:var(--tint); color:var(--accent);font-style:normal;font-size:17px;font-weight:650}
+#threadPeer span {display:flex;flex-direction:column;min-width:0;gap:2px}
+#threadPeer b {color:var(--text);font-size:16px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;line-height:1.28}
+#threadPeer small {font-size:12px;color:var(--a);line-height:1.25}
+#orbitCall:not([data-state=idle]) #threadPeer {display:none}
+#live.active #messages:not(:empty), #live.active #messages:empty + #empty {flex:1; min-height:98px; height:auto}
+#live.active #messages:not(:empty):before {content:'';margin-top:auto}
+#live.active .message {border-radius:17px 17px 17px 6px; max-width:80%; font-size:14px}
+#live.active .message.mine {border-radius:17px 17px 6px 17px}
+#live.active #empty {align-content:center; padding:6px; color:var(--muted)}
+#live.active #empty svg {height:29px;width:29px}
+#live.active #compose {flex:none;align-items:center}
+#live.active #chatFoot {font-size:11px; color:var(--muted)}
+#live.active #msg {min-height:38px; max-height:115px; padding-block:8px; font-size:14px}
+#live.active #orbitFiles:has(#ofChoose:not([hidden])),#live.active #bulkPanel:is([data-phase=idle],[data-phase=""],:not([data-phase])):has(#bulkError.hide) {display:none!important}
+#live.active #orbitFiles,#live.active #bulkPanel {padding:10px 12px;border-radius:14px;box-shadow:none;background:var(--inset)}
+#live.active #bulkPanel .bulkHead h3 {font-size:13px}
+#live.active #bulkPanel:not([data-phase=idle]) #bulkChoose {display:none}
+#live.active #bulkPanel:has(#bulkChoose:not(.hide)):has(#bulkError.hide):not([data-phase=received],[data-phase=sent],[data-phase=saving]) { display:none!important }
+#live.active #chatPanel>details summary {font-size:13px}
+#live.active #chatPanel>details .stack {font-size:13px}
+#live.active #threadExit {color:var(--danger); justify-self:start}
+@media (max-width:440px) {
+  html[data-orbit] main:has(#live.active #chatPanel:not(.hide)){padding:5px}
+  #live.active:has(#chatPanel:not(.hide)){padding:10px; height:calc(100dvh - 10px); min-height:calc(100dvh - 10px)}
+  #threadPeer>i {display:none}
+  #orbitCall .ocHead .ocButtons button,#threadOptions {width:32px;min-height:32px;height:32px;padding:5px;border-radius:11px}
+  #orbitCall .ocHead .ocButtons {gap:3px}
+  #live.active #delivery {display:none}
+  #live.active #chatFoot {justify-content:flex-end}
+}

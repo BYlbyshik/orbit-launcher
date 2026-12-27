@@ -46,17 +46,7 @@ sealed partial class LocalMessenger : IDisposable
         this.certificate = certificate;
         this.addresses = addresses ?? ChatIdentity.LocalAddresses;
         listenPort = port;
-        profile = ChatProfile.Empty;
-        if (File.Exists(profilePath))
-        {
-            if (new FileInfo(profilePath).Length > 8 * 1024 * 1024)
-                throw new InvalidDataException("Профиль чатов превышает допустимый размер.");
-            profile = JsonSerializer.Deserialize<ChatProfile>(File.ReadAllBytes(profilePath))
-                is { Name: not null, Contacts: not null, Messages: not null, Groups: not null, Receipts: not null,
-                    BlockedContacts: not null, Attachments: not null, FileCancellations: not null, RemovedFileCancellations: not null,
-                    RemovedFileReceipts: not null, DeletedSubmissions: not null, HistoryRevision: >= 0 } loaded
-                ? loaded : throw new InvalidDataException("Профиль чатов повреждён.");
-        }
+        profile = ChatProfileStorage.Load(profilePath);
         Id = ChatIdentity.Fingerprint(certificate);
         RemoveOrphanedClipboardImages();
         foreach (var kind in Enum.GetValues<ChatCacheKind>()) RemoveOrphanedMediaFiles(kind);
@@ -187,7 +177,19 @@ sealed partial class LocalMessenger : IDisposable
         Changed?.Invoke();
     }
 
-    IPAddress[] AddressSet() => addresses().Distinct().Take(8).ToArray();
+    // A verified Orbit network may be the ninth adapter. Keep the listener
+    // budget and all existing bindings whenever the address already fits.
+    IPAddress? preferredOrbitAddress;
+    IPAddress[] AddressSet()
+    {
+        var available = addresses().Distinct().ToArray();
+        if (available.Length <= 8) return available;
+        var preferred = Volatile.Read(ref preferredOrbitAddress);
+        var selected = available.Take(8).ToArray();
+        if (preferred is not null && Array.IndexOf(available, preferred) >= selected.Length)
+            selected[^1] = preferred;
+        return selected;
+    }
 
     void OnAddressesChanged(object? sender, EventArgs args)
     {
@@ -567,7 +569,7 @@ sealed partial class LocalMessenger : IDisposable
             {
                 next = RememberTrimmedSubmissions(profile, next);
                 var previousAttachments = profile.Attachments;
-                ChatIdentity.ReplaceFile(profilePath, JsonSerializer.SerializeToUtf8Bytes(next));
+                ChatProfileStorage.Save(profilePath, next);
                 Volatile.Write(ref profile, next);
                 if (!ReferenceEquals(previousAttachments, next.Attachments) &&
                     previousAttachments.Length >= FileHistoryLimit - PendingFileLimit &&

@@ -166,8 +166,29 @@ final class MobileChatScreen {
         schedule(0);
     }
 
+    private List<OrbitChatPeers> connectedPeers = new ArrayList<>();
+    private final Runnable connectionUpdate = this::refreshPeers;
+
+    void showInbox() {
+        if (conversation != null) back();
+        refreshPeers();
+    }
+
+    private void refreshPeers() {
+        if (!active || closed || conversation != null || standalone == null || !activity.directAvailable) return;
+        var next = OrbitChatPeers.snapshot();
+        if (OrbitChatPeers.same(connectedPeers, next)) return;
+        connectedPeers = next;
+        if (adapter != null && !adapter.detail) adapter.notifyDataSetChanged();
+        if (conversations.isEmpty() && !next.isEmpty()) setNotice("");
+    }
+
     void active(boolean value) {
         active = value;
+        if (standalone != null && activity.directAvailable) {
+            OrbitChatPeers.watch(connectionUpdate, value);
+            if (value) refreshPeers();
+        }
         if (value) {
             if (adapter != null && conversation != null) adapter.notifyDataSetChanged();
             schedule(0);
@@ -234,7 +255,7 @@ final class MobileChatScreen {
         var back = activity.button("‹", false, view -> back());
         back.setContentDescription(conversation == null ? "Вернуться к пульту" : "Вернуться к списку чатов");
         header.addView(back, new LinearLayout.LayoutParams(dp(47), dp(44)));
-        var text = chatTitle = activity.label(conversation == null ? standalone == null ? "Чаты на ПК" : "Локальные чаты" : conversation.optString("name"), 20, MainActivity.PAPER, true);
+        var text = chatTitle = activity.label(conversation == null ? standalone == null ? "Чаты на ПК" : "Чаты" : conversation.optString("name"), 20, MainActivity.PAPER, true);
         activity.paintHeader(text, MainActivity.PAPER);
         text.setSingleLine(true);
         text.setEllipsize(TextUtils.TruncateAt.END);
@@ -320,13 +341,20 @@ final class MobileChatScreen {
         list.setPadding(0, dp(5), 0, dp(5));
         list.setStackFromBottom(conversation != null);
         list.setTranscriptMode(ListView.TRANSCRIPT_MODE_DISABLED);
+        refreshPeers();
         adapter = new Rows(conversation != null);
         list.setAdapter(adapter);
         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (conversation == null) {
-                if (position == conversations.size() && moreChats) readChats(true);
-                else if (position < conversations.size()) select(conversations.get(position));
+                // Bind a tap to what was drawn even if a link drops during the gesture.
+                if (view.getTag() instanceof OrbitChatPeers) {
+                    ((OrbitChatPeers) view.getTag()).open(activity);
+                    return;
+                }
+                int index = position - connectedPeers.size();
+                if (index == conversations.size() && moreChats) readChats(true);
+                else if (index >= 0 && index < conversations.size()) select(conversations.get(index));
             } else if (moreHistory && position == 0) readHistory(true);
         });
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
@@ -722,8 +750,8 @@ final class MobileChatScreen {
                     adapter.notifyDataSetChanged();
                     if (at > 0) list.setSelection(at);
                 }
-                setNotice(conversations.isEmpty() ? standalone == null ? "Добавьте контакт или группу в Orbit на ПК." :
-                        "В одной сети обменяйтесь кодами контактов. Для разных сетей выберите «Прямая связь»." : "");
+                setNotice(conversations.isEmpty() && connectedPeers.isEmpty() ? standalone == null ? "Добавьте контакт или группу в Orbit на ПК." :
+                        "Обменяйтесь кодами контактов по Wi-Fi или откройте «Сети», чтобы подключиться через интернет." : "");
             }
             schedule(view == viewGeneration ? 3000 : 0);
         }, error -> readFailed(error, view));
@@ -1307,7 +1335,7 @@ final class MobileChatScreen {
         int historyOffset() { return detail && moreHistory ? 1 : 0; }
 
         JSONObject at(int index) {
-            int row = index - historyOffset();
+            int row = index - historyOffset() - (detail ? 0 : connectedPeers.size());
             var data = detail ? history : conversations;
             return row >= 0 && row < data.size() ? data.get(row) : null;
         }
@@ -1318,13 +1346,21 @@ final class MobileChatScreen {
         }
 
         @Override public int getCount() {
-            return detail ? history.size() + historyOffset() : conversations.size() + (moreChats ? 1 : 0);
+            return detail ? history.size() + historyOffset() : connectedPeers.size() + conversations.size() + (moreChats ? 1 : 0);
         }
 
-        @Override public Object getItem(int position) { return at(position); }
+        @Override public Object getItem(int position) {
+            return !detail && position < connectedPeers.size() ? connectedPeers.get(position) : at(position);
+        }
         @Override public long getItemId(int position) { return position; }
 
         @Override public View getView(int position, View recycled, ViewGroup parent) {
+            if (!detail && position < connectedPeers.size()) {
+                var peer = connectedPeers.get(position);
+                var view = chatRow(peer.name, peer.detail, peer.unread, false);
+                view.setTag(peer);
+                return view;
+            }
             JSONObject row = at(position);
             if (row == null) {
                 var more = activity.label(detail ? "Показать ранние сообщения" : "Ещё чаты", 13, MainActivity.MINT, true);
@@ -1337,12 +1373,20 @@ final class MobileChatScreen {
     }
 
     private View chatRow(JSONObject row) {
+        boolean group = row.optBoolean("group");
+        return chatRow(row.optString("name"), row.optBoolean("invited") ? "Приглашение" :
+                group ? "Группа" : "Личный чат", row.optInt("unread"), group);
+    }
+
+    private View chatRow(String titleText, String subtitle, int unread, boolean group) {
         var frame = new LinearLayout(activity);
         frame.setPadding(0, dp(3), 0, dp(3));
-        var title = activity.label(row.optString("name"), 15, MainActivity.PAPER, true);
+        var title = activity.label(titleText, 15, MainActivity.PAPER, true);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        var detail = activity.label(row.optBoolean("invited") ? "Приглашение" : row.optBoolean("group") ? "Группа" : "Личный чат", 11, MainActivity.MUTED, false);
+        var detail = activity.label(subtitle, 11, MainActivity.MUTED, false);
+        detail.setSingleLine(true);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
         var name = activity.column();
         name.addView(title);
         activity.add(name, detail, 2);
@@ -1350,12 +1394,11 @@ final class MobileChatScreen {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(12), dp(9), dp(12), dp(9));
         var look = activity.connectionTheme();
-        int unread = row.optInt("unread");
         bar.setBackground(MobileConnections.glass(activity, look, 18, unread > 0));
-        var avatar = activity.label(initial(row.optString("name")), 16, MainActivity.PAPER, true);
+        var avatar = activity.label(initial(titleText), 16, MainActivity.PAPER, true);
         avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(MobileConnections.glass(activity, look, row.optBoolean("group") ? 13 : 24, true));
+        avatar.setBackground(MobileConnections.glass(activity, look, group ? 13 : 24, true));
         var place = new LinearLayout.LayoutParams(dp(40), dp(40));
         place.rightMargin = dp(11);
         bar.addView(avatar, place);

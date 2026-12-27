@@ -130,6 +130,12 @@ func startPanelMode(dir string, groupOnly bool) (*panel, error) {
 	if err != nil {
 		return nil, err
 	}
+	return servePanel(dir, string(b), groupOnly, nil, "")
+}
+
+// An Android group conversation gets an independent, single-ticket origin.
+// It never exposes group administration, pairing, VPN control or the direct engine.
+func servePanel(dir, device string, groupOnly bool, pinnedGroup *groupService, ticket string) (*panel, error) {
 	page, err := panelFiles.ReadFile("index.html")
 	if err != nil {
 		return nil, err
@@ -148,8 +154,10 @@ func startPanelMode(dir string, groupOnly bool) (*panel, error) {
 	host := ln.Addr().String()
 	origin := "http://" + host
 	prefix := "/" + unique(24) + "/"
-	p := &panel{Engine: newEngine(string(b)), url: origin + prefix}
-	if groupOnly { p.group.folder=dir }
+	p := &panel{Engine: newEngine(device), url: origin + prefix}
+	if groupOnly {
+		p.group.folder = dir
+	}
 	server := &http.Server{ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	p.server = server
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,9 +172,20 @@ func startPanelMode(dir string, groupOnly bool) (*panel, error) {
 			http.NotFound(w, r)
 			return
 		}
+		if pinnedGroup != nil {
+			pinnedGroup.serveMedia(ticket, path, page, w, r)
+			return
+		}
 		if groupOnly {
-			if path == "group" {
+			if path == "group" && r.Header.Get("Origin") == "" && r.Header.Get("Sec-Fetch-Site") == "" {
 				p.group.serve(w, r)
+			} else if tail, found := strings.CutPrefix(path, "peer/"); found {
+				peer, resource, ok := strings.Cut(tail, "/")
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				p.group.serveMedia(peer, resource, page, w, r)
 			} else {
 				http.NotFound(w, r)
 			}

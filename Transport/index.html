@@ -566,8 +566,9 @@ document.addEventListener?.('DOMContentLoaded',()=>{
   const fields=byId('directFields');
   fields.prepend(byId('stunBox'),byId('connectionModes'));
   fields.append(byId('legacyOption'));
-  byId('networkMode').lastChild.textContent='Временный VPN';
-  byId('openNetwork').lastChild.textContent='Временный VPN с другом';
+  byId('chatMode').lastChild.textContent='Только Orbit';
+  byId('networkMode').lastChild.textContent='Полноценный VPN';
+  byId('openNetwork').lastChild.textContent='Режим VPN';
   byId('chatPanel').querySelector('details .stack').append(byId('openNetwork'));
   byId('directOptions').hidden=false;
   byId('legacy').onchange=setup;
@@ -654,14 +655,14 @@ function setup() {
   pressed('internetRoute',stun);
   if(desktopHome) {
     const legacy=!receiving&&checked('legacy');
-    put('heroTitle',shareNetwork?'Временный VPN':'Прямая связь');
-    put('heroText',shareNetwork?'Связь двух устройств до конца сеанса. Для доступа к сети нужно согласие обоих.'
+    put('heroTitle',shareNetwork?'Полноценный VPN':'Только Orbit');
+    put('heroText',shareNetwork?'Все функции Orbit и доступ к играм и службам друг друга по IP. Оба участника отдельно подтверждают VPN.'
       :legacy?'Текстовый чат с другом, у которого установлена версия Orbit 2.3.'
-      :'Чат, звонки и файлы напрямую между двумя устройствами. VPN для этого не нужен.');
+      :'Сообщения, звонки, показ экрана и файлы. Друг появится в «Чатах» сразу после сверки.');
     show('directStep',!receiving);
     put('directStep','Отправьте код другу и вставьте его ответ. Затем сверьте три группы символов.');
     put('beginText',receiving?'Подготовить ответ':'Получить код');
-    put('optionLabel',shareNetwork?'Временный VPN':legacy?'Совместимость с Orbit 2.3':'Дополнительно');
+    put('optionLabel',shareNetwork?'Доступ по IP':legacy?'Совместимость с Orbit 2.3':'Дополнительно');
     show('compatHint',shareNetwork);
   } else {
     put('heroTitle',shareNetwork?'Общая сеть':'Связь напрямую');
@@ -879,7 +880,7 @@ byId('clear').onclick=()=>{
   if(confirm('Удалить историю и все тексты без подтверждения из памяти Orbit? Файлы, уже сохранённые на устройстве, останутся.')) command('clear');
 };
 byId('hangup').onclick=()=>{
-  if(!session||confirm(desktopHome?'Завершить прямую связь? Звонок, передача файлов и временный VPN этого сеанса остановятся.'
+  if(!session||confirm(desktopHome?'Отключить друга? Звонок, передача файлов и VPN этого сеанса остановятся.'
     :'Завершить сеанс на этом устройстве? Звонок, передача файлов и общая сеть будут отключены.')) command('stop');
 };
 byId('mismatch').onclick=()=>command('stop');
@@ -956,7 +957,7 @@ function renderNetwork() {
   if(!expanded) { lastNet=''; return }
   byId('network').classList.toggle('incoming',incoming);
   const title=incoming?'Друг предлагает общую сеть':n?.Active?'Сеть подключена':'Общая сеть';
-  put('netTitle',desktopHome?(incoming?'Друг предлагает временный VPN':n?.Active?'Временный VPN подключён':'Временный VPN'):title);
+  put('netTitle',desktopHome?(incoming?'Друг предлагает включить VPN':n?.Active?'VPN подключён':'Полноценный VPN'):title);
   const ready=n&&n.Local&&n.Remote&&n.Ready;
   let info;
   if(!n) info='Проверяем доступность сети…';
@@ -972,7 +973,7 @@ function renderNetwork() {
   put('netHint',info);
   show('netWarning',!!n?.Supported&&!n.Active);
   show('netRequest',!!n?.Supported&&!n.Local&&!n.Active);
-  put('netRequest',desktopHome?(incoming?'Разрешить временный VPN':'Предложить временный VPN')
+  put('netRequest',desktopHome?(incoming?'Разрешить VPN':'Предложить VPN')
     :incoming?'Разрешить общую сеть':'Предложить общую сеть');
   show('netStart',!!ready&&!n.Active&&!n.Starting);
   show('netStop',engaged);
@@ -1199,7 +1200,7 @@ async function refresh() {
     else if(!startWait) startWait=Date.now();
     const legacy=!!(token&&!t.Capable&&Date.now()-startWait>=3000);
     if(token&&((t.Capable&&t.LocalOK&&t.RemoteOK)||legacy)) {
-      if(Date.now()>=nextNetwork) {
+      if(!v.GroupPeer && Date.now()>=nextNetwork) {
         let n;
         try { n=await json('network') } catch { n=null }
         if(tick!==revision) return;
@@ -1222,7 +1223,11 @@ async function refresh() {
     lock();
   } finally {
     inFlight=false;
-    if(!busy&&!suspended) timer=setTimeout(refresh,dirty?0:view.Running||lost?450:1800);
+    // A background chat still receives calls on the event stream. Keep idle
+    // state polls inexpensive without slowing down active transfers or media.
+    const calm = window.orbitQuiet && !lost && byId('orbitCall')?.dataset.state === 'idle' &&
+      !['chosen','incoming','offered','sending','receiving','saving'].includes(byId('bulkPanel')?.dataset.phase);
+    if(!busy&&!suspended) timer=setTimeout(refresh,dirty?0:calm?2400:view.Running||lost?450:1800);
   }
 }
 let incoming='';

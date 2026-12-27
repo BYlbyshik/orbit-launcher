@@ -25,6 +25,10 @@ internal sealed record RoomSignal(string Type,string Room="",string Name="",bool
         {
             if (JsonSerializer.Deserialize<RoomSignal>(Decode(payload)) is not
                 {Room:not null,Name:not null,Run:not null,Code:not null} v) return null;
+            if (v.Type=="profile")
+                return v == new RoomSignal("profile",Name:v.Name) && v.Name.Length is > 0 and <= 48 &&
+                    v.Name.Trim()==v.Name && !v.Name.Any(c=>char.IsControl(c) ||
+                    char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format) ? v : null;
             if (v.Type=="query") return v==new RoomSignal("query") ? v : null;
             if (v.Room.Length!=24 || !v.Room.All(char.IsAsciiHexDigit)) return null;
             if (v.Type=="withdraw") return v==new RoomSignal("withdraw",v.Room) ? v : null;
@@ -119,6 +123,15 @@ sealed partial class TransportWindow
     internal void ReceiveSignal(string peer,string data)
     {
         if (closed || NetworkPeerName(peer)==null || RoomSignal.Read(data) is not {} msg) return;
+        if (msg.Type=="profile")
+        {
+            if (peer==DirectPeer && pairedName!=msg.Name)
+            {
+                pairedName=msg.Name;
+                InboxChanged();
+            }
+            return;
+        }
         if (msg.Type=="show")
         {
             bool different=!cards.TryGetValue(peer,out var old) || old.Signal!=msg;

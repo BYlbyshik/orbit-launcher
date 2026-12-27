@@ -46,7 +46,11 @@ import org.json.JSONObject;
 import lab.orbit.net.Lab;
 
 /** Separate from the paired PC, LAN messenger and their persistent identities. */
-public final class TransportActivity extends Activity {
+public class TransportActivity extends Activity {
+    private final boolean grouped = this instanceof GroupConversationActivity;
+    private String memberTicket = "";
+    String bulkInfo() { return grouped ? Lab.groupPeerBulkInfo(memberTicket) : Lab.bulkInfo(); }
+
     private static final int MEDIA = 611, VPN = 612;
     private MobileAppearance look;
     private static final ExecutorService core = Executors.newSingleThreadExecutor();
@@ -87,12 +91,21 @@ public final class TransportActivity extends Activity {
         surface = new LinearLayout(this);
         surface.setBackgroundColor(look.background);
         surface.setOrientation(LinearLayout.VERTICAL);
-        surface.addView(MobileConnections.header(this, "Прямая связь", this::leave), -1, -2);
-        status = label("Открываем прямую связь…", look.headerMuted(), 15);
+        surface.addView(MobileConnections.header(this, this::leave), -1, -2);
+        status = label("Открываем подключение…", look.headerMuted(), 15);
         surface.addView(status, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(surface);
         if (!available(this)) { fail(); return; }
-        String directory = getDir("transport", MODE_PRIVATE).getAbsolutePath();
+        final String directory;
+        if (grouped) {
+            var intent = getIntent();
+            var group = NetworkSession.current();
+            String ticket = intent.getStringExtra("ticket");
+            directory = group == null ? null : group.mediaDirectory(intent.getStringExtra("profile"),
+                    intent.getStringExtra("peer"), ticket);
+            if (directory == null) { notice("Соединение с участником изменилось."); finish(); return; }
+            memberTicket = ticket;
+        } else directory = getDir("transport", MODE_PRIVATE).getAbsolutePath();
         core.execute(() -> {
             try {
                 String styles = asset("direct-theme.css") + "\n" + asset("direct-mobile.css") + palette();
@@ -101,8 +114,9 @@ public final class TransportActivity extends Activity {
                         MobileAppearance.textOn(look.surface)==android.graphics.Color.WHITE ? "dark" : "light") +
                         "';root.style.colorScheme=root.dataset.orbit;const style=document.createElement('style');" +
                         "style.textContent=" + JSONObject.quote(styles) + "; document.head.append(style)})();\n" +
+                        (grouped ? "document.documentElement.dataset.orbitGroup='true';" : "") +
                         asset("direct-mobile.js") + "\n" + asset("direct-photo.js");
-                String location = Lab.start(directory);
+                String location = grouped ? Lab.groupPeerOpen(directory, memberTicket) : Lab.start(directory);
                 runOnUiThread(() -> attach(location));
             } catch (LinkageError | RuntimeException | IOException unavailable) { runOnUiThread(this::fail); }
         });
@@ -171,6 +185,7 @@ public final class TransportActivity extends Activity {
 
     private void detachDirectory() {
         if (directSession.isEmpty()) return;
+        OrbitChatPeers.disconnect(directSession);
         directSession = "";
         NetworkDiscovery.directClosed(this);
     }
@@ -192,15 +207,23 @@ public final class TransportActivity extends Activity {
         @JavascriptInterface public void session(String id) {
             if (id == null || !id.isEmpty() && !SESSION.matcher(id).matches()) return;
             runOnUiThread(() -> {
-                if (!current() || directSession.equals(id)) return;
+                if (grouped || !current() || directSession.equals(id)) return;
                 detachDirectory();
                 if (id.isEmpty()) return;
                 directSession = id;
+                OrbitChatPeers.connect(id);
                 NetworkDiscovery.directReady(TransportActivity.this, id, data -> {
                     if (!current() || !directSession.equals(id) || !payload(data)) return false;
                     owner.evaluateJavascript("window.OrbitMobilePanel?.send('" + id + "','" + data + "')", null);
                     return true;
                 });
+            });
+        }
+
+        @JavascriptInterface public void unread(String id, int count) {
+            if (id == null || !SESSION.matcher(id).matches() || count < 0 || count > 100) return;
+            runOnUiThread(() -> {
+                if (current() && directSession.equals(id)) OrbitChatPeers.unread(id, count);
             });
         }
 
@@ -290,7 +313,7 @@ public final class TransportActivity extends Activity {
 
     void confirm(String message, String action, Runnable accepted, Runnable cancelled) {
         if (!visible() || prompt != null || asking || waiting != null) { cancelled.run(); return; }
-        var dialog = new AlertDialog.Builder(this).setTitle("Прямая связь").setMessage(message)
+        var dialog = new AlertDialog.Builder(this).setTitle("Сеть Orbit").setMessage(message)
                 .setPositiveButton(action, (d, which) -> {
                     if (visible()) accepted.run(); else cancelled.run();
                 }).setNegativeButton("Отмена", (d, which) -> cancelled.run())
@@ -354,7 +377,7 @@ public final class TransportActivity extends Activity {
     }
 
     void connect(String session) {
-        if (!visible()) return;
+        if (grouped || !visible()) return;
         var peer = TransportVpnService.Peer.ready(session);
         if (peer == null) { notice("Сначала подтвердите игровую сеть на обоих устройствах."); return; }
         confirm("Подключить игровую сеть с собеседником? Разрешён только адрес " + peer.remote +
@@ -381,21 +404,56 @@ public final class TransportActivity extends Activity {
         } else if (files != null) files.result(request, result, data);
     }
 
+    void showChats() {
+        if (asking || waiting != null || prompt != null) return;
+        if (!visible()) { goToChats(); return; }
+        page.evaluateJavascript("window.OrbitMobilePanel?.route()", result -> {
+            if (!visible()) return;
+            if ("\"call\"".equals(result))
+                confirm("При переходе к списку чатов звонок завершится. Перейти?", "Перейти",
+                        this::goToChats, () -> {});
+            else goToChats();
+        });
+    }
+
+    private void goToChats() {
+        MobileConnections.chats(this);
+        if (grouped) finish();
+    }
+
+    private void goToNetworks(String code) {
+        MobileConnections.open(this, true, code);
+        if (grouped) finish();
+    }
+
     void showNetworks() {
         if (asking || waiting != null || prompt != null) return;
-        if (!visible()) { MobileConnections.open(this, true, null); return; }
+        if (!visible()) { goToNetworks(null); return; }
         page.evaluateJavascript("window.OrbitMobilePanel?.route()", result -> {
             if (!visible()) return;
             if ("\"call\"".equals(result)) {
                 confirm("При переходе к сетям звонок завершится. Перейти?", "Перейти",
-                        () -> MobileConnections.open(this, true, null), () -> {});
+                        () -> goToNetworks(null), () -> {});
             } else if (result != null && result.length() <= 28002 && result.matches("\"(?:OG3|GA3)\\.[0-9a-zA-Z_-]+\"")) {
-                MobileConnections.open(this, true, result.substring(1, result.length() - 1));
-            } else MobileConnections.open(this, true, null);
+                goToNetworks(result.substring(1, result.length() - 1));
+            } else goToNetworks(null);
         });
     }
 
     private void leave() {
+        // A verified WebView stays in this task, with the same pairing and
+        // session. Only the explicit End action disconnects the peer.
+        if (grouped) {
+            if (!visible()) { finish(); return; }
+            page.evaluateJavascript("window.OrbitMobilePanel?.route()", result -> {
+                if (!visible()) return;
+                if ("\"call\"".equals(result))
+                    confirm("Завершить звонок и вернуться в чат?", "Завершить", this::finish, () -> {});
+                else finish();
+            });
+            return;
+        }
+        if (!directSession.isEmpty()) { showChats(); return; }
         if (!visible()) { finish(); return; }
         page.evaluateJavascript("window.OrbitMobilePanel?.route()", result -> {
             if (!visible()) return;
@@ -414,7 +472,7 @@ public final class TransportActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (page != null) page.onResume();
-        if (visible()) page.evaluateJavascript("window.OrbitTransport?.refresh?.()", null);
+        if (visible()) page.evaluateJavascript("window.OrbitMobilePanel?.seen();window.OrbitTransport?.refresh?.()", null);
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
@@ -438,7 +496,7 @@ public final class TransportActivity extends Activity {
         disposePage();
         releaseTransport();
         status.setVisibility(View.VISIBLE);
-        status.setText("Прямая связь сейчас недоступна. Вернитесь в Orbit и попробуйте ещё раз.");
+        status.setText("Подключение сейчас недоступно. Вернитесь в Orbit и попробуйте ещё раз.");
     }
 
     private void disposePage() {
@@ -460,11 +518,23 @@ public final class TransportActivity extends Activity {
         if (released) return;
         released = true;
         waiting = null;
+        if (grouped) {
+            if (!memberTicket.isEmpty()) core.execute(() -> {
+                try { Lab.groupPeerClose(memberTicket); }
+                catch (RuntimeException | LinkageError ignored) {}
+            });
+            return;
+        }
         TransportVpnService.end(this);
         core.execute(() -> {
             try { Lab.stopLab(); }
             catch (LinkageError | RuntimeException ignored) { }
         });
+    }
+
+    @Override public void finish() {
+        if (grouped) releaseTransport();
+        super.finish();
     }
 
     @Override protected void onDestroy() {

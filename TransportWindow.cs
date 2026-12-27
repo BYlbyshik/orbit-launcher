@@ -39,6 +39,10 @@ sealed class TransportAddress
         return new(line, host);
     }
 
+    internal TransportAddress? Peer(string ticket) =>
+        ticket.Length == 24 && ticket.All(char.IsAsciiHexDigitLower) && !Root.Contains("/peer/",StringComparison.Ordinal)
+            ? new(Root + "peer/" + ticket + "/",origin) : null;
+
     internal bool OwnsOrigin(string source) => source == Root || source == origin || source == origin + "/";
     internal bool OwnsBlob(string address)
     {
@@ -50,6 +54,7 @@ sealed class TransportAddress
     internal bool Allows(string method, string address)
     {
         if (!address.StartsWith(Root, StringComparison.Ordinal)) return method == "GET" && OwnsBlob(address);
+        if (method == "POST" && Root.Contains("/peer/", StringComparison.Ordinal) && address[Root.Length..] == "network") return false;
         return (method, address[Root.Length..]) switch
         {
             ("GET", "" or "state" or "exchange" or "extensions" or "network" or "licenses") => true,
@@ -153,7 +158,7 @@ sealed class TransportSession
 
     internal bool Submit(TransportFileChoice choice, string selectedPath, bool overwrite)
     {
-        if (group || stop.IsCancellationRequested || Ended.IsCompleted ||
+        if (stop.IsCancellationRequested || Ended.IsCompleted ||
             !Ready.IsCompletedSuccessfully || Ready.Result == null) return false;
         byte[]? frame = choice.Encode(selectedPath, overwrite);
         if (frame == null) return false;
@@ -321,7 +326,7 @@ sealed partial class OrbitSession
         if (!TransportWindow.Available) { ChatFromMenu(); return; }
         if (preview || exiting) return;
         HideLauncherImmediately();
-        ConnectionCenter().Present();
+        ConnectionCenter().OpenCurrentThread();
     }
 
     TransportWindow ConnectionCenter()
@@ -337,7 +342,7 @@ sealed partial class OrbitSession
             transportWindow.Closing += (_, e) =>
             {
                 if (exiting || transportWindow is not { IsVisible:true } center ||
-                    !(localCall is { InCenter:true } || center.State.HasCall)) return;
+                    !(localCall is { InCenter:true } || center.DisplayState.HasCall)) return;
                 if (MessageBox.Show(center, "Завершить звонок и закрыть окно? Если выбрать «Нет», разговор продолжится в фоне.",
                     "Звонок Orbit", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes) return;
                 e.Cancel = true;
@@ -376,7 +381,7 @@ sealed partial class TransportWindow : Window
     internal TransportState State { get; private set; } = TransportState.Empty;
     internal event Action? Changed;
     internal Func<bool>? CanStartMedia { get; set; }
-    bool MediaAvailable => CanStartMedia?.Invoke() != false;
+    bool MediaAvailable => CanStartMedia?.Invoke() != false && ActiveRoomCall == null;
     string? noteTag;
     bool CanRecord => State.Verified && !State.HasCall && !State.Paused && MediaAvailable;
     void StopNote()
@@ -388,6 +393,7 @@ sealed partial class TransportWindow : Window
     internal DirectPhoneRelay Phone { get; }
     internal void RefreshMediaAccess()
     {
+        RefreshRoomControls();
         Phone.Check();
         if (!MediaAvailable) StopNote();
         Post(MediaAvailable ? "available" : "busy");
@@ -402,14 +408,16 @@ sealed partial class TransportWindow : Window
         Phone.Check(false);
         State=next with { PhoneDevice=Phone.Device };
         if (previous.Key!=State.Key || (noteTag!=null && !CanRecord)) StopNote();
-        if (previous!=State) { DrawTabs(); Changed?.Invoke(); }
+        if (previous!=State) { DrawTabs(); InboxChanged(); Changed?.Invoke(); RefreshRoomControls(); }
     }
 
     // The status packet is metadata only. Phone SDP has a separate, bounded
     // path scoped to the current document, verified pair, call and bridge.
     // The WPF key stays in this process and is never the transport/session ID.
-    void ReadStatus(string? value)
+    void ReadStatus(string? value, RoomPage? room = null)
     {
+        int priorLink = room?.Pair ?? link, priorCall = room?.Call ?? generation, priorTotal = room?.Count ?? received;
+        var priorState = room?.Status ?? State;
         if (value is not { Length: > 0 and <= 72 }) return;
         string[] fields = value.Split('|');
         static bool Number(string field, out int result) =>
@@ -417,8 +425,8 @@ sealed partial class TransportWindow : Window
         if (fields.Length != 6 || fields[0] != "direct1" ||
             !Number(fields[1], out int pair) || !Number(fields[2], out int call) ||
             !Number(fields[4], out int flags) || !Number(fields[5], out int total) ||
-            pair < link || call < generation || flags > 63 ||
-            (pair == link ? total < received : call <= generation)) return;
+            pair < priorLink || call < priorCall || flags > 63 ||
+            (pair == priorLink ? total < priorTotal : call <= priorCall)) return;
 
         string phase = fields[3];
         if (phase is not ("idle" or "ringing" or "dialing" or "connecting" or "connected")) return;
@@ -427,7 +435,17 @@ sealed partial class TransportWindow : Window
         if ((!verified && (phase != "idle" || flags != 0)) || (muted && !canMute) ||
             (phase is "idle" or "ringing" && canMute) || (phase == "idle" && video)) return;
 
-        bool samePair = pair == link;
+        bool samePair = pair == priorLink;
+        if (room != null)
+        {
+            string roomKey = call == priorCall && samePair ? priorState.Key : Guid.NewGuid().ToString("N");
+            room.Pair = pair;
+            room.Call = call;
+            room.Count = total;
+            room.Status = new TransportState(roomKey, verified, phase, paused, muted, canMute, video, 0);
+            if (room.Status != priorState) RoomCallChanged(room);
+            return;
+        }
         bool refreshPeers = !samePair || State.Verified != verified || State.Paused != paused;
         int unread = !verified || (Showing && IsActive) ? 0 :
             samePair ? State.Unread + (total - received) : total;
@@ -437,6 +455,9 @@ sealed partial class TransportWindow : Window
         received = total;
         bool phoneReady=(flags & 32)!=0 && verified && !paused && phase=="connected" && canMute;
         UpdateState(new TransportState(key, verified, phase, paused, muted, canMute, video, unread, phoneReady));
+        if (!samePair) pairedName = null;
+        if (!samePair || State.Verified != priorState.Verified || (verified && priorState.Paused && !paused))
+            DirectConversationChanged();
         if (refreshPeers) RefreshNetworkDirectory();
     }
 
@@ -455,7 +476,7 @@ sealed partial class TransportWindow : Window
 
     internal bool TryControl(string key, string action)
     {
-        var state = State;
+        var state = DisplayState;
         if (!state.Verified || !state.HasCall || key != state.Key) return false;
         bool allowed = action switch
         {
@@ -466,11 +487,20 @@ sealed partial class TransportWindow : Window
             _ => false
         };
         // Recheck the two epochs and the target state inside the document too.
+        if (ActiveRoomCall is { } room && room.Status.Key == key)
+            return allowed && room.Send(FormattableString.Invariant($"{room.Pair}|{room.Call}|{action}"));
         return allowed && Post(FormattableString.Invariant($"{link}|{generation}|{action}"));
     }
 
     internal void PresentCall()
     {
+        if (ActiveRoomCall is { } room && room.Status.Key == DisplayState.Key)
+        {
+            SelectThread(room.Key);
+            BringForward();
+            room.Send("show");
+            return;
+        }
         Present();
         showCall = !Post("show");
     }
@@ -500,13 +530,14 @@ sealed partial class TransportWindow : Window
     void SendPalette()
     {
         if (!closed && IsLoaded) Native.SetDarkTitle(this, !OrbitPalette.IsLight);
+        foreach (var room in roomPages.Values) room.Send("palette|" + PageColors());
         if (closed || !ready || view is null) return;
         Post("palette|" + PageColors());
     }
 
     void UpdateForeground()
     {
-        bool foreground = DirectActive;
+        bool foreground = Showing && IsActive;
         if (foreground && State.Ringing) DirectFocused?.Invoke();
         RefreshMediaAccess();
         Post(foreground ? "foreground" : "background");
@@ -554,6 +585,7 @@ sealed partial class TransportWindow : Window
             signalLifetime.Dispose();
             OrbitPalette.Changed -= SendPalette;
             ClearDraft();
+            DropRoomViews();
             network?.Close();
             Stop();
         };
@@ -602,6 +634,7 @@ sealed partial class TransportWindow : Window
         received = 0;
         showCall = false;
         UpdateState(TransportState.Empty);
+        if (RemoteSelected && !networkVisible && !closed) ReturnToChats();
         RefreshNetworkDirectory();
         if (view is not { } page) return;
         view = null;
@@ -623,7 +656,7 @@ sealed partial class TransportWindow : Window
     async void Open()
     {
         if (closed || session != null) return;
-        message.Text = "Открываем прямую связь…";
+        message.Text = "Открываем подключение…";
         stage.Background = Background;
         retry.Visibility = Visibility.Collapsed;
         var active = session = new TransportSession();
@@ -637,18 +670,30 @@ sealed partial class TransportWindow : Window
                 return;
             }
             _ = ObserveExit(active);
+            await LoadPage(active,endpoint,null);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException)
+        { Fail(active,"Не удалось открыть подключение."); }
+    }
+
+    async Task LoadPage(TransportSession active, TransportAddress endpoint, RoomPage? room)
+    {
+        bool Current() => room != null ? CurrentRoom(room) : !closed && session == active;
+        try
+        {
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(Catalog.Data, "TransportRuntime"));
-            if (session != active) return;
+            if (!Current()) return;
             var options = environment.CreateCoreWebView2ControllerOptions();
             options.IsInPrivateModeEnabled = true;
-            var page = view = new WebView2CompositionControl
+            var page = new WebView2CompositionControl
             {
                 DefaultBackgroundColor = PageBackground,
                 AllowExternalDrop = false, IsHitTestVisible = false
             };
-            stage.Children.Insert(0, page);
+            if (room == null) { view=page; stage.Children.Insert(0, page); }
+            else { room.Page=page; room.Content.Children.Insert(0, page); }
             await page.EnsureCoreWebView2Async(environment, options);
-            if (session != active) return;
+            if (!Current()) return;
             using var script = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Bridge")
                 ?? throw new FileNotFoundException());
             using var theme = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Theme")
@@ -657,17 +702,18 @@ sealed partial class TransportWindow : Window
                 .Replace("__ORBIT_COLORS__", PageColors(), StringComparison.Ordinal)
                 .Replace("/*orbit-theme*/\"\"", JsonSerializer.Serialize(theme.ReadToEnd()), StringComparison.Ordinal);
             await page.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(bridge);
-            if (session != active) return;
+            if (!Current()) return;
             using var composer = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Compose")
                 ?? throw new FileNotFoundException());
             await page.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(composer.ReadToEnd());
-            if (session != active) return;
-            Navigate(active, page, environment, endpoint);
+            if (!Current()) return;
+            Navigate(active, page, environment, endpoint, room);
         }
         catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or DllNotFoundException or
             InvalidOperationException or COMException or UnauthorizedAccessException or IOException or
             ArgumentException or NotSupportedException or OperationCanceledException)
         {
+            if (room != null) { FailRoom(room); return; }
             Fail(active, ex is WebView2RuntimeNotFoundException
                 ? "Для прямой связи требуется Microsoft Edge WebView2 Runtime."
                 : "Не удалось открыть интерфейс прямой связи.");
@@ -680,7 +726,7 @@ sealed partial class TransportWindow : Window
         Fail(active, "Модуль прямой связи остановлен. Открыть заново?");
     }
 
-    void Navigate(TransportSession active, WebView2CompositionControl page, CoreWebView2Environment environment, TransportAddress endpoint)
+    void Navigate(TransportSession active, WebView2CompositionControl page, CoreWebView2Environment environment, TransportAddress endpoint, RoomPage? room)
     {
         var browser = page.CoreWebView2;
         var settings = browser.Settings;
@@ -696,14 +742,35 @@ sealed partial class TransportWindow : Window
         settings.IsBuiltInErrorPageEnabled = false;
         settings.IsSwipeNavigationEnabled = false;
 
-        bool Live() => session == active && !active.Ended.IsCompleted && ready && browser.Source == endpoint.Root;
-        bool UserHere() => Showing && IsActive && Live();
+        bool Current() => !closed && !active.Ended.IsCompleted && (room == null ? session == active : CurrentRoom(room));
+        bool LoadedPage() => room?.Ready ?? ready;
+        bool Live() => Current() && LoadedPage() && browser.Source == endpoint.Root;
+        bool UserHere() => (room == null ? Showing : ReadingRoom && room.Key == SelectedThread && room.Content.IsVisible) && IsActive && Live();
+        TransportState Snapshot() => room?.Status ?? State;
+        bool AvailableNow() => room == null ? MediaAvailable : RoomAvailable(room);
+        void Failed(string message)
+        {
+            if (room == null) Fail(active,message);
+            else FailRoom(room);
+        }
         browser.WebMessageReceived += (_, args) =>
         {
             if (!Live() || args.Source != endpoint.Root) return;
             try
             {
                 string? packet = args.TryGetWebMessageAsString();
+                if (room != null)
+                {
+                    if (packet?.StartsWith("bulk1|", StringComparison.Ordinal) == true)
+                    {
+                        if (UserHere() && TransportFileChoice.Parse(packet, active.PickerTag) is { } selected)
+                            ChooseFile(active,selected,UserHere,room);
+                    }
+                    else if (packet?.StartsWith("note1|",StringComparison.Ordinal)==true)
+                        RoomNote(room,packet,UserHere());
+                    else ReadStatus(packet,room);
+                    return;
+                }
                 if (packet is {Length: <= 43040} && packet.StartsWith("network1|",StringComparison.Ordinal))
                 {
                     string prefix="network1|"+link+"|";
@@ -744,15 +811,26 @@ sealed partial class TransportWindow : Window
         bool loading = false;
         browser.NavigationStarting += (_, args) =>
         {
-            if (loading || session != active || args.Uri != endpoint.Root) args.Cancel = true;
+            if (loading || !Current() || args.Uri != endpoint.Root) args.Cancel = true;
             else loading = true;
         };
         browser.NavigationCompleted += (_, args) =>
         {
-            if (session != active || ready || !loading) return;
+            if (!Current() || LoadedPage() || !loading) return;
             if (!args.IsSuccess || browser.Source != endpoint.Root)
             {
-                Dispatcher.InvokeAsync(() => Fail(active, "Страница прямой связи не открылась."));
+                Dispatcher.InvokeAsync(() => Failed("Страница прямой связи не открылась."));
+                return;
+            }
+            if (room != null)
+            {
+                room.Ready = page.IsHitTestVisible = true;
+                room.Prompt.Visibility = Visibility.Collapsed;
+                PlaceRoom(room,SelectedThread == room.Key && networkVisible);
+                RefreshRoomControls();
+                room.Send("sync");
+                if (network?.LookupThread(room.Key) is { } member) room.Send("peer|" + member.Name);
+                if (UserHere()) page.Focus();
                 return;
             }
             ready = true;
@@ -773,19 +851,19 @@ sealed partial class TransportWindow : Window
         browser.ProcessFailed += (_, args) =>
         {
             if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)
-                Dispatcher.InvokeAsync(() => Fail(active, "Окно связи завершило работу."));
+                Dispatcher.InvokeAsync(() => Failed("Окно связи завершило работу."));
         };
         browser.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
             CoreWebView2WebResourceRequestSourceKinds.All);
         browser.WebResourceRequested += (_, args) =>
         {
-            if (session != active || active.Ended.IsCompleted || !endpoint.Allows(args.Request.Method, args.Request.Uri))
+            if (!Current() || !endpoint.Allows(args.Request.Method, args.Request.Uri))
                 args.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Blocked", "");
         };
         // A successful check only permits the built-in screen/window picker.
         // Never preselect a capture source or suppress its consent UI.
         browser.ScreenCaptureStarting += (_, args) =>
-            args.Cancel = !MayShareScreen(State, UserHere(), MediaAvailable, args.OriginalSourceFrameInfo?.Source == endpoint.Root);
+            args.Cancel = !MayShareScreen(Snapshot(), UserHere(), AvailableNow(), args.OriginalSourceFrameInfo?.Source == endpoint.Root);
         browser.PermissionRequested += (_, args) =>
         {
             args.SavesInProfile = false;
@@ -802,18 +880,21 @@ sealed partial class TransportWindow : Window
                 CoreWebView2PermissionKind.Camera => "камеру",
                 _ => null
             };
-            string key = State.Key;
-            string? recording=noteTag;
-            bool Permitted() => State.Key == key && MediaAvailable && (recording is null
-                ? State.HasCall
-                : recording==noteTag && CanRecord && args.PermissionKind==CoreWebView2PermissionKind.Microphone);
+            string key = Snapshot().Key;
+            string? Note() => room == null ? noteTag : room.Note;
+            string? recording=Note();
+            bool Permitted() => Snapshot().Key == key && AvailableNow() && (recording is null
+                ? Snapshot().HasCall
+                : recording==Note() && Snapshot() is { Verified:true, HasCall:false, Paused:false } &&
+                  args.PermissionKind==CoreWebView2PermissionKind.Microphone);
             if (input == null || !UserHere() || !Permitted()) return;
             string prompt=recording is null
-                ? $"Разрешить прямой связи использовать {input} на этом компьютере?\n\nПри сворачивании звонок продолжится. Закрой окно, чтобы завершить сеанс."
+                ? $"Разрешить Orbit использовать {input} на этом компьютере?\n\nПри сворачивании звонок продолжится. Завершить разговор можно кнопкой в чате."
                 : "Включить микрофон для голосового сообщения? До отправки запись можно прослушать или удалить.";
             Ask(args.GetDeferral(), () =>
             {
-                if (UserHere() && Permitted() && Confirm(prompt) && Showing && Live() && Permitted())
+                if (UserHere() && Permitted() && Confirm(prompt) && Live() && Permitted() &&
+                    (room == null ? Showing : ReadingRoom && room.Key == SelectedThread && room.Content.IsVisible))
                     args.State = CoreWebView2PermissionState.Allow;
             });
         };
@@ -823,7 +904,7 @@ sealed partial class TransportWindow : Window
                 args.Uri != endpoint.Root || args.Message.Length > 720) return;
             Ask(args.GetDeferral(), () =>
             {
-                if (UserHere() && Confirm(args.Message) && Showing && Live()) args.Accept();
+                if (UserHere() && Confirm(args.Message) && Live() && (room == null ? Showing : ReadingRoom && room.Key == SelectedThread)) args.Accept();
             });
         };
         browser.DownloadStarting += (_, args) =>
@@ -834,9 +915,9 @@ sealed partial class TransportWindow : Window
             Ask(args.GetDeferral(), () =>
             {
                 if (!UserHere()) return;
-                var picker = new SaveFileDialog { Title = "Сохранить из прямой связи", AddExtension = false,
+                var picker = new SaveFileDialog { Title = "Сохранить вложение", AddExtension = false,
                     OverwritePrompt = true, CheckPathExists = true, FileName = Path.GetFileName(args.ResultFilePath) };
-                if (picker.ShowDialog(this) != true || !Showing || !Live()) return;
+                if (picker.ShowDialog(this) != true || !UserHere()) return;
                 args.ResultFilePath = picker.FileName;
                 args.Cancel = false;
             });
@@ -848,10 +929,11 @@ sealed partial class TransportWindow : Window
         userHere && localDocument && mediaAvailable &&
         state is { Verified: true, Phase: "connected", Paused: false };
 
-    void ChooseFile(TransportSession active, TransportFileChoice choice, Func<bool> userHere)
+    void ChooseFile(TransportSession active, TransportFileChoice choice, Func<bool> userHere, RoomPage? room = null)
     {
-        bool Current() => session == active && link == choice.Link && userHere() &&
-            State is { Verified: true, Paused: false };
+        bool Current() => (room != null ? CurrentRoom(room) : session == active) &&
+            (room?.Pair ?? link) == choice.Link && userHere() &&
+            (room?.Status ?? State) is { Verified: true, Paused: false };
         if (prompting || !Current()) return;
         // Don't enter modal UI from the WebView callback. The pair can change
         // while the native file chooser runs its nested dispatcher loop.

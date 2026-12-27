@@ -20,6 +20,7 @@ internal sealed partial class GroupNetworkWindow
         control.TextChanged+=member=>
         {
             if (meshClosed||coordinator!=control) return;
+            Host.InboxChanged();
             if (member.Length==0)
             {
                 foreach (var id in meshChatButtons.Keys) RefreshChatLabel(id);

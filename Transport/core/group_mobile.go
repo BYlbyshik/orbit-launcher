@@ -10,16 +10,19 @@ import (
 	"sync"
 )
 
-// Android uses the same service and consent state machine as desktop. JNI
-// never exposes a listening HTTP endpoint or a directory selector to a WebView.
+// Android uses the same service and consent state machine as desktop. Only
+// a verified peer's media page can be served to a WebView. The directory
+// and control API are always native.
 // The outer lock serializes profile selection, lifecycle and VpnService callbacks.
 // The inner service lock also protects live updates from transport goroutines.
 type mobileGroup struct {
-	mu      sync.Mutex
-	service *groupService
-	fixed   map[string]string
-	session string
-	started bool
+	mu          sync.Mutex
+	service     *groupService
+	media       *panel
+	mediaTicket string
+	fixed       map[string]string
+	session     string
+	started     bool
 }
 
 type mobileGroupState struct {
@@ -29,7 +32,69 @@ type mobileGroupState struct {
 	MTU     int
 }
 
+func (m *mobileGroup) closePanel() {
+	if m.media != nil {
+		m.media.server.Close()
+		m.media = nil
+		m.mediaTicket = ""
+	}
+}
+
+func (m *mobileGroup) openPeer(folder, ticket string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g := m.service
+	if g == nil || g.folder != folder {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.mediaPeer(ticket) == nil {
+		return ""
+	}
+	if m.media != nil {
+		if m.mediaTicket == ticket {
+			return m.media.url
+		}
+		if g.mediaPeer(m.mediaTicket) != nil {
+			return ""
+		}
+		m.closePanel()
+	}
+	page, err := servePanel("", "", false, g, ticket)
+	if err != nil {
+		return ""
+	}
+	m.media = page
+	m.mediaTicket = ticket
+	return page.url
+}
+
+func (m *mobileGroup) closePeer(ticket string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ticket == m.mediaTicket {
+		m.closePanel()
+	}
+}
+
+func (m *mobileGroup) peerEngine(ticket, session string) *Engine {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.media == nil || m.service == nil || (ticket != "" && ticket != m.mediaTicket) {
+		return nil
+	}
+	g := m.service
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if p := g.mediaPeer(m.mediaTicket); p != nil && (session == "" || p.media.session == session) {
+		return p.engine
+	}
+	return nil
+}
+
 func (m *mobileGroup) reset() {
+	m.closePanel()
 	if m.service != nil {
 		m.service.close()
 	}
@@ -93,7 +158,7 @@ func (m *mobileGroup) snapshot() mobileGroupState {
 		state.Members = []groupMemberView{}
 	}
 	if state.Hints == nil {
-		state.Hints = []groupIdentity{}
+		state.Hints = []groupHint{}
 	}
 	fixed := make(map[string]string)
 	for _, peer := range state.Members {

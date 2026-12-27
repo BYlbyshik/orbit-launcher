@@ -147,7 +147,7 @@ public final class MainActivity extends Activity {
             if (restored == null) AssistantOutbox.purge(this, null);
             busy = false;
             draw();
-            if (getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
+            if (MobileConnections.takeChatsRequest() || getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
             else if (link != null) refresh();
         }, failure -> {
             forgetLink();
@@ -155,7 +155,7 @@ public final class MainActivity extends Activity {
             busy = false;
             feedback = "Сохранённое подключение недоступно. Привяжите телефон заново.";
             draw();
-            if (getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
+            if (MobileConnections.takeChatsRequest() || getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
         });
     }
 
@@ -332,6 +332,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPostResume() {
         super.onPostResume();
+        if (!busy && MobileConnections.takeChatsRequest()) {
+            if (localVisible && localChatScreen != null) localChatScreen.showInbox();
+            else openLocalChats();
+        }
         var action = incomingCallAction;
         incomingCallAction = null;
         if (action == null) return;
@@ -676,7 +680,7 @@ public final class MainActivity extends Activity {
         actions.addView(connect, new LinearLayout.LayoutParams(0, dp(48), 1.3f));
         add(card, actions, 12);
         if (!directAvailable) {
-            var local = button(localOpening ? "Открываем локальные чаты…" : "Локальные чаты", false, view -> openLocalChats());
+            var local = button(localOpening ? "Открываем чаты…" : "Локальные чаты", false, view -> openLocalChats());
             local.setEnabled(!busy && !localOpening);
             add(sections, local, 12);
         }
@@ -1386,7 +1390,7 @@ public final class MainActivity extends Activity {
         stopPresence();
         if (localMessenger != null) { showLocalChats(); return; }
         localOpening = true;
-        update("Открываем локальные чаты…");
+        update("Открываем чаты…");
         draw();
         loadLocalProfile();
     }
@@ -1676,8 +1680,7 @@ public final class MainActivity extends Activity {
         menu.getMenu().add(0, 1, 0, "Обновить панель").setEnabled(!busy);
         menu.getMenu().add(0, 2, 1, "Изменить адрес ПК").setEnabled(!busy);
         menu.getMenu().add(0, 3, 2, "Забыть ПК на телефоне");
-        menu.getMenu().add(0, 4, 3, "Локальные чаты").setEnabled(!busy);
-        if (directAvailable) menu.getMenu().add(0, 10, 4, "Прямая связь");
+        menu.getMenu().add(0, 4, 3, "Чаты на телефоне").setEnabled(!busy);
         if (directAvailable) menu.getMenu().add(0, 11, 4, "Сети");
         menu.getMenu().add(0, 6, 4, "Оформление");
         menu.getMenu().add(0, 9, 8, "Обновления");
@@ -1691,7 +1694,6 @@ public final class MainActivity extends Activity {
             else if (item.getItemId() == 2) changeAddress();
             else if (item.getItemId() == 3) forget();
             else if (item.getItemId() == 4) openLocalChats();
-            else if (item.getItemId() == 10) openDirect();
             else if (item.getItemId() == 11) openNetworks();
             else if (item.getItemId() == 6) showAppearance();
             else if (item.getItemId() == 9) showUpdates();

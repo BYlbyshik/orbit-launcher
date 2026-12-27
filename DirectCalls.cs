@@ -7,12 +7,12 @@ sealed partial class OrbitSession
 {
     // This is a presentation snapshot only. Never share the WebView's keys,
     // pairing codes or text with the LAN messenger or the phone assistant.
-    TransportState DirectState => transportWindow?.State ?? TransportState.Empty;
+    TransportState DirectState => transportWindow?.DisplayState ?? TransportState.Empty;
     TransportState previousDirect = TransportState.Empty;
     Guid directCallId, directMicRevision;
     string? dismissedDirectKey;
 
-    static string DirectTitle(TransportState call) => call.Video ? "Видеозвонок Orbit" : "Прямая связь";
+    static string DirectTitle(TransportState call) => call.Video ? "Видеозвонок Orbit" : "Звонок Orbit";
 
     static string DirectStatus(TransportState call) => call.Paused ? "Восстанавливаем связь" : call.Phase switch
     {
@@ -20,7 +20,7 @@ sealed partial class OrbitSession
         "dialing" => "Вызываем собеседника",
         "connecting" => "Подключаем звонок",
         "connected" => "В разговоре",
-        _ => call.Verified ? "На связи" : "Открыть прямую связь"
+        _ => call.Verified ? "На связи" : "Открыть беседу"
     };
 
     static string DirectDescription(TransportState call) =>
@@ -70,7 +70,7 @@ sealed partial class OrbitSession
     bool TryDirectControl(string key, string action)
     {
         if (preview || exiting || localCall is not null || transportWindow is not { } window ||
-            window.State is not { HasCall: true } call || call.Key.Length == 0 || call.Key != key) return false;
+            window.DisplayState is not { HasCall: true } call || call.Key.Length == 0 || call.Key != key) return false;
         if (action == "open")
         {
             if (call.Ringing) DismissDirectNotice(key);

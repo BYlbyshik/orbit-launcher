@@ -105,7 +105,7 @@ public final class TransportVpnService extends VpnService {
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(getResources().getIdentifier("orbit_glyph", "drawable", getPackageName()))
-                .setContentTitle("Игровая сеть Orbit").setContentText("Прямая связь с одним собеседником")
+                .setContentTitle("Игровая сеть Orbit").setContentText("VPN с одним собеседником")
                 .setContentIntent(PendingIntent.getActivity(this, 0, show, PendingIntent.FLAG_IMMUTABLE))
                 .setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .addAction(new Notification.Action.Builder(null, "Отключить", stop).build()).build();

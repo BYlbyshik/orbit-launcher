@@ -2,7 +2,7 @@
 // No Clipboard API, no filesystem paths, no automatic send or incoming previews.
 (() => {
   'use strict';
-  if (window !== window.top || !/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\/$/i.test(location.href)) return;
+  if (window !== window.top || !/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\/(?:peer\/[0-9a-f]{24}\/)?$/i.test(location.href)) return;
   document.addEventListener('DOMContentLoaded', () => {
     const get = id => document.getElementById(id);
     const composer = get('compose'), message = get('msg'), files = get('orbitFiles');

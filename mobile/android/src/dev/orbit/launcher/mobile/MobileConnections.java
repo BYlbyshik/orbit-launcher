@@ -19,7 +19,7 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
-/** One entrance for the local address book, direct pairing and saved networks. */
+/** Chats is the inbox. Networks owns pairing, profiles and optional IP access. */
 final class MobileConnections {
     private MobileConnections() {}
 
@@ -54,12 +54,33 @@ final class MobileConnections {
             if (network && code != null) next.putExtra("code", code);
             host.startActivity(next.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
         } catch (RuntimeException unavailable) {
-            Toast.makeText(host, network ? "Не удалось открыть сети Orbit." : "Не удалось открыть прямую связь.",
+            Toast.makeText(host, network ? "Не удалось открыть сети Orbit." : "Не удалось открыть подключение.",
                     Toast.LENGTH_SHORT).show();
         }
     }
 
-    static LinearLayout header(Activity host, String selected, Runnable back) {
+    // Only an explicit tap in our own task can request this route. MainActivity
+    // is exported to Android's launcher and must not trust an intent extra.
+    private static boolean returningToChats;
+    static boolean takeChatsRequest() {
+        boolean open = returningToChats;
+        returningToChats = false;
+        return open;
+    }
+
+    static void chats(Activity host) {
+        if (host.isFinishing() || host.isDestroyed()) return;
+        try {
+            returningToChats = true;
+            host.startActivity(new Intent(host, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        } catch (RuntimeException e) {
+            returningToChats = false;
+            Toast.makeText(host, "Не удалось открыть список чатов.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    static LinearLayout header(Activity host, Runnable back) {
         var row = new LinearLayout(host);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(host, 10), dp(host, 4), dp(host, 10), dp(host, 4));
@@ -69,13 +90,14 @@ final class MobileConnections {
         home.setBackground(press(look, glass(host, look, 16, false)));
         row.addView(home, new LinearLayout.LayoutParams(dp(host, 70), dp(host, 48)));
         var box = strip(host, look);
-        boolean group = selected.equals("Сети");
-        var direct = tab(host, look, "Прямая связь", !group, () -> open(host, false, null));
-        var networks = tab(host, look, "Сети", group, () -> {
-            if (host instanceof TransportActivity) ((TransportActivity) host).showNetworks();
-            else open(host, true, null);
+        var chats = tab(host, look, "Чаты", false, () -> {
+            if (host instanceof TransportActivity) ((TransportActivity) host).showChats();
+            else chats(host);
         });
-        box.addView(direct, new LinearLayout.LayoutParams(0, -1, 1.65f));
+        var networks = tab(host, look, "Сети", host instanceof NetworkActivity, () -> {
+            if (host instanceof TransportActivity) ((TransportActivity) host).showNetworks();
+        });
+        box.addView(chats, new LinearLayout.LayoutParams(0, -1, 1));
         box.addView(networks, new LinearLayout.LayoutParams(0, -1, 1));
         var fill = new LinearLayout.LayoutParams(0, dp(host, 48), 1);
         fill.leftMargin = dp(host, 7);
@@ -122,9 +144,8 @@ final class MobileConnections {
     static LinearLayout lanes(MainActivity activity, boolean local, boolean enabled, Runnable chats) {
         var look = theme(activity);
         var row = strip(activity, look);
-        String[] titles = {"Чаты", "Прямая связь", "Сети"};
-        Runnable[] actions = {chats, activity::openDirect, activity::openNetworks};
-        float[] shares = {1, 1.75f, 1};
+        String[] titles = {"Чаты", "Сети"};
+        Runnable[] actions = {chats, activity::openNetworks};
         boolean simple = local || activity.getResources().getConfiguration().screenHeightDp < 420;
         for (int i = 0; i < titles.length; i++) {
             var button = tab(activity, look, titles[i], local && i == 0, actions[i]);
@@ -152,7 +173,7 @@ final class MobileConnections {
                 cell.addView(button, -1, dp(activity, 25));
                 item = cell;
             }
-            var part = new LinearLayout.LayoutParams(0, dp(activity, height), shares[i]);
+            var part = new LinearLayout.LayoutParams(0, dp(activity, height), 1);
             if (i != 0 && !simple) part.leftMargin = dp(activity, 4);
             row.addView(item, part);
         }
@@ -180,10 +201,6 @@ final class MobileConnections {
                 canvas.drawRoundRect(2, 3, 22, 18, 6, 6, paint);
                 canvas.drawLine(9, 18, 6, 21, paint);
                 for (int x = 7; x <= 17; x += 5) canvas.drawPoint(x, 10.5f, paint);
-            } else if (index == 1) {
-                canvas.rotate(-34, 12, 12);
-                canvas.drawCircle(12, 12, 7.5f, paint);
-                canvas.drawOval(0.9f, 9, 23.1f, 15, paint);
             } else {
                 canvas.drawLine(10.5f, 8, 6.5f, 15, paint);
                 canvas.drawLine(13.5f, 8, 17.5f, 15, paint);

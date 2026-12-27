@@ -23,6 +23,8 @@ type groupPipe struct {
 	control chan string
 	data    chan frameIP
 	texts   chan string
+	media   *peerInbox
+	signals <-chan extensionEvent
 }
 
 func (p *groupPipe) receive(s string) {

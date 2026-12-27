@@ -20,6 +20,7 @@ internal sealed partial class GroupNetworkWindow
     internal void ShowNetworkMain()
     {
         foreach (var panel in networkChats.Values) panel.View.Visibility = Visibility.Collapsed;
+        Host.HideRoomViews();
         networkMain.Visibility = Visibility.Visible;
     }
 
@@ -34,6 +35,13 @@ internal sealed partial class GroupNetworkWindow
             Dispatcher.InvokeAsync(()=>OpenNetworkText(member),DispatcherPriority.Background);
             return;
         }
+        Host.SelectThread(ThreadKey(member));
+    }
+
+    internal void PresentText(string member)
+    {
+        if (meshClosed || Coordinator.TextMember(member) is not { } target) return;
+        var control = Coordinator;
         if (networkChats.TryGetValue(member,out var existing)) { existing.Open(); return; }
         var dialog = Host;
         var accent = OrbitPalette.Accent;
@@ -43,7 +51,7 @@ internal sealed partial class GroupNetworkWindow
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(header, Dock.Top);
         shell.Children.Add(header);
-        var back = MeshButton("‹  К сети",ShowNetworkMain);
+        var back = MeshButton("‹  Беседы",Host.ReturnToChats);
         DockPanel.SetDock(back,Dock.Right);
         header.Children.Add(back);
         var symbol = MeshEmblem("\uE8BD");
@@ -206,7 +214,7 @@ internal sealed partial class GroupNetworkWindow
             var peer = control.Peer(member);
             title.Text = row.Name;
             bool directLink = row.Linked && row.Ticket.Length != 0;
-            route.Text = directLink ? "Прямая связь" :
+            route.Text = directLink ? "Orbit" :
                 control.BackupReady(member) ? "Резервный канал · Telegram" : "Нет соединения";
             light.Background = directLink || control.BackupReady(member) ? accent : Muted;
             options.Visibility = peer == null ? Visibility.Collapsed : Visibility.Visible;
@@ -278,7 +286,7 @@ internal sealed partial class GroupNetworkWindow
             e.Handled = true;
             if (!e.IsRepeat && direct.IsEnabled) Send(false);
         };
-        shell.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; ShowNetworkMain(); } };
+        shell.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; Host.ReturnToChats(); } };
         void Activated(object? sender,EventArgs args) { if (shell.IsVisible) Schedule(); }
         dialog.Activated += Activated;
         shell.SizeChanged += (_, _) => Resize();

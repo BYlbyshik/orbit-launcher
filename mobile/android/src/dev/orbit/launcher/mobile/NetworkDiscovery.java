@@ -126,7 +126,7 @@ final class NetworkDiscovery {
     }
 
     private static String name(String peer) {
-        if(peer.equals(direct) && outbound!=null) return "Друг по прямой связи";
+        if(peer.equals(direct) && outbound!=null) return "Собеседник Orbit";
         var lan=messenger;
         var person=lan!=null && lan.listening()?lan.callContact(peer):null;
         return person==null?null:person.displayName();

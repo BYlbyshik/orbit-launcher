@@ -106,6 +106,7 @@ func (g *groupService) sendText(r groupRequest) bool {
 		select {
 		case l.commands <- body:
 			p.sentText.record(message.ID, now)
+			p.media.record(message.ID, message.Text, true)
 			return true
 		default:
 		}
@@ -138,6 +139,10 @@ func (g *groupService) receiveText(p *groupPeer, frame string) {
 		return
 	}
 	p.receivedText.record(id, now)
+	p.media.record(id, text, false)
+	if len(p.link.commands) < cap(p.link.commands)-4 {
+		p.enqueue(groupNotice{Kind: "text-ack", Binding: id})
+	}
 	if len(g.messages) == groupTextHistory {
 		copy(g.messages, g.messages[1:])
 		g.messages = g.messages[:groupTextHistory-1]
@@ -146,13 +151,18 @@ func (g *groupService) receiveText(p *groupPeer, frame string) {
 }
 
 func (g *groupService) forgetTexts(id string) {
+	g.messages = omitGroupTexts(g.messages, id)
+	g.sentMessages = omitGroupTexts(g.sentMessages, id)
+}
+
+func omitGroupTexts(rows []groupText, id string) []groupText {
 	n := 0
-	for _, m := range g.messages {
+	for _, m := range rows {
 		if m.Peer != id {
-			g.messages[n] = m
+			rows[n] = m
 			n++
 		}
 	}
-	clear(g.messages[n:])
-	g.messages = g.messages[:n]
+	clear(rows[n:])
+	return rows[:n]
 }

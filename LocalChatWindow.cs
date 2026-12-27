@@ -288,11 +288,11 @@ sealed partial class OrbitSession
             var linkIcon = Glyph("\uE71B", 15, Accent);
             linkIcon.Margin = new Thickness(0, 0, 8, 0);
             directLine.Children.Add(linkIcon);
-            directLine.Children.Add(Label("Прямая связь", 12.5, Accent, true));
-            var direct = Button(directLine, OpenMessenger, Chrome(ThemeTone.Selected, "#784B6084"));
+            directLine.Children.Add(Label("Сети", 12.5, Accent, true));
+            var direct = Button(directLine, OpenGroupNetwork, Chrome(ThemeTone.Selected, "#784B6084"));
             direct.Height = 34;
-            System.Windows.Automation.AutomationProperties.SetName(direct, "Прямая связь");
-            direct.ToolTip = "Открыть прямую связь Orbit";
+            System.Windows.Automation.AutomationProperties.SetName(direct, "Сети");
+            direct.ToolTip = "Подключить друга через Orbit";
             direct.Margin = new Thickness(0, 9, 0, 0);
             heading.Children.Add(direct);
         }
@@ -339,6 +339,13 @@ sealed partial class OrbitSession
         findNearby.Click += (_, _) => OpenNearby(service, window);
         newChatMenu.Items.Insert(2,findNearby);
         newChatMenu.Items.Insert(3,new Separator());
+        var inboxHost = window as TransportWindow;
+        if (inboxHost != null)
+        {
+            var networks = new MenuItem { Header = "Подключить друга через Orbit…" };
+            networks.Click += (_,_) => inboxHost.PresentNetwork();
+            newChatMenu.Items.Insert(0, networks);
+        }
         newChat.ToolTip = "В одной локальной сети обменяйтесь кодами или найдите друга рядом";
         AddMenu(shortcuts, "Настройки голоса", OpenVoiceSettings);
         var name = new MenuItem { Header = "Имя профиля…" };
@@ -401,7 +408,7 @@ sealed partial class OrbitSession
         var headerAvatar = new Border();
         DockPanel.SetDock(headerAvatar, Dock.Left);
         top.Children.Add(headerAvatar);
-        var title = Label("Локальная переписка", 18, Text, true);
+        var title = Label("Беседы", 18, Text, true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
 
 
@@ -543,11 +550,32 @@ sealed partial class OrbitSession
         int historyLimit = 100;
         ChatDirectory? directory = null;
         directory = new ChatDirectory(nav, Accent, SelectResult, token);
+        if (inboxHost != null)
+        {
+            directory.OrbitRows = inboxHost.ThreadRows;
+            inboxHost.ChatListChanged += RefreshInbox;
+            inboxHost.LayoutInbox = showList =>
+            {
+                if (showList) showConversation = false;
+                if (inboxHost.RemoteSelected)
+                {
+                    playback.Stop();
+                    if (recorder != null) _ = FinishRecording(keep:true);
+                }
+                LayoutChat();
+            };
+            window.Closed += (_,_) => { inboxHost.ChatListChanged -= RefreshInbox; inboxHost.LayoutInbox = null; };
+        }
+        void RefreshInbox()
+        {
+            if (!token.IsCancellationRequested) Render();
+        }
 
         void LayoutChat()
         {
             bool listOnly = compact && (!showConversation || active is null);
-            bool panelVisible = showMembers && membersButton.Visibility == Visibility.Visible && !listOnly;
+            bool remote = inboxHost?.RemoteSelected == true;
+            bool panelVisible = !remote && showMembers && membersButton.Visibility == Visibility.Visible && !listOnly;
             bool overlay = panelVisible && grid.ActualWidth < (compact ? 640 : 895);
             members.Visibility = panelVisible ? Visibility.Visible : Visibility.Collapsed;
             grid.ColumnDefinitions[2].Width = new GridLength(panelVisible && !overlay ? 226 : 0);
@@ -556,8 +584,8 @@ sealed partial class OrbitSession
             members.Margin = new Thickness(overlay ? 0 : 10,overlay ? 62 : 0,0,0);
             membersButton.Background = panelVisible ? OrbitGlass.Surface(true) : Chrome(ThemeTone.Control,"#50476285");
             membersButton.BorderBrush = panelVisible ? OrbitGlass.Rim() : Brushes.Transparent;
-            sidebar.Visibility = compact && !listOnly ? Visibility.Collapsed : Visibility.Visible;
-            conversation.Visibility = listOnly ? Visibility.Collapsed : Visibility.Visible;
+            sidebar.Visibility = compact && (remote || !listOnly) ? Visibility.Collapsed : Visibility.Visible;
+            conversation.Visibility = remote || listOnly ? Visibility.Collapsed : Visibility.Visible;
             sidebar.Margin = compact ? new Thickness(0) : new Thickness(0, 0, 10, 0);
             back.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
             grid.ColumnDefinitions[0].Width = compact ? new GridLength(1, GridUnitType.Star) :
@@ -570,7 +598,8 @@ sealed partial class OrbitSession
                 current.Children.Remove(status);
                 statusHost.Children.Insert(0, status);
             }
-            if (!listOnly) QueueMarkRead();
+            if (remote) inboxHost!.LayoutThread(compact ? 0 : grid.ColumnDefinitions[0].Width.Value + grid.Margin.Left);
+            else if (!listOnly) QueueMarkRead();
         }
 
         void ShowChats()
@@ -1267,7 +1296,7 @@ sealed partial class OrbitSession
             station.Text = $"{profile.Name} · {networkStatus}";
             stationLight.Background=service.Listening ? Chrome(ThemeTone.Data,"#61D8AF") : Muted;
             station.ToolTip=station.Text;
-            toggleCaption.Text=profile.Enabled ? "Отключить чаты" : "Включить чаты";
+            toggleCaption.Text=profile.Enabled ? "Отключить LAN" : "Включить LAN";
             System.Windows.Automation.AutomationProperties.SetName(toggle,toggleCaption.Text);
             toggle.ToolTip = "Локальные сообщения и звонки. Режим VPN управляется отдельно в «Сетях».";
             toggle.IsEnabled = !changingNetwork;
@@ -1282,7 +1311,7 @@ sealed partial class OrbitSession
             string callLabel = group is null ? "Начать голосовой звонок" : "Начать групповой звонок или присоединиться";
             call.ToolTip = callLabel;
             System.Windows.Automation.AutomationProperties.SetName(call, callLabel);
-            title.Text = contact?.DisplayName ?? group?.Name ?? "Локальная переписка";
+            title.Text = contact?.DisplayName ?? group?.Name ?? "Беседы";
             bool connected = contact != null && !blocked && service.Listening && service.Online(contact.Id);
             inputSurface.Visibility = active == null ? Visibility.Collapsed : Visibility.Visible;
             var identity = (title.Text, Group: group != null, Online: connected);
@@ -1341,7 +1370,7 @@ sealed partial class OrbitSession
             invitation.Children.Clear();
             if (TransportWindow.Available && contact!=null && !blocked && service.Listening && !connected)
             {
-                var bridge=Button(Label("Друг в другой сети? Открыть прямую связь",12,Accent,true),OpenMessenger);
+                var bridge=Button(Label("Друг в другой сети? Подключить через Orbit",12,Accent,true),OpenGroupNetwork);
                 bridge.ToolTip="Для общения через интернет обменяйтесь приглашением и ответом. VPN для этого не нужен.";
                 invitation.Children.Add(bridge);
             }
@@ -1357,7 +1386,7 @@ sealed partial class OrbitSession
                     () => Decide(group, true), Accent));
                 invitation.Children.Add(Button(Label("Отклонить", 12, Muted), () => Decide(group, false)));
             }
-            directory!.Refresh(service, profile, active, friend =>
+            directory!.Refresh(service, profile, inboxHost?.SelectedThread ?? active, friend =>
             {
                 bool friendBlocked = service.IsBlocked(friend.Id);
                 var options = new ContextMenu();
@@ -1601,6 +1630,11 @@ sealed partial class OrbitSession
 
         void SelectResult(string id, ChatDirectory.Hit? result)
         {
+            if (inboxHost != null)
+            {
+                if (id.StartsWith("orbit/", StringComparison.Ordinal)) { inboxHost.SelectThread(id); return; }
+                if (inboxHost.RemoteSelected) inboxHost.PresentLocal(grid,false);
+            }
             if (id != active)
             {
                 if (active != null && !AtLatest()) reading[active] = (historyLimit,transcript.VerticalOffset);

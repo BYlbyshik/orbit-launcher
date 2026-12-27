@@ -1,0 +1,114 @@
+package dev.orbit.launcher.mobile;
+
+import android.content.Intent;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.List;
+
+// UI-thread snapshots for verified connections only. Never identify peers by
+// display name or IP and never inject these records into the LAN address book.
+final class OrbitChatPeers {
+    private static String direct = "";
+    private static int directUnread;
+    private static Runnable listener;
+
+    static void connect(String session) {
+        direct = session;
+        directUnread = 0;
+        changed();
+    }
+
+    static void disconnect(String session) {
+        if (direct.equals(session)) connect("");
+    }
+
+    static void unread(String session, int count) {
+        if (direct.equals(session) && directUnread != count) {
+            directUnread = count;
+            changed();
+        }
+    }
+
+    static boolean paired() { return !direct.isEmpty(); }
+    static void changed() { if (listener != null) listener.run(); }
+
+    static void watch(Runnable target, boolean enable) {
+        if (enable) listener = target;
+        else if (listener == target) listener = null;
+        NetworkSession.inbox(listener != null);
+    }
+
+    final String name, detail, session, profile, peer;
+    final int unread;
+    final boolean media;
+    private OrbitChatPeers(String name, String detail, int unread, String session,
+                           String profile, String peer, boolean media) {
+        this.name = name;
+        this.detail = detail;
+        this.unread = unread;
+        this.session = session;
+        this.profile = profile;
+        this.peer = peer;
+        this.media = media;
+    }
+
+    static List<OrbitChatPeers> snapshot() {
+        var list = new ArrayList<OrbitChatPeers>();
+        if (paired()) list.add(new OrbitChatPeers("Собеседник Orbit", "В сети  ·  Чат, звонки и файлы",
+                directUnread, direct, "", "", false));
+        var group = NetworkSession.current();
+        if (group == null || !group.ready) return list;
+        var state = group.state();
+        var members = NetworkSession.array(state, "Members");
+        for (int i = 0; i < members.length(); i++) {
+            var member = members.optJSONObject(i);
+            if (member == null) continue;
+            String id = member.optString("ID"), ticket = member.optString("Ticket");
+            if (id.isEmpty() || id.equals(state.optString("Self"))) continue;
+            boolean linked = member.optBoolean("Linked");
+            if (!linked && !group.messages.containsKey(id)) continue;
+            boolean media = linked && member.optBoolean("MediaReady");
+            String status = !linked ? "Нет соединения" :
+                    media && member.optBoolean("IncomingCall") ? "Входящий звонок" :
+                    media && member.optBoolean("IncomingFile") ? "Входящий файл" :
+                    member.optBoolean("Active") ? "В сети  ·  VPN" : "В сети  ·  Orbit";
+            list.add(new OrbitChatPeers(member.optString("Name"), status + "  ·  " + state.optString("Name"),
+                    group.unread.getOrDefault(id, 0), ticket, group.profileId(), id,
+                    media && (member.optBoolean("IncomingCall") || member.optBoolean("IncomingFile"))));
+        }
+        return list;
+    }
+
+    static boolean same(List<OrbitChatPeers> a, List<OrbitChatPeers> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            var x = a.get(i);
+            var y = b.get(i);
+            if (!x.session.equals(y.session) || !x.profile.equals(y.profile) || !x.peer.equals(y.peer) ||
+                    !x.name.equals(y.name) || !x.detail.equals(y.detail) || x.unread != y.unread || x.media != y.media)
+                return false;
+        }
+        return true;
+    }
+
+    void open(MainActivity host) {
+        if (profile.isEmpty()) {
+            if (paired() && direct.equals(session)) { host.openDirect(); return; }
+        } else {
+            var group = NetworkSession.current();
+            if (group != null && group.hasPeer(profile, peer, session, false)) {
+                if (media && group.hasPeer(profile, peer, session, true)) {
+                    GroupConversationActivity.open(host, profile, peer, session);
+                    return;
+                }
+                host.startActivity(new Intent(host, NetworkActivity.class)
+                        .putExtra("chatProfile", profile).putExtra("chatPeer", peer).putExtra("chatTicket", session)
+                        .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+                return;
+            }
+        }
+        Toast.makeText(host, "Подключение изменилось. Выберите собеседника ещё раз.", Toast.LENGTH_SHORT).show();
+        changed();
+    }
+}

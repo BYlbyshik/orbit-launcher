@@ -3,7 +3,7 @@
 // transfer IDs for validation. No file paths or file bytes are passed to this page.
 (() => {
   'use strict';
-  if (window !== window.top || !/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\/$/i.test(location.href)) return;
+  if (window !== window.top || !/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\/(?:peer\/[0-9a-f]{24}\/)?$/i.test(location.href)) return;
   const host = window.chrome?.webview;
   if (!host) return;
   const send = host.postMessage.bind(host);
@@ -45,6 +45,8 @@
   document.addEventListener('DOMContentLoaded', () => {
     const sheet = document.createElement('style');
     sheet.textContent = /*orbit-theme*/"";
+    if (/\/peer\/[0-9a-f]{24}\/$/.test(location.pathname))
+      sheet.textContent += '#hangup,#openNetwork,#network,#clear,#home,#exchange,#report,#reset{display:none!important}';
     document.head.append(sheet);
     palette('__ORBIT_COLORS__');
     host.addEventListener('message', e => {
@@ -59,6 +61,56 @@
     const card = document.getElementById('orbitCall');
     const bridge = window.orbitBridge;
     if (!card || typeof bridge !== 'function') return;
+    const chat = document.getElementById('chatPanel');
+    const info = chat?.querySelector('details');
+    const header = card.querySelector('.ocHead');
+    const title = document.createElement('div');
+    title.id = 'threadPeer';
+    title.innerHTML = '<i aria-hidden="true"></i><span><b></b><small>На связи</small></span>';
+    function peerName(name) {
+      title.querySelector('b').textContent = name;
+      title.querySelector('i').textContent = Array.from(name.trim())[0]?.toUpperCase() || 'О';
+    }
+    peerName('Друг в Orbit');
+    if (header && info) {
+      header.prepend(title);
+      const menu = document.createElement('button');
+      menu.id = 'threadOptions';
+      menu.type = 'button';
+      menu.textContent = '···';
+      menu.title = 'Сведения о беседе';
+      menu.setAttribute('aria-label',menu.title);
+      menu.setAttribute('aria-expanded','false');
+      menu.onclick = () => { info.open = !info.open; };
+      info.addEventListener('toggle', () => menu.setAttribute('aria-expanded',String(info.open)));
+      header.querySelector('.ocButtons')?.append(menu);
+      if (!location.pathname.includes('/peer/')) {
+        const exit = document.createElement('button');
+        exit.id = 'threadExit';
+        exit.textContent = 'Отключить друга';
+        exit.addEventListener('click', e => { if (e.isTrusted) document.getElementById('hangup')?.click(); });
+        info.querySelector('.stack')?.append(exit);
+      }
+      const actions = [
+        ['callAudio','Позвонить','M6 3H4a2 2 0 0 0-2 2c1 9 8 16 17 17a2 2 0 0 0 2-2v-3l-5-2-2 2a15 15 0 0 1-7-7l2-2-2-5Z'],
+        ['callVideo','Видеозвонок','M5 5h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM16 10l5-3v10l-5-3'],
+        ['callDesk','Показать экран','M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 21h8M12 18v3M9 10l3-3 3 3M12 7v7']
+      ];
+      for (const [id,label,path] of actions) {
+        const key = document.getElementById(id);
+        if (!key) continue;
+        key.title = label;
+        key.setAttribute('aria-label',label);
+        key.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>';
+      }
+      const status = document.getElementById('callStatus');
+      const update = () => status.toggleAttribute('data-alert',!!status.textContent && !status.textContent.startsWith('Аудио использует'));
+      if (status) { new MutationObserver(update).observe(status,{childList:true,subtree:true,characterData:true}); update(); }
+    }
+    host.addEventListener('message', e => {
+      if (typeof e.data === 'string' && e.data.startsWith('direct1|peer|') && e.data.length <= 110)
+        peerName(e.data.slice('direct1|peer|'.length));
+    });
     const button = name => card.querySelector('#call' + name);
     const style=document.createElement('style');
     style.textContent='#bulkPanel:not(.hide) ~ #orbitFiles:has(#ofChoose:not([hidden])){display:none!important}';
@@ -149,6 +201,8 @@
       }
       verified = !!(next && ext.Capable && ext.LocalOK && ext.RemoteOK);
       paused = !!v?.Paused;
+      const presence = paused ? 'Переподключение…' : 'На связи';
+      if (title.querySelector('small').textContent !== presence) title.querySelector('small').textContent = presence;
       // The host can omit unchanged chat history. Compare only message IDs,
       // including when a full, bounded history drops its oldest entry.
       if (next && Array.isArray(v.Chat) && (!v.ChatRevision || v.ChatRevision !== previousRevision)) {
@@ -195,7 +249,7 @@
       }
       if (!button || (button.id !== 'bulkChoose' && button.id !== 'bulkAccept') ||
           button !== document.getElementById(button.id) || button.matches(':disabled') ||
-          button.closest('[inert]') || !button.getClientRects().length) return;
+          button.closest('[inert]') || !(shortcut ? target : button).getClientRects().length) return;
       const accept = button.id === 'bulkAccept';
       const {session,id = '',name = ''} = button.dataset;
       if (session !== pair || !/^[0-9a-f]{24}$/.test(session) ||
@@ -252,8 +306,13 @@
       }
       if (command.length>64) return;
       if (command === 'direct1|sync') { last = ''; snapshot(); return; }
-      if (command === 'direct1|foreground') { foreground = true; return; }
-      if (command === 'direct1|background') { foreground = false; return; }
+      if (command === 'direct1|foreground') {
+        if (window.orbitQuiet) window.OrbitTransport?.refresh();
+        window.orbitQuiet = false;
+        foreground = true;
+        return;
+      }
+      if (command === 'direct1|background') { foreground = false; window.orbitQuiet = verified; return; }
       if (command === 'direct1|available' || command === 'direct1|busy') {
         mediaAvailable = command === 'direct1|available';
         if (!mediaAvailable) {

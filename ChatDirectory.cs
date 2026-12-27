@@ -22,6 +22,8 @@ sealed class ChatDirectory
         internal Hit? Match;
     }
 
+    internal Func<IEnumerable<OrbitThread>>? OrbitRows;
+    readonly Dictionary<string,string> extraNames = new(StringComparer.Ordinal);
     readonly Brush accent;
     readonly Action<string, Hit?> open;
     readonly CancellationToken lifetime;
@@ -177,7 +179,8 @@ sealed class ChatDirectory
         foreach (var row in rows.Values)
         {
             var match = found?.GetValueOrDefault(row.Id);
-            row.Button.Visibility = found is null || match != null ? Visibility.Visible : Visibility.Collapsed;
+            bool extra = extraNames.TryGetValue(row.Id, out var title) && title.Contains(query, StringComparison.OrdinalIgnoreCase);
+            row.Button.Visibility = found is null || match != null || extra ? Visibility.Visible : Visibility.Collapsed;
             row.Match = match != null && match.Id != Guid.Empty ? match : null;
             row.Detail.Text = row.Match?.Text ?? row.Summary;
             row.Detail.Foreground = row.Match != null ? accent : Muted;
@@ -199,12 +202,13 @@ sealed class ChatDirectory
             ReferenceEquals(previous.Contacts, snapshot.Contacts) && ReferenceEquals(previous.Groups, snapshot.Groups);
         profile = snapshot;
         rows.Clear();
+        extraNames.Clear();
         var counts = snapshot.UnreadCounts;
-        Row Add(string id, string name, bool group, bool online, string fallback, bool invitation = false)
+        Row Add(string id, string name, bool group, bool online, string fallback, bool invitation = false, int? unreadOverride = null)
         {
             bool selected = id == active;
             var latest = last.GetValueOrDefault(id);
-            int unread = counts.GetValueOrDefault(id);
+            int unread = unreadOverride ?? counts.GetValueOrDefault(id);
             var line = new DockPanel();
             line.Children.Add(LocalChatAppearance.Avatar(name, group, online,40));
             var trailing = new StackPanel { Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -247,11 +251,41 @@ sealed class ChatDirectory
             AutomationProperties.SetName(button, name + (unread == 0 ? "" : $" · непрочитанных {unread}"));
             return rows[id] = new Row(id, button, detail, summary, latest?.Stamp ?? default);
         }
+        var peers = (OrbitRows?.Invoke() ?? Array.Empty<OrbitThread>()).ToArray();
+        // Only a mutually authenticated contact may be merged. Names and IPs
+        // alone are never evidence that two conversations have the same peer.
+        var linked = new Dictionary<string,OrbitThread>(StringComparer.Ordinal);
+        foreach (var remote in peers)
+        {
+            if (remote.LocalContact is string known && snapshot.Contacts.Any(p=>p.Id == known) &&
+                !service.IsBlocked(known) && linked.TryAdd(known, remote)) continue;
+            extraNames[remote.Key] = remote.Name + " " + remote.Route;
+            var row = Add(remote.Key, remote.Name, false, remote.Online, remote.Route, unreadOverride: remote.Unread);
+            row.Button.ToolTip = remote.Route;
+        }
         foreach (var person in snapshot.Contacts.OrderBy(person => person.DisplayName))
         {
             bool blocked = service.IsBlocked(person.Id);
             bool online = !blocked && service.Listening && service.Online(person.Id);
             string state = blocked ? "Заблокирован" : online ? "На связи" : "Личный чат";
+            if (linked.TryGetValue(person.Id, out var peer))
+            {
+                string key = active == peer.Key || peer.Unread > 0 ? peer.Key : person.Id;
+                extraNames[key] = person.Name + " " + person.DisplayName + " " + peer.Route;
+                var joined = Add(key, person.DisplayName, false, true, peer.Route,
+                    unreadOverride: counts.GetValueOrDefault(person.Id) + peer.Unread);
+                joined.Button.ToolTip = peer.Route + " · Контакт подтверждён";
+                var options = menu(person);
+                var local = new MenuItem { Header = "Открыть историю контакта" };
+                local.Click += (_,_) => open(person.Id,null);
+                var orbit = new MenuItem { Header = "Открыть беседу в сети Orbit" };
+                orbit.Click += (_,_) => open(peer.Key,null);
+                options.Items.Insert(0,new Separator());
+                options.Items.Insert(0,orbit);
+                options.Items.Insert(0,local);
+                joined.Button.ContextMenu = options;
+                continue;
+            }
             var row = Add(person.Id, person.DisplayName, false, online, state);
             row.Button.ToolTip = person.Alias is null ? state : state + "\nИмя в профиле · " + person.Name;
             row.Button.ContextMenu = menu(person);
@@ -266,9 +300,9 @@ sealed class ChatDirectory
         bool split=rows.Values.Any(row=>row.Stamp!=default)&&rows.Values.Any(row=>row.Stamp==default);
         if (split) list.Children.Add(recent);
         bool firstContact=split;
-        foreach (var row in rows.Values.OrderByDescending(row => row.Stamp))
+        foreach (var row in rows.Values.OrderByDescending(row => extraNames.ContainsKey(row.Id)).ThenByDescending(row => row.Stamp))
         {
-            if (firstContact && row.Stamp==default)
+            if (firstContact && row.Stamp==default && !extraNames.ContainsKey(row.Id))
             {
                 list.Children.Add(contacts);
                 firstContact=false;

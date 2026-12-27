@@ -32,12 +32,13 @@ sealed partial class TransportWindow
 {
     GroupNetworkWindow? network;
     bool networkVisible, invitationWaiting;
-    internal bool DirectActive => Showing && IsActive;
+    internal bool DirectActive => ActiveMediaShowing && IsActive;
 
     internal GroupNetworkWindow EnsureNetwork()
     {
         if (network != null) return network;
         network = new GroupNetworkWindow(this) { Visibility = Visibility.Collapsed };
+        System.Windows.Controls.Panel.SetZIndex(network, 2);
         pages.Children.Add(network);
         return network;
     }
@@ -52,6 +53,8 @@ sealed partial class TransportWindow
     internal void NetworkClosed(GroupNetworkWindow panel)
     {
         if (panel != network) return;
+        if (RemoteSelected && networkVisible) ReturnToChats();
+        DropRoomViews();
         pages.Children.Remove(panel);
         network = null;
         invitationWaiting = false;
@@ -88,6 +91,8 @@ sealed partial class TransportWindow
     {
         if (closed) return;
         if (pages.Visibility == Visibility.Collapsed) CollapseCall();
+        requestedThread = null;
+        HideRemote();
         HasVisitedPage = true;
         localVisible = false;
         if (localPage != null) localPage.Visibility = Visibility.Collapsed;
@@ -99,6 +104,7 @@ sealed partial class TransportWindow
         if (group)
         {
             var panel = EnsureNetwork();
+            panel.ShowNetworkMain();
             panel.Visibility = Visibility.Visible;
             panel.RefreshPanel();
         }
@@ -106,6 +112,7 @@ sealed partial class TransportWindow
         {
             if (network != null) network.Visibility = Visibility.Collapsed;
             if (IsLoaded && session == null) Open();
+            if (State.Verified) ShowConnectedDirect();
         }
         DrawTabs();
         UpdateVisibility();

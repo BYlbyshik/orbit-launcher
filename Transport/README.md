@@ -1,14 +1,14 @@
-# Orbit Direct
+# Orbit connections
 
-**Прямая связь** is the one-to-one messenger in the official Orbit 3.0.3 packages. The Windows entry is in the main menu and the chat shortcut. On Android, open **Прямая связь** from the connection screen, standalone chat list or the remote menu. A direct session on a phone uses that phone's identity, including when opened from the remote.
+Orbit 3.0.5 for Windows and the corresponding Android preview present **Чаты** and **Сети**. The private pair and group protocols are still separate under the hood. A confirmed participant opens in the conversation list. [See the current controls](../docs/connections-3.0.5.md). The older 3.0.3 stable Android app calls its pair screen **Прямая связь**.
 
 ## Orbit network on Windows
 
-Open **Сеть Orbit** from the Windows launcher. Ordinary LAN chat works on an existing reachable network without setup here. If a local contact appears unavailable, the invitation shortcut opens network setup. A contact label or IP does not identify a bot. Orbit never silently migrates that conversation.
+Open **Сети** in the communication center. Existing LAN contacts and local groups work without creating a network.
 
 1. Choose **Создать сеть**. The first pair can exchange the private OG3 invitation and GA3 answer as text or files. For an invitation through bots, see below.
 2. Compare all three groups of the code with the other person. Each side must confirm and grant the direct link. Invite other PCs individually. A suggestion from another member carries no trust. A and B can both know C without gaining access to each other.
-3. **Чат** on a member opens a short private conversation on that verified connection. It works with the virtual adapter off. Text is kept in memory, up to 64 entries per peer and 512 overall. A send result indicates queue acceptance only.
+3. **Чат** opens the participant in your conversation list. With two compatible builds, the verified edge carries chat, calls, screen sharing and file offers with the virtual adapter off. Older network peers retain text support. The desktop coordination history holds up to 64 messages per peer and 512 overall in memory. An older client may only report a queued message.
 4. To play over IP, enable the adapter on each PC and use the peer's displayed address. Windows may ask for elevation. Only approved direct peers receive individual IPv4 host routes. Services listening there may become reachable. Keep the firewall enabled. An enabled adapter can remain idle with no routes during outages and regain routes as trusted connections return. Turn it off to stop IP access.
 5. **Свернуть в фон** keeps the window's service alive. **Закрыть и отключить** ends this run. Leaving the network in its settings removes the local membership and coordination profile. Direct connections between other members survive.
 
@@ -64,7 +64,7 @@ Use the **peer's virtual address** for a direct game connection. Services listen
 - Each verified session derives two temporary IPv4 addresses. Each operating system gets one peer route (`/32`), MTU 1280. No default gateway, DNS replacement, subnet advertising or automatic firewall changes.
 - The additional capability uses its own versioned messages over the established pair. Both endpoints must advertise support. Grants are per pair. A fresh activation binds packets to both consent tokens.
 - Only peer-to-peer IPv4 TCP, UDP and ICMP packets pass the address and size checks. Fragmented packets and source-routing options are rejected. Bounded queues drop packets under congestion. The IP link uses the existing reliable transport, so packet loss can delay later game traffic.
-- This conversation link covers two devices and direct IP entry. For multiple Windows devices open the separate network above.
+- This conversation link covers two devices and direct IP entry. For multiple devices use a named network in **Сети**.
 
 ## Data and recovery
 
@@ -72,7 +72,7 @@ The panel uses a temporary loopback origin and a single consumer for the active 
 
 During brief outages the message queue can hold 16 texts. A lost session requires a fresh invitation. The optional JSON report under **О соединении** contains an allowlist of roles, modes, durations and counters. It omits invitations, verification codes, identifiers, addresses, text and filenames.
 
-The separate **Локальные чаты** path still handles existing contacts, groups and the PC assistant. There is no silent fallback to it for an unsuccessful direct message. Persistent verified identities, encrypted history and migration of group and assistant sessions require separate compatibility checks.
+Existing LAN contacts, local groups and the PC assistant use the local messenger. A confirmed VPN peer is matched to an existing contact by mutual TLS. Orbit never identifies a person by a nickname or IP address alone. Windows protects saved local chat profiles with DPAPI in 3.0.5. [Migration and rollback](../docs/local-chat.md).
 
 ## Local build
 

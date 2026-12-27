@@ -112,7 +112,7 @@ sealed partial class OrbitSession
             bool live = call is not null || direct.HasCall;
             bool linked = buttons.DirectKey is not null;
             name.Text = call?.DockTitle ?? (linked ? DirectTitle(direct) :
-                direct.Verified ? "Прямая связь" : "Звонков нет");
+                direct.Verified ? "Беседа Orbit" : "Звонков нет");
             status.Text = call?.Ringing == true ? call.IncomingCaption : call?.DockStatus ??
                 (linked ? DirectDescription(direct) : direct.Unread > 0 ? $"Новых сообщений · {direct.Unread}" :
                 direct.Verified ? "Открыть переписку" : "Открыть чаты");
@@ -259,8 +259,7 @@ sealed partial class OrbitSession
         page.IsVisibleChanged += (_, _) => Watch();
         page.Unloaded += (_, _) => WatchChatPresence(watch, false);
         var chatActions = new ContextMenu { Placement = PlacementMode.Bottom };
-        if (TransportWindow.Available) AddMenu(chatActions, "Прямая связь", () => { dismiss(); OpenMessenger(); });
-        if (TransportWindow.Available) AddMenu(chatActions, "Сеть Orbit", () => { dismiss(); OpenGroupNetwork(); });
+        if (TransportWindow.Available) AddMenu(chatActions, "Сети", () => { dismiss(); OpenGroupNetwork(); });
         AddMenu(chatActions, TransportWindow.Available ? "Локальные чаты" : "Открыть чаты",
             () => { dismiss(); ChatFromMenu(); });
         AddMenu(chatActions, "Выбрать избранные чаты…", EditIslandChats);

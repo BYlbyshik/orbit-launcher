@@ -37,6 +37,8 @@ final class TransportExport {
         bulk = new TransportBulk(owner);
     }
 
+    boolean streaming(String session) { return bulk.supported(session); }
+
     @JavascriptInterface public void bulkChoose(String session) {
         if (closed || session == null || session.length() > 256) return;
         owner.runOnUiThread(() -> {
