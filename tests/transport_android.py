@@ -32,7 +32,7 @@ class Mobile:
         expected = {"ro.kernel.qemu": "1", "ro.build.version.sdk": "34", "ro.boot.qemu.avd_name": "OrbitDirect35",
                     "vendor.qemu.sf.fake_camera": "both"}
         # The network-only fixture has no cameras or audio devices.
-        if preview and apk_version == "3.0.8-preview.1":
+        if preview and apk_version in ("3.0.8-preview.1", "3.0.10-preview.1"):
             expected["ro.boot.qemu.avd_name"] = "Orbit308QA"
             expected["vendor.qemu.sf.fake_camera"] = "none"
         if any(self.run("shell", "getprop", name).strip() != value for name, value in expected.items()):

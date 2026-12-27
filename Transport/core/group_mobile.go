@@ -136,8 +136,9 @@ func (m *mobileGroup) command(folder, raw string, open bool) string {
 	if raw != "" {
 		// A descriptor from Android's VPN consent flow is mandatory. The
 		// legacy implicit "allow" must not bypass the per-member choice.
-		switch req.Action {
-		case "start", "stop", "allow":
+		switch {
+		case req.Action == "start" || req.Action == "stop" ||
+			req.Action == "allow" && (g.pending == nil || !g.pending.recovery):
 			g.issue = "Выберите доступ для участника и управляйте VPN через Android."
 		default:
 			if !g.action(req) && g.issue == "" {

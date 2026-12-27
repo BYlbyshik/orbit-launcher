@@ -276,19 +276,36 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
 
     synchronized void advertiseGroupCall(String group, String session) {
         groupCall = new GroupCallPresence(group, session);
+        messagesChanged();
+    }
+
+    synchronized String localGroupSession(String group) {
+        return groupCall != null && groupCall.group.equals(group) ? groupCall.session : null;
     }
 
     synchronized void clearGroupCall(String group, String session) {
-        if (groupCall != null && groupCall.group.equals(group) && groupCall.session.equals(session)) groupCall = null;
+        if (groupCall != null && groupCall.group.equals(group) && groupCall.session.equals(session)) {
+            groupCall = null;
+            messagesChanged();
+        }
         if (groupProposal != null && groupProposal.group.equals(group) && groupProposal.own.equals(session)) groupProposal = null;
     }
 
     String probeGroupCall(String peer, String group, String proposal) throws Exception {
+        return probeGroupCall(peer,group,proposal,2200);
+    }
+
+    String readGroupCall(String peer, String group) throws Exception {
+        if (!listening()) return null;
+        return probeGroupCall(peer,group,null,1050);
+    }
+
+    private String probeGroupCall(String peer, String group, String proposal, int budget) throws Exception {
         var contact = permitted(peer);
         if (contact == null || !canCall(peer, group, false)) return null;
         var request = frame("group-call-state", UUID.randomUUID().toString(), null)
                 .put("GroupId", group).put("CallProposal", proposal);
-        var reply = exchangeCallFrame(contact, request, 2200, 900);
+        var reply = exchangeCallFrame(contact, request, budget, 900);
         if (reply == null) return null;
         if (proposal != null) {
             synchronized (this) {

@@ -11,6 +11,13 @@ namespace Orbit;
 internal sealed partial class GroupNetworkWindow
 {
     NetworkLanResume? lanResume;
+    readonly NetworkRoutePriority localPriority=new();
+    bool PreferLocalRoute(string member)
+    {
+        if (lanResume?.Connecting(member)==true) return true;
+        if (ReturnContact(member,false) is not {} id || Host.LocalService?.Invoke() is not {} chat) return false;
+        return localPriority.Prefer(member,chat.Online(id),Environment.TickCount64);
+    }
     string returnStarting="";
     bool IsReturning(string ticket) => coordinator?.AutoTicket(ticket)==true || lanResume?.Owns(ticket)==true ||
         returnStarting!="" && mesh.Pending is {} p && p.Ticket==ticket && p.Peer==returnStarting;
@@ -30,7 +37,7 @@ internal sealed partial class GroupNetworkWindow
     {
         if (action=="disconnect" || action=="cancel" && mesh.Pending is {} pending && IsReturning(pending.Ticket))
             PauseLocal(peer.Length==0 ? mesh.Pending?.Peer??"" : peer,true);
-        if (action is "offer" or "offer-member" or "answer" or "create" or "leave")
+        if (action is "offer" or "offer-member" or "answer" or "recover" or "create" or "leave")
             lanResume?.Interrupt();
     }
 
@@ -48,7 +55,7 @@ internal sealed partial class GroupNetworkWindow
             IsChecked=coordinator is {Enabled:true} c ? c.Startup : Host.CurrentSlot?.ReturnOnStart!=false };
         System.Windows.Automation.AutomationProperties.SetName(toggle,title.Text);
         toggle.Click+=(_,_)=>SetNetworkStartup(toggle.IsChecked==true);
-        return MeshStack(toggle,MeshText("Orbit найдёт подтверждённых друзей через доступный локальный чат или привязанных ботов. Повторно вводить коды не нужно. VPN включается вручную.",13,Muted));
+        return MeshStack(toggle,MeshText("Сначала Orbit ищет знакомое устройство в доступных локальных сетях. Если оно не ответит, Orbit попробует связаться через привязанных ботов. VPN включается вручную.",13,Muted));
     }
 
     // Only a proven chat identity or the TLS contact that exchanged the
@@ -61,9 +68,9 @@ internal sealed partial class GroupNetworkWindow
             Host.CurrentSlot is not {Restorable:true} slot || slot.Room!=mesh.Room || slot.Self!=mesh.Self ||
             LocalPause(member) || !mesh.Members.Any(m=>m.ID==member && m.Approved && !m.Linked) ||
             Host.LocalService?.Invoke() is not {Listening:true} chat) return null;
-        // A paired bot already owns reconnection for this peer. In particular
-        // a bot pause must not be bypassed by a second, concurrent initiator.
-        if (coordinator?.Peer(member) is {} binding && (binding.Paused || coordinator.Enabled)) return null;
+        // A pause applies to both routes. Never race the shared ticket once
+        // a bot handshake has already started.
+        if (coordinator?.Peer(member)?.Paused==true || online && coordinator?.AutoBusy==true) return null;
         string? id=chat.SavedOrbitContact(mesh.Room,member) ?? slot.ReturnPeers?.GetValueOrDefault(member);
         return id!=null && chat.KnowsOrbitContact(id) && (!online || chat.Online(id)) ? id : null;
     }
@@ -98,6 +105,7 @@ internal sealed partial class GroupNetworkWindow
     void UpdateReturn(GroupStatus state)
     {
         if (meshClosed) return;
+        localPriority.Trim(state);
         lanResume??=new NetworkLanResume(ReturnCommand,SendReturn,id=>ReturnContact(id,true)!=null);
         lanResume.Update(state);
         Host.WatchReturnContacts?.Invoke(WaitingContacts().Any());

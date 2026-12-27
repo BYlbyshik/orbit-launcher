@@ -137,4 +137,4 @@ if __name__=='__main__':
     args.add_argument('--port',required=True,type=int)
     args.add_argument('--serial',required=True)
     opts=args.parse_args()
-    run(Mobile(opts.adb,opts.port,opts.serial,True,'3.0.8-preview.1'),opts.binary)
+    run(Mobile(opts.adb,opts.port,opts.serial,True,'3.0.10-preview.1'),opts.binary)

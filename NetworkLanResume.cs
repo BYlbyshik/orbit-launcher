@@ -6,6 +6,27 @@ using System.Threading.Tasks;
 
 namespace Orbit;
 
+// Give the chat presence watcher a bounded head start for each known device.
+// Seeing a contact for the first time buys one handshake window. Repeated
+// presence packets cannot postpone the fallback indefinitely.
+internal sealed class NetworkRoutePriority
+{
+    readonly Dictionary<string,(long Until,bool Seen)> checks=new();
+    internal bool Prefer(string member,bool online,long now)
+    {
+        if (!checks.TryGetValue(member,out var check)) check=(now+6500,false);
+        if (online && !check.Seen) check=(now+9000,true);
+        checks[member]=check;
+        return now<check.Until;
+    }
+    internal void Reset()=>checks.Clear();
+    internal void Trim(GroupStatus state)
+    {
+        foreach (var id in checks.Keys.ToArray())
+            if (!state.Members.Any(m=>m.ID==id && m.Approved && !m.Linked)) checks.Remove(id);
+    }
+}
+
 // Called on the same dispatcher as MeshCommand. The sender of a signal is
 // the authenticated chat contact mapped to this room member by the host.
 // Neither the JSON identifiers nor the address of a device confer access.
@@ -53,6 +74,7 @@ internal sealed class NetworkLanResume : IDisposable
     bool Leader(string member) => string.CompareOrdinal(state.Self,member)<0;
     bool Idle => current==null && state.Pending==null && Now>=resumeAfter;
     internal bool Owns(string ticket) => current is {Ticket.Length:>0} a && a.Ticket==ticket;
+    internal bool Connecting(string member) => current?.Member==member;
 
     internal void Update(GroupStatus status)
     {

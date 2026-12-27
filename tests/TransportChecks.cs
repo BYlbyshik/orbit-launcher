@@ -289,6 +289,25 @@ sealed partial class TransportWindow
             Verify(await left.Ping(right.Id,CancellationToken.None));
             await Until(()=>Task.FromResult(host.network.LinkedSample && client.network.LinkedSample));
             Verify(host.network.ChatOnlySample && client.network.ChatOnlySample);
+            Step("Recover an active pair in the same room and preserve the original chat-only access");
+            var clientSlot=client.network.SlotIdentity;
+            var oldTicket=host.network.RecoveryTicket;
+            await host.network.SampleRecover();
+            await Until(()=>Task.FromResult(host.network.RecoveryCode("offer")!=null));
+            await client.network.SampleRecover(host.network.RecoveryCode("offer")!);
+            await Until(()=>Task.FromResult(client.network.RecoveryCode("answer")!=null));
+            Verify(host.network.RecoveryTicket==oldTicket);
+            await host.network.SampleFinish(client.network.RecoveryCode("answer")!);
+            await Until(()=>Task.FromResult(host.network.CheckWord!=null && client.network.CheckWord!=null));
+            Verify(host.network.CheckWord==client.network.CheckWord && host.network.RecoveryTicket==oldTicket);
+            await host.network.SampleAction("confirm");
+            await client.network.SampleAction("confirm");
+            await Until(()=>Task.FromResult(host.network.CanAllow && client.network.CanAllow));
+            await host.network.SampleAction("allow");
+            await client.network.SampleAction("allow");
+            await Until(()=>Task.FromResult(host.network.LinkedSample && client.network.LinkedSample));
+            Verify(host.network.RecoveryTicket!=oldTicket && host.network.SlotIdentity==original &&
+                client.network.SlotIdentity==clientSlot && host.network.ChatOnlySample && client.network.ChatOnlySample);
         }
         finally { host.Close();client.Close(); }
     }
@@ -1055,6 +1074,22 @@ internal sealed partial class GroupNetworkWindow
     internal bool SampleVpnOn => mesh.Active;
     internal bool LinkedSample => SampleIdle && mesh.Members is [{ Linked:true, Active:false }];
     internal bool ChatOnlySample => LinkedSample && !mesh.Members.Single().Allowed && !mesh.Ready;
+    internal string RecoveryTicket=>mesh.Members.Single(m=>m.Linked).Ticket;
+    internal string? RecoveryCode(string stage)=>mesh.Pending is {Recovery:true,Allowed:false,Code.Length:>0} p &&
+        p.Stage==stage ? p.Code : null;
+    internal async Task SampleRecover(string code="")
+    {
+        var friend=mesh.Members.Single();
+        Verify(!MayCommand("recover",friend.ID,"stale-ticket"));
+        if (code!="") Verify(ReadInvite(code) is {} card && card.Room==mesh.Room && card.Target==mesh.Self &&
+            card.Sender==friend.ID);
+        Verify(await MeshCommand("recover",code,friend.ID,friend.Ticket) is {Error:"",Pending.Recovery:true});
+    }
+    internal async Task SampleFinish(string code)
+    {
+        var pending=mesh.Pending!;
+        Verify(await MeshCommand("finish",code,pending.Peer,pending.Ticket) is {Error:""});
+    }
     internal (string Room,string Address) SlotIdentity => (mesh.Room, mesh.Address);
     internal bool FreshSlot => mesh.Room=="" && mesh.Members.Length==0;
     internal bool StoredRestriction=>mesh.Members is [{Allowed:false}] && !mesh.Active;

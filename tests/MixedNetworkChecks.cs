@@ -199,9 +199,18 @@ static class MixedNetworkChecks
         Require(await a.CoordinateGroupCall(room,session,token) == null, "Reserve a new call");
         a.AdvertiseGroupCall(room.Id,session);
         a.ClearGroupCallProposal(session);
+        async Task CheckRoster(LocalMessenger viewer, params LocalMessenger[] participants)
+        {
+            var roster = await viewer.GroupCallMembers(room.Id, token);
+            if (participants.Length == 0) Require(roster == null, "No stale group call after everyone leaves");
+            else Require(roster?.Session == session && roster.Members.Length == participants.Length &&
+                roster.Members.ToHashSet().SetEquals(participants.Select(p => p.Id)), "Only confirmed participants in the group call");
+        }
+        await CheckRoster(c, a);
         foreach (var peer in new[]{ b, c })
         {
             await Signal(a, peer, ChatCallAction.Invite);
+            if (peer == c) await CheckRoster(c, a, b);
             Require(await peer.FindGroupCall(room,token) == session, "Find the same active call");
             await Signal(peer, a, ChatCallAction.Join);
             await Signal(a, peer, ChatCallAction.Ready);
@@ -209,6 +218,8 @@ static class MixedNetworkChecks
         }
         await Signal(c,b,ChatCallAction.Join);
         await Signal(b,c,ChatCallAction.Ready);
+        await CheckRoster(b, a, b, c);
+        Require(await b.GroupCallMembers(Guid.NewGuid(), token) == null, "No roster in an unknown group");
         // Synthetic SDP exercises the real call signaling, not an audio encoder.
         foreach (var (left,right) in new[]{ (a,b), (a,c), (b,c) })
         {
@@ -225,12 +236,15 @@ static class MixedNetworkChecks
         await Signal(a,b,ChatCallAction.End);
         await Signal(a,c,ChatCallAction.End);
         a.RetireGroupCall(session);
+        await CheckRoster(c, b, c);
         if (!orbit) a.Enable(false);
         Require(await b.FindGroupCall(room, token) == session, "Call survives group creator leaving");
         await Signal(b,c,ChatCallAction.End);
         await Signal(c,b,ChatCallAction.End);
         b.RetireGroupCall(session);
         c.RetireGroupCall(session);
+        await CheckRoster(b);
+        Pass("Group call roster excludes unanswered invites, follows joins and departures, clears at end");
         Require(calls.Values.All(q => q.IsEmpty), "No duplicate signaling");
         Pass("Creator disconnected, remaining pair found the session and ended normally");
     }

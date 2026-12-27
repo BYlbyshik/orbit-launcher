@@ -121,7 +121,9 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			return
 		}
 		if q.ctx.Err() != nil {
-			g.issue = "Прямая связь прервана. Обменяйтесь новыми кодами с этим участником."
+			if g.pending == nil || !g.pending.recovery || g.pending.replaces != p.id {
+				g.issue = "Прямая связь прервана. Обменяйтесь новыми кодами с этим участником."
+			}
 			g.drop(p)
 			g.mu.Unlock()
 			return
@@ -245,9 +247,24 @@ func (g *groupService) consent(p *groupPeer) {
 	if g.profile.Auth == nil && p.issued == nil {
 		return
 	}
+	var old *groupPeer
+	if p.recovery {
+		old = g.member(p.expected)
+		if !g.profile.approved(p.expected) || p.remote.ID != p.expected || p.access != "allow" ||
+			old != nil && old.id != p.replaces {
+			g.drop(p)
+			return
+		}
+	}
 	if !p.checks("", true) || !g.admission(p) {
 		g.drop(p)
 		return
+	}
+	// OG3 has no sender timestamp. Only the issuer knows whether its live
+	// offer has expired. Switch after finish, code verification and mutual
+	// consent, never on a pasted or cancelled code.
+	if old != nil {
+		g.drop(old)
 	}
 	p.admitted = true
 	g.pending = nil
@@ -273,6 +290,10 @@ func (g *groupService) progress(p *groupPeer) *groupPending {
 	v := &groupPending{Ticket: p.id, Peer: p.remote.ID, Name: p.remote.Alias, Stage: "preparing"}
 	if v.Peer == "" {
 		v.Peer = p.expected
+	}
+	if p.recovery {
+		v.Recovery = true
+		v.Allowed = g.profile.approved(v.Peer) && g.profile.vpnAllowed(v.Peer)
 	}
 	e := p.engine
 	e.mu.Lock()

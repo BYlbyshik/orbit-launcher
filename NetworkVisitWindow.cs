@@ -15,7 +15,9 @@ internal sealed partial class GroupNetworkWindow
             (action,code,peer,ticket,session) => MeshCommand(action,code:code,peer:peer,ticket:ticket,session:session),
             NetworkSlot.Folder(Host.NetworkPreferences.ActiveNetwork))
         {
-            JoinVisit=(code,alias,stun)=>MeshCommand("answer",code:code,alias:alias,stun:stun)
+            JoinVisit=(code,alias,stun)=>MeshCommand("answer",code:code,alias:alias,stun:stun),
+            PreferLocal=PreferLocalRoute,
+            ManualFlow=()=>manualBusy || IsVisible && meshPage!="home"
         };
         control.TextChanged+=member=>
         {

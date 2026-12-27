@@ -268,7 +268,7 @@ internal sealed partial class GroupNetworkWindow
     }
 
     // Untrusted routing hints only. Transport verifies the entire signed card.
-    static (string Room,string Target,bool Internet)? ReadInvite(string code)
+    static (string Room,string Target,bool Internet,string Sender)? ReadInvite(string code)
     {
         if (OrbitJoinCode.Parse(code) is not { Network:true, Answer:false } parsed) return null;
         try
@@ -277,18 +277,22 @@ internal sealed partial class GroupNetworkWindow
             var raw = Convert.FromBase64String(value.PadRight((value.Length+3)/4*4,'='));
             using var card = System.Text.Json.JsonDocument.Parse(raw);
             if (card.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
-            string room="",target="";
+            string room="",target="",sender="";
             bool internet=false,hasCode=false;
             foreach (var field in card.RootElement.EnumerateObject())
             {
                 if (field.Name.Equals("Code",StringComparison.OrdinalIgnoreCase)) hasCode=true;
+                if (field.Name.Equals("Sender",StringComparison.OrdinalIgnoreCase) && field.Value.ValueKind==System.Text.Json.JsonValueKind.Object)
+                    foreach (var part in field.Value.EnumerateObject())
+                        if (part.Name.Equals("ID",StringComparison.OrdinalIgnoreCase) && part.Value.ValueKind==System.Text.Json.JsonValueKind.String)
+                            sender=part.Value.GetString()??"";
                 if (field.Name.Equals("Extended",StringComparison.OrdinalIgnoreCase))
                     internet=field.Value.ValueKind==System.Text.Json.JsonValueKind.True;
                 if (field.Value.ValueKind!=System.Text.Json.JsonValueKind.String) continue;
                 if (field.Name.Equals("Room",StringComparison.OrdinalIgnoreCase)) room=field.Value.GetString()??"";
                 if (field.Name.Equals("Target",StringComparison.OrdinalIgnoreCase)) target=field.Value.GetString()??"";
             }
-            return hasCode ? (room,target,internet) : null;
+            return hasCode ? (room,target,internet,sender) : null;
         }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException) { return null; }
     }
@@ -658,6 +662,9 @@ internal sealed partial class GroupNetworkWindow
         var submit = MeshButton(create ? "Создать сеть" : settings ? "Сохранить" : offer ? "Создать приглашение" : "Подготовить ответ", () =>
         {
             if (invite!=null && OpenSavedInvitation(invite.Text)) return;
+            if (invite!=null && ReadInvite(invite.Text) is {} card && card.Room==s.Room && card.Target==s.Self &&
+                s.Members.FirstOrDefault(m=>m.ID==card.Sender && m.Approved) is {} existing)
+            { RecoverMember(s,existing,invite.Text); return; }
             if (s.Established && !settings && Route() != s.Stun)
             {
                 if (!MeshAsk("Сохранить новый способ подключения к этой сети? Действующие соединения сохранятся.")) return;
@@ -745,11 +752,16 @@ internal sealed partial class GroupNetworkWindow
         {
             card.Children.Add(MeshText("Восстанавливаем связь",22,Text,true));
             card.Children.Add(MeshText("Обмениваемся зашифрованными данными и проверяем ранее привязанный ПК. Остановить попытки можно в любой момент.",14,Muted));
-            card.Children.Add(MeshRow(MeshButton("Приостановить",()=>Act("cancel"))));
+            var automatic=MeshRow(MeshButton("Приостановить",()=>Act("cancel")));
+            var snapshot=mesh;
+            if (snapshot.Members.FirstOrDefault(m=>m.Approved && m.ID==p.Peer) is {} device)
+                automatic.Children.Add(MeshButton("Код восстановления…",()=>RecoverMember(snapshot,device)));
+            card.Children.Add(automatic);
             meshBody.Children.Add(MeshTile(true,card));
             if (mesh.Established) MeshDashboard();
             return;
         }
+        if (p.Recovery) card.Children.Add(MeshText("Восстановление связи   ·   "+mesh.Name,14,OrbitPalette.Accent,true));
         bool fromBot=coordinator?.VisitTicket(p.Ticket)==true;
         if (fromBot)
             card.Children.Add(MeshText("Приглашение через бота. После первой сверки и взаимного разрешения связь будет восстанавливаться автоматически. Это можно отключить в координации.",14,OrbitPalette.Accent));
@@ -778,8 +790,9 @@ internal sealed partial class GroupNetworkWindow
             case "answer":
                 bool offer = p.Stage == "offer";
                 bool reconnect = offer && mesh.Established && !mesh.Admin;
-                card.Children.Add(MeshText(reconnect ? "Код для подключения" : offer ? "Передайте приглашение" : "Передайте ответ", 22, Text, true));
-                card.Children.Add(MeshText(reconnect ? "Передайте код участнику этой сети. После подключения включите координацию на обоих ПК для автоматического восстановления связи." : offer ?
+                card.Children.Add(MeshText(offer && p.Recovery ? "Код восстановления" : reconnect ? "Код для подключения" : offer ? "Передайте приглашение" : "Передайте ответ", 22, Text, true));
+                card.Children.Add(MeshText(offer && p.Recovery ? "Передайте код выбранному другу. В этой же сети ему нужно открыть «••• → Код восстановления» рядом с вашим именем и прислать ответ GA3." :
+                    reconnect ? "Передайте код участнику этой сети. После подключения включите координацию на обоих ПК для автоматического восстановления связи." : offer ?
                     "Отправьте код одному человеку в личной переписке. Попросите его принять приглашение и прислать ответ." :
                     "Отправьте этот код тому, кто пригласил вас. Дождитесь, пока собеседник введёт ответ.", 15, Muted));
                 card.Children.Add(meshTime);
@@ -790,7 +803,7 @@ internal sealed partial class GroupNetworkWindow
                 {
                     var reply = MeshField(card, "Ответ участника", "Вставьте код GA3.…", code: true);
                     meshCodeField = reply;
-                    card.Children.Add(MeshCodeHelp());
+                    if (!p.Recovery) card.Children.Add(MeshCodeHelp());
                     var go = MeshButton("Соединиться", () => Act("finish", reply.Text), true);
                     go.IsEnabled = false;
                     reply.TextChanged += (_, _) => go.IsEnabled = OrbitJoinCode.Parse(reply.Text) is { Network:true, Answer:true };
@@ -799,7 +812,7 @@ internal sealed partial class GroupNetworkWindow
                 break;
             case "verify":
                 card.Children.Add(MeshText("Сверьте код голосом", 22, Text, true));
-                if (p.Name.Length!=0 && mesh.Members.Any(m=>m.ID!=p.Peer && string.Equals(m.Name.Trim(),p.Name.Trim(),StringComparison.OrdinalIgnoreCase)))
+                if (!p.Recovery && p.Name.Length!=0 && mesh.Members.Any(m=>m.ID!=p.Peer && string.Equals(m.Name.Trim(),p.Name.Trim(),StringComparison.OrdinalIgnoreCase)))
                     card.Children.Add(MeshText("Такое имя уже есть у другого устройства. Если друг просто сменил Wi-Fi, отмените подключение и откройте прежний профиль в «Мои сети». Подтверждайте только новое устройство.",14,OrbitPalette.Accent,true));
                 card.Children.Add(MeshText("Позвоните знакомому по независимому каналу. Сравните все три группы символов. При любом отличии отмените подключение.", 15, Muted));
                 var verification = MeshText(p.Verify, 26, Text, true);
@@ -818,6 +831,13 @@ internal sealed partial class GroupNetworkWindow
                     card.Children.Add(MeshRow(verify));
                 }
                 else card.Children.Add(MeshText("Вы подтвердили совпадение", 15));
+                break;
+            case "allow" when p.Recovery:
+                card.Children.Add(MeshText("Сохранить прежний доступ",22,Text,true));
+                card.Children.Add(MeshText(p.Allowed ? "Разрешение VPN сохранится. Для доступа его нужно включить на обоих устройствах." :
+                    "Только Orbit. Разрешение на доступ по VPN останется выключенным.",15,Muted));
+                if (!p.Local) card.Children.Add(MeshRow(MeshButton("Восстановить связь",()=>Act("allow"),true)));
+                else card.Children.Add(MeshText("Ждём подтверждения друга",14,Muted));
                 break;
             case "allow":
                 card.Children.Add(MeshText("Какой доступ дать участнику?", 22, Text, true));

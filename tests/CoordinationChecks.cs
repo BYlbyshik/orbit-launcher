@@ -109,7 +109,7 @@ static partial class CoordinationChecks
         internal NetworkCoordination Coordinator=null!;
         Process? child;
         string endpoint="";
-        internal async Task Start()
+        internal async Task Start(Func<string,bool>? preferLocal=null)
         {
             Directory.CreateDirectory(folder);
             child=Process.Start(new ProcessStartInfo(image,"--group"){
@@ -122,6 +122,7 @@ static partial class CoordinationChecks
             Status=new();
             Coordinator=new NetworkCoordination((action,code,peer,ticket,session)=>
                 Command(action,code,peer,ticket,session),folder,token=>new NetworkBotClient(token,new Broker(index)));
+            Coordinator.PreferLocal=preferLocal;
             await Command();
         }
         internal async Task<GroupStatus?> Command(string action="",string code="",string peer="",string ticket="",string session="")
@@ -260,6 +261,7 @@ static partial class CoordinationChecks
             recovery.NetworkRestored();
             await Task.Delay(200);
             Check(Volatile.Read(ref verifyAttempts)==6 && recovery.Busy && recovery.Enabled);
+            Check(recovery.BotHealth.Contains("проверка не удалась") && !recovery.BotHealth.Contains(Token(index)));
             await Until(()=>recovery.Connected&&!recovery.Busy,9);
             Check(Volatile.Read(ref verifyAttempts)==7 && CoordinationProfile.Read(folder).Enabled);
         }
@@ -370,11 +372,21 @@ static partial class CoordinationChecks
         rx.Received=1;
         Check(rx.Open(room,sb,packet,now)==null);
         Stage("Disabling during an automated invitation cancels only its own pending ticket");
+        var priority=new NetworkRoutePriority();
+        Check(priority.Prefer(sa,false,0) && priority.Prefer(sa,false,5000) && !priority.Prefer(sa,false,6500));
+        Check(priority.Prefer(sa,true,7000) && !priority.Prefer(sa,true,16000));
+        Check(priority.Prefer(sb,true,17000) && !priority.Prefer(sa,true,17000));
+        priority.Reset();
+        Check(priority.Prefer(sa,true,18000));
         a.Stop();b.Stop();
         var leader=x.IsLeader(sa)?a:b;
         var waitingInbox=inbox[leader==a?1:0];
         int priorOffers=waitingInbox.Count;
-        await leader.Start();
+        await leader.Start(_=>true);
+        for (int n=0;n<6;n++) { await Task.Delay(100); await leader.Command(); }
+        Check(leader.Status.Pending==null && waitingInbox.Count==priorOffers &&
+            leader.Coordinator.RecoveryStatus(leader.Status.Members.Single().ID).Contains("локальной сети"));
+        leader.Coordinator.PreferLocal=_=>false;
         // Keep the first offer in the mock broker while its addressee is
         // offline. The restarted host must supersede that obsolete attempt.
         for(int i=0;i<100&&(leader.Status.Pending==null || waitingInbox.Count==priorOffers);i++)
@@ -383,6 +395,9 @@ static partial class CoordinationChecks
             await leader.Command();
         }
         Check(leader.Status.Pending is { Stage:"offer" } && waitingInbox.Count>priorOffers);
+        var diagnostics=leader.Coordinator.RecoveryStatus(leader.Status.Members.Single().ID);
+        Check(diagnostics.Contains("Telegram принял") && diagnostics.Contains("доставка пока не подтверждена"));
+        Check(!diagnostics.Contains(leader.Status.Pending!.Code) && leader.Coordinator.BotHealth.StartsWith("Ваш бот"));
         leader.Coordinator.Disable(false);
         for(int i=0;i<60&&leader.Status.Pending!=null;i++)
         {
@@ -390,6 +405,7 @@ static partial class CoordinationChecks
             await leader.Command();
         }
         Check(leader.Status.Pending==null&&!leader.Coordinator.Connected);
+        Check(leader.Coordinator.BotHealth.Contains("выключен"));
         await leader.Coordinator.Enable("");
         Check(leader.Coordinator.Connected);
         Stage("Restart both hosts, supersede the queued stale offer and recover after the temporary outage");
@@ -403,6 +419,7 @@ static partial class CoordinationChecks
         Stage("Direct text stays on the verified edge even with both bots online");
         Check(a.Coordinator.Connected&&b.Coordinator.Connected);
         Check(a.Status.Members.Single().Linked&&b.Status.Members.Single().Linked);
+        Check(a.Coordinator.RecoveryStatus(sb).Contains("восстановлена") && b.Coordinator.RecoveryStatus(sa).Contains("восстановлена"));
         Check(b.Coordinator.TextCount(sa)==0);
         const string direct="Fixture direct · проверка доставки";
         int before=wire.Count;

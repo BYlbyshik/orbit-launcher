@@ -8,11 +8,17 @@ import android.text.TextWatcher;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Locale;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 
 import static dev.orbit.launcher.mobile.NetworkActivity.*;
 
@@ -21,6 +27,54 @@ import static dev.orbit.launcher.mobile.NetworkActivity.*;
 final class NetworkCoordinationUi {
     private final NetworkActivity a;
     private final NetworkSession session;
+    private final HashMap<String,RecoveryRow> recoveryRows=new HashMap<>();
+    private static final DateTimeFormatter CLOCK=DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
+    private static final DateTimeFormatter DATED=DateTimeFormatter.ofPattern("dd.MM HH:mm:ss", Locale.ROOT);
+
+    // Update two existing labels on the normal network snapshot. No countdown
+    // timer and no page rebuild when only one friend's delivery state changes.
+    private final class RecoveryRow {
+        final TextView message, times;
+        MobileResume.Progress progress;
+        String current;
+        long due;
+        RecoveryRow(LinearLayout card) {
+            message=a.label("",14,PAPER,false);
+            times=a.label("",13,MUTED,false);
+            card.addView(message);
+            card.addView(times);
+        }
+        String time(long stamp,long now) {
+            var zone=ZoneId.systemDefault();
+            var today=Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone);
+            var when=today.plusNanos((stamp-now)*1000000L);
+            return (today.toLocalDate().equals(when.toLocalDate()) ? CLOCK : DATED).format(when);
+        }
+        void update(MobileCoordination c,String id) {
+            String text=c.recoveryStatus(id);
+            long now=c.clock(), next=c.nextAttempt(id);
+            if (next<=now) next=0;
+            var p=c.progress(id);
+            if (progress==p && due==next && text.equals(current)) return;
+            current=text;
+            progress=p;
+            due=next;
+            message.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+            message.setText(text);
+            var detail=new StringBuilder();
+            if (p!=null && !text.isEmpty()) {
+                detail.append(p.bot ? "Telegram" : "Локальный чат");
+                detail.append("  ·  Попытка ").append(time(p.attempt,now));
+                if (p.reply>=0) detail.append("\nПоследний ответ ").append(time(p.reply,now));
+            }
+            if (next>0) {
+                if (detail.length()>0) detail.append("\n");
+                detail.append("Повтор не раньше ").append(time(next,now));
+            }
+            times.setVisibility(detail.length()==0 ? View.GONE : View.VISIBLE);
+            times.setText(detail.toString());
+        }
+    }
 
     NetworkCoordinationUi(NetworkActivity activity, NetworkSession session) {
         this.a = activity;
@@ -45,6 +99,7 @@ final class NetworkCoordinationUi {
     }
 
     void signature(StringBuilder signature) {
+        if (!a.coordinationVisible()) recoveryRows.clear();
         var c = session.coordination;
         if (c == null) return;
         signature.append("/bot/").append(c.connected()).append(c.enabled()).append(c.hasToken())
@@ -59,6 +114,8 @@ final class NetworkCoordinationUi {
         // Avoid parsing every member's binding at each polling interval. The
         // original value is always checked before accepting a request.
         String id = device.optString("ID");
+        var row=recoveryRows.get(id);
+        if (row!=null) row.update(c,id);
         signature.append('|').append(c.bound(id)).append(c.savedContact(id)).append(c.paused(id)).append(c.waiting(id))
                 .append(device.optString("Binding").hashCode());
     }
@@ -96,7 +153,7 @@ final class NetworkCoordinationUi {
                 start.setChecked(c.automatic());
             }
         });
-        card.addView(a.hint("Orbit найдёт подтверждённые устройства через локальный чат или привязанных ботов. VPN включается вручную."));
+        card.addView(a.hint("Сначала Orbit проверит локальный чат. Если друг недоступен, попробует связаться через привязанных ботов Telegram. VPN включается вручную."));
     }
 
     void memberNote(LinearLayout card, JSONObject m) {
@@ -127,6 +184,7 @@ final class NetworkCoordinationUi {
     }
 
     void show(LinearLayout body) {
+        recoveryRows.clear();
         var c = session.coordination;
         var back = a.button("К сети", false, () -> a.navigate("home"));
         if (c == null || c.loading() || c.storageFailed()) {
@@ -186,6 +244,8 @@ final class NetworkCoordinationUi {
         list.sort(Comparator.comparingInt(m -> c.requested(m.optString("ID")) ? 0 : m.optBoolean("Linked") ? 1 : 2));
         body.addView(a.label("Связь с друзьями", 18, PAPER, true));
         if (list.isEmpty()) body.addView(a.hint("Пригласите друга в сеть и сверьте код. Затем здесь можно будет связать ваших ботов."));
+        else if (list.stream().anyMatch(m -> c.bound(m.optString("ID"))))
+            body.addView(a.hint("Telegram подтверждает отправку. Время ответа появится, когда Orbit проверит ответ устройства друга."));
         for (var m : list) person(body, c, m);
         body.addView(a.hint("Telegram видит время и объём служебного обмена. Звонки, файлы и игровой трафик идут напрямую."));
         body.addView(back);
@@ -199,10 +259,15 @@ final class NetworkCoordinationUi {
         String bot = c.peerName(id);
         String detail = !approved ? "Нужна повторная сверка" :
                 requested ? "Запрос на привязку" : waiting ? "Ждём согласия" :
-                c.paused(id) && (bound || c.savedContact(id)) ? "Автосвязь на паузе" : linked ? "На связи" :
+                linked ? "На связи" :
                 bound ? "Привязка сохранена" : c.savedContact(id) ? "Локальный контакт" : "Нет соединения";
         a.person(card, m.optString("Name"), detail + "   ·   ID " + tag(id), linked);
         if (!bot.isEmpty()) card.addView(a.label(bot.startsWith("@") ? bot : "@" + bot, 14, MINT, true));
+        if (approved && (bound || c.savedContact(id))) {
+            var row=new RecoveryRow(card);
+            recoveryRows.put(id,row);
+            row.update(c,id);
+        }
         if (approved && linked && c.connected() && requested) {
             card.addView(a.hint("После подтверждения боты смогут восстанавливать соединение. Права VPN останутся прежними."));
             card.addView(a.button("Принять привязку", true, () -> {
@@ -229,7 +294,7 @@ final class NetworkCoordinationUi {
                     "Для автосвязи подключитесь через локальный чат или свяжите ботов, пока друг в сети."));
         }
         if (approved && c.savedContact(id) && !bound) {
-            card.addView(a.hint("Для возврата через локальный чат включите его на обоих устройствах."));
+            if (linked) card.addView(a.hint("Для возврата через локальный чат включите его на обоих устройствах."));
             pauseButton(card, c, m);
         }
         if (approved && (linked || session.messages.containsKey(id)))

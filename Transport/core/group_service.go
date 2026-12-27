@@ -57,6 +57,7 @@ type groupMemberView struct {
 	Tx, Rx                                    uint64
 }
 type groupPending struct {
+	Recovery, Allowed                                bool
 	Bridged                                          bool
 	ViaName                                          string
 	PathHint                                         string
@@ -94,6 +95,8 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	recovery                        bool
+	replaces                        string
 	owner, public                   []byte
 	permit, issued                  *groupPermit
 	epochs                          groupEpochs
@@ -347,7 +350,9 @@ func (g *groupService) rememberWith(p *groupPeer, next groupProfile) bool {
 }
 func (g *groupService) member(id string) *groupPeer {
 	for _, p := range g.peers {
-		if p.remote.ID == id {
+		// During manual recovery the verified old edge remains the only
+		// selectable route until the replacement passes bilateral consent.
+		if p.remote.ID == id && !(p == g.pending && p.recovery) {
 			return p
 		}
 	}
@@ -408,8 +413,12 @@ func readGroupCard(raw string, offer bool) (groupCard, bool) {
 	return c, true
 }
 func (g *groupService) compatible(c groupCard) bool {
+	return g.compatibleReplacing(c, "")
+}
+func (g *groupService) compatibleReplacing(c groupCard, replaces string) bool {
 	p := g.profile
-	if (c.Target != "" && c.Target != p.Self.ID) || p.Room != c.Room || p.Subnet != c.Subnet || p.Founder != c.Founder || !g.memberAllowed(c.Sender) || g.member(c.Sender.ID) != nil {
+	old := g.member(c.Sender.ID)
+	if (c.Target != "" && c.Target != p.Self.ID) || p.Room != c.Room || p.Subnet != c.Subnet || p.Founder != c.Founder || !g.memberAllowed(c.Sender) || old != nil && old.id != replaces {
 		g.issue = "Проверьте сеть и адрес. Нельзя заменить активного участника или занять уже известный адрес."
 		return false
 	}
@@ -419,6 +428,15 @@ func (g *groupService) compatible(c groupCard) bool {
 func (g *groupService) startPeer(r groupRequest) bool {
 	if g.pending != nil {
 		return false
+	}
+	recovery := r.Action == "recover"
+	var replaces string
+	if recovery {
+		r.Action = "offer"
+		if r.Code != "" {
+			r.Action = "answer"
+		}
+		replaces = r.Ticket
 	}
 	membersOnly := r.Action == "offer-member"
 	if membersOnly {
@@ -447,11 +465,30 @@ func (g *groupService) startPeer(r groupRequest) bool {
 		}
 	}
 	var card groupCard
+	if r.Action == "answer" {
+		var ok bool
+		card, ok = readGroupCard(r.Code, true)
+		if !ok || (r.Peer != "" && card.Sender.ID != r.Peer) || (card.Target != "" && card.Target != g.profile.Self.ID) {
+			g.issue = errInvalidCard.Error()
+			return false
+		}
+		if recovery {
+			r.Peer = card.Sender.ID
+		}
+	}
 	var id groupIdentity
 	var msg string
 	var slot byte
+	if recovery {
+		if !g.recoverable(r.Peer, replaces) {
+			return false
+		}
+		if r.Action == "answer" && !g.recoveryCard(card, true) {
+			return false
+		}
+	}
 	if r.Peer != "" {
-		if g.member(r.Peer) != nil {
+		if !recovery && g.member(r.Peer) != nil {
 			return false
 		}
 		if !g.profile.knownMember(r.Peer) && r.Peer != g.profile.Founder && !(g.profile.owner() && g.profile.Auth.grant(r.Peer) != nil) && !(membersOnly && validGroupID(r.Peer)) {
@@ -463,8 +500,8 @@ func (g *groupService) startPeer(r groupRequest) bool {
 		}
 	}
 	if r.Action == "answer" {
-		c, ok := readGroupCard(r.Code, true)
-		if !ok || (r.Peer != "" && c.Sender.ID != r.Peer) || (slot != 0 && slot != c.Sender.Slot) || (c.Target != "" && c.Target != g.profile.Self.ID) {
+		c := card
+		if slot != 0 && slot != c.Sender.Slot {
 			g.issue = errInvalidCard.Error()
 			return false
 		}
@@ -475,7 +512,6 @@ func (g *groupService) startPeer(r groupRequest) bool {
 			g.issue = groupRenew
 			return false
 		}
-		card = c
 		local := g.profile.Stun
 		if g.profile.Room == "" {
 			local = r.Stun
@@ -506,7 +542,7 @@ func (g *groupService) startPeer(r groupRequest) bool {
 			g.profile = groupProfile{Stun: r.Stun, Room: c.Room, Name: c.Name, Founder: c.Founder, Subnet: c.Subnet, Self: groupIdentity{unique(12), r.Alias, slot, r.Share}}
 			g.joining = true
 		}
-		if !g.compatible(c) {
+		if !g.compatibleReplacing(c, replaces) {
 			if g.joining {
 				g.profile = groupProfile{}
 				g.joining = false
@@ -519,6 +555,7 @@ func (g *groupService) startPeer(r groupRequest) bool {
 		return false
 	}
 	p := &groupPeer{id: unique(12), expected: r.Peer, expectedSlot: slot, engine: newEngine(unique(8)), born: time.Now(), remote: id}
+	p.recovery, p.replaces = recovery, replaces
 	if g.profile.Auth == nil && !g.newKey() {
 		if g.joining {
 			g.profile = groupProfile{}
@@ -578,7 +615,7 @@ func (g *groupService) action(r groupRequest) bool {
 		return g.initOwner(groupProfile{Stun: r.Stun, Room: room, Name: r.Name, Founder: id.ID, Subnet: 1 + a[0]%254, Self: id})
 	case "revoke-member":
 		return g.revokeMember(r)
-	case "offer", "offer-member", "answer":
+	case "offer", "offer-member", "answer", "recover":
 		return g.startPeer(r)
 	case "finish":
 		p := g.pending
@@ -595,6 +632,9 @@ func (g *groupService) action(r groupRequest) bool {
 			g.issue = errWrongOffer.Error()
 			return false
 		}
+		if p.recovery && !g.recoveryCard(c, false) {
+			return false
+		}
 		if !g.verifyCard(c, false) {
 			return false
 		}
@@ -602,7 +642,7 @@ func (g *groupService) action(r groupRequest) bool {
 			g.issue = groupRenew
 			return false
 		}
-		if !g.modeMatches(c, g.profile.Stun) || !g.compatible(c) {
+		if !g.modeMatches(c, g.profile.Stun) || !g.compatibleReplacing(c, p.replaces) {
 			return false
 		}
 		if err := p.engine.command("finish", Config{}, c.Code); err != nil {
@@ -634,6 +674,9 @@ func (g *groupService) action(r groupRequest) bool {
 		return true
 	case "allow", "allow-chat", "allow-vpn":
 		p := g.pending
+		if p != nil && p.recovery && (r.Action != "allow" || !g.profile.approved(p.expected)) {
+			return false
+		}
 		if p == nil || p.id != r.Ticket || !p.hello || p.mine || p.pipe == nil || p.pipe.ctx.Err() != nil || p.token != r.Session || !p.checks("", true) {
 			return false
 		}
@@ -678,6 +721,9 @@ func (g *groupService) action(r groupRequest) bool {
 				g.publishVPN(p)
 			}
 			return true
+		}
+		if g.pending != nil && g.pending.recovery && g.pending.expected == r.Peer {
+			g.drop(g.pending)
 		}
 		if p != nil {
 			g.drop(p)

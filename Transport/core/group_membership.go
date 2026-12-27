@@ -207,7 +207,7 @@ func (g *groupService) mergeEpochs(v groupEpochs) bool {
 		}
 	}
 	for _, p := range g.peers {
-		if next.revoked() || removed[p.remote.ID] || p.permit != nil && p.permit.Epoch < v.at(p.permit.Slot) {
+		if next.revoked() || removed[p.remote.ID] || p.recovery && removed[p.expected] || p.permit != nil && p.permit.Epoch < v.at(p.permit.Slot) {
 			// Remove permissions and leases synchronously. Give only the already
 			// queued final control notice a chance to reach the retired transport.
 			e := p.engine

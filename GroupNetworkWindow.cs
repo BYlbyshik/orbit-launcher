@@ -90,6 +90,8 @@ internal sealed record GroupPending
     public bool Remote { get; init; }
     public bool Capable { get; init; }
     public bool Bridged { get; init; }
+    public bool Recovery { get; init; }
+    public bool Allowed { get; init; }
     public string ViaName { get; init; } = "";
     public override string ToString() => nameof(GroupPending);
 }
@@ -148,7 +150,11 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         meshNetworkDelay.Tick += (_, _) =>
         {
             meshNetworkDelay.Stop();
-            if (!meshClosed && meshEndpoint != null && meshNetworkAvailable) coordinator?.NetworkRestored();
+            if (!meshClosed && meshEndpoint != null && meshNetworkAvailable)
+            {
+                localPriority.Reset();
+                coordinator?.NetworkRestored();
+            }
         };
         IsVisibleChanged += (_, _) => { if (IsVisible && meshLoaded && !meshClosed) DrawMesh(); };
     }
@@ -255,6 +261,9 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     bool MayCommand(string action, string peer, string ticket)
     {
         if (mesh.Revoked) return action is "" or "leave" or "stop" or "cancel";
+        if (action == "recover") return mesh.Established && mesh.Managed && !mesh.NeedsApproval &&
+            (mesh.Pending == null || mesh.Pending.Peer==peer && IsReturning(mesh.Pending.Ticket)) &&
+            Array.Exists(mesh.Members,m=>m.ID == peer && m.Approved && m.Ticket == ticket);
         if (action == "offer-member") return mesh.Established && mesh.Managed && !mesh.NeedsApproval;
         if (action == "offer" && peer.Length == 0) return mesh.Admin;
         if (action != "revoke-member") return true;
@@ -325,7 +334,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         string session = "", string alias = "", string name = "", bool share = false, string stun = "",bool publish = false)
     {
         if (!meshLoaded || meshClosed || manualBusy || !MayCommand(action, peer, ticket)) return;
-        if (action is "answer" or "finish")
+        if (action is "answer" or "finish" || action=="recover" && code.Length>0)
         {
             if (OrbitJoinCode.Parse(code) is not { Network:true } parsed || parsed.Answer != (action == "finish"))
             { MeshNotice("Нужен полный код для этого шага."); return; }
@@ -335,13 +344,19 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         meshBody.IsEnabled = false;
         try
         {
-            if (action != "revoke-member") MeshManual(action, peer);
+            if (action=="recover" && mesh.Pending is {} prior)
+            {
+                var room=mesh.Room;
+                var stopped=await MeshCommand("cancel",peer:peer,ticket:prior.Ticket);
+                if (stopped==null || meshClosed || stopped.Room!=room || stopped.Pending!=null || stopped.Error.Length>0) return;
+            }
+            if (action != "revoke-member" && !(action=="cancel" && mesh.Pending?.Recovery==true)) MeshManual(action, peer);
             var result = await MeshCommand(action, code.Trim(), peer, ticket, session, alias.Trim(), name.Trim(), share, stun.Trim());
             if (!meshClosed && result is { Error.Length:0 } && action=="revoke-member") MeshManual(action, peer);
             if (!meshClosed && result is { Error.Length:0 } && action=="create" && result.Established)
                 PublishDirectory(publish);
             if (!meshClosed && result is { Error.Length:0 } && action=="leave") Host.ForgetCurrentSlot();
-            if (result != null && result.Error.Length == 0 && action is "create" or "leave" or "answer" or "settings" or "cancel")
+            if (result != null && result.Error.Length == 0 && action is "create" or "leave" or "answer" or "settings" or "cancel" or "recover")
                 MeshPage("home");
         }
         finally

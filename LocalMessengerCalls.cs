@@ -23,6 +23,7 @@ sealed partial class LocalMessenger
     readonly HashSet<(string Peer, Guid Frame)> receivedCalls = new();
     readonly Queue<(string Peer, Guid Frame)> recentCallOrder = new();
     internal event Action<ChatCallSignal>? CallSignalReceived;
+    internal event Action<Guid>? GroupCallChanged;
     readonly object groupProposalLock = new();
     ActiveGroupCall? groupCall;
     DirectCallState? directCall;
@@ -48,13 +49,54 @@ sealed partial class LocalMessenger
         }
     }
 
-    internal void AdvertiseGroupCall(Guid room, Guid session) =>
+    internal void AdvertiseGroupCall(Guid room, Guid session)
+    {
         Volatile.Write(ref groupCall, new ActiveGroupCall(room, session));
+        GroupCallChanged?.Invoke(room);
+    }
 
     internal void RetireGroupCall(Guid session)
     {
         var active = Volatile.Read(ref groupCall);
-        if (active?.Session == session) Interlocked.CompareExchange(ref groupCall, null, active);
+        if (active?.Session == session && ReferenceEquals(Interlocked.CompareExchange(ref groupCall, null, active), active))
+            GroupCallChanged?.Invoke(active.Room);
+    }
+
+    // A group invite is not proof of attendance. Each trusted member can
+    // report only its own session through the existing authenticated route.
+    internal sealed record CallRoster(Guid Session, string[] Members);
+    internal async Task<CallRoster?> GroupCallMembers(Guid roomId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!Listening || Group(roomId) is not { State: ChatGroupState.Joined } room) return null;
+        using var budget = NetworkBudget(token, 1800);
+        if (budget is null) return null;
+        async Task<(string Peer, Guid? Session)> ReadMember(ChatContact contact)
+        {
+            var request = new Frame(1, "group-call-state", Guid.NewGuid(), GroupId: roomId);
+            try
+            {
+                var reply = await DeliverChatFrame(contact, request, budget.Token).ConfigureAwait(false);
+                return (contact.Id, reply?.CallId);
+            }
+            catch (Exception ex) when (NetworkError(ex) || ex is System.Text.Json.JsonException)
+            {
+                return (contact.Id, null);
+            }
+        }
+        var responses = await Task.WhenAll(Profile.Contacts.Where(c => room.Members.Contains(c.Id) && Online(c.Id))
+            .Select(ReadMember)).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (!Listening || Group(roomId) is not { State: ChatGroupState.Joined } current) return null;
+        var local = Volatile.Read(ref groupCall);
+        var sessions = responses.Where(m => m.Session.HasValue && current.Members.Contains(m.Peer) && Contact(m.Peer) != null)
+            .ToLookup(m => m.Session!.Value, m => m.Peer);
+        // Never combine two temporary split calls in one roster.
+        var chosen = local?.Room == roomId ? local.Session :
+            sessions.OrderByDescending(g => g.Count()).ThenBy(g => g.Key).FirstOrDefault()?.Key;
+        if (!chosen.HasValue) return null;
+        return new CallRoster(chosen.Value, current.Members.Where(id => id == Id ? local?.Room == roomId :
+            sessions[chosen.Value].Contains(id)).ToArray());
     }
 
     internal async Task<Guid?> CoordinateGroupCall(ChatGroup room, Guid session, CancellationToken token)
@@ -232,6 +274,8 @@ sealed partial class LocalMessenger
             if (recentCallOrder.Count > RecentCallLimit) receivedCalls.Remove(recentCallOrder.Dequeue());
             received(new ChatCallSignal(peer, session, action, frame.Text, frame.GroupId, frame.CallRevision,
                 frame.CallMember, frame.CallTarget, frame.CallScreenAudio));
+            if (frame.GroupId is Guid room && action is ChatCallAction.Invite or ChatCallAction.Join or ChatCallAction.End)
+                GroupCallChanged?.Invoke(room);
             return true;
         }
     }

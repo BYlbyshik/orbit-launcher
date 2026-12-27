@@ -19,6 +19,8 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 import static dev.orbit.launcher.mobile.MobileCoordinationWire.*;
+import dev.orbit.launcher.mobile.MobileResume.Delivery;
+import dev.orbit.launcher.mobile.MobileResume.Progress;
 
 /** Each selected room has one coordinator. All state changes are serialized by
  * the main looper. Disk, Telegram send and long polling have separate workers. */
@@ -40,6 +42,8 @@ final class MobileCoordination extends MobileResume.Host {
     private JSONObject indexed;
     private String token="", username="", status="Открываем настройки…";
     private long bot, nextSend;
+    private String botIssue="";
+    private long botRetry;
     private JSONObject proxy = new JSONObject();
     private boolean loaded, closed, corrupt, enabled, autoBind, verified, polling, transmitting;
     private MobileBotClient client;
@@ -144,10 +148,42 @@ final class MobileCoordination extends MobileResume.Host {
         catch (Exception impossible) { throw new IllegalStateException(); }
     }
     boolean bound(String id) { return peers.containsKey(id) && peers.get(id).remote!=null; }
-    boolean savedContact(String id) { return peers.containsKey(id) && !peers.get(id).contact.isEmpty(); }
+    @Override boolean savedContact(String id) { return peers.containsKey(id) && !peers.get(id).contact.isEmpty(); }
     boolean paused(String id) { return peers.containsKey(id) && peers.get(id).paused; }
     boolean waiting(String id) { return waiting.containsKey(id); }
     boolean owns(String ticket) { return resume.owns(ticket); }
+    Progress progress(String id) { return resume.progress(id); }
+    long nextAttempt(String id) {
+        if (!automatic() || paused(id) || member(id)==null || member(id).optBoolean("Linked")) return 0;
+        if (resume.usingLan(id)) return 0;
+        if (bound(id) && botRetry>now() && !eligible(id,false)) return botRetry;
+        long due=resume.nextAttempt(id);
+        if (due==0) return 0;
+        if (eligible(id,true)) return Math.max(due,nextSend);
+        return eligible(id,false) && self.compareTo(id)<0 ? due : 0;
+    }
+
+    // Hide stale channel errors when a peer reconnects manually or when a
+    // different route becomes active. Only the matching native ticket is success.
+    String recoveryStatus(String id) {
+        var m=member(id);
+        if (m==null) return "";
+        var last=progress(id);
+        if (paused(id)) return last!=null && last.error && last.message.startsWith("Коды не совпали")
+                ? last.message : "Автосвязь с этим другом приостановлена.";
+        if (m.optBoolean("Linked")) return last!=null && last.restored ? last.message : "";
+        if (!automatic()) return "Автосвязь выключена в настройках сети.";
+        boolean telegram=bound(id);
+        if (resume.usingLan(id)) return last!=null && !last.bot ? last.message : "Проверяем локальный чат…";
+        if (telegram && !botIssue.isEmpty() && (enabled || !savedContact(id))) return botIssue;
+        if (telegram && client!=null && !verified) return "Проверяем вашего бота в Telegram…";
+        if (telegram && !connected() && !savedContact(id)) return "Ваш бот выключен. Подключите его выше.";
+        boolean viaBot=telegram && connected();
+        if (!viaBot && !eligible(id,false)) return "Локальный контакт недоступен. Проверьте локальный чат.";
+        if (last!=null && !last.restored && last.bot==viaBot) return last.message;
+        if (viaBot) return "Ваш бот подключён. Запрос в очереди.";
+        return self.compareTo(id)<0 ? "Ищем друга в локальном чате…" : "Ждём запроса из локального чата.";
+    }
     private Binding request(String id) {
         var row=member(id);
         if (row==null || !row.optBoolean("Linked") || row.optString("Binding").equals(discarded.get(id))) return null;
@@ -306,6 +342,7 @@ final class MobileCoordination extends MobileResume.Host {
                     if (closed || active!=client || !valid()) return;
                     if (bot!=0 && bot!=own.id) {
                         for (var p:peers.values()) p.unlink();
+                        for (var id:peers.keySet()) resume.forget(id);
                         autoBind=false;
                     }
                     token=value;
@@ -314,6 +351,8 @@ final class MobileCoordination extends MobileResume.Host {
                     enabled=true;
                     save(()->{
                         verified=true;
+                        botIssue="";
+                        botRetry=0;
                         show("Подключён @"+username);
                         host.poll();
                         poll();
@@ -323,11 +362,19 @@ final class MobileCoordination extends MobileResume.Host {
                 ui.post(()->{
                     if (closed || active!=client) return;
                     if (restoring && temporary(e)) {
+                        botIssue="Не удалось проверить вашего бота. "+e.getMessage();
+                        botRetry=now()+waitFor(e);
                         show(e.getMessage()+" Повторим подключение.");
-                        ui.postDelayed(()->verify(active,value,true),waitFor(e));
+                        ui.postDelayed(()->{
+                            if (closed || active!=client) return;
+                            botIssue="";
+                            botRetry=0;
+                            verify(active,value,true);
+                        },waitFor(e));
                     } else {
                         enabled=false;
                         stop();
+                        botIssue="Ваш бот не прошёл проверку. "+e.getMessage();
                         save(null);
                         show(e.getMessage());
                     }
@@ -347,8 +394,11 @@ final class MobileCoordination extends MobileResume.Host {
         waiting.clear();
         offered.clear();
         transmitting=polling=verified=false;
+        botIssue="";
+        botRetry=0;
         nextSend=0;
-        resume.interrupt();
+        if (closed || corrupt) resume.interrupt();
+        else resume.interruptBot();
     }
     void disable(boolean erase) {
         if (closed || !loaded && !corrupt) return;
@@ -362,6 +412,7 @@ final class MobileCoordination extends MobileResume.Host {
             autoBind=corrupt=false;
             loaded=true;
             for (var p:peers.values()) p.unlink();
+            for (var id:peers.keySet()) resume.forget(id);
             // Removing the Telegram account does not discard the separate
             // directory identity or a user's explicit pause for a LAN peer.
             if (peers.isEmpty()) erase();
@@ -402,6 +453,7 @@ final class MobileCoordination extends MobileResume.Host {
         waiting.remove(id);
         p.manual=true;
         p.unlink();
+        resume.forget(id);
         pause(id,true);
         show("Привязка удалена на этом устройстве");
     }
@@ -464,6 +516,7 @@ final class MobileCoordination extends MobileResume.Host {
             waiting.remove(id);
             var p=peer(id);
             p.local=w.key;
+            resume.forget(id);
             p.remote=other;
             p.sent=p.received=0;
             p.paused=p.manual=false;
@@ -515,6 +568,7 @@ final class MobileCoordination extends MobileResume.Host {
     }
     private void remove(String id) {
         resume.interrupt(id);
+        resume.forget(id);
         pauseOnLoad.remove(id);
         deferredContacts.remove(id);
         waiting.remove(id);
@@ -543,7 +597,7 @@ final class MobileCoordination extends MobileResume.Host {
         if (closed || !loaded || corrupt || !automatic()) return false;
         for (var entry:peers.entrySet()) {
             var p=entry.getValue();
-            if (p.paused || p.contact.isEmpty() || enabled && p.remote!=null) continue;
+            if (p.paused || p.contact.isEmpty()) continue;
             var row=member(entry.getKey());
             if (row!=null && !row.optBoolean("Linked")) return true;
         }
@@ -587,37 +641,37 @@ final class MobileCoordination extends MobileResume.Host {
         var p=peers.get(id);
         if (row==null || row.optBoolean("Linked") || p==null || p.paused) return false;
         if (telegram) return connected() && p.remote!=null;
-        return !(enabled && p.remote!=null) && host.discovery.trusted(p.contact);
+        return host.discovery.trusted(p.contact);
     }
     void receive(String contact,NetworkSignal signal) {
         if (room.equals(signal.room) && eligible(signal.run,false) && peers.get(signal.run).contact.equals(contact))
             resume.lan(signal.run,signal.code);
     }
     boolean canSend() { return connected() && !transmitting && now()>=nextSend; }
-    void transmit(String id,boolean telegram,String kind,String run,String challenge,String data,Consumer<Boolean> done) {
-        if (!eligible(id,telegram)) { done.accept(false); return; }
+    void transmit(String id,boolean telegram,String kind,String run,String challenge,String data,Consumer<Delivery> done) {
+        if (!eligible(id,telegram)) { done.accept(Delivery.CANCELLED); return; }
         var p=peer(id);
         if (!telegram) {
             try {
                 String msg=new JSONObject().put("Room",room).put("From",self).put("To",id)
                         .put("Kind",kind).put("Run",run).put("Challenge",challenge).put("Data",data).toString();
-                if (msg.length()>30000) { done.accept(false); return; }
-                host.discovery.resume(p.contact,self,msg,done);
-            } catch (org.json.JSONException invalid) { done.accept(false); }
+                if (msg.length()>30000) { done.accept(Delivery.LOCAL); return; }
+                host.discovery.resume(p.contact,self,msg,ok->done.accept(ok ? Delivery.SENT : Delivery.LAN));
+            } catch (org.json.JSONException invalid) { done.accept(Delivery.LOCAL); }
             return;
         }
-        if (!canSend()) { done.accept(false); return; }
+        if (!canSend()) { done.accept(Delivery.LOCAL); return; }
         String text;
         var target=p.remote;
         var active=client;
         try {
             text=seal(room,self,id,p.local,target,kind,run,data,System.currentTimeMillis()/1000,++p.sent);
-        } catch (Exception failure) { done.accept(false); return; }
+        } catch (Exception failure) { done.accept(Delivery.LOCAL); return; }
         transmitting=true;
         save(()->{
             if (!eligible(id,true) || peer(id).remote!=target || active!=client) {
                 transmitting=false;
-                done.accept(false);
+                done.accept(Delivery.CANCELLED);
                 return;
             }
             online.execute(()->{
@@ -627,15 +681,14 @@ final class MobileCoordination extends MobileResume.Host {
                         if (closed || client!=active) return;
                         transmitting=false;
                         nextSend=now()+1050;
-                        done.accept(eligible(id,true) && peer(id).remote==target);
+                        done.accept(eligible(id,true) && peer(id).remote==target ? Delivery.SENT : Delivery.CANCELLED);
                     });
                 } catch (MobileBotClient.Failure e) {
                     ui.post(()->{
                         if (closed || client!=active) return;
                         transmitting=false;
                         nextSend=now()+waitFor(e);
-                        show(e.getMessage());
-                        done.accept(false);
+                        done.accept(Delivery.failure(e.code));
                     });
                 }
             });
@@ -656,6 +709,11 @@ final class MobileCoordination extends MobileResume.Host {
                 var result=active.poll(allowed);
                 ui.post(()->{
                     if (closed || client!=active) return;
+                    if (!botIssue.isEmpty()) {
+                        botIssue="";
+                        botRetry=0;
+                        show("Подключён @"+username);
+                    }
                     for (var message:result) process(message);
                     schedulePoll(active,300);
                 });
@@ -666,7 +724,11 @@ final class MobileCoordination extends MobileResume.Host {
                         stop();
                         enabled=false;
                         save(null);
-                    } else schedulePoll(active,waitFor(e));
+                    } else {
+                        botRetry=now()+waitFor(e);
+                        schedulePoll(active,waitFor(e));
+                    }
+                    botIssue="Телефон не смог получить ответы из Telegram. "+e.getMessage();
                     show(e.getMessage());
                 });
             }

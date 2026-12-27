@@ -42,6 +42,9 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 final class MobileChatScreen {
@@ -78,6 +81,10 @@ final class MobileChatScreen {
     private String voicePlaybackKey;
     private TextView networkState, chatTitle;
     private LinearLayout groupInvite;
+    private final MobileGroupRoster roster = new MobileGroupRoster();
+    private ThreadPoolExecutor rosterReads;
+    private LinearLayout callBanner;
+    private TextView callCount, callNames;
     private JSONObject conversation;
     private boolean active, closed, polling, marking, preparingAttachment, photoAction, moreChats, moreHistory;
     private int viewGeneration, linkGeneration, historyMutation;
@@ -195,6 +202,7 @@ final class MobileChatScreen {
         } else {
             ui.removeCallbacks(poll);
             ui.removeCallbacks(acknowledge);
+            clearRoster();
             closePhotoCamera();
             cancelRecording();
             stopVoicePlayback();
@@ -217,6 +225,7 @@ final class MobileChatScreen {
         drafts.clear();
         acknowledged.clear();
         reads.shutdownNow();
+        if (rosterReads != null) rosterReads.shutdownNow();
         if (standalone != null) standalone.observeMessages(null);
         textWrites.shutdownNow();
         writes.shutdownNow();
@@ -227,6 +236,7 @@ final class MobileChatScreen {
 
     void back() {
         if (conversation == null) { leave.run(); return; }
+        clearRoster();
         cancelRecording();
         stopVoicePlayback();
         viewGeneration++;
@@ -314,6 +324,8 @@ final class MobileChatScreen {
             activity.add(root, networkState, 3);
         } else networkState = null;
         groupInvite = null;
+        callBanner = null;
+        callCount = callNames = null;
         if (standalone != null && conversation != null && conversation.optBoolean("group")) {
             String chat = conversation.optString("id");
             groupInvite = activity.column();
@@ -328,6 +340,23 @@ final class MobileChatScreen {
             activity.add(groupInvite, choices, 5);
             groupInvite.setVisibility(conversation.optBoolean("invited") ? View.VISIBLE : View.GONE);
             activity.add(root, groupInvite, 9);
+            callBanner = new LinearLayout(activity);
+            callBanner.setGravity(Gravity.CENTER_VERTICAL);
+            callBanner.setMinimumHeight(dp(44));
+            callBanner.setPadding(dp(12), dp(6), dp(12), dp(6));
+            callBanner.setBackground(activity.shape(0xFF1B363E, 13, MainActivity.STROKE));
+            callCount = activity.label("", 13, MainActivity.MINT, true);
+            callNames = activity.label("", 13, MainActivity.PAPER, false);
+            callNames.setSingleLine(true);
+            callNames.setEllipsize(TextUtils.TruncateAt.END);
+            callNames.setPadding(dp(10), 0, 0, 0);
+            callBanner.addView(callCount);
+            callBanner.addView(callNames, new LinearLayout.LayoutParams(0, -2, 1));
+            callBanner.setVisibility(View.GONE);
+            callBanner.setOnClickListener(v -> new AlertDialog.Builder(activity)
+                    .setTitle(callCount.getText()).setMessage(callNames.getContentDescription())
+                    .setPositiveButton("Закрыть", null).show());
+            activity.add(root, callBanner, 6);
         }
         status = activity.label("", 12, MainActivity.MUTED, false);
         activity.paintHeader(status, MainActivity.MUTED);
@@ -651,6 +680,7 @@ final class MobileChatScreen {
     }
 
     private void select(JSONObject row) {
+        clearRoster();
         stopVoicePlayback();
         viewGeneration++;
         cancelPreviews();
@@ -691,6 +721,7 @@ final class MobileChatScreen {
                 boolean invited = room.state == LanGroup.INVITED;
                 if (groupInvite != null) groupInvite.setVisibility(invited ? View.VISIBLE : View.GONE);
                 conversation.put("invited", invited).put("canSend", standalone.canWrite(room));
+                refreshRoster(room);
             } else {
                 var peer = standalone.contacts().stream().filter(item -> item.id.equals(id)).findFirst().orElse(null);
                 if (peer == null) { back(); return false; }
@@ -701,10 +732,63 @@ final class MobileChatScreen {
             updateComposer();
             return true;
         } catch (Exception error) {
+            clearRoster();
             setNotice("Не удалось прочитать состояние чата.");
             schedule(3000);
             return false;
         }
+    }
+
+    private void clearRoster() {
+        roster.clear();
+        if (rosterReads != null) rosterReads.getQueue().clear();
+        if (callBanner != null) callBanner.setVisibility(View.GONE);
+    }
+
+    private void refreshRoster(LanGroup room) {
+        if (callBanner == null || !active || !standalone.listening() ||
+                room.state != LanGroup.JOINED || !room.members.contains(standalone.id())) {
+            clearRoster();
+            return;
+        }
+        var peers = new ArrayList<String>();
+        for (String id : room.members)
+            if (!id.equals(standalone.id()) && standalone.callContact(id) != null) peers.add(id);
+        String local = standalone.localGroupSession(room.id);
+        var batch = roster.start(room.id, local, peers, SystemClock.elapsedRealtime());
+        var names = new ArrayList<String>();
+        if (local != null) names.add("Вы");
+        for (var peer : roster.members()) {
+            var contact = standalone.callContact(peer);
+            if (contact != null) names.add(contact.displayName());
+        }
+        callBanner.setVisibility(names.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!names.isEmpty()) {
+            String text = String.join(", ", names);
+            if (!text.contentEquals(callNames.getText())) {
+                callCount.setText("●  В звонке  ·  " + names.size());
+                callNames.setText(text);
+                callNames.setContentDescription(String.join("\n", names));
+            }
+        }
+        // Piggyback on the existing visible-chat refresh. Never enqueue on
+        // the message, call or file workers. A stale round cannot repaint.
+        if (batch == null) return;
+        if (rosterReads == null) {
+            rosterReads = new ThreadPoolExecutor(2, 2, 15, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+            rosterReads.allowCoreThreadTimeOut(true);
+        }
+        rosterReads.getQueue().clear();
+        for (String id : batch.peers) rosterReads.execute(() -> {
+            if (!roster.current(batch)) return;
+            String session = null;
+            try { session = standalone.readGroupCall(id, room.id); } catch (Exception ignored) { }
+            String result = session;
+            if (roster.current(batch)) ui.post(() -> {
+                if (active && !closed && roster.receive(batch, id, result, SystemClock.elapsedRealtime()))
+                    refreshLocalChat();
+            });
+        });
     }
 
     private void localChanged() {

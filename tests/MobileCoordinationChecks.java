@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 import static dev.orbit.launcher.mobile.MobileCoordinationWire.*;
+import dev.orbit.launcher.mobile.MobileResume.Delivery;
 
 /** Runs without Android, a real network or any Telegram credentials. */
 public final class MobileCoordinationChecks {
@@ -66,6 +67,10 @@ public final class MobileCoordinationChecks {
         long time=1;
         Fake target;
         boolean allowed=true, online, vpn, mismatch;
+        boolean dual, lanBlocked, lanStarting, lanNoReply;
+        int lanSent, botSent;
+        Delivery outcome=Delivery.SENT;
+        String sentRun="";
         String verify="A1B2 3456 ABCD";
         JSONObject pending;
         Fake(String id,boolean tg,ArrayDeque<Runnable> queue) { super(ROOM,id); bot=tg; outbound=queue; }
@@ -73,19 +78,31 @@ public final class MobileCoordinationChecks {
         boolean idle() {return true;}
         boolean canSend() {return bot;}
         JSONObject pending() {return pending;}
-        JSONObject member(String id) {return fields("Approved",allowed,"Linked",online,"Allowed",vpn);}
+        JSONObject member(String id) {return fields("Approved",allowed,"Linked",online,"Allowed",vpn,"Ticket",online?TICKET:"");}
         List<String> candidates() {return new ArrayList<>(Arrays.asList(OFFLINE,target.self));}
-        boolean eligible(String id,boolean tg) {return allowed && !online && bot==tg && candidates().contains(id);}
+        boolean savedContact(String id) {return !bot || dual && id.equals(target.self);}
+        boolean eligible(String id,boolean tg) {
+            return allowed && !online && candidates().contains(id) &&
+                    (tg ? bot : savedContact(id) && !lanStarting);
+        }
         void mismatch(String id) {mismatch=true; allowed=false;}
-        void transmit(String id,boolean tg,String kind,String run,String challenge,String data,Consumer<Boolean> done) {
-            check(tg==bot,"channel");
-            if (id.equals(OFFLINE)) {done.accept(bot); return;}
+        void transmit(String id,boolean tg,String kind,String run,String challenge,String data,Consumer<Delivery> done) {
+            check(eligible(id,tg),"channel");
+            if (id.equals(OFFLINE)) {done.accept(bot?Delivery.SENT:Delivery.LAN); return;}
             check(id.equals(target.self),"unknown peer");
+            if (tg) botSent++;
+            else {
+                lanSent++;
+                if (lanBlocked) { done.accept(Delivery.LAN); return; }
+                if (lanNoReply) { done.accept(Delivery.SENT); return; }
+            }
+            sentRun=run;
+            if (outcome!=Delivery.SENT) {done.accept(outcome);return;}
             outbound.add(()->{
                 if (tg) target.resume.bot(self,kind,run,data);
                 else target.resume.lan(self,fields("Room",ROOM,"From",self,"To",id,"Kind",kind,
                         "Run",run,"Challenge",challenge,"Data",data).toString());
-                done.accept(true);
+                done.accept(Delivery.SENT);
             });
         }
         void command(String action,String id,String ticket,String code,String session,Consumer<Boolean> done) {
@@ -140,12 +157,22 @@ public final class MobileCoordinationChecks {
         a.target=b;
         b.target=a;
         b.vpn=true;
+        boolean checking=false, connecting=false;
         if (differentCodes) b.verify="BEEF DEAD BEEF";
         for (int tick=0;tick<150;tick++) {
             a.tick();
             b.tick();
             if (revoke && b.actions.contains("answer")) b.vpn=false;
+            // In this synchronous fixture one delivery may finish the
+            // connection stage before the next timer tick.
+            var before=a.resume.progress(B);
             if (!queue.isEmpty()) queue.remove().run();
+            for (var report:Arrays.asList(before,a.resume.progress(B))) {
+                if (report==null) continue;
+                checking|=report.message.contains("Сверяем");
+                connecting|=report.message.contains("соединение");
+                check(!report.message.contains(a.verify) && !report.message.contains(b.verify),"leaked verification");
+            }
         }
         if (differentCodes) {
             check(a.mismatch || b.mismatch,"mismatch undetected");
@@ -155,7 +182,46 @@ public final class MobileCoordinationChecks {
             check(a.actions.equals(Arrays.asList("offer","finish","confirm","allow-chat")),"leader actions");
             check(b.actions.equals(Arrays.asList("answer","confirm",revoke?"allow-chat":"allow-vpn")),"follower rights");
             check(!a.resume.active() && !b.resume.active(),"linked ticket still reserved");
+            check(checking && connecting,"missing connection milestones");
+            var restored=a.resume.progress(B);
+            check(restored.restored && b.resume.progress(A).restored && restored.reply>0
+                    && a.resume.nextAttempt(B)==0,"missing authenticated success");
         }
+    }
+
+    private static void delivery() {
+        var queue=new ArrayDeque<Runnable>();
+        var a=new Fake(A,true,queue);
+        var b=new Fake(B,true,queue);
+        a.target=b;
+        b.target=a;
+        a.outcome=Delivery.failure("recipient");
+        a.tick();
+        var offline=a.resume.progress(OFFLINE);
+        var refused=a.resume.progress(B);
+        check(offline.message.contains("Telegram принял") && offline.reply<0 && !offline.error,
+                "Telegram acceptance reported as a reply");
+        check(refused.error && refused.message.contains("Bot-to-Bot") && refused.reply<0,
+                "delivery refusal mixed with unanswered peer");
+        check(a.resume.nextAttempt(B)>a.time && a.resume.nextAttempt(B)>=refused.attempt+15000,
+                "retry before allowed time");
+        a.time=a.resume.nextAttempt(B);
+        a.outcome=Delivery.SENT;
+        a.tick();
+        var sending=a.resume.progress(B);
+        check(sending.attempt>refused.attempt && sending.reply<0 && !sending.error, "stale failure");
+        a.resume.bot(B,"knock",run(),"");
+        check(a.resume.progress(B).reply<0,"unsolicited signal counted as reply");
+        a.resume.bot(B,"knock",a.sentRun,"");
+        long reply=a.resume.progress(B).reply;
+        check(reply==a.time && a.resume.nextAttempt(B)==0, "missing matched reply");
+        queue.remove().run();
+        check(a.resume.progress(B).reply==reply && !a.resume.progress(B).message.contains("Ждём ответа"),
+                "slow Telegram acknowledgement overwrote a reply");
+        a.resume.forget(B);
+        check(a.resume.progress(B)==null && a.resume.progress(OFFLINE)!=null,"stale progress after removal");
+        check(Delivery.failure("network")==Delivery.TELEGRAM && Delivery.failure("proxyAuth")==Delivery.PROXY
+                && Delivery.failure("rate")==Delivery.RATE && Delivery.failure("token")==Delivery.TOKEN,"local diagnostics");
     }
 
     private static void cancellation() {
@@ -179,6 +245,43 @@ public final class MobileCoordinationChecks {
         b.resume.lan(A,fields("Kind","offer","Room",ROOM,"From",A,"To",B,"Run",run(),"Challenge",run(),"Data","OG3.0123456").toString());
         check(b.actions.isEmpty(),"unsolicited offer");
     }
+    private static void mixed(String mode) {
+        var q=new ArrayDeque<Runnable>();
+        var a=new Fake(A,true,q);
+        var b=new Fake(B,true,q);
+        a.target=b;
+        b.target=a;
+        a.dual=b.dual=true;
+        a.lanBlocked="blocked".equals(mode);
+        a.lanNoReply="timeout".equals(mode);
+        a.lanStarting="startup".equals(mode);
+        if ("inbound".equals(mode)) a.resume.bot(B,"knock",run(),"");
+        for (int tick=0;tick<150;tick++) {
+            if (tick==4) a.lanStarting=false;
+            a.tick();
+            b.tick();
+            if ("pause".equals(mode) && tick==0) {
+                a.allowed=b.allowed=false;
+                a.resume.interrupt(B);
+                b.resume.interrupt(A);
+            }
+            if ("bot-failure".equals(mode) && (tick==0 || a.resume.active())) a.resume.interruptBot();
+            if (!q.isEmpty()) q.remove().run();
+            if (!a.lanBlocked && tick<16) check(a.botSent+b.botSent==0,"premature fallback");
+        }
+        check(a.lanSent>0,"LAN was skipped");
+        if ("pause".equals(mode)) {
+            check(a.actions.isEmpty() && b.actions.isEmpty() && a.botSent+b.botSent==0,"pause bypassed");
+            return;
+        }
+        boolean fallback=a.lanBlocked || a.lanNoReply;
+        check(a.online && b.online,"dual route did not recover "+mode+" "+a.actions+" "+b.actions);
+        check((a.botSent>0 && b.botSent>0)==fallback,"unexpected Telegram route "+mode);
+        check(fallback || a.botSent+b.botSent==0,"local success triggered Telegram");
+        check(a.resume.progress(B).restored && a.resume.progress(B).bot==fallback,"wrong success path");
+        check(a.actions.size()==4 && b.actions.size()==3,"duplicate handshake");
+    }
+
     public static void main(String[] args) throws Exception {
         packets();
         for (boolean telegram:new boolean[]{false,true}) {
@@ -187,6 +290,8 @@ public final class MobileCoordinationChecks {
             pair(telegram,true,false);
         }
         cancellation();
-        System.out.println("Mobile coordination: .NET vectors, LAN and Telegram pair, consent, replay and interruption passed");
+        delivery();
+        for (String mode:new String[]{"local","startup","blocked","timeout","inbound","pause","bot-failure"}) mixed(mode);
+        System.out.println("Mobile coordination: .NET vectors, LAN priority, Telegram fallback, consent, replay and interruption passed");
     }
 }

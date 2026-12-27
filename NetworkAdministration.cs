@@ -9,6 +9,55 @@ namespace Orbit;
 internal sealed partial class GroupNetworkWindow
 {
     static string DeviceTag(string id) => id[..Math.Min(id.Length,8)].ToUpperInvariant();
+    void RecoverMember(GroupStatus seen, GroupMember member, string? incoming=null)
+    {
+        bool Valid() => !meshClosed && mesh.Room==seen.Room && mesh.Self==seen.Self && !manualBusy &&
+            !mesh.Revoked && !mesh.NeedsApproval && joining==null && coordinator?.Visiting!=true &&
+            mesh.Members.Any(m=>m.ID==member.ID && m.Approved && m.Ticket==member.Ticket) &&
+            (mesh.Pending==null || IsReturning(mesh.Pending.Ticket) && mesh.Pending.Peer==member.ID);
+        if (!Valid()) { MeshNotice("Обновите список участников или завершите текущий обмен кодами."); return; }
+        var area=SystemParameters.WorkArea;
+        var dialog=new Window
+        {
+            Owner=Host, Title="Код восстановления · Orbit", FontFamily=FontFamily,
+            Width=Math.Min(area.Width,550), MaxHeight=area.Height, SizeToContent=SizeToContent.Height,
+            MinWidth=Math.Min(area.Width,340), Background=MeshBackground, Foreground=Text,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner, ShowInTaskbar=false, UseLayoutRounding=true
+        };
+        dialog.SourceInitialized+=(_,_)=>Native.SetDarkTitle(dialog,!OrbitPalette.IsLight);
+        var body=MeshStack(MeshText(seen.Name+"   /   "+DeviceTag(member.ID),13,OrbitPalette.Accent,true),
+            MeshText("Восстановить связь с «"+member.Name+"»",21,Text,true),
+            MeshText("Сеть, адреса и права останутся прежними. Действующий канал сменится только после подтверждения с обеих сторон. В этот момент звонок или передача файла могут прерваться.",14,Muted));
+        body.Margin=new Thickness(22);
+        if (mesh.Pending!=null) body.Children.Add(MeshText("Ручной обмен остановит текущую автоматическую попытку.",13,OrbitPalette.Accent));
+        dialog.Content=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        string? code=null;
+        void Submit(string value) { code=value; dialog.DialogResult=true; }
+        var create=MeshButton("Создать код восстановления",()=>Submit(""),true);
+        body.Children.Add(MeshRow(create));
+        var field=MeshField(body,"Или введите код этого участника","Вставьте код OG3.…",code:true);
+        var answer=MeshButton("Подготовить ответ",()=>Submit(field.Text),true);
+        var note=MeshText("",13,Muted);
+        void Validate()
+        {
+            bool empty=string.IsNullOrWhiteSpace(field.Text);
+            var card=empty?null:ReadInvite(field.Text);
+            create.IsEnabled=empty;
+            answer.IsEnabled=card is {} c && c.Room==seen.Room && c.Target==seen.Self && c.Sender==member.ID;
+            note.Text=empty?"Код можно передать лично. Telegram для восстановления не нужен.":
+                answer.IsEnabled?"Перед подключением сверьте код с другом.":"Нужен адресный код OG3 от этого участника для вашего устройства в этой сети.";
+        }
+        field.TextChanged+=(_,_)=>Validate();
+        field.Text=incoming??"";
+        Validate();
+        body.Children.Add(note);
+        var close=MeshButton("Отмена",dialog.Close);
+        close.IsCancel=true;
+        body.Children.Add(MeshRow(answer,MeshButton("Открыть TXT",()=>LoadMesh(field)),close));
+        if (dialog.ShowDialog()!=true || code==null) return;
+        if (!Valid()) { MeshNotice("Соединение изменилось. Откройте карточку участника ещё раз.");return; }
+        ManualMesh("recover",code,member.ID,member.Ticket);
+    }
     static FrameworkElement NetworkHeading(GroupStatus s)
     {
         var tag = Panel(MeshControl, 9);
@@ -146,16 +195,15 @@ internal sealed partial class GroupNetworkWindow
                 else actions.Children.Add(MeshButton("Связаться", () => ManualMesh("offer",peer:item.ID)));
             }
             var details = new ContextMenu();
+            if (!forgotten && item.Approved)
+                OrbitSession.AddMenu(details,"Код восстановления…",()=>RecoverMember(s,item));
             if (item.Approved && coordinator?.Peer(item.ID) is {} peer)
             {
-                if (!item.Linked) OrbitSession.AddMenu(details,"Подключиться по коду",()=>ManualMesh("offer",peer:item.ID));
                 if (!peer.Paused) OrbitSession.AddMenu(details,"Приостановить автосвязь",()=>Coordinator.Manual("disconnect",item.ID));
                 else if (item.Linked) OrbitSession.AddMenu(details,"Возобновить автосвязь",()=>Coordinator.Resume(item.ID));
             }
             if (!forgotten && item.Approved && coordinator?.Peer(item.ID)==null)
             {
-                if (!item.Linked && LocalPause(item.ID))
-                    OrbitSession.AddMenu(details,"Подключиться по коду",()=>ManualMesh("offer",peer:item.ID));
                 OrbitSession.AddMenu(details,LocalPause(item.ID)?"Возобновить автосвязь":"Приостановить автосвязь",
                     ()=>PauseLocal(item.ID,!LocalPause(item.ID)));
                 OrbitSession.AddMenu(details,"Настроить автосвязь…",OpenNetworkCoordination);

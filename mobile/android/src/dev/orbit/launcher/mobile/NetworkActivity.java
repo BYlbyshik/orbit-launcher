@@ -310,6 +310,7 @@ public final class NetworkActivity extends Activity {
     private JSONObject state() { return session.state(); }
     private boolean connected() { return !state().optString("Room").isEmpty() && !state().optBoolean("Joining"); }
     boolean valid() { return !isFinishing() && session.activity() == this && session.ready; }
+    boolean coordinationVisible() { return page.equals("coordination"); }
     private void send(JSONObject cmd, Runnable done) {
         if (!valid()) return;
         session.send(cmd, () -> {
@@ -320,6 +321,7 @@ public final class NetworkActivity extends Activity {
     private String signature(JSONObject s, JSONObject p) {
         String key = session.profileId() + "/" + page + "/" + s.optString("Room") + (page.equals("chat") ? "/" + chatPeer : "");
         if (p != null) return key + "/" + p.optString("Ticket") + "/" + p.optString("Stage") + "/" +
+                p.optBoolean("Recovery") + "/" + p.optBoolean("Allowed") + "/" +
                 p.optBoolean("Bridged") + "/" + p.optString("ViaName") + "/" +
                 p.optBoolean("Local") + "/" + p.optBoolean("Remote") + "/" + p.optBoolean("Capable") + "/" +
                 p.optString("Verify") + "/" + p.optString("Session") + "/" + p.optString("PathHint") +
@@ -639,7 +641,9 @@ public final class NetworkActivity extends Activity {
             if (approved && (linked || session.messages.containsKey(id))) {
                 card.addView(row(chat, button("Доступ",false,() -> memberMenu(m))));
             } else {
-                card.addView(row(button("Связаться",true,() -> prepareOffer(id)),
+                card.addView(row(button("Связаться",true,() -> {
+                    if (approved) recoveryMenu(m); else prepareOffer(id);
+                }),
                         button("Доступ",false,() -> memberMenu(m))));
             }
             body.addView(card);
@@ -745,9 +749,10 @@ public final class NetworkActivity extends Activity {
                     "Разрешить", () -> send(session.command("vpn-on", "Peer", id, "Ticket", ticket), null))));
             if (member.optBoolean("Active"))
                 card.addView(button("Копировать IP",false,() -> { copy(member.optString("Address")); dismiss(); }));
+            card.addView(button("Восстановить по коду", false, () -> recoveryMenu(member)));
             coordinationUi.memberActions(card, member);
         }
-        if (!member.optBoolean("Linked"))
+        if (!member.optBoolean("Approved") && !member.optBoolean("Linked"))
             card.addView(button("Подключиться по коду",false,() -> prepareOffer(id)));
         if (member.optBoolean("Linked")) card.addView(button("Отключить",false,() -> {
             dismiss();
@@ -787,6 +792,80 @@ public final class NetworkActivity extends Activity {
         };
         if (connected()) ask("Переключить сеть?", "Соединения и VPN текущей сети отключатся. Участники и адреса сохранятся на телефоне.", "Переключить", change);
         else change.run();
+    }
+
+    private JSONObject approvedMember(String id) {
+        if (!MobileCoordination.managed(state()) || id.isEmpty()) return null;
+        var members = NetworkSession.array(state(), "Members");
+        for (int i = 0; i < members.length(); i++) {
+            var m = members.optJSONObject(i);
+            if (m != null && id.equals(m.optString("ID")) && m.optBoolean("Approved")) return m;
+        }
+        return null;
+    }
+
+    private void recoveryMenu(JSONObject device) {
+        String id = device.optString("ID");
+        var card = card();
+        card.addView(title("Восстановить по коду"));
+        person(card, device.optString("Name"), state().optString("Name") + "   ·   ID " + tag(id),
+                device.optBoolean("Linked"));
+        card.addView(hint("Один из вас создаёт код и отправляет его второму. Профиль, адрес и права доступа сохранятся. Код содержит сетевые адреса, передайте его лично."));
+        card.addView(button("Создать код восстановления", true, () -> recover(device, "")));
+        var code = field(card, "Уже есть код друга?", "Вставьте код OG3.…", "", 30000);
+        card.addView(button("Подготовить ответ", false, () -> {
+            String value = clean(code.getText().toString());
+            if (value.isEmpty()) { code.requestFocus(); notice("Вставьте код друга."); return; }
+            recover(device, value);
+        }));
+        card.addView(button("Отмена", false, this::dismiss));
+        present(card);
+    }
+
+    // The parsed card only selects a known device. The transport must still
+    // authenticate the card and both peers must confirm their comparison code.
+    private void recover(JSONObject device, String code) {
+        String id = device.optString("ID"), room = state().optString("Room"), self = state().optString("Self");
+        boolean linked = device.optBoolean("Linked");
+        String ticket = device.optString("Ticket");
+        if (!code.isEmpty()) {
+            var invitation = parse(code, true);
+            var sender = invitation == null ? null : invitation.optJSONObject("Sender");
+            if (sender == null || !id.equals(sender.optString("ID")) ||
+                    !self.equals(invitation.optString("Target")) || !room.equals(invitation.optString("Room"))) {
+                notice("Попросите друга открыть ваш профиль в этой сети и создать новый код восстановления OG3.");
+                return;
+            }
+            if (invitation.optBoolean("Extended") != !state().optString("Stun").isEmpty()) {
+                notice("Выберите одинаковый режим «Через интернет» в настройках сети на обоих устройствах.");
+                return;
+            }
+        }
+        Runnable start = () -> {
+            if (!valid()) return;
+            var latest = approvedMember(id);
+            if (latest == null || !room.equals(state().optString("Room")) || !self.equals(state().optString("Self")) ||
+                    linked != latest.optBoolean("Linked") || !ticket.equals(latest.optString("Ticket")) ||
+                    linked && ticket.isEmpty() || device.optBoolean("Allowed") != latest.optBoolean("Allowed")) {
+                dismiss();
+                notice("Состояние участника изменилось. Откройте его карточку заново.");
+                return;
+            }
+            var pending = state().optJSONObject("Pending");
+            if (session.discovery.busy() || pending != null || session.sending) {
+                notice(coordinationUi.automaticTicket(pending) ? "Приостановите автосвязь на экране сети и повторите." :
+                        "Сначала завершите обмен приглашениями.");
+                return;
+            }
+            dismiss();
+            send(session.command("recover", "Peer", id, "Ticket", linked ? ticket : "", "Code", code), () -> page = "home");
+        };
+        if (!linked) { start.run(); return; }
+        String vpn = NetworkVpnService.inUse() && device.optBoolean("Allowed") ?
+                "\n\nПосле смены соединения может потребоваться снова включить VPN на телефоне." : "";
+        ask("Переподключить участника?", device.optString("Name") + "   ·   ID " + tag(id) +
+                "\n\nСвязь уже работает. Orbit заменит её после сверки на обоих устройствах. Адрес и права доступа останутся прежними." + vpn,
+                "Переподключить", start);
     }
 
     private void prepareOffer(String id) {
@@ -842,6 +921,13 @@ public final class NetworkActivity extends Activity {
             if (join) {
                 var invitation = parse(input, true);
                 if (invitation == null) { notice("Вставьте полное приглашение OG3. из раздела «Сети»."); return; }
+                var sender = invitation.optJSONObject("Sender");
+                var known = sender == null ? null : approvedMember(sender.optString("ID"));
+                if (known != null && state().optString("Room").equals(invitation.optString("Room")) &&
+                        (!invitation.optString("Target").isEmpty() || known.optBoolean("Linked"))) {
+                    recover(known, input);
+                    return;
+                }
                 if (invitation.optBoolean("Extended") != wan.isChecked()) {
                     notice(invitation.optBoolean("Extended") ? "Включите «Через интернет» как у друга." : "Отключите «Через интернет» как у друга.");
                     return;
@@ -897,7 +983,8 @@ public final class NetworkActivity extends Activity {
         String ticket = p.optString("Ticket"), stage = p.optString("Stage");
         String name = p.optString("Name");
         if (!name.isEmpty()) card.addView(label(name,15,MINT,true));
-        boolean local = p.optBoolean("Local"), remote = p.optBoolean("Remote");
+        boolean local = p.optBoolean("Local"), remote = p.optBoolean("Remote"), recovery = p.optBoolean("Recovery");
+        if (recovery) card.addView(label("Восстановление связи   ·   " + state().optString("Name"), 14, MINT, true));
         if (stage.equals("offer") || stage.equals("answer")) {
             boolean offer = stage.equals("offer");
             if (p.optBoolean("Bridged")) {
@@ -909,8 +996,10 @@ public final class NetworkActivity extends Activity {
                 card.addView(title("Обмениваемся кодами"));
                 card.addView(hint("Orbit передаст коды по текущему соединению. Затем сверьте код с другом."));
             } else {
-                card.addView(title(offer ? "Передайте приглашение" : "Передайте ответ"));
-                card.addView(hint(offer ? "Отправьте код одному другу и попросите его ввести приглашение во вкладке «Сети»." :
+                card.addView(title(offer ? (recovery ? "Код восстановления" : "Передайте приглашение") : "Передайте ответ"));
+                card.addView(hint(recovery && offer ?
+                        "Отправьте код выбранному участнику. Друг открывает эту же сеть, нажимает «Ввести код» и возвращает вам ответ GA3." :
+                        offer ? "Отправьте код одному другу и попросите его ввести приглашение во вкладке «Сети»." :
                         "Верните ответ тому, кто пригласил вас. Дождитесь, пока друг введёт код."));
                 card.addView(button("Копировать код",true,() -> copy(p.optString("Code"))));
                 card.addView(hint("Код содержит сетевые адреса. Не публикуйте его."));
@@ -942,6 +1031,13 @@ public final class NetworkActivity extends Activity {
             if (local) card.addView(label("Вы подтвердили совпадение",15,MINT,true));
             else if (p.optBoolean("Capable") && !p.optString("Verify").isEmpty() && !p.optString("Peer").isEmpty() && !p.optString("Session").isEmpty())
                 card.addView(button("Код совпадает",true,() -> act(p,"confirm","")));
+        } else if (stage.equals("allow") && recovery) {
+            card.addView(title("Сохранить прежний доступ"));
+            card.addView(hint(p.optBoolean("Allowed") ?
+                    "Разрешение VPN сохранится. Для доступа его потребуется включить на обоих устройствах." :
+                    "Только Orbit. Разрешение на доступ по VPN останется выключенным."));
+            if (!local) card.addView(button("Восстановить связь", true, () -> act(p, "allow", "")));
+            else card.addView(label("Ждём подтверждения друга", 15, MINT, true));
         } else if (stage.equals("allow")) {
             card.addView(title("Что разрешить участнику?"));
             card.addView(hint("Только Orbit оставляет общение внутри приложения. В режиме VPN друг сможет подключаться к сетевым службам телефона, когда вы оба включите VPN."));

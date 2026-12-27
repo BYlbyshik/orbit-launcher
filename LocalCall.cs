@@ -22,7 +22,7 @@ sealed partial class OrbitSession
     async void CallContact(string? conversation) => await CallContactAsync(conversation);
 
     async Task CallContactAsync(string? conversation, Func<bool>? allowed = null, bool background = false,
-        CancellationToken searchToken = default, Action? searchComplete = null)
+        CancellationToken searchToken = default, Action? searchComplete = null, Guid? joinSession = null)
     {
         if (exiting || preview || conversation is null || allowed?.Invoke() == false) return;
         try
@@ -32,6 +32,7 @@ sealed partial class OrbitSession
             var target = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == conversation);
             var room = service.Profile.Groups.FirstOrDefault(group => group.Conversation == conversation &&
                 group.State == ChatGroupState.Joined);
+            if (joinSession.HasValue && room is null) return;
             if (target is null && room is null || target is not null && service.IsBlocked(target.Id)) return;
             if (localCall is { } current)
             {
@@ -73,7 +74,11 @@ sealed partial class OrbitSession
             Task started;
             try
             {
-                var active = await service.CoordinateGroupCall(room, proposed, searchToken);
+                // A stale "Join" button must never place a fresh call or join
+                // a different one if the displayed session ended mid-click.
+                var active = joinSession.HasValue ? await service.FindGroupCall(room, searchToken) :
+                    await service.CoordinateGroupCall(room, proposed, searchToken);
+                if (joinSession.HasValue && active != joinSession) return;
                 if (exiting || allowed?.Invoke() == false || !service.Listening ||
                     !service.Profile.Groups.Any(group => group.Id == room.Id && group.State == ChatGroupState.Joined)) return;
                 if (localCall is { } arrived)

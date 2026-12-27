@@ -44,6 +44,7 @@ internal sealed partial class GroupNetworkWindow
     {
         Host.WatchReturnContacts?.Invoke(false);
         lanResume?.Dispose();
+        localPriority.Reset();
         lanResume=null;
         coordinator?.Dispose();
         coordinator=null;
@@ -94,6 +95,25 @@ internal sealed partial class GroupNetworkWindow
             panel.Children.Add(item);
             return item;
         }
+        // Keep diagnostics separate from the action controls. A new stage or
+        // timestamp must not replace the focused button or a pending token edit.
+        Action<string> Diagnostic(Panel panel,string name)
+        {
+            var value=MeshText("",13.5,Text);
+            value.Margin=default;
+            var note=Visuals.Panel(Chrome(ThemeTone.Inset,"#7012202B"),12,new Thickness(11,8,11,8),MeshRule);
+            note.Margin=new Thickness(0,1,3,7);
+            note.Visibility=Visibility.Collapsed;
+            note.Child=value;
+            AutomationProperties.SetName(note,name);
+            panel.Children.Add(note);
+            return text=>
+            {
+                if (value.Text==text) return;
+                value.Text=text;
+                note.Visibility=string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+            };
+        }
         var heading=new DockPanel { Margin=new Thickness(1,0,0,13) };
         var proxyButton=MeshButton("Прокси",()=>MakeBotProxyDialog().ShowDialog());
         AutomationProperties.SetName(proxyButton,"Прокси Telegram");
@@ -107,6 +127,7 @@ internal sealed partial class GroupNetworkWindow
         var status=Line(settings,control.Status,16,true,Text);
         var identity=Line(settings,"");
         identity.Margin=new Thickness(0,0,0,6);
+        var health=Diagnostic(settings,"Состояние бота на этом ПК");
         var tokenEdge=Chrome(ThemeTone.Edge,"#617D96BC");
         var tokenPanel=Panel(Chrome(ThemeTone.Inset,"#CD11182B"),14,new Thickness(1),tokenEdge);
         tokenPanel.Margin=new Thickness(0,0,3,7);
@@ -213,6 +234,7 @@ internal sealed partial class GroupNetworkWindow
         var peerTitle=Line(peers,"Связь с друзьями",17,true,Text);
         var peerHelp=Line(peers,"");
         var list=new StackPanel();
+        var progress=new System.Collections.Generic.Dictionary<string,Action<string>>();
         peers.Children.Add(list);
         body.Children.Add(visits);
         var privacy=Line(body,"После привязки боты помогают восстановить прямую связь даже без администратора. Telegram видит время и объём обмена. Звонки, файлы и игровой трафик идут напрямую.",12.5);
@@ -221,6 +243,13 @@ internal sealed partial class GroupNetworkWindow
         close.HorizontalAlignment=HorizontalAlignment.Right;
         string? last=null;
         bool? showingSetup=null;
+        void RenderRecovery()
+        {
+            health(control.BotHealth);
+            if (peerCard.Visibility!=Visibility.Visible) return;
+            foreach (var (member,update) in progress)
+                update(control.RecoveryStatus(member));
+        }
         void Render()
         {
             var current=coordinationGroup;
@@ -228,11 +257,13 @@ internal sealed partial class GroupNetworkWindow
             ((TextBlock)proxyButton.Content).Text="Прокси  ·  "+control.Proxy.Title;
             proxyButton.ToolTip="Подключение Telegram через SOCKS5";
             bool joined=!string.IsNullOrEmpty(current.Room)&&!string.IsNullOrEmpty(current.Self)&&!current.Joining;
-            status.Text=!control.Connected && !control.Busy && control.Own==null && control.Status=="Выключено"
+            bool saved=control.Own!=null;
+            bool verified=control.Connected && control.Status.StartsWith("Подключён @",StringComparison.Ordinal);
+            status.Text=!control.Connected && !control.Busy && !saved && control.Status=="Выключено"
                 ? "Подключите Telegram на этом ПК" : control.Status;
             renderVisit();
-            bool setup = editing || !control.Connected;
-            manage.Visibility=control.Connected ? Visibility.Visible : Visibility.Collapsed;
+            if (!saved) editing=false;
+            manage.Visibility=saved ? Visibility.Visible : Visibility.Collapsed;
             if (showingSetup!=editing)
             {
                 showingSetup=editing;
@@ -240,21 +271,26 @@ internal sealed partial class GroupNetworkWindow
                 manage.Content=Label(text,13.5,Text,true);
                 AutomationProperties.SetName(manage,text);
             }
-            account.Visibility=enable.Visibility=setup ? Visibility.Visible : Visibility.Collapsed;
+            account.Visibility=editing || !saved ? Visibility.Visible : Visibility.Collapsed;
+            enable.Visibility=editing || !control.Connected ? Visibility.Visible : Visibility.Collapsed;
             switches.Visibility=control.Connected && !editing ? Visibility.Visible : Visibility.Collapsed;
-            off.Visibility=erase.Visibility=setup && control.Own!=null ? Visibility.Visible : Visibility.Collapsed;
-            peerCard.Visibility=control.Connected && !editing && !current.Revoked && control.Invitation==null ? Visibility.Visible:Visibility.Collapsed;
+            off.Visibility=saved && (editing || !control.Connected && control.Enabled) ? Visibility.Visible : Visibility.Collapsed;
+            erase.Visibility=saved && editing ? Visibility.Visible : Visibility.Collapsed;
+            bool wasVisible=peerCard.Visibility==Visibility.Visible;
+            peerCard.Visibility=(control.Connected || saved && joined) && !editing && !current.Revoked &&
+                control.Invitation==null ? Visibility.Visible:Visibility.Collapsed;
             bool requests=joined && current.Members.Any(HasBindingRequest);
             peerTitle.Text=requests ? "Запрос на привязку" : joined ? "Связь с друзьями" : "Свяжитесь с другом в Orbit";
-            peerHelp.Text=!joined || current.Members.Length==0 ?
+            peerHelp.Text=!control.Connected ? "Для обмена через Telegram подключите своего бота. Привязки друзей сохранены на этом ПК." :
+                !joined || current.Members.Length==0 ?
                 "Уже общаетесь по локальной сети? В «Сетях» один создаёт сеть и нажимает «Показывать друзьям». Второй выбирает «Сети друзей» → «Запросить вход». Сверьте код на обоих ПК, затем вернитесь сюда." :
                 requests ? "Проверьте имя друга и подтвердите запрос. После обрыва Orbit сможет снова соединить вас без обмена кодами. Разрешения VPN останутся прежними." :
                 current.Members.Any(m=>control.Waiting(m.ID)) ? "Запрос отправлен. Другу нужно открыть «Сети → Координация» и выбрать «Принять привязку»." :
                 current.Members.All(m=>control.Peer(m.ID)!=null) ? "Привязки сохранены. Для автосвязи после перезапуска включите запуск координации вместе с Orbit на обоих ПК." :
                 !current.Members.Any(m=>m.Approved && m.Linked && control.Peer(m.ID)==null) ? "Сначала подключитесь к другу в «Сетях» и сверьте код. Затем здесь можно будет привязать ботов." :
                 "Нажмите «Запросить привязку». Друг принимает запрос в этом же меню. Orbit сам обменяется данными ботов по проверенному соединению.";
-            if (control.Connected && control.Status.StartsWith("Подключён @",StringComparison.Ordinal)) status.Text="Ваш бот";
-            identity.Text=control.Own is { } own ? "@"+own.Username+"  ·  "+(control.Connected?"на связи":"сохранён на этом ПК") :
+            identity.Visibility=verified ? Visibility.Collapsed : Visibility.Visible;
+            identity.Text=control.Own is { } own ? "@"+own.Username+"  ·  "+(control.Connected?"бот на этом ПК":"сохранён на этом ПК") :
                 "Каждый использует своего бота. Для обоих ПК настройка одинаковая.";
             enable.IsEnabled=!current.Revoked&&!current.Joining&&!control.Busy&&!control.Visiting;
             token.IsEnabled=enable.IsEnabled;
@@ -265,12 +301,18 @@ internal sealed partial class GroupNetworkWindow
             auto.IsEnabled=control.Connected;
             bindAuto.IsEnabled=control.Connected && !current.Revoked && !current.Joining;
             bindAuto.IsChecked=control.AutoBind;
-            var signature=string.Join("|",current.Members.Select(m=>m.ID+"/"+m.Ticket+"/"+m.Name+"/"+m.Linked+"/"+m.Approved+
+            var signature=string.Join("|",current.Members.Select(m=>m.ID+"/"+m.Ticket+"/"+m.Name+"/"+m.Linked+"/"+m.Approved+"/"+m.Founder+
                 "/"+(string.IsNullOrEmpty(m.Binding) ? "" : CoordinationBinding.Parse(m.Binding)?.Nonce)+"/"+control.Peer(m.ID)?.Remote.Bot+"/"+control.Peer(m.ID)?.Paused+"/"+control.Waiting(m.ID)))
-                +"/"+control.Connected;
-            if (signature==last) return;
+                +"/"+control.Connected+"/"+joined;
+            if (signature==last)
+            {
+                if (!wasVisible && peerCard.Visibility==Visibility.Visible) RenderRecovery();
+                return;
+            }
             last=signature;
             list.Children.Clear();
+            progress.Clear();
+            health(control.BotHealth);
             if (!joined || current.Members.Length==0) return;
             var duplicates=current.Members.GroupBy(m=>m.Name.Trim(),StringComparer.OrdinalIgnoreCase)
                 .Where(g=>g.Count()>1).Select(g=>g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -286,14 +328,15 @@ internal sealed partial class GroupNetworkWindow
                 var peer=control.Peer(member.ID);
                 bool incoming=HasBindingRequest(member);
                 bool duplicate=duplicates.Contains(member.Name.Trim());
-                Line(section,member.Name + (duplicate ? "  ·  ID "+DeviceTag(member.ID) : "") + (member.Founder ? "  ·  Администратор" : "") + (member.Active ? "  ·  "+member.Address : ""),15,true,Text);
+                Line(section,member.Name + (duplicate ? "  ·  ID "+DeviceTag(member.ID) : "") + (member.Founder ? "  ·  Администратор" : ""),15,true,Text);
                 string info=!member.Approved ? "Нужно подтвердить участие и повторно сверить код" :
                     incoming && peer!=null ? "Новый запрос от @"+binding!.Username+". Заменить прежнюю привязку?" :
-                    peer!=null ? "@"+peer.Remote.Username+(peer.Paused ? " · на паузе" : !control.Connected ? " · бот отключён" : member.Linked ? " · автосвязь включена" : " · восстанавливаем связь") :
+                    peer!=null ? "@"+peer.Remote.Username+(peer.Paused ? " · на паузе" : !control.Connected ? " · ваш бот отключён" : member.Linked ? " · автосвязь включена" : " · нет прямой связи") :
                     !member.Linked?"Нужно прямое соединение":
                     control.Waiting(member.ID)?"Ожидание согласия на втором ПК":
                     incoming?"Входящий запрос от @"+binding!.Username+" · разрешить автоматическое восстановление?":"На связи · можно привязать ботов";
                 Line(section,info,13.5,false,incoming || peer is {Paused:false} && member.Linked && control.Connected ? OrbitPalette.Accent : Muted);
+                progress[member.ID]=Diagnostic(section,"Восстановление связи с "+member.Name);
                 var buttons=new WrapPanel();
                 section.Children.Add(buttons);
                 if (member.Approved) ActionButton(buttons,"Написать",()=>OpenNetworkText(member.ID));
@@ -339,13 +382,16 @@ internal sealed partial class GroupNetworkWindow
                     },danger:true);
                 }
             }
+            RenderRecovery();
         }
         control.Changed+=Render;
+        control.RecoveryChanged+=RenderRecovery;
         refreshCoordination=Render;
         dialog.Closed+=(_,_)=>
         {
             token.Clear();
             control.Changed-=Render;
+            control.RecoveryChanged-=RenderRecovery;
             refreshCoordination=null;
             coordinationDialog=null;
         };

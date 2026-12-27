@@ -435,6 +435,32 @@ sealed partial class OrbitSession
 
         DockPanel.SetDock(call, Dock.Right);
         top.Children.Add(call);
+        var callWatch = new ChatGroupCallWatch(service, window.Dispatcher);
+        var callStrip = Panel(Chrome(ThemeTone.Selected, "#8A344D61"), 15,
+            new Thickness(12, 8, 8, 8), OrbitGlass.Rim());
+        callStrip.Name = "GroupCallStatus";
+        callStrip.Margin = new Thickness(0, 9, 0, 4);
+        callStrip.Visibility = Visibility.Collapsed;
+        DockPanel.SetDock(callStrip, Dock.Top);
+        body.Children.Add(callStrip);
+        var callLine = new DockPanel();
+        callStrip.Child = callLine;
+        var joinLabel = Label("", 12, Dark, true);
+        var joinCall = Button(joinLabel, null, Accent, new Thickness(12, 8, 12, 8));
+        joinCall.Name = "GroupCallJoin";
+        joinCall.VerticalAlignment = VerticalAlignment.Center;
+        joinCall.Margin = new Thickness(8, 0, 0, 0);
+        DockPanel.SetDock(joinCall, Dock.Right);
+        callLine.Children.Add(joinCall);
+        var attendees = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0) };
+        callLine.Children.Add(attendees);
+        var callHeading = Label("", 13, Accent, true);
+        var attendeeNames = Label("", 12, Text);
+        callHeading.TextTrimming = attendeeNames.TextTrimming = TextTrimming.CharacterEllipsis;
+        attendeeNames.Margin = new Thickness(0, 2, 0, 0);
+        callLine.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { callHeading, attendeeNames } });
+        callStrip.SizeChanged += (_, e) => attendees.Visibility = e.NewSize.Width >= 420 ? Visibility.Visible : Visibility.Collapsed;
         var members = Panel(OrbitGlass.Surface(), 22, new Thickness(12), OrbitGlass.Rim());
         members.Visibility = Visibility.Collapsed;
         members.Margin = new Thickness(10,0,0,0);
@@ -1277,6 +1303,21 @@ sealed partial class OrbitSession
             catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
         }
 
+        joinCall.Click += async (_, _) =>
+        {
+            if (active is not { } conversationId || callWatch.Roster is not { } displayed ||
+                !CanCallFromWidget(conversationId)) return;
+            if (ChatWidgetCall(conversationId) is { } current)
+            {
+                if (current.SessionId == displayed.Session) await CallFromWidget(conversationId, current.Buttons);
+            }
+            else
+            {
+                bool Current() => active == conversationId && callWatch.Roster?.Session == displayed.Session &&
+                    CanCallFromWidget(conversationId) && localCall is null;
+                await CallContactAsync(conversationId, Current, searchToken: token, joinSession: displayed.Session);
+            }
+        };
         void Render()
         {
             var profile = service.Profile;
@@ -1333,13 +1374,51 @@ sealed partial class OrbitSession
             chatDetail.Visibility = chatDetail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             groupOptions.Visibility = group is { State: ChatGroupState.Joined } ? Visibility.Visible : Visibility.Collapsed;
             membersButton.Visibility = groupOptions.Visibility;
+            callWatch.Watch(!preview && conversation.IsVisible && window.WindowState != WindowState.Minimized ? group : null);
+            var live = callWatch.Roster;
+            callStrip.Visibility = live != null ? Visibility.Visible : Visibility.Collapsed;
             if (group is { State: ChatGroupState.Joined })
             {
+                bool InCall(string id) => live?.Members.Contains(id) == true;
                 var ids = group.Members.Select(id => (Id:id, Name:id == service.Id ? profile.Name :
                     profile.Contacts.FirstOrDefault(c=>c.Id == id)?.DisplayName ?? id[..Math.Min(id.Length,8)],
                     Online:service.Listening && (id == service.Id || service.Online(id)), Owner:id == group.Owner,
-                    State:id == service.Id ? "Вы" : service.Online(id) ? service.ChatPath(id) :
+                    State:InCall(id) ? id == service.Id ? "Вы в звонке" : "В звонке" :
+                    id == service.Id ? "Вы" : service.Online(id) ? service.ChatPath(id) :
                     profile.Contacts.Any(c=>c.Id==id) ? "Не в сети" : "Нет контакта")).ToArray();
+                if (live != null)
+                {
+                    call.Visibility = Visibility.Collapsed;
+                    var inRoom = ids.Where(person => InCall(person.Id)).ToArray();
+                    var talk = ChatWidgetCall(group.Conversation);
+                    var label = talk?.CallPhase switch
+                    {
+                        "ringing" => "Входящий звонок",
+                        "connecting" when inRoom.Length == 1 => "Ждём участников",
+                        "connecting" => "Подключаемся",
+                        "reconnecting" => "Восстанавливаем связь",
+                        "connected" => "Вы в звонке",
+                        _ => "Идёт звонок"
+                    };
+                    callHeading.Text = label + " · " + LocalChatAppearance.MemberCount(inRoom.Length);
+                    attendeeNames.Text = string.Join(", ", inRoom.Select(person => person.Id == service.Id ? "Вы" : person.Name));
+                    callLine.ToolTip = callHeading.Text + Environment.NewLine + attendeeNames.Text;
+                    System.Windows.Automation.AutomationProperties.SetName(callStrip, callLine.ToolTip.ToString());
+                    joinLabel.Text = talk == null ? "Войти" : ChatWidgetCallLabel(talk);
+                    joinCall.IsEnabled = CanCallFromWidget(group.Conversation) && (talk == null || talk.SessionId == live.Session);
+                    Describe(joinCall, joinCall.IsEnabled ? joinLabel.Text + " · " + group.Name : "Сначала завершите другой звонок");
+                    if (attendees.Tag is not string[] last || !last.SequenceEqual(inRoom.Select(person => person.Name)))
+                    {
+                        attendees.Tag = inRoom.Select(person => person.Name).ToArray();
+                        attendees.Children.Clear();
+                        foreach (var person in inRoom.Take(3))
+                        {
+                            var avatar = LocalChatAppearance.Avatar(person.Name, false, false, 30);
+                            avatar.Margin = new Thickness(attendees.Children.Count == 0 ? 0 : -7, 0, 0, 0);
+                            attendees.Children.Add(avatar);
+                        }
+                    }
+                }
                 if (roster.Tag is not (string Id,string Name,bool Online,bool Owner,string State)[] old || !old.SequenceEqual(ids))
                 {
                     roster.Tag = ids;
@@ -1360,7 +1439,7 @@ sealed partial class OrbitSession
                     }
                     bool hadOnline=ids.Any(member=>member.Online);
                     bool divided=false;
-                    foreach (var member in ids.OrderByDescending(row=>row.Online).ThenBy(row=>row.Name))
+                    foreach (var member in ids.OrderByDescending(row=>InCall(row.Id)).ThenByDescending(row=>row.Online).ThenBy(row=>row.Name))
                     {
                         if (!member.Online && hadOnline && !divided)
                         {
@@ -1372,7 +1451,7 @@ sealed partial class OrbitSession
                         var nameLabel = Label(member.Name,14,Text,true);
                         nameLabel.TextTrimming = TextTrimming.CharacterEllipsis;
                         var role = member.State;
-                        var roleLabel=Label(member.Owner ? role+" · Создатель" : role,11.5,member.Owner ? Accent : Muted);
+                        var roleLabel=Label(member.Owner ? role+" · Создатель" : role,11.5,member.Owner || InCall(member.Id) ? Accent : Muted);
                         roleLabel.TextTrimming=TextTrimming.CharacterEllipsis;
                         line.Children.Add(new StackPanel { VerticalAlignment=VerticalAlignment.Center, Children={nameLabel,roleLabel} });
                         roster.Children.Add(line);
@@ -1700,6 +1779,12 @@ sealed partial class OrbitSession
             });
         }
         service.Changed += Event;
+        callWatch.Updated += Event;
+        conversation.IsVisibleChanged += (_, _) =>
+        {
+            if (!conversation.IsVisible) callWatch.Watch(null);
+            else Event();
+        };
         service.TransferProgressChanged += Progress;
         var presence = new ChatPresenceView(current => ChatPresenceTargets(current, active), Event);
         void WatchPresence() => WatchChatPresence(presence, grid.IsVisible && window.WindowState != WindowState.Minimized);
@@ -1721,6 +1806,7 @@ sealed partial class OrbitSession
         {
             if (window.WindowState == WindowState.Minimized)
             {
+                callWatch.Watch(null);
                 playback.Stop();
                 _ = FinishRecording(keep: true);
             }
@@ -1729,6 +1815,7 @@ sealed partial class OrbitSession
         };
         window.Closed += (_, _) =>
         {
+            callWatch.Dispose();
             lifetime.Cancel();
             recordingTimer.Stop();
             _ = FinishRecording(keep: false);
