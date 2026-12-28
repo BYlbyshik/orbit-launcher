@@ -1,7 +1,5 @@
 package dev.orbit.launcher.mobile;
 
-import android.app.AlertDialog;
-import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Typeface;
@@ -15,8 +13,6 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.function.Consumer;
@@ -36,23 +32,24 @@ final class LanChatOptions {
         var available = messenger.contacts();
         available.removeIf(peer -> peer.blocked);
         if (available.size() < 2) {
-            new AlertDialog.Builder(activity).setTitle("Новая группа")
+            new OrbitSheet.Builder(activity).setTitle("Новая группа")
                     .setMessage("Добавь хотя бы два контакта.").setPositiveButton("Закрыть", null).show();
             return;
         }
-        var box = wrap();
+        var box = activity.column();
         var title = editor("Название группы", "", 48);
         title.setSingleLine(true);
         box.addView(title);
         var options = activity.column();
-        var scroll = new ScrollView(activity);
-        scroll.addView(options);
-        box.addView(scroll, new LinearLayout.LayoutParams(-1, activity.dp(220)));
+        activity.add(box, options, 6);
+        var look = MobileConnections.theme(activity);
         var chosen = new ArrayList<String>();
         for (var peer : available) {
             var check = new CheckBox(activity);
             check.setText(peer.displayName());
-            check.setTextColor(MainActivity.PAPER);
+            check.setTextColor(look.panelText());
+            check.setMinHeight(activity.rawDp(48));
+            check.setButtonTintList(android.content.res.ColorStateList.valueOf(look.accentOn(look.surface)));
             check.setOnCheckedChangeListener((view, checked) -> {
                 if (!checked) { chosen.remove(peer.id); return; }
                 if (chosen.size() >= LanGroup.CAPACITY - 1) check.setChecked(false);
@@ -60,10 +57,10 @@ final class LanChatOptions {
             });
             options.addView(check);
         }
-        var dialog = new AlertDialog.Builder(activity).setTitle("Новая группа").setView(box)
+        var dialog = new OrbitSheet.Builder(activity).setTitle("Новая группа").setView(box)
                 .setNegativeButton("Отмена", null).setPositiveButton("Создать", null).create();
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        dialog.getButton(OrbitSheet.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
                 messenger.createGroup(title.getText().toString(), chosen);
                 dialog.dismiss();
@@ -85,12 +82,12 @@ final class LanChatOptions {
                     overview.add(peer == null ? "Контакт не добавлен" : peer.displayName());
                 }
             }
-            var dialog = new AlertDialog.Builder(activity).setTitle(room.name)
+            var dialog = new OrbitSheet.Builder(activity).setTitle(room.name)
                     .setItems(overview.toArray(new String[0]), null).setPositiveButton("Закрыть", null);
-            if (room.state == LanGroup.JOINED) dialog.setNegativeButton("Выйти из группы", (window, button) ->
-                    new AlertDialog.Builder(activity).setTitle("Выйти из группы?")
+            if (room.state == LanGroup.JOINED) dialog.destructive(OrbitSheet.BUTTON_NEGATIVE, "Выйти из группы", (window, button) ->
+                    new OrbitSheet.Builder(activity).setTitle("Выйти из группы?")
                             .setMessage("Ожидающие отправки сообщения в этой группе будут отменены.")
-                            .setNegativeButton("Отмена", null).setPositiveButton("Выйти", (confirm, action) ->
+                            .setNegativeButton("Отмена", null).destructive(OrbitSheet.BUTTON_POSITIVE, "Выйти", (confirm, action) ->
                                     decide(chat, false, back)).show());
             dialog.show();
         } catch (Exception error) { showError("Не удалось открыть список участников."); }
@@ -104,13 +101,7 @@ final class LanChatOptions {
     }
 
     private void showError(String message) {
-        new AlertDialog.Builder(activity).setMessage(message).setPositiveButton("Закрыть", null).show();
-    }
-
-    private ScrollView scrollable(LinearLayout content) {
-        var scroll = new ScrollView(activity);
-        scroll.addView(content);
-        return scroll;
+        new OrbitSheet.Builder(activity).setMessage(message).setPositiveButton("Закрыть", null).show();
     }
 
     private LinearLayout identity(String name, String id) {
@@ -131,10 +122,10 @@ final class LanChatOptions {
     }
 
     void add() {
-        var box = wrap();
-        var scroll = scrollable(box);
-        var dialog = new AlertDialog.Builder(activity).setTitle("Добавить контакт").setView(scroll)
+        var box = activity.column();
+        var dialog = new OrbitSheet.Builder(activity).setTitle("Добавить контакт").setView(box)
                 .setNegativeButton("Отмена", null).setPositiveButton("Добавить", null).create();
+        var scroll = dialog.viewport();
         var preview = activity.column();
         preview.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         box.addView(preview);
@@ -159,7 +150,7 @@ final class LanChatOptions {
         });
         activity.add(box, paste, 8);
         dialog.show();
-        var confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        var confirm = dialog.getButton(OrbitSheet.BUTTON_POSITIVE);
         confirm.setEnabled(false);
         Runnable review = () -> {
             if (!dialog.isShowing()) return;
@@ -215,13 +206,12 @@ final class LanChatOptions {
         String code;
         try { code = messenger.contactCode(); }
         catch (Exception error) {
-            new AlertDialog.Builder(activity).setTitle("Мой код")
+            new OrbitSheet.Builder(activity).setTitle("Мой код")
                     .setMessage("Включи сеть в настройках локальных чатов и подключись к Wi-Fi или VPN.")
                     .setPositiveButton("Настройки", (dialog, button) -> settings()).setNegativeButton("Закрыть", null).show();
             return;
         }
-        var content = wrap();
-        var scroll = scrollable(content);
+        var content = activity.column();
         var profile = activity.column();
         activity.add(profile, identity(messenger.title(), messenger.id()), 0);
         var text = activity.label(code, 12, MainActivity.MUTED, false);
@@ -244,11 +234,11 @@ final class LanChatOptions {
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setVisibility(View.GONE);
         content.addView(image);
-        var dialog = new AlertDialog.Builder(activity).setTitle("Мой код").setView(scroll)
+        var dialog = new OrbitSheet.Builder(activity).setTitle("Мой код").setView(content)
                 .setNegativeButton("Закрыть", null).setPositiveButton("Копировать", (window, button) -> {
-                    var clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("Контакт Orbit", code));
+                    OrbitSheet.copy(activity, "Контакт Orbit", code);
                 }).show();
+        var scroll = dialog.viewport();
         activity.renderContactCode(code, bitmap -> {
             if (!dialog.isShowing()) return;
             if (bitmap == null) {
@@ -259,9 +249,10 @@ final class LanChatOptions {
             ((BitmapDrawable) image.getDrawable()).setFilterBitmap(false);
             image.setContentDescription("Мой QR-код контакта");
             Runnable resize = () -> {
-                int width = scroll.getWidth() - content.getPaddingLeft() - content.getPaddingRight();
+                int width = content.getWidth() - content.getPaddingLeft() - content.getPaddingRight();
                 if (width <= 0) return;
-                boolean wide = width >= activity.dp(410) && width > scroll.getHeight();
+                var config = activity.getResources().getConfiguration();
+                boolean wide = width >= activity.dp(380) && config.screenWidthDp > config.screenHeightDp;
                 content.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
                 int max = Math.min(activity.rawDp(252), wide ? Math.min(width / 2,
                         Math.max(activity.rawDp(128), scroll.getHeight() - content.getPaddingTop() - content.getPaddingBottom())) : width);
@@ -284,73 +275,97 @@ final class LanChatOptions {
     }
 
     void settings() {
-        var content = wrap();
-        var network = new android.widget.Switch(activity);
-        network.setText("Локальная сеть");
-        network.setTextColor(MainActivity.PAPER);
-        network.setChecked(messenger.enabled());
+        var menu = new OrbitSheet.Builder(activity).setTitle("Локальные чаты");
+        var profile = menu.row(messenger.title(), OrbitSymbol.PERSON, "Изменить имя профиля");
+        profile.setOnClickListener(v -> edit("Имя профиля", messenger.title(), value -> {
+            messenger.rename(value);
+            profile.title.setText(messenger.title());
+            changed.run();
+        }));
+
+        var network = menu.toggle("Локальная сеть", messenger.enabled());
+        var background = menu.toggle("Входящие звонки в фоне", activity.localBackgroundCallsEnabled());
+        var hint = activity.label("Orbit покажет уведомление о звонке, пока включена локальная сеть.",
+                13, MainActivity.MUTED, false);
+        hint.setPadding(activity.dp(8), 0, activity.dp(8), activity.dp(4));
+        menu.setView(hint);
         network.setOnCheckedChangeListener((button, checked) -> {
             messenger.setEnabled(checked);
             activity.syncLocalAvailability();
             changed.run();
         });
-        activity.add(content, network, 0);
-        var background = new android.widget.Switch(activity);
-        background.setText("Входящие звонки в фоне");
-        background.setTextColor(MainActivity.PAPER);
-        background.setChecked(activity.localBackgroundCallsEnabled());
-        background.setOnClickListener(view -> activity.setLocalBackgroundCalls(background.isChecked(), background::setChecked));
-        activity.add(content, background, 6);
-        activity.add(content, activity.label("Работает при включённой локальной сети. Orbit покажет уведомление, если позвонит контакт.",
-                13, MainActivity.MUTED, false), 5);
-        activity.add(content, activity.button("Имя профиля", false, view -> edit("Имя профиля", messenger.title(), name -> {
-            messenger.rename(name);
-            changed.run();
-        })), 10);
-        activity.add(content, activity.button("Обновления", false, view -> activity.showUpdates()), 8);
-        TextView id = activity.label(messenger.id(), 11, MainActivity.MUTED, false);
-        id.setTextIsSelectable(true);
-        activity.add(content, id, 8);
-        new AlertDialog.Builder(activity).setTitle("Локальные чаты").setView(scrollable(content))
-                .setNeutralButton("Оформление", (dialog, button) -> activity.showAppearance())
-                .setPositiveButton("Готово", null).show();
+        background.setOnCheckedChangeListener((button, checked) -> {
+            if (!button.isEnabled()) return;
+            button.setEnabled(false);
+            activity.setLocalBackgroundCalls(checked, applied -> {
+                button.setChecked(applied);
+                button.setEnabled(true);
+            });
+        });
+
+        menu.divider();
+        menu.add("Оформление", OrbitSymbol.LOOK, activity::showAppearance);
+        menu.add("Обновления", OrbitSymbol.UPDATE, activity::showUpdates);
+
+        String id = messenger.id();
+        var fingerprint = activity.column();
+        fingerprint.setBackground(MobileConnections.glass(activity, MobileConnections.theme(activity), 16, false));
+        int gap = activity.dp(10);
+        fingerprint.setPadding(gap, gap, gap, gap);
+        var value = activity.label(id, 13, MainActivity.PAPER, false);
+        value.setTextDirection(View.TEXT_DIRECTION_LTR);
+        value.setTypeface(Typeface.MONOSPACE);
+        value.setTextIsSelectable(true);
+        activity.add(fingerprint, value, 0);
+        activity.add(fingerprint, activity.button("Скопировать ID", false,
+                v -> OrbitSheet.copy(activity, "ID Orbit", id)), 8);
+        fingerprint.setVisibility(View.GONE);
+        var control = menu.row("Показать ID профиля", OrbitSymbol.CODE, null);
+        control.setOnClickListener(v -> {
+            boolean show = fingerprint.getVisibility() != View.VISIBLE;
+            fingerprint.setVisibility(show ? View.VISIBLE : View.GONE);
+            control.title.setText(show ? "Скрыть ID профиля" : "Показать ID профиля");
+            if (show) fingerprint.post(() -> fingerprint.requestRectangleOnScreen(
+                    new android.graphics.Rect(0, 0, fingerprint.getWidth(), fingerprint.getHeight())));
+        });
+        menu.setView(fingerprint);
+        menu.setPositiveButton("Готово", null).show();
     }
 
     void contact(String id) {
         var contact = messenger.contacts().stream().filter(item -> item.id.equals(id)).findFirst().orElse(null);
         if (contact == null) return;
-        new AlertDialog.Builder(activity).setTitle(contact.displayName())
-                .setItems(new String[] { "Имя у меня…", contact.blocked ? "Разблокировать" : "Заблокировать", "Удалить контакт" },
-                        (dialog, action) -> {
-                            if (action == 0) edit("Имя у меня", contact.alias == null ? "" : contact.alias, name -> {
-                                try { messenger.alias(id, name); changed.run(); }
-                                catch (Exception error) { throw new IllegalStateException("Не удалось сохранить псевдоним.", error); }
-                            });
-                            else if (action == 1) {
-                                try { messenger.block(id, !contact.blocked); changed.run(); }
-                                catch (Exception error) { new AlertDialog.Builder(activity).setMessage("Не удалось обновить контакт.").setPositiveButton("Закрыть", null).show(); }
-                            } else confirmRemove(contact);
-                        }).show();
+        var menu = new OrbitSheet.Builder(activity).setTitle(contact.displayName());
+        menu.add("Имя у меня", OrbitSymbol.EDIT, () -> edit("Имя у меня", contact.alias == null ? "" : contact.alias, name -> {
+            try { messenger.alias(id, name); changed.run(); }
+            catch (Exception error) { throw new IllegalStateException("Не удалось сохранить псевдоним.", error); }
+        }));
+        menu.add(contact.blocked ? "Разблокировать" : "Заблокировать", OrbitSymbol.BLOCK, () -> {
+            try { messenger.block(id, !contact.blocked); changed.run(); }
+            catch (Exception error) { showError("Не удалось обновить контакт."); }
+        });
+        menu.add("Удалить контакт", OrbitSymbol.DELETE, () -> confirmRemove(contact));
+        menu.show();
     }
 
     private void confirmRemove(LanContact contact) {
-        new AlertDialog.Builder(activity).setTitle("Удалить контакт?")
+        new OrbitSheet.Builder(activity).setTitle("Удалить контакт?")
                 .setMessage("Неотправленные сообщения этому контакту будут удалены.")
-                .setNegativeButton("Отмена", null).setPositiveButton("Удалить", (dialog, button) -> {
+                .setNegativeButton("Отмена", null).destructive(OrbitSheet.BUTTON_POSITIVE, "Удалить", (dialog, button) -> {
                     messenger.remove(contact.id);
                     changed.run();
                 }).show();
     }
 
     private void edit(String title, String value, Consumer<String> save) {
-        var box = wrap();
+        var box = activity.column();
         var input = editor(title, value, 48);
         input.setSingleLine(true);
         box.addView(input);
-        var dialog = new AlertDialog.Builder(activity).setTitle(title).setView(box)
+        var dialog = new OrbitSheet.Builder(activity).setTitle(title).setView(box)
                 .setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        dialog.getButton(OrbitSheet.BUTTON_POSITIVE).setOnClickListener(view -> {
             try { save.accept(input.getText().toString()); dialog.dismiss(); }
             catch (RuntimeException error) { input.setError(error.getMessage()); }
         });
@@ -360,18 +375,9 @@ final class LanChatOptions {
         var input = new EditText(activity);
         input.setHint(hint);
         input.setText(initial);
-        input.setTextColor(MainActivity.PAPER);
-        input.setHintTextColor(MainActivity.MUTED);
+        OrbitSheet.styleInput(activity, input);
         input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(length) });
-        input.setPadding(activity.dp(12), activity.dp(8), activity.dp(12), activity.dp(8));
-        input.setBackground(activity.shape(0xFF17303A, 12, MainActivity.STROKE));
         input.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return input;
-    }
-
-    private LinearLayout wrap() {
-        var content = activity.column();
-        content.setPadding(activity.dp(16), activity.dp(12), activity.dp(16), activity.dp(12));
-        return content;
     }
 }

@@ -1,6 +1,5 @@
 package dev.orbit.launcher.mobile;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
@@ -427,9 +426,10 @@ final class NetworkDiscovery {
         }
         var content=new LinearLayout(a);
         content.setOrientation(LinearLayout.VERTICAL);
-        int p=a.dp(21);
-        content.setPadding(p,a.dp(8),p,0);
         var info=new android.widget.TextView(a);
+        var theme=MobileConnections.theme(a);
+        info.setTextColor(theme.panelText());
+        info.setTextSize(15 * theme.scale / 100f);
         info.setText("После одобрения Orbit передаст другу адреса подключения. Сверьте код и выберите права. VPN остаётся выключенным."+
             (ad.internet ? "\n\nСлужба STUN увидит ваш IP и UDP-порт." : ""));
         content.addView(info);
@@ -438,17 +438,27 @@ final class NetworkDiscovery {
         alias.setSingleLine();
         alias.setFilters(new InputFilter[]{new InputFilter.LengthFilter(30)});
         alias.setText(saved?s.optString("Alias"):messenger==null?"":messenger.title());
-        if(!saved) content.addView(alias);
+        OrbitSheet.styleInput(a,alias);
+        if(!saved) {
+            var params=new LinearLayout.LayoutParams(-1,-2);
+            params.topMargin=a.dp(10);
+            content.addView(alias,params);
+        }
         var stun=new EditText(a);
         stun.setHint("Адрес STUN");
         stun.setSingleLine();
         stun.setText(saved?s.optString("Stun"):"stun:stun.l.google.com:19302");
-        if(ad.internet && !saved) content.addView(stun);
-        var dialog=new AlertDialog.Builder(a).setTitle(ad.name).setView(content)
+        OrbitSheet.styleInput(a,stun);
+        if(ad.internet && !saved) {
+            var params=new LinearLayout.LayoutParams(-1,-2);
+            params.topMargin=a.dp(8);
+            content.addView(stun,params);
+        }
+        var dialog=new OrbitSheet.Builder(a).setTitle(ad.name).setView(content)
             .setPositiveButton("Отправить заявку",null).setNegativeButton("Отмена",null).create();
         if(dialog.getWindow()!=null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+        dialog.getButton(OrbitSheet.BUTTON_POSITIVE).setOnClickListener(v->{
             String who=alias.getText().toString().trim();
             String route=ad.internet ? stun.getText().toString().trim():"";
             if(who.isEmpty()) { alias.setError("Введите имя"); return; }

@@ -16,7 +16,6 @@ import android.view.Window;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -200,26 +199,28 @@ final class MobileMusicRemote {
 
         void choose(View anchor) {
             if (denied || commanding || sources.length() == 0) return;
-            var choices = new PopupMenu(activity, anchor);
-            choices.getMenu().add(0, 0, 0, "Активный плеер");
+            var choices = new OrbitSheet.Builder(activity).setTitle("Источник музыки");
+            choices.choice("Активный плеер", requestedSource == null, () -> selectPlayer(null));
             for (int i = 0; i < sources.length(); i++) {
                 var player = sources.optJSONObject(i);
-                if (player != null) choices.getMenu().add(0, i + 1, i + 1, player.optString("name", "Плеер Windows"));
+                if (player == null) continue;
+                String id = player.optString("id");
+                choices.choice(player.optString("name", "Плеер Windows"), id.equals(requestedSource),
+                        () -> selectPlayer(id));
             }
-            choices.setOnMenuItemClickListener(item -> {
-                int index = item.getItemId() - 1;
-                JSONObject selected = index < 0 ? null : sources.optJSONObject(index);
-                requestedSource = selected == null ? null : selected.optString("id");
-                sourceRevision++;
-                track = null;
-                showArtwork(null);
-                reachable = false;
-                feedback.setText("Загружаем плеер…");
-                paint();
-                refresh();
-                return true;
-            });
             choices.show();
+        }
+
+        private void selectPlayer(String id) {
+            if (denied || commanding || !dialog.isShowing()) return;
+            requestedSource = id;
+            sourceRevision++;
+            track = null;
+            showArtwork(null);
+            reachable = false;
+            feedback.setText("Загружаем плеер…");
+            paint();
+            refresh();
         }
 
         void refresh() {

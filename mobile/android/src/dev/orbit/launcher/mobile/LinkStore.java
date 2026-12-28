@@ -46,6 +46,11 @@ final class LinkStore {
         preferences = context.getSharedPreferences("assistant", Context.MODE_PRIVATE);
     }
 
+    static boolean hasPairing(Context context) {
+        var saved = context.getSharedPreferences("assistant", Context.MODE_PRIVATE);
+        return saved.contains("connection") && saved.contains("iv");
+    }
+
     String device() {
         String id = preferences.getString("id", null);
         if (id == null) {

@@ -94,7 +94,8 @@ sealed partial class OrbitSession
         void Paint()
         {
             var cells = orientation.Value ? landscape : portrait;
-            previewBoard.Render(orientation.Value, cells.Length != 0 ? cells : emptyPreview, apps, scale, ViewLook(), image?.Preview);
+            previewBoard.Render(orientation.Value, cells.Length != 0 ? cells : emptyPreview, apps, scale, ViewLook(), image?.Preview,
+                orientation.Value ? settings.MobileLandscapeGrid : settings.MobilePortraitGrid);
             foreach (var update in repaints) update();
         }
 

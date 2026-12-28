@@ -49,9 +49,10 @@ sealed partial class MobileHost : IDisposable
         Guid PanelRevision = default, Guid? GameRevision = null, Guid? VideoTarget = null, Guid? AudioRevision = null,
         string? FileDigest = null, Guid? ChatGrant = null,
         int PortraitWidthPx = 0, int PortraitHeightPx = 0, int PortraitDensityDpi = 0, int PortraitScale = 0,
-        int LandscapeWidthPx = 0, int LandscapeHeightPx = 0, int LandscapeDensityDpi = 0, int LandscapeScale = 0);
+        int LandscapeWidthPx = 0, int LandscapeHeightPx = 0, int LandscapeDensityDpi = 0, int LandscapeScale = 0,
+        Guid[]? IconIds = null);
     sealed record GameActivity(Guid Revision, Guid? Shortcut, bool Starting);
-    sealed record Tile(Guid Id, string Title, string? Icon, string? ImAction = null);
+    sealed record Tile(Guid Id, string Title, string? Icon, string? ImAction = null, string? IconHash = null);
     sealed record LayoutTile(Guid Id, int Columns, int Rows, string? Title = null, string? Unit = null);
     sealed record Reply(string State, string? Comparison = null, string? Name = null, Tile[]? Tiles = null,
         bool CanLaunch = false, LayoutTile[]? Portrait = null, LayoutTile[]? Landscape = null, bool CanReadMetrics = false,
@@ -65,7 +66,8 @@ sealed partial class MobileHost : IDisposable
         bool CanUseChatSound = false, bool CanWatchCalls = false, Guid? CallRevision = null,
         bool CanUseChatFiles = false, long? FileLength = null, string? FileDigest = null, byte[]? FileData = null, bool PhoneScreenAudio = false, bool PhoneScreenDemand = false,
         Guid? PanelRevision = null, GameActivity? Game = null, MobileVideoSource[]? VideoSources = null,
-        long? FileOffset = null, Guid? ChatGrant = null);
+        long? FileOffset = null, Guid? ChatGrant = null, MobileGridOptions? PortraitGrid = null,
+        MobileGridOptions? LandscapeGrid = null, int[]? IconLengths = null);
 
     readonly object gate = new();
     readonly SemaphoreSlim requestSlots = new(MaximumConnections, MaximumConnections);
@@ -243,7 +245,9 @@ sealed partial class MobileHost : IDisposable
     }
 
     internal void UpdateShortcuts(IEnumerable<MobileShortcut> allowed, IReadOnlyDictionary<Guid, string>? icons = null,
-        IEnumerable<MobilePanelCell>? portraitLayout = null, IEnumerable<MobilePanelCell>? landscapeLayout = null, int scale = 100)
+        IEnumerable<MobilePanelCell>? portraitLayout = null, IEnumerable<MobilePanelCell>? landscapeLayout = null, int scale = 100,
+        MobileGridOptions? portraitGrid = null, MobileGridOptions? landscapeGrid = null,
+        IReadOnlyDictionary<Guid, MobileIconAsset>? artwork = null)
     {
         var next = allowed.Where(tile => tile.Id != Guid.Empty && !string.IsNullOrWhiteSpace(tile.App.Name) &&
             !string.IsNullOrWhiteSpace(tile.App.Target)).DistinctBy(tile => tile.Id).Take(ShortcutLimit).ToArray();
@@ -254,21 +258,31 @@ sealed partial class MobileHost : IDisposable
         lock (gate)
         {
             if (closed) return;
-            var previousIcons = icons is null ? tiles.ToDictionary(tile => tile.Id, tile => tile.Icon) : null;
+            var previousIcons = tiles.ToDictionary(tile => tile.Id, tile => tile.Icon);
+            var retained = icons is null && artwork is null ? shortcuts.ToDictionary(s => s.Id, s => s.App) : null;
+            var pictures = new Dictionary<Guid, MobileIconAsset>();
             var published = next.Select(tile =>
             {
-                string? icon = icons?.GetValueOrDefault(tile.Id) ?? previousIcons?.GetValueOrDefault(tile.Id);
+                bool keep = retained?.GetValueOrDefault(tile.Id) == tile.App;
+                var asset = (keep ? panelArtwork : artwork)?.GetValueOrDefault(tile.Id);
+                if (asset != null) pictures.Add(tile.Id, asset);
+                string? icon = asset?.Preview ?? (keep ? previousIcons.GetValueOrDefault(tile.Id) : icons?.GetValueOrDefault(tile.Id));
                 return new Tile(tile.Id, TrimTitle(tile.App.Name), icon is { Length: <= MaximumIconBytes * 2 } ? icon : null,
-                    MobileImLauncher.ActionOf(tile.App));
+                    MobileImLauncher.ActionOf(tile.App), asset?.Hash);
             }).ToArray();
             int nextScale = Math.Clamp(scale, 85, 125);
+            var tall = (portraitGrid ?? new()).Normalize();
+            var wide = (landscapeGrid ?? new()).Normalize();
+            panelArtwork = pictures;
             shortcuts = next;
             RefreshGameActivity();
-            if (nextScale == uiScale && tiles.SequenceEqual(published) &&
+            if (nextScale == uiScale && tall == portraitOptions && wide == landscapeOptions && tiles.SequenceEqual(published) &&
                 portrait.SequenceEqual(first) && landscape.SequenceEqual(second)) return;
             tiles = published;
             portrait = first;
             landscape = second;
+            portraitOptions = tall;
+            landscapeOptions = wide;
             uiScale = nextScale;
             ChangePanel();
         }
@@ -572,6 +586,7 @@ sealed partial class MobileHost : IDisposable
                         "chat-sound" or "chat-sound-accept" or "chat-sound-decline" or "chat-sound-view" or
                         "chat-file" or "chat-file-accept" or "chat-file-decline" or "chat-file-view")
                         await HandleChatMedia(command, tls, budget).ConfigureAwait(false);
+                    else if (command.Kind == "panel-icons") await SendPanelIcons(command, tls, budget.Token).ConfigureAwait(false);
                     else if (command.Kind == "wallpaper") await SendWallpaper(command, tls, budget.Token).ConfigureAwait(false);
                     else await WriteReply(tls, await Process(command, source, budget.Token).ConfigureAwait(false), budget.Token)
                         .ConfigureAwait(false);
@@ -664,7 +679,7 @@ sealed partial class MobileHost : IDisposable
         CanShareCallScreen: dispatchVoice is not null && device.CanControlCalls && device.CanUseCallAudio &&
             device.CanUseCallVideo && device.CanShareCallScreen, Scale: uiScale, Appearance: appearance,
         PhoneScreenAudio: dispatchVoice is not null, PhoneScreenDemand: dispatchVoice is not null, PanelRevision: panelRevision,
-        Game: device.CanLaunch ? game : null);
+        Game: device.CanLaunch ? game : null, PortraitGrid: portraitOptions, LandscapeGrid: landscapeOptions);
 
     static LayoutTile[] Layout(MobilePanelCell[] cells, bool showMetrics) => cells
         .Where(cell => showMetrics || !cell.IsWidget)

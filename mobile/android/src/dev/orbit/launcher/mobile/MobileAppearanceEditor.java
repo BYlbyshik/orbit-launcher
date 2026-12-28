@@ -33,7 +33,7 @@ final class MobileAppearanceEditor {
     private LinearLayout controls;
     private RadioGroup source;
     private RadioButton phone, pc;
-    private TextView notice;
+    private TextView notice, sourceHint;
     private TextView editorTitle;
     private MobileAppearance painted;
     private Button select, remove;
@@ -65,6 +65,10 @@ final class MobileAppearanceEditor {
         pc.setText("С компьютера");
         source.addView(pc, new RadioGroup.LayoutParams(0, dp(45), 1f));
         page.addView(source);
+        sourceHint = sample("", 12, MainActivity.MUTED, 100);
+        sourceHint.setTypeface(Typeface.DEFAULT);
+        sourceHint.setPadding(dp(4), 0, dp(4), dp(12));
+        page.addView(sourceHint);
         source.check(useOwn ? phone.getId() : pc.getId());
         source.setOnCheckedChangeListener((group, id) -> { useOwn = id == phone.getId(); paint(); });
 
@@ -358,6 +362,10 @@ final class MobileAppearanceEditor {
         select.setEnabled(!busy);
         remove.setEnabled(!busy && own.wallpaper != null);
         var look = useOwn ? own : appearance.computerStyle();
+        sourceHint.setVisibility(hasPc ? View.VISIBLE : View.GONE);
+        sourceHint.setText(useOwn ? "Настройки телефона сохранятся при подключении к ПК." :
+                "Тема ПК останется во всём приложении, даже без связи.");
+        sourceHint.setTextColor(look.panelMuted());
         if (painted == null || painted.surface != look.surface || painted.accent != look.accent) {
             styleDialog(dialog, editorTitle, look);
             notice.setTextColor(look.panelMuted());

@@ -203,11 +203,12 @@ function Test-DuoReconnect([int]$offline, [int]$peer) {
 
 function New-DuoPeer([int]$port,[string]$name) {
     Select-DuoUi $port 'Локальные чаты'
-    Select-DuoUi $port 'Настройки'
+    Select-DuoUi $port 'Группа и настройки чатов'
+    Select-DuoUi $port 'Настройки чатов'
     $net = Find-DuoUi $port 'Локальная сеть'
     if ($net.checked -ne 'false') { throw 'Expected an empty, offline Orbit Preview profile.' }
     Tap-DuoNode $port $net
-    Select-DuoUi $port 'Имя профиля'
+    Select-DuoUi $port 'Изменить имя профиля'
     Set-DuoName $port $name
 }
 

@@ -3,6 +3,20 @@ package dev.orbit.launcher.mobile;
 import java.util.ArrayList;
 
 final class MobileGrid {
+    static final class Geometry {
+        final int columns, pitchX, pitchY, iconScale;
+
+        Geometry(int width, int height, int autoColumns, int requestedColumns, int rows, int scale,
+                 int gap, int minimum, int top) {
+            int fit = Math.max(2, (width + gap) / (minimum + gap));
+            int preferred = requestedColumns <= 0 ? autoColumns : requestedColumns;
+            columns = Math.max(2, Math.min(Math.min(preferred, 12), fit));
+            pitchX = (width + gap) / columns;
+            pitchY = rows <= 0 ? pitchX : Math.max(minimum + gap, (height - top) / Math.min(rows, 12));
+            iconScale = Math.max(65, Math.min(145, scale));
+        }
+    }
+
     static final class Slot {
         final int column, row, columns, rows;
 
@@ -18,7 +32,7 @@ final class MobileGrid {
     private final ArrayList<Integer> occupancy = new ArrayList<>();
 
     MobileGrid(int width) {
-        this.width = Math.max(1, Math.min(8, width));
+        this.width = Math.max(1, Math.min(12, width));
     }
 
     Slot add(int columns, int rows) {

@@ -1,6 +1,5 @@
 package dev.orbit.launcher.mobile;
 
-import android.app.AlertDialog;
 import android.content.ClipboardManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
@@ -23,7 +22,6 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
@@ -310,32 +308,18 @@ final class MobileChatScreen {
         reloadBounds.leftMargin = dp(6);
         if (standalone != null && conversation == null) {
             var options = activity.button("•••", false, view -> {
-                var menu = new PopupMenu(activity, view);
+                var menu = new OrbitSheet.Builder(activity).setTitle("Чаты");
                 if (contactActions.getVisibility() != View.VISIBLE) {
-                    menu.getMenu().add("Добавить контакт").setOnMenuItemClickListener(item -> {
-                        localOptions.add(); return true;
-                    });
-                    menu.getMenu().add("Мой код").setOnMenuItemClickListener(item -> {
-                        localOptions.code(); return true;
-                    });
+                    menu.add("Добавить контакт", OrbitSymbol.ADD, localOptions::add);
+                    menu.add("Мой код", OrbitSymbol.CODE, localOptions::code);
                 }
-                menu.getMenu().add("Создать группу").setOnMenuItemClickListener(item -> {
-                    localOptions.createGroup(); return true;
-                });
-                menu.getMenu().add("Настройки чатов").setOnMenuItemClickListener(item -> {
-                    localOptions.settings(); return true;
-                });
+                menu.add("Создать группу", OrbitSymbol.GROUP, localOptions::createGroup);
+                menu.add("Настройки чатов", OrbitSymbol.SETTINGS, localOptions::settings);
                 if (messengerHome) {
-                    menu.getMenu().add("Оформление").setOnMenuItemClickListener(item -> {
-                        activity.showAppearance(); return true;
-                    });
-                    menu.getMenu().add("Обновления").setOnMenuItemClickListener(item -> {
-                        activity.showUpdates(); return true;
-                    });
+                    menu.add("Оформление", OrbitSymbol.LOOK, activity::showAppearance);
+                    menu.add("Обновления", OrbitSymbol.UPDATE, activity::showUpdates);
                 }
-                menu.getMenu().add("Обновить").setOnMenuItemClickListener(item -> {
-                    refresh(); return true;
-                });
+                menu.add("Обновить", OrbitSymbol.REFRESH, this::refresh);
                 menu.show();
             });
             options.setContentDescription("Группа и настройки чатов");
@@ -398,7 +382,7 @@ final class MobileChatScreen {
             callBanner.addView(callCount);
             callBanner.addView(callNames, new LinearLayout.LayoutParams(0, -2, 1));
             callBanner.setVisibility(View.GONE);
-            callBanner.setOnClickListener(v -> new AlertDialog.Builder(activity)
+            callBanner.setOnClickListener(v -> new OrbitSheet.Builder(activity)
                     .setTitle(callCount.getText()).setMessage(callNames.getContentDescription())
                     .setPositiveButton("Закрыть", null).show());
             activity.add(root, callBanner, 6);
@@ -1055,54 +1039,56 @@ final class MobileChatScreen {
     private void chooseAttachment() {
         if (conversation == null || preparingAttachment || recording != null) return;
         String chat = conversation.optString("id");
-        var options = new ArrayList<String>();
-        if (photoAvailable()) { options.add("Камера"); options.add("Галерея"); }
-        if (soundAvailable()) options.add("Аудиофайл");
-        if (filesAvailable()) options.add("Файл");
-        options.add("Вставить из буфера");
-        new AlertDialog.Builder(activity).setTitle("Добавить вложение")
-                .setItems(options.toArray(new String[0]), (dialog, selected) -> {
-                    setAttachmentNotice("");
-                    String option = options.get(selected);
-                    if ("Вставить из буфера".equals(option)) {
-                        if (input != null && input.isEnabled()) {
-                            input.requestFocus();
-                            input.onTextContextMenuItem(android.R.id.paste);
-                        }
-                        return;
-                    }
-                    Kind kind = "Аудиофайл".equals(option) ? Kind.AUDIO :
-                            "Файл".equals(option) ? Kind.FILE : Kind.PHOTO;
-                    preparingAttachment = true;
-                    updateComposer();
-                    int route = linkGeneration;
-                    java.util.function.BiConsumer<Uri, Runnable> picked = (uri, cleanup) -> {
-                        if (closed || route != linkGeneration) {
-                            cleanup.run();
-                            return;
-                        }
-                        if (uri == null) {
-                            cleanup.run();
-                            preparingAttachment = false;
-                            updateComposer();
-                            return;
-                        }
-                        prepareAttachment(chat, uri, kind, cleanup);
-                    };
-                    if ("Камера".equals(option)) {
-                        takeChatPhoto(chat, route, picked);
-                        return;
-                    }
-                    boolean opened;
-                    if (kind == Kind.AUDIO) opened = activity.pickChatAudio(picked);
-                    else if (kind == Kind.FILE) opened = activity.pickChatFile(picked);
-                    else opened = activity.pickChatPhoto(false, picked);
-                    if (!opened) {
-                        preparingAttachment = false;
-                        setAttachmentNotice("Не удалось открыть «" + option + "».");
-                        updateComposer();
-                    }
-                }).show();
+        var menu = new OrbitSheet.Builder(activity).setTitle("Добавить вложение");
+        if (photoAvailable()) {
+            menu.add("Камера", OrbitSymbol.CAMERA, () -> pickAttachment(chat, Kind.PHOTO, true));
+            menu.add("Галерея", OrbitSymbol.PHOTO, () -> pickAttachment(chat, Kind.PHOTO, false));
+        }
+        if (soundAvailable()) menu.add("Аудиофайл", OrbitSymbol.AUDIO, () -> pickAttachment(chat, Kind.AUDIO, false));
+        if (filesAvailable()) menu.add("Файл", OrbitSymbol.FILE, () -> pickAttachment(chat, Kind.FILE, false));
+        menu.add("Вставить из буфера", OrbitSymbol.COPY, () -> {
+            if (input != null && input.isEnabled() && conversation != null && chat.equals(conversation.optString("id"))) {
+                setAttachmentNotice("");
+                input.requestFocus();
+                input.onTextContextMenuItem(android.R.id.paste);
+            }
+        });
+        menu.show();
+    }
+
+    private void pickAttachment(String chat, Kind kind, boolean camera) {
+        if (!active || preparingAttachment || recording != null || conversation == null ||
+                !chat.equals(conversation.optString("id"))) return;
+        setAttachmentNotice("");
+        preparingAttachment = true;
+        updateComposer();
+        int route = linkGeneration;
+        java.util.function.BiConsumer<Uri, Runnable> picked = (uri, cleanup) -> {
+            if (closed || route != linkGeneration) {
+                cleanup.run();
+                return;
+            }
+            if (uri == null) {
+                cleanup.run();
+                preparingAttachment = false;
+                updateComposer();
+                return;
+            }
+            prepareAttachment(chat, uri, kind, cleanup);
+        };
+        if (camera) {
+            takeChatPhoto(chat, route, picked);
+            return;
+        }
+        boolean opened;
+        if (kind == Kind.AUDIO) opened = activity.pickChatAudio(picked);
+        else if (kind == Kind.FILE) opened = activity.pickChatFile(picked);
+        else opened = activity.pickChatPhoto(false, picked);
+        if (!opened) {
+            preparingAttachment = false;
+            setAttachmentNotice("Не удалось открыть выбор вложения.");
+            updateComposer();
+        }
     }
 
     private void closePhotoCamera() {
@@ -1395,14 +1381,14 @@ final class MobileChatScreen {
         if (rows.size() == 1) { inspect(rows.get(0)); return; }
         String[] labels = new String[rows.size()];
         for (int i = 0; i < labels.length; i++) labels[i] = pendingLabel(rows.get(i));
-        new AlertDialog.Builder(activity).setTitle("Исходящие").setItems(labels, (dialog, which) -> inspect(rows.get(which)))
+        new OrbitSheet.Builder(activity).setTitle("Исходящие").setItems(labels, (dialog, which) -> inspect(rows.get(which)))
                 .setNegativeButton("Закрыть", null).show();
     }
 
     private void inspect(ChatSendQueue.Item<ChatSubmission> item) {
         if (closed || !pendingRows().contains(item)) return;
         String title = pendingLabel(item);
-        var prompt = new AlertDialog.Builder(activity).setTitle("Исходящие")
+        var prompt = new OrbitSheet.Builder(activity).setTitle("Исходящие")
                 .setMessage(item.error == null ? title : title + "\n\n" + item.error)
                 .setNegativeButton("Закрыть", null);
         if (!item.staging() && !item.sending()) {
@@ -1415,7 +1401,7 @@ final class MobileChatScreen {
         if (!item.staging() && item.error != null) prompt.setPositiveButton("Повторить", (dialog, which) -> {
             if (!closed && outbox.retry(item)) enqueue(item);
         });
-        if (!item.staging() && !item.sending()) prompt.setNeutralButton("Убрать из очереди", (dialog, which) -> {
+        if (!item.staging() && !item.sending()) prompt.destructive(OrbitSheet.BUTTON_NEUTRAL, "Убрать из очереди", (dialog, which) -> {
             if (!closed) removeSubmission(item);
         });
         prompt.show();
@@ -1920,7 +1906,7 @@ final class MobileChatScreen {
                 image.setAdjustViewBounds(true);
                 image.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 image.setMaxHeight((int)(activity.getResources().getDisplayMetrics().heightPixels * .66));
-                new AlertDialog.Builder(activity).setTitle("Фото").setView(image).setPositiveButton("Закрыть", null).show();
+                new OrbitSheet.Builder(activity).setTitle("Фото").setView(image).setPositiveButton("Закрыть", null).show();
                 setNotice("");
             } else if ("updated".equals(result.status.optString("state"))) {
                 setNotice(standalone == null ? "Запрос передан на ПК." :
@@ -1947,11 +1933,17 @@ final class MobileChatScreen {
 
     private boolean canDelete() { return standalone != null || activity.canDeleteChatMessages(); }
 
-    private boolean messageOptions(View anchor, JSONObject row) {
-        if (!canDelete() || !active) return false;
-        var menu = new android.widget.PopupMenu(activity, anchor);
-        menu.getMenu().add("Удалить у себя");
-        menu.setOnMenuItemClickListener(item -> { confirmDelete(row); return true; });
+    private boolean messageOptions(JSONObject row) {
+        if (row == null || !active) return false;
+        String text = row.optString("text");
+        if (!canDelete() && text.isEmpty()) return false;
+        var selected = conversation;
+        var menu = new OrbitSheet.Builder(activity).setTitle("Сообщение");
+        if (!text.isEmpty()) menu.add("Скопировать текст", OrbitSymbol.COPY,
+                () -> OrbitSheet.copy(activity, "Сообщение", text));
+        if (canDelete()) menu.add("Удалить у себя", OrbitSymbol.DELETE, () -> {
+            if (selected == conversation) confirmDelete(row);
+        });
         menu.show();
         return true;
     }
@@ -1959,9 +1951,9 @@ final class MobileChatScreen {
     private void confirmDelete(JSONObject row) {
         var selected = conversation;
         if (selected == null || deleting || !active || !canDelete()) return;
-        new AlertDialog.Builder(activity).setTitle("Удалить у себя?")
+        new OrbitSheet.Builder(activity).setTitle("Удалить у себя?")
                 .setNegativeButton("Отмена", null)
-                .setPositiveButton("Удалить", (dialog, button) -> {
+                .destructive(OrbitSheet.BUTTON_POSITIVE, "Удалить", (dialog, button) -> {
                     if (selected == conversation && active) deleteMessage(selected.optString("id"), row.optString("key"));
                 }).show();
     }
@@ -2032,8 +2024,8 @@ final class MobileChatScreen {
                 }
                 @Override public void onDestroyActionMode(android.view.ActionMode mode) { selection = null; }
             });
-            card.setOnLongClickListener(anchor -> messageOptions(anchor, message));
-            stamp.setOnLongClickListener(anchor -> messageOptions(anchor, message));
+            card.setOnLongClickListener(anchor -> messageOptions(message));
+            stamp.setOnLongClickListener(anchor -> messageOptions(message));
             card.addView(byline);
             addView(card, new LayoutParams(-2, -2));
         }

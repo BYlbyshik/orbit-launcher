@@ -444,6 +444,30 @@ final class OrbitLink implements ChatBackend {
         return exchange(kind, data, upload, download, connection, timeout, null);
     }
 
+    byte[][] panelIcons(String revision, String[] ids, Socket connection) throws Exception {
+        if (ids.length < 1 || ids.length > 6) throw new IOException("Invalid icon batch");
+        var data = new JSONObject().put("panelRevision", revision)
+                .put("iconIds", new JSONArray(java.util.Arrays.asList(ids)));
+        var result = new byte[ids.length][];
+        exchange("panel-icons", data, null, null, connection, 5500, (in, out, header) -> {
+            JSONArray lengths = header.optJSONArray("iconLengths");
+            if (!"icons".equals(header.optString("state")) || lengths == null || lengths.length() != ids.length)
+                throw new IOException("Icon batch unavailable");
+            for (int i = 0; i < ids.length; i++) {
+                int length = lengths.optInt(i);
+                if (length < 32 || length > 270336) throw new IOException("Invalid PNG size");
+                result[i] = new byte[length];
+                in.readFully(result[i]);
+            }
+            return new MediaReply(header, null);
+        });
+        return result;
+    }
+
+    static boolean matchesIcon(byte[] data, String hash) throws Exception {
+        return hash.equals(hexadecimal(MessageDigest.getInstance("SHA-256").digest(data)));
+    }
+
     private interface FileExchange {
         MediaReply transfer(DataInputStream in, DataOutputStream out, JSONObject response) throws Exception;
     }

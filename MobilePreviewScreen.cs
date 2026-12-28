@@ -30,6 +30,26 @@ sealed record MobileViewport(int Width, int Height, int DensityDpi, int LocalSca
         (int)Math.Floor(value * Scale(scale) / 100f * (DensityDpi / 160f) + .5d);
     internal int Columns(bool landscape, int scale) =>
         Math.Clamp((Width - 2 * Px(landscape ? 14 : 19, scale)) / Px(105, scale), 2, landscape ? 6 : 4);
+
+    internal readonly record struct GridSize(int Columns, int PitchX, int PitchY, int VisibleRows);
+
+    internal GridSize Grid(bool landscape, int scale, bool music, MobileGridOptions field)
+    {
+        int Dp(int value) => Px(value, scale);
+        int width = Width - 2 * Dp(landscape ? 14 : 19);
+        bool stacked = width < Dp(landscape ? 320 : 260);
+        int header = Dp(stacked ? 80 : landscape ? 47 : 54);
+        int footer = !landscape && music ? Dp(5) + Dp(42) + Dp(6) : 0;
+        int height = Height - Dp(landscape ? 6 : 17) - Dp(landscape ? 4 : 0) - header - footer - Dp(6);
+        int gap = Dp(8);
+        // The touch target is independent of the interface size override.
+        int minimum = (int)Math.Floor(48 * (DensityDpi / 160f) + .5d) + gap;
+        int wanted = field.Columns == 0 ? Columns(landscape, scale) : field.Columns;
+        int columns = Math.Min(wanted, Math.Max(2, (width + gap) / minimum));
+        int pitchX = (width + gap) / columns;
+        int pitchY = field.Rows == 0 ? pitchX : Math.Max(minimum, height / field.Rows);
+        return new(columns, pitchX, pitchY, Math.Max(0, height / pitchY));
+    }
 }
 
 sealed record MobilePreviewDevice(MobileDevice Device, MobileViewport? Portrait, MobileViewport? Landscape)

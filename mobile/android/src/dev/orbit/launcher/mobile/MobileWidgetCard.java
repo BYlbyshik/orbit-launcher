@@ -29,12 +29,14 @@ final class MobileWidgetCard extends LinearLayout {
         boolean numeric = !unit.isEmpty(), percent = "%".equals(unit);
         boolean wide = width >= height * 1.5f && width >= owner.dp(158);
         boolean large = height >= owner.dp(176);
-        boolean ring = percent && (wide || large);
+        boolean compact = height < owner.dp(76) || width < owner.dp(75);
+        boolean ring = percent && !compact && (wide || large);
         boolean roomy = width >= owner.dp(170);
         int ink = MobileAppearance.textOn(look.material(0xFF1E4243));
         int accent = look.accentOn(look.material(0xFF1E4243));
-        int edge = owner.dp(roomy ? 14 : 9);
-        setPadding(edge, owner.dp(7), edge, owner.dp(7));
+        int edge = owner.dp(compact ? 4 : roomy ? 14 : 9);
+        int vertical = owner.dp(compact ? 4 : 7);
+        setPadding(edge, vertical, edge, vertical);
         setOrientation(wide ? HORIZONTAL : VERTICAL);
         setGravity(Gravity.CENTER_VERTICAL);
         var surface = owner.shape(0xFF1E4243, 18, MainActivity.STROKE);
@@ -46,13 +48,15 @@ final class MobileWidgetCard extends LinearLayout {
 
         var text = owner.column();
         text.setGravity(Gravity.CENTER_VERTICAL);
-        String name = shortName(title);
-        var label = owner.label(name, roomy ? 13 : 11, MainActivity.PAPER, true);
+        String name = compact && percent ? badge(title) : shortName(title);
+        var label = owner.label(name, compact ? 10 : roomy ? 13 : 11, MainActivity.PAPER, true);
         label.setTextColor(ink);
         label.setIncludeFontPadding(false);
-        label.setMaxLines(roomy || height < owner.dp(100) ? 1 : 2);
+        label.setMaxLines(compact || roomy || height < owner.dp(100) ? 1 : 2);
         label.setEllipsize(TextUtils.TruncateAt.END);
         label.setContentDescription(title);
+        if (ring && wide)
+            label.setAutoSizeTextTypeUniformWithConfiguration(owner.dp(8), owner.dp(roomy ? 13 : 11), 1, TypedValue.COMPLEX_UNIT_PX);
         text.addView(label, new LayoutParams(-1, -2));
         int font = !numeric ? (roomy ? 17 : 14) : percent ? (roomy ? 32 : 24) : (roomy ? 24 : 17);
         value = owner.label("—", font, MainActivity.MINT, true);
@@ -60,7 +64,18 @@ final class MobileWidgetCard extends LinearLayout {
         value.setIncludeFontPadding(false);
         value.setEllipsize(TextUtils.TruncateAt.END);
         value.setMaxLines(numeric ? 1 : large ? 4 : 2);
-        if (numeric) {
+        if (compact) {
+            // In a dense grid reserve real space for both lines, even when
+            // the phone's text scale is larger than the touch target.
+            int nameHeight = owner.dp(13);
+            label.getLayoutParams().height = nameHeight;
+            label.setGravity(Gravity.CENTER);
+            label.setAutoSizeTextTypeUniformWithConfiguration(owner.dp(8), Math.max(owner.dp(8) + 1, owner.dp(10)), 1, TypedValue.COMPLEX_UNIT_PX);
+            value.setMaxLines(1);
+            value.setGravity(Gravity.CENTER);
+            value.setAutoSizeTextTypeUniformWithConfiguration(owner.dp(8), owner.dp(numeric ? 18 : 13), 1, TypedValue.COMPLEX_UNIT_PX);
+            text.addView(value, new LayoutParams(-1, Math.min(owner.dp(23), height - 2 * vertical - nameHeight)));
+        } else if (numeric) {
             value.setAutoSizeTextTypeUniformWithConfiguration(owner.dp(10), owner.dp(font), 1, TypedValue.COMPLEX_UNIT_PX);
             var position = new LayoutParams(-1, owner.dp(font + 6));
             value.setGravity(Gravity.CENTER_VERTICAL);
@@ -71,7 +86,7 @@ final class MobileWidgetCard extends LinearLayout {
             label.setGravity(Gravity.CENTER);
             value.setGravity(Gravity.CENTER);
         }
-        gauge = percent ? new Gauge(owner, accent, ring, badge(title)) : null;
+        gauge = percent && !compact ? new Gauge(owner, accent, ring, badge(title)) : null;
         if (ring) {
             int side = Math.min(owner.dp(wide ? 70 : roomy ? 92 : 64),
                     Math.min(width - 2 * edge, height - owner.dp(wide ? 28 : 88)));

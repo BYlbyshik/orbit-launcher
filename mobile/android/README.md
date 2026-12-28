@@ -20,6 +20,24 @@ Orbit Mobile uses the camera to scan a pairing QR code. Its APK omits the native
 
 Orbit checks GitHub when opened, at most once per day per version unless you check manually. It downloads an update only when you request it. Orbit checks the release URL, size, SHA-256 digest, package ID, version name, increasing Android version code and signing history before Android asks for permission to install.
 
+## Customize the phone dashboard
+
+With Windows 3.0.15 and Android 3.0.16 or later, open **Phone → Panel → Grid, tiles and widgets** on the PC. In the Russian UI this is **Телефон → Панель → Сетка, плитки и виджеты**.
+
+<p align="center">
+  <img src="../../docs/screenshots/android-dashboard.png" width="72%" alt="A landscape remote with two large tiles and smaller shortcuts" />
+  <img src="../../docs/screenshots/android-local-settings.png" width="16%" alt="Local chat settings in the same violet theme" />
+</p>
+
+- Pick portrait or landscape. Each orientation saves its own column count, number of visible rows, icon scale and tile arrangement. The overall interface scale applies to both orientations.
+- Try **8 columns, 3 rows, 115% icons** in landscape. Select an app or widget and choose **1×1**, **2×1**, **1×2** or **2×2**. Drag tiles in the preview to change their order, then save.
+- Auto uses square cells. Extra rows scroll, and narrow displays fit fewer columns to keep buttons usable. Very small tiles show the icon alone. Long-press for its name.
+- The paired PC provides a small preview and a separate PNG up to 256×256 when available. The remote requests the images for its current layout in batches and reuses them in memory. Apps with small source icons may still look soft. Older clients or hosts use the preview.
+
+In **Appearance**, select the PC theme to keep its colors and wallpaper across the dashboard, chats and network screens, even offline. To use a separate look, choose the phone theme. Forgetting the PC or receiving a revocation clears its cached theme. Standalone Messenger uses the phone theme because it has no PC pairing.
+
+In local chats, open **… → Chat settings** for the profile, LAN and background calls. Tap **Show profile ID** to view or copy the full identifier.
+
 ## Build and check
 
 Run from the repository root with a JDK, Android SDK Platform 34 or later and Android Build Tools. The [transport build guide](../../Transport/README.md) lists Go and NDK prerequisites for Messenger and Complete. Assistant needs neither Go nor the NDK. Use `-QrLibrary` to supply a local copy of the pinned ZXing JAR.

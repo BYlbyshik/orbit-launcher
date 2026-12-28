@@ -54,6 +54,9 @@ public final class NetworkActivity extends Activity {
     private NetworkSession session;
     private NetworkCoordinationUi coordinationUi;
     private MobileAppearance look;
+    private LinearLayout root;
+    private FrameLayout backdrop;
+    private android.graphics.Bitmap wallpaper;
     private NetworkVpnService.Grant waiting;
     private ScrollView scroll;
     private LinearLayout body;
@@ -72,17 +75,9 @@ public final class NetworkActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        look = MobileConnections.theme(this);
-        getWindow().setStatusBarColor(look.background);
-        getWindow().setNavigationBarColor(look.background);
-        if (look.headerText() != MainActivity.PAPER && look.headerText() != Color.WHITE)
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        var root = vertical();
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{ look.background, MobileAppearance.blend(look.background,Color.BLACK,.07),
-                        MobileAppearance.blend(look.background,look.accent,.09) }));
-        root.addView(MobileConnections.header(this, this::onBackPressed));
+        root = vertical();
+        backdrop = new FrameLayout(this);
+        refreshTheme();
         error = label("", 14, FLARE, false);
         error.setPadding(dp(18), dp(6), dp(18), dp(6));
         error.setVisibility(View.GONE);
@@ -113,7 +108,8 @@ public final class NetworkActivity extends Activity {
             if (width > 0 && width != bar.width) { bar.width = width; composer.setLayoutParams(bar); }
         });
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        setContentView(root);
+        backdrop.addView(root, new FrameLayout.LayoutParams(-1,-1));
+        setContentView(backdrop);
         session = NetworkSession.get(this);
         coordinationUi = new NetworkCoordinationUi(this, session);
         readIntent(getIntent());
@@ -142,7 +138,26 @@ public final class NetworkActivity extends Activity {
         readIntent(intent);
         if (session.activity() == this) update(true);
     }
-    @Override protected void onStart() { super.onStart(); session.attach(this); }
+    // The Networks screen is reordered to the front, often without a new onCreate.
+    private void refreshTheme() {
+        var next = MobileConnections.theme(this);
+        var image = PhoneAppearance.displayedWallpaper(next);
+        if (next.same(look) && image == wallpaper) return;
+        boolean first = look == null;
+        look = next;
+        wallpaper = image;
+        MobileConnections.systemBars(this, look);
+        if (!first) {
+            backdrop.removeViewAt(0);
+            root.removeViewAt(0);
+            error.setTextColor(look.headerText() == PAPER || look.headerText() == Color.WHITE ? FLARE : 0xffa22038);
+            drawn = "theme"; // force repaint while retaining the current route, draft and scroll
+        }
+        backdrop.addView(PhoneAppearance.background(this, look, image), 0, new FrameLayout.LayoutParams(-1,-1));
+        root.addView(MobileConnections.header(this, this::onBackPressed), 0);
+    }
+
+    @Override protected void onStart() { super.onStart(); refreshTheme(); session.attach(this); }
     @Override protected void onStop() { session.detach(this); super.onStop(); }
     @Override protected void onDestroy() { dismiss(); super.onDestroy(); }
     @Override public void onConfigurationChanged(android.content.res.Configuration config) {

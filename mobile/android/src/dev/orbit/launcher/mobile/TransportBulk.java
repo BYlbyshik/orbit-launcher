@@ -1,7 +1,6 @@
 package dev.orbit.launcher.mobile;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.net.Uri;
@@ -108,7 +107,7 @@ final class TransportBulk {
         final String session, id;
         final CancellationSignal signal = new CancellationSignal();
         boolean waiting = true;
-        AlertDialog progress;
+        OrbitSheet progress;
         volatile ParcelFileDescriptor copying;
 
         Selection(String session, String id) { this.session = session; this.id = id; }
@@ -175,7 +174,7 @@ final class TransportBulk {
             copying = stream;
             owner.confirm("Источник не указал размер файла. Подготовить временную копию в памяти устройства? " +
                     "Она займёт место на диске до завершения или отмены передачи.", "Подготовить", () -> {
-                progress = new AlertDialog.Builder(owner).setTitle("Подготовка файла").setMessage("Читаем документ…")
+                progress = new OrbitSheet.Builder(owner).setTitle("Подготовка файла").setMessage("Читаем документ…")
                         .setNegativeButton("Отмена", (dialog, button) -> cancel()).setOnCancelListener(dialog -> cancel()).show();
                 new Thread(() -> copy(stream, name), "orbit-file-copy").start();
             }, () -> { closeDocument(stream); complete(null); });

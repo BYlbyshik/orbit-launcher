@@ -1,7 +1,6 @@
 package dev.orbit.launcher.mobile;
 
 import android.app.Activity;
-import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -25,12 +24,18 @@ final class MobileConnections {
 
     static MobileAppearance theme(Activity activity) {
         if (activity instanceof MainActivity) return ((MainActivity) activity).connectionTheme();
-        var prefs = activity.getSharedPreferences(MainActivity.class.getSimpleName(), Context.MODE_PRIVATE);
-        try {
-            return MobileAppearance.read(new JSONObject(prefs.getString("mobile-look", "{}")), 100);
-        } catch (org.json.JSONException | ClassCastException ignored) {
-            return MobileAppearance.DEFAULT;
-        }
+        return PhoneAppearance.savedStyle(activity);
+    }
+
+    static void systemBars(Activity host, MobileAppearance look) {
+        var window = host.getWindow();
+        window.setStatusBarColor(look.background);
+        window.setNavigationBarColor(look.background);
+        int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        var decor = window.getDecorView();
+        int ui = decor.getSystemUiVisibility() & ~flags;
+        if (look.headerText() != MainActivity.PAPER && look.headerText() != Color.WHITE) ui |= flags;
+        decor.setSystemUiVisibility(ui);
     }
 
     private static int dp(Activity host, int n) {

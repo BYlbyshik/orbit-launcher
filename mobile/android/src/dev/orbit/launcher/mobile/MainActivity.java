@@ -1,7 +1,6 @@
 package dev.orbit.launcher.mobile;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -33,7 +32,6 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -162,6 +160,7 @@ public final class MainActivity extends Activity {
         showThemedRoot(loading);
         run(store::load, restored -> {
             link = restored;
+            appearance.restoreLink(restored);
             if (MobileEdition.CHAT && restored == null) AssistantOutbox.purge(this, null);
             busy = false;
             draw();
@@ -486,6 +485,7 @@ public final class MainActivity extends Activity {
     private void forgetLink() {
         // Never queue removal behind a network request. onDestroy can discard queued work.
         store.forget();
+        appearance.forgetComputer();
         savePcBackgroundCalls(false);
     }
 
@@ -931,48 +931,63 @@ public final class MainActivity extends Activity {
         // Use the real width after insets, even in split-screen and on reverse rotation.
         final JSONArray cells = layout;
         int viewId = panelDraw;
-        grid.addOnLayoutChangeListener((board, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            int width = r - l;
-            if (width <= 0 || width == oldR - oldL || viewId != panelDraw) return;
-            grid.post(() -> {
-                if (!grid.isAttachedToWindow() || grid.getWidth() != width || panelDraw != viewId) return;
-                panelIcons.reset();
-                grid.removeAllViews();
-                readingViews.clear();
-                gameTiles.clear();
-                int columns = Math.max(2, Math.min(landscape() ? 6 : 4, width / dp(105)));
-                int gap = dp(8);
-                int pitch = (width + gap) / columns;
-                var placement = new MobileGrid(columns);
-                for (int i = 0; i < cells.length(); i++) {
-                    JSONObject tile = cells.optJSONObject(i);
-                    if (tile == null) continue;
-                    String id = tile.optString("id");
-                    if (id.isEmpty()) continue;
-                    JSONObject app = apps.get(id);
-                    if (app == null && !tile.has("title")) continue;
-                    var slot = placement.add(tile.optInt("columns", 1), tile.optInt("rows", 1));
-                    int w = pitch * slot.columns - gap, h = pitch * slot.rows - gap;
-                    View card;
-                    if (app != null) card = appCard(id, app, enabled, h);
-                    else {
-                        var widget = new MobileWidgetCard(this, appearance.style(), tile, w, h);
-                        readingViews.put(id, widget);
-                        card = widget;
-                    }
-                    var position = new FrameLayout.LayoutParams(w, h);
-                    position.leftMargin = slot.column * pitch;
-                    position.topMargin = slot.row * pitch + dp(6);
-                    position.bottomMargin = gap;
-                    grid.addView(card, position);
+        var options = panel.optJSONObject(landscape() ? "landscapeGrid" : "portraitGrid");
+        int cols = options == null ? 0 : options.optInt("columns");
+        int rows = options == null ? 0 : options.optInt("rows");
+        int scale = options == null ? 100 : options.optInt("iconScale", 100);
+        int[] previousSize = {-1, -1};
+        Runnable fill = () -> {
+            if (!grid.isAttachedToWindow() || panelDraw != viewId) return;
+            int width = grid.getWidth();
+            int height = scroll.getHeight() - scroll.getPaddingBottom() - scroll.getPaddingTop() - grid.getTop();
+            if (width <= 0 || height <= 0 || (previousSize[0] == width && previousSize[1] == height)) return;
+            previousSize[0] = width;
+            previousSize[1] = height;
+            panelIcons.reset();
+            grid.removeAllViews();
+            readingViews.clear();
+            gameTiles.clear();
+            int gap = dp(8);
+            var geometry = new MobileGrid.Geometry(width, height, Math.min(landscape() ? 6 : 4, width / dp(105)),
+                    cols, rows, scale, gap, rawDp(48), dp(6));
+            var placement = new MobileGrid(geometry.columns);
+            for (int i = 0; i < cells.length(); i++) {
+                JSONObject tile = cells.optJSONObject(i);
+                if (tile == null) continue;
+                String id = tile.optString("id");
+                if (id.isEmpty()) continue;
+                JSONObject app = apps.get(id);
+                if (app == null && !tile.has("title")) continue;
+                var slot = placement.add(tile.optInt("columns", 1), tile.optInt("rows", 1));
+                int w = geometry.pitchX * slot.columns - gap, h = geometry.pitchY * slot.rows - gap;
+                View card;
+                if (app != null) card = appCard(id, app, enabled, w, h, geometry.iconScale);
+                else {
+                    var widget = new MobileWidgetCard(this, appearance.style(), tile, w, h);
+                    readingViews.put(id, widget);
+                    card = widget;
                 }
-                scroll.contentReady();
-                scheduleMetrics(0);
-            });
-        });
+                var position = new FrameLayout.LayoutParams(w, h);
+                position.leftMargin = slot.column * geometry.pitchX;
+                position.topMargin = slot.row * geometry.pitchY + dp(6);
+                position.bottomMargin = gap;
+                grid.addView(card, position);
+            }
+            panelIcons.load(link, panel.optString("panelRevision"));
+            scroll.contentReady();
+            scheduleMetrics(0);
+        };
+        View.OnLayoutChangeListener resize = (v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (panelDraw != viewId) return;
+            grid.removeCallbacks(fill);
+            grid.post(fill);
+        };
+        scroll.addOnLayoutChangeListener(resize);
+        grid.addOnLayoutChangeListener(resize);
         // The layout can contain Base64 icons on older PCs. Don't serialize them
         // on the main thread just to decide whether to animate the grid.
-        StringBuilder key = new StringBuilder(landscape() ? "wide:" : "tall:").append(interfaceScale());
+        StringBuilder key = new StringBuilder(landscape() ? "wide:" : "tall:").append(interfaceScale())
+                .append(':').append(cols).append('x').append(rows).append(':').append(scale);
         for (int i = 0; i < cells.length(); i++) {
             var cell = cells.optJSONObject(i);
             if (cell != null) key.append('/').append(cell.optString("id"))
@@ -995,7 +1010,7 @@ public final class MainActivity extends Activity {
                 getPreferences(MODE_PRIVATE).getBoolean("panel-motion", true);
     }
 
-    private View appCard(String id, JSONObject app, boolean enabled, int height) {
+    private View appCard(String id, JSONObject app, boolean enabled, int width, int height, int iconScale) {
         String label = app.optString("title");
         String action = app.optString("imAction");
         String badge = "launch".equals(action) ? "Сборка" : "join".equals(action) ? "Войти" :
@@ -1006,17 +1021,30 @@ public final class MainActivity extends Activity {
                 "host".equals(action) ? "Запустить сервер " : "Запустить ";
         var square = column();
         square.setGravity(Gravity.CENTER);
-        square.setPadding(dp(7), dp(6), dp(7), dp(8));
+        boolean compact = height < dp(96);
+        int padding = dp(compact ? 4 : 6);
+        square.setPadding(padding, padding, padding, padding);
         if (title.isEmpty()) return square;
-        View icon = appIcon(app.optString("icon"), title, id);
-        int iconSize = Math.min(height / 2, dp(79));
+        View icon = appIcon(app.optString("icon"), app.optString("iconHash"), title, id);
+        int edge = Math.min(width, height);
+        int iconSize = Math.max(1, Math.min(Math.min(dp(144), edge - 2 * padding),
+                Math.round(edge * .54f * iconScale / 100f)));
         square.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
-        var caption = label(title, 12, PAPER, true);
+        var caption = label(title, compact ? 10 : 12, PAPER, true);
+        caption.setIncludeFontPadding(false);
+        int captionGap = compact ? 2 : 4;
+        boolean named = height >= dp(64) && width >= dp(58) &&
+                height - 2 * padding >= caption.getLineHeight() + dp(captionGap + 24);
+        if (!named) {
+            caption.setVisibility(View.GONE);
+            square.setTooltipText(title);
+        }
         caption.setGravity(Gravity.CENTER);
         caption.setMaxLines(2);
         caption.setEllipsize(TextUtils.TruncateAt.END);
-        add(square, caption, 6);
+        add(square, caption, captionGap);
         var state = label("", 10, INK, true);
+        state.setIncludeFontPadding(false);
         state.setGravity(Gravity.CENTER);
         state.setSingleLine(true);
         state.setPadding(dp(4), dp(1), dp(4), dp(1));
@@ -1052,10 +1080,18 @@ public final class MainActivity extends Activity {
             boolean marked = pending || waiting && showLaunchWait || active || !badge.isEmpty();
             String marker = pending ? "Запуск…" : waiting && showLaunchWait ? "Ждём ПК…" : active ? "Продолжить" : badge;
             if (!marker.contentEquals(state.getText())) state.setText(marker);
-            state.setVisibility(marked ? View.VISIBLE : View.GONE);
-            int lines = marked && height < dp(152) ? 1 : 2;
-            if (caption.getMaxLines() != lines) caption.setMaxLines(lines);
-            int size = marked ? Math.min(iconSize, Math.max(dp(22), height - dp(height < dp(152) ? 65 : 79))) : iconSize;
+            int available = height - 2 * padding;
+            int line = Math.max(dp(compact ? 14 : 16), caption.getLineHeight());
+            int badgeHeight = Math.max(dp(14), state.getLineHeight() + 2 * dp(1)) + dp(4);
+            boolean showBadge = named && marked && !compact && available >= line + dp(captionGap + 24) + badgeHeight;
+            state.setVisibility(showBadge ? View.VISIBLE : View.GONE);
+            if (showBadge) available -= badgeHeight;
+            if (named) {
+                int lines = compact || available < line * 2 + dp(captionGap + 32) ? 1 : 2;
+                if (caption.getMaxLines() != lines) caption.setMaxLines(lines);
+                available -= lines * line + dp(captionGap);
+            }
+            int size = Math.max(1, Math.min(iconSize, available));
             var params = icon.getLayoutParams();
             if (params.height != size) {
                 params.width = params.height = size;
@@ -1163,7 +1199,7 @@ public final class MainActivity extends Activity {
     }
 
 
-    private View appIcon(String encoded, String title, String id) {
+    private View appIcon(String encoded, String hash, String title, String id) {
         var initial = label(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(java.util.Locale.ROOT),
                 landscape() ? 22 : 24, PAPER, true);
         initial.setGravity(Gravity.CENTER);
@@ -1172,14 +1208,13 @@ public final class MainActivity extends Activity {
                 ? TILE_COLORS[Math.floorMod(id.hashCode(), TILE_COLORS.length)] : 0xFF2C5154;
         initial.setBackground(shape(fallback, 13, 0));
         initial.setTextColor(MobileAppearance.textOn(look.material(fallback)));
-        if (encoded.isEmpty() || encoded.length() > 3600) return initial;
+        if (hash.length() != 64 && (encoded.isEmpty() || encoded.length() > 3600)) return initial;
         var frame = new FrameLayout(this);
         frame.addView(initial, -1, -1);
         var image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        image.setPadding(dp(4), dp(4), dp(4), dp(4));
         frame.addView(image, -1, -1);
-        panelIcons.show(image, encoded, () -> initial.setVisibility(View.INVISIBLE));
+        panelIcons.show(image, encoded, hash, id, () -> initial.setVisibility(View.INVISIBLE));
         return frame;
     }
 
@@ -1227,6 +1262,7 @@ public final class MainActivity extends Activity {
                     discardAssistantChat();
                     savePcBackgroundCalls(false);
                     link = wanted;
+                    appearance.restoreLink(wanted);
                     pending = null;
                     codeDraft = "";
                     computer = response.optString("name", "Компьютер");
@@ -1606,7 +1642,7 @@ public final class MainActivity extends Activity {
         if (screenConsentResult != null) { reply.accept(null, false); return; }
         if (soundAvailable && Build.VERSION.SDK_INT >= 29 &&
                 checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            new AlertDialog.Builder(this).setTitle("Показ экрана")
+            new OrbitSheet.Builder(this).setTitle("Показ экрана")
                     .setMessage("Со звуком можно показать весь экран и передать разрешённый звук игр и приложений. Зрители слышат его, пока смотрят показ.")
                     .setNegativeButton("Без звука", (dialog, button) -> openScreenConsent(false, reply))
                     .setPositiveButton("Экран со звуком", (dialog, button) -> openScreenConsent(true, reply))
@@ -1794,35 +1830,29 @@ public final class MainActivity extends Activity {
     }
 
     private void options(View anchor) {
-        var menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 1, 0, "Обновить панель").setEnabled(!busy);
-        menu.getMenu().add(0, 2, 1, "Изменить адрес ПК").setEnabled(!busy);
-        menu.getMenu().add(0, 3, 2, "Забыть ПК на телефоне");
-        if (MobileEdition.CHAT) menu.getMenu().add(0, 4, 3, "Чаты на телефоне").setEnabled(!busy);
-        if (directAvailable) menu.getMenu().add(0, 11, 4, "Сети");
-        menu.getMenu().add(0, 6, 4, "Оформление");
-        menu.getMenu().add(0, 9, 8, "Обновления");
-        if (canControlMusic()) menu.getMenu().add(0, 7, 6, "Музыка на ПК");
-        if (canReceivePcCalls()) menu.getMenu().add(0, 8, 7, "Звонки с ПК в фоне").setCheckable(true)
-                .setChecked(pcBackgroundCallsEnabled());
-        menu.getMenu().add(0, 5, 5, "Анимации пульта").setCheckable(true)
-                .setChecked(getPreferences(MODE_PRIVATE).getBoolean("panel-motion", true));
-        menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 1) refresh();
-            else if (item.getItemId() == 2) changeAddress();
-            else if (item.getItemId() == 3) forget();
-            else if (item.getItemId() == 4) openLocalChats();
-            else if (item.getItemId() == 11) openNetworks();
-            else if (item.getItemId() == 6) showAppearance();
-            else if (item.getItemId() == 9) showUpdates();
-            else if (item.getItemId() == 7) openMusicRemote();
-            else if (item.getItemId() == 8) setPcBackgroundCalls(!item.isChecked());
-            else {
-                getPreferences(MODE_PRIVATE).edit().putBoolean("panel-motion", !item.isChecked()).apply();
-                draw();
-            }
-            return true;
+        var menu = new OrbitSheet.Builder(this).setTitle("Панель компьютера");
+        menu.add("Обновить панель", OrbitSymbol.REFRESH, this::refresh).setEnabled(!busy);
+        menu.add("Изменить адрес ПК", OrbitSymbol.DISPLAY, this::changeAddress).setEnabled(!busy);
+        if (MobileEdition.CHAT)
+            menu.add("Чаты на телефоне", OrbitSymbol.CHAT, this::openLocalChats).setEnabled(!busy);
+        if (directAvailable) menu.add("Сети", OrbitSymbol.NETWORK, this::openNetworks);
+        if (canControlMusic()) menu.add("Музыка на ПК", OrbitSymbol.AUDIO, this::openMusicRemote);
+        menu.divider();
+        boolean motion = getPreferences(MODE_PRIVATE).getBoolean("panel-motion", true);
+        menu.toggle("Анимации пульта", motion).setOnCheckedChangeListener((button, on) -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("panel-motion", on).apply();
+            draw();
         });
+        if (canReceivePcCalls()) {
+            var calls = menu.toggle("Звонки с ПК в фоне", pcBackgroundCallsEnabled());
+            calls.setOnCheckedChangeListener((button, on) -> {
+                menu.dismiss();
+                setPcBackgroundCalls(on);
+            });
+        }
+        menu.add("Оформление", OrbitSymbol.LOOK, this::showAppearance);
+        menu.add("Обновления", OrbitSymbol.UPDATE, this::showUpdates);
+        menu.add("Забыть ПК на телефоне", OrbitSymbol.DELETE, this::forget);
         menu.show();
     }
 
@@ -1842,7 +1872,6 @@ public final class MainActivity extends Activity {
 
     void showAppearance() { appearance.edit(); }
 
-    boolean followsComputerAppearance() { return !localVisible; }
 
     void appearanceChanged() { if (!closing) draw(); }
 
@@ -1863,6 +1892,7 @@ public final class MainActivity extends Activity {
 
     private void setPanel(JSONObject next) {
         if (next == null) {
+            panelIcons.clear();
             panelSize = new OrbitLink.PanelSize();
             boardScrollY[0] = boardScrollY[1] = 0;
         }
@@ -1880,7 +1910,7 @@ public final class MainActivity extends Activity {
         if (busy || link == null) return;
         OrbitLink previous = link;
         var address = field("IP:порт", previous.host + ":" + previous.port, 25, false);
-        new AlertDialog.Builder(this).setTitle("Адрес компьютера").setView(address)
+        new OrbitSheet.Builder(this).setTitle("Адрес компьютера").setView(address)
                 .setNegativeButton("Отмена", null).setPositiveButton("Проверить", (dialog, button) -> {
                     String[] parts = address.getText().toString().trim().split(":", -1);
                     OrbitLink next;
@@ -1917,9 +1947,9 @@ public final class MainActivity extends Activity {
     }
 
     private void forget() {
-        new AlertDialog.Builder(this).setTitle("Забыть этот компьютер?")
+        new OrbitSheet.Builder(this).setTitle("Забыть этот компьютер?")
                 .setMessage("Очередь неотправленных сообщений этого ПК будет удалена. Для нового подключения потребуется подтверждение.")
-                .setNegativeButton("Отмена", null).setPositiveButton("Забыть", (dialog, button) -> {
+                .setNegativeButton("Отмена", null).destructive(OrbitSheet.BUTTON_POSITIVE, "Забыть", (dialog, button) -> {
                     stopRecovery();
                     stopPresence();
                     generation++;

@@ -129,6 +129,17 @@ sealed class Preferences
     public List<MobilePanelCell>? MobilePortrait { get; set; }
     public List<MobilePanelCell>? MobileLandscape { get; set; }
     public int MobileUiScale { get; set; } = 100;
+    MobileGridOptions mobilePortraitGrid = new(), mobileLandscapeGrid = new();
+    public MobileGridOptions MobilePortraitGrid
+    {
+        get => mobilePortraitGrid;
+        set => mobilePortraitGrid = value?.Normalize() ?? new();
+    }
+    public MobileGridOptions MobileLandscapeGrid
+    {
+        get => mobileLandscapeGrid;
+        set => mobileLandscapeGrid = value?.Normalize() ?? new();
+    }
     public MobileAppearance MobileLook { get; set; } = new();
     public string IslandName { get; set; } = "";
     public bool IslandOnHover { get; set; } = true;
@@ -478,9 +489,15 @@ static class Catalog
     internal static string IconKey(Item item, int width, bool square) =>
         square ? $"square|{width}|{item.Target}" : item.IconPath is { } path ? $"art|{width}|{path}" : $"shell|{item.Target}";
 
-    public static ImageSource? Icon(Item item, int decodeWidth = 144, bool square = false)
+    public static ImageSource? Icon(Item item, int decodeWidth = 144, bool square = false) =>
+        ReadIcon(item, decodeWidth, square, false);
+
+    internal static ImageSource? PhoneIcon(Item item) =>
+        ReadIcon(item, 256, false, true);
+
+    static ImageSource? ReadIcon(Item item, int decodeWidth, bool square, bool jumbo)
     {
-        string key = IconKey(item, decodeWidth, square);
+        string key = (jumbo ? "phone|" : "") + IconKey(item, decodeWidth, square);
         if (Icons.TryGet(key, out var cached)) return cached;
         if (square) item = item with { IconPath = SteamGameIcon(item.Target) };
         ImageSource? result = null;
@@ -501,7 +518,7 @@ static class Catalog
                 string iconTarget = item.Target;
                 if (iconTarget.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase))
                 {
-                    result = ShellIcon(iconTarget);
+                    result = ShellIcon(iconTarget, jumbo);
                 }
                 else
                 {
@@ -509,7 +526,7 @@ static class Catalog
                         iconTarget = iconTarget.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)
                             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), iconTarget)
                             : Path.Combine(Environment.SystemDirectory, iconTarget);
-                    if (File.Exists(iconTarget) || Directory.Exists(iconTarget)) result = ShellIcon(iconTarget);
+                    if (File.Exists(iconTarget) || Directory.Exists(iconTarget)) result = ShellIcon(iconTarget, jumbo);
                 }
             }
             result?.Freeze();
@@ -520,7 +537,7 @@ static class Catalog
         return result;
     }
 
-    static ImageSource? ShellIcon(string path)
+    static ImageSource? ShellIcon(string path, bool jumbo)
     {
         nint pidl = 0;
         try
@@ -530,6 +547,28 @@ static class Catalog
             const uint TransparentIcon = 0x0001;
             nint images = SHGetFileInfo(pidl, 0, out var info, (uint)Marshal.SizeOf<ShellInfo>(), ShellIconIndexFromPidl);
             if (images == 0) return null;
+            if (jumbo)
+            {
+                // The system index also addresses the 256px shell image list.
+                var iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+                if (SHGetImageList(4, ref iid, out var list) >= 0 && list != 0)
+                {
+                    try
+                    {
+                        nint large = ImageList_GetIcon(list, info.Index, TransparentIcon);
+                        if (large != 0)
+                        {
+                            try
+                            {
+                                var bitmap = Imaging.CreateBitmapSourceFromHIcon(large, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                                if (MobilePanelIcons.Unpad(bitmap) is { } cropped) return cropped;
+                            }
+                            finally { DestroyIcon(large); }
+                        }
+                    }
+                    finally { Marshal.Release(list); }
+                }
+            }
             nint icon = ImageList_GetIcon(images, info.Index, TransparentIcon);
             if (icon == 0) return null;
             try { return Imaging.CreateBitmapSourceFromHIcon(icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions()); }
@@ -552,6 +591,8 @@ static class Catalog
     static extern int SHParseDisplayName(string name, nint context, out nint pidl, uint mask, out uint attributes);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern nint SHGetFileInfo(nint pidl, uint attributes, out ShellInfo info, uint size, uint flags);
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    static extern int SHGetImageList(int size, ref Guid iid, out nint images);
     [DllImport("comctl32.dll")] static extern nint ImageList_GetIcon(nint images, int index, uint flags);
     [DllImport("user32.dll")] static extern bool DestroyIcon(nint icon);
 }

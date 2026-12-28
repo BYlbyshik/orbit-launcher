@@ -267,6 +267,51 @@ static class MobileUploadChecks
 
         await Expect(new { version = 1, kind = "begin", device, key, invite, name = "Fixture" }, "pending");
         Check(host.Approve(device, allowLaunch: false, allowChat: true), "pair approval");
+        async Task CheckPanelIcons()
+        {
+            var a = new MobileShortcut(Guid.NewGuid(), new Item("Moon", $"ImLauncher|launch|{Guid.NewGuid():D}"));
+            var b = new MobileShortcut(Guid.NewGuid(), new Item("Meteor", $"ImLauncher|join|{Guid.NewGuid():D}"));
+            var all = new[] { a, b };
+            var artwork = await MobilePanelIcons.Prepare(all, new(), () => false);
+            Check(artwork.Count == 2 && artwork[a.Id].Hash != artwork[b.Id].Hash, "rendered assets");
+            var rows = new[] { new MobilePanelCell(a.Id, 2, 2), new MobilePanelCell(b.Id) };
+            host.UpdateShortcuts(all, landscapeLayout: rows, landscapeGrid: new(10, 4, 115), artwork: artwork);
+            using var panelStream = await Connect(new { version = 1, kind = "panel", device, key });
+            var panel = await Read(panelStream, token);
+            var grid = panel.GetProperty("landscapeGrid");
+            Check(grid.GetProperty("columns").GetInt32() == 10 && grid.GetProperty("rows").GetInt32() == 4 &&
+                grid.GetProperty("iconScale").GetInt32() == 115 &&
+                panel.GetProperty("portraitGrid").GetProperty("columns").GetInt32() == 0, "grid options");
+            var tile = panel.GetProperty("tiles")[0];
+            Check(tile.GetProperty("iconHash").GetString() == artwork[a.Id].Hash &&
+                Convert.FromBase64String(tile.GetProperty("icon").GetString()!).Length <= MobileHost.MaximumIconBytes,
+                "legacy preview / image hash");
+            Guid revision = panel.GetProperty("panelRevision").GetGuid();
+            object Batch(string secret, params Guid[] ids) => new { version = 1, kind = "panel-icons",
+                device, key = secret, iconIds = ids, panelRevision = revision };
+            await Expect(Batch(new string('F', 64), a.Id), "denied");
+            await Expect(Batch(key, a.Id, a.Id), "denied");
+            await Expect(Batch(key, Guid.NewGuid()), "changed");
+            using var icons = await Connect(Batch(key, b.Id, a.Id));
+            var header = await Read(icons, token);
+            Check(State(header) == "icons", "icon response");
+            int index = 0;
+            foreach (var id in new[] { b.Id, a.Id })
+            {
+                var png = new byte[header.GetProperty("iconLengths")[index++].GetInt32()];
+                await icons.ReadExactlyAsync(png, token);
+                Check(png.Length <= 270336 && Convert.ToHexString(SHA256.HashData(png)) == artwork[id].Hash &&
+                    BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16)) == 256, "HD PNG order, digest and dimensions");
+            }
+            host.UpdateShortcuts(all, landscapeLayout: rows, landscapeGrid: new(10, 3, 115));
+            await Expect(Batch(key, a.Id), "changed");
+            Check(host.CurrentArtwork().Count == 2, "editing geometry evicted icons");
+            host.UpdateShortcuts(new[] { a with { App = b.App } });
+            Check(host.CurrentArtwork().Count == 0, "replaced or hidden tile retained previous icon");
+            host.UpdateShortcuts(Array.Empty<MobileShortcut>());
+            Console.WriteLine("Panel TLS: PNG batches, legacy previews, authorization, geometry and stale revisions passed.");
+        }
+        await CheckPanelIcons();
         async Task<Guid?> PanelGrant(MobileHost? endpoint = null)
         {
             using var stream = await Connect(new { version = 1, kind = "panel", device, key }, endpoint);

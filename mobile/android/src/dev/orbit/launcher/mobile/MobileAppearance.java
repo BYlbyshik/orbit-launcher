@@ -35,7 +35,7 @@ final class MobileAppearance {
                 look.optInt("scale", scale), look.optString("wallpaper", null));
     }
 
-    JSONObject json() throws Exception {
+    JSONObject json() throws org.json.JSONException {
         return new JSONObject().put("background", hex(background)).put("surface", hex(surface)).put("accent", hex(accent))
                 .put("opacity", opacity).put("shade", shade).put("scale", scale).put("wallpaper", wallpaper);
     }

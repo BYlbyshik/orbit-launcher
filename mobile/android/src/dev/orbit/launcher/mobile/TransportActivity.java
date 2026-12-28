@@ -2,7 +2,6 @@ package dev.orbit.launcher.mobile;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.Intent;
@@ -61,7 +60,7 @@ public class TransportActivity extends Activity {
     private TransportExport files;
     private PermissionRequest media;
     private TransportVpnService.Peer waiting;
-    private AlertDialog prompt;
+    private OrbitSheet prompt;
     private boolean started, asking, destroyed, released;
 
     static boolean available(Context context) {
@@ -83,11 +82,7 @@ public class TransportActivity extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         look = MobileConnections.theme(this);
-        getWindow().setStatusBarColor(look.background);
-        getWindow().setNavigationBarColor(look.background);
-        if (look.headerText() != MainActivity.PAPER && look.headerText() != android.graphics.Color.WHITE)
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        MobileConnections.systemBars(this, look);
         surface = new LinearLayout(this);
         surface.setBackgroundColor(look.background);
         surface.setOrientation(LinearLayout.VERTICAL);
@@ -108,13 +103,10 @@ public class TransportActivity extends Activity {
         } else directory = getDir("transport", MODE_PRIVATE).getAbsolutePath();
         core.execute(() -> {
             try {
-                String styles = asset("direct-theme.css") + "\n" + asset("direct-mobile.css") + palette();
-                scripts = "(()=>{const root=document.documentElement;root.dataset.orbit='" +
-                        (MobileAppearance.textOn(look.surface)==MainActivity.PAPER ||
-                        MobileAppearance.textOn(look.surface)==android.graphics.Color.WHITE ? "dark" : "light") +
-                        "';root.style.colorScheme=root.dataset.orbit;const style=document.createElement('style');" +
-                        "style.textContent=" + JSONObject.quote(styles) + "; document.head.append(style)})();\n" +
-                        (grouped ? "document.documentElement.dataset.orbitGroup='true';" : "") +
+                String styles = asset("direct-theme.css") + "\n" + asset("direct-mobile.css");
+                baseStyle = "(()=>{const style=document.createElement('style');style.textContent=" +
+                        JSONObject.quote(styles) + ";document.head.append(style)})();\n";
+                scripts = (grouped ? "document.documentElement.dataset.orbitGroup='true';" : "") +
                         asset("direct-mobile.js") + "\n" + asset("direct-photo.js");
                 String location = grouped ? Lab.groupPeerOpen(directory, memberTicket) : Lab.start(directory);
                 runOnUiThread(() -> attach(location));
@@ -155,7 +147,7 @@ public class TransportActivity extends Activity {
         } catch (RuntimeException | LinkageError unavailable) { fail(); }
     }
 
-    private String scripts;
+    private String baseStyle, scripts;
     private String directSession = "";
     private static final Pattern SESSION = Pattern.compile("[0-9a-f]{24}");
     private static final Pattern PAYLOAD = Pattern.compile("[0-9a-zA-Z_-]{1,43000}");
@@ -166,6 +158,15 @@ public class TransportActivity extends Activity {
             input.readFully(bytes);
             return new String(bytes, StandardCharsets.UTF_8);
         }
+    }
+
+    // Apply just the colors on return, keeping the same WebView, drafts and calls.
+    private String paletteScript() {
+        boolean dark = look.panelText() == MainActivity.PAPER || look.panelText() == android.graphics.Color.WHITE;
+        return "(()=>{const root=document.documentElement;root.dataset.orbit='" + (dark ? "dark" : "light") +
+                "';root.style.colorScheme=root.dataset.orbit;const id='orbit-mobile-palette';" +
+                "const style=document.getElementById(id)||document.createElement('style');style.id=id;" +
+                "style.textContent=" + JSONObject.quote(palette()) + ";document.head.append(style)})();\n";
     }
 
     private String palette() {
@@ -251,7 +252,7 @@ public class TransportActivity extends Activity {
 
         @Override public void onPageFinished(WebView view, String url) {
             if (page == view && base.equals(url) && base.equals(view.getUrl()))
-                view.evaluateJavascript(scripts, result -> {
+                view.evaluateJavascript(baseStyle + paletteScript() + scripts, result -> {
                     if (page == view) view.setAlpha(1f);
                 });
         }
@@ -313,7 +314,7 @@ public class TransportActivity extends Activity {
 
     void confirm(String message, String action, Runnable accepted, Runnable cancelled) {
         if (!visible() || prompt != null || asking || waiting != null) { cancelled.run(); return; }
-        var dialog = new AlertDialog.Builder(this).setTitle("Сеть Orbit").setMessage(message)
+        var dialog = new OrbitSheet.Builder(this).setTitle("Сеть Orbit").setMessage(message)
                 .setPositiveButton(action, (d, which) -> {
                     if (visible()) accepted.run(); else cancelled.run();
                 }).setNegativeButton("Отмена", (d, which) -> cancelled.run())
@@ -472,6 +473,17 @@ public class TransportActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (page != null) page.onResume();
+        var next = MobileConnections.theme(this);
+        if (!next.same(look)) {
+            look = next;
+            MobileConnections.systemBars(this, look);
+            surface.setBackgroundColor(look.background);
+            surface.removeViewAt(0);
+            surface.addView(MobileConnections.header(this, this::leave), 0, new LinearLayout.LayoutParams(-1, -2));
+            status.setTextColor(look.headerMuted());
+            if (page != null) page.setBackgroundColor(look.background);
+            if (visible()) page.evaluateJavascript(paletteScript(), null);
+        }
         if (visible()) page.evaluateJavascript("window.OrbitMobilePanel?.seen();window.OrbitTransport?.refresh?.()", null);
     }
 

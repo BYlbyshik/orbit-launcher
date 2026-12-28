@@ -6,6 +6,15 @@ namespace Orbit;
 
 enum MobileStatusWidget { None, Aura, Call }
 
+// Zero keeps the original adaptive columns / square cells. Values are
+// preferences, never rewritten when a narrower phone needs fewer columns.
+sealed record MobileGridOptions(int Columns = 0, int Rows = 0, int IconScale = 100)
+{
+    internal MobileGridOptions Normalize() => new(
+        Columns <= 0 ? 0 : Math.Clamp(Columns, 2, 12),
+        Math.Clamp(Rows, 0, 12), Math.Clamp(IconScale, 65, 145));
+}
+
 sealed record MobilePanelCell(Guid Id, int Columns = 1, int Rows = 1, WidgetMetric Metric = WidgetMetric.Default,
     string Source = "", MobileStatusWidget Status = MobileStatusWidget.None)
 {

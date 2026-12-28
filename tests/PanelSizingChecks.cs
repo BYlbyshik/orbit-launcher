@@ -22,6 +22,34 @@ sealed partial class OrbitSession
         host.UpdateShortcuts(tiles, scale: scale);
     }
 
+    static void CheckPanelFields()
+    {
+        static void Require(bool ok, string step)
+        {
+            if (!ok) throw new InvalidOperationException("Panel grid: " + step);
+        }
+
+        // Match MobileGridChecks.java after subtracting the standard header and insets.
+        var wide = new MobileViewport(852, 399, 160, 0);
+        var original = wide.Grid(true, 100, false, new());
+        Require(original.Columns == 6 && original.PitchX == original.PitchY, "legacy layout");
+        var dense = wide.Grid(true, 100, false, new(10, 4, 75));
+        Require(dense == new MobileViewport.GridSize(10, 83, 84, 4), "dense layout");
+        var narrow = new MobileViewport(338, 311, 160, 0);
+        var limited = narrow.Grid(false, 100, false, new(12, 12, 65));
+        Require(limited == new MobileViewport.GridSize(5, 61, 56, 4), "minimum touch area");
+        Require(narrow.Grid(false, 100, true, new(2, 2)).PitchY == 90, "music footer");
+        var prefs = System.Text.Json.JsonSerializer.Deserialize<Preferences>(
+            """{"MobilePortraitGrid":null,"MobileLandscapeGrid":{"Columns":1,"Rows":40,"IconScale":5}}""")!;
+        Require(prefs.MobilePortraitGrid == new MobileGridOptions() &&
+            prefs.MobileLandscapeGrid == new MobileGridOptions(2, 12, 65), "safe preferences");
+        var layout = new MobileBoardPlacement(12);
+        Require(layout.Add(2, 2) == new MobileBoardPlacement.Slot(0, 0, 2, 2), "large app");
+        for (int i = 2; i < 12; i++)
+            Require(layout.Add(1, 1) == new MobileBoardPlacement.Slot(i, 0, 1, 1), "12 columns");
+        Require(layout.Add(2, 1) == new MobileBoardPlacement.Slot(2, 1, 2, 1), "mixed spans");
+    }
+
     async Task CheckMeasuredPanel(MobileHost host, Guid id, CancellationToken token)
     {
         static void Check(bool success, string label)
@@ -78,6 +106,7 @@ sealed partial class OrbitSession
             Mark(title, $"{columns} {px}");
         }
 
+        CheckPanelFields();
         Check(MobileViewport.Read(0, 800, 240, 0) == null && MobileViewport.Read(320, 700, 0, 0) == null &&
             MobileViewport.Read(100000, 700, 160, 0) == null && MobileViewport.Read(320, 700, 160, -42) == null,
             "invalid geometry accepted");

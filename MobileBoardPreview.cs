@@ -19,7 +19,20 @@ sealed class MobileBoardPreview : Border
     readonly Dictionary<Guid, (Item App, ImageSource? Image)> icons = new();
     readonly Action<Guid>? select;
     internal event Action<Guid, Guid, bool>? TileDropped;
+    readonly Dictionary<Guid, Border> faces = new();
+    Brush? normalEdge, activeEdge;
+    Guid selected;
     bool? lastLandscape;
+
+    internal void Highlight(Guid id, bool reveal = false)
+    {
+        if (faces.TryGetValue(selected, out var old)) old.BorderBrush = normalEdge;
+        selected = id;
+        if (!faces.TryGetValue(id, out var next)) return;
+        next.BorderBrush = activeEdge;
+        if (reveal) next.BringIntoView();
+    }
+
     internal MobilePreviewDevice? Phone { get; set; }
     internal string Computer { get; set; } = "Компьютер";
     readonly TextBlock details = Label("", 11, Muted);
@@ -78,8 +91,9 @@ sealed class MobileBoardPreview : Border
     }
 
     internal void Render(bool landscape, IReadOnlyList<MobilePanelCell> cells, IReadOnlyDictionary<Guid, Item> apps, int scale = 100,
-        MobileAppearance? appearance = null, ImageSource? wallpaper = null)
+        MobileAppearance? appearance = null, ImageSource? wallpaper = null, MobileGridOptions? field = null)
     {
+        field = field?.Normalize() ?? new();
         var look = MobileAppearance.Normalize(appearance);
         Color background = ReadThemeColor(look.Background)!.Value;
         Color surface = ReadThemeColor(look.Surface)!.Value;
@@ -110,13 +124,16 @@ sealed class MobileBoardPreview : Border
         double screenHeight = view.Height / density;
         int gridWidth = view.Width - 2 * Px(edge);
         double available = gridWidth / density;
-        int columns = view.Columns(landscape, scale);
-        double pitch = ((gridWidth + Px(8)) / columns) / density;
+        var grid = view.Grid(landscape, scale, Phone?.Device.CanControlMusic == true, field);
+        int columns = grid.Columns;
+        double pitchX = grid.PitchX / density, pitchY = grid.PitchY / density;
         bool hideWidgets = Phone?.Device.CanReadMetrics == false && cells.Any(cell => cell.IsWidget);
         if (hideWidgets) cells = cells.Where(cell => !cell.IsWidget).ToArray();
         string info = measured == null ? "Пример" : $"{view.Width} × {view.Height} px";
-        details.Text = $"{info}  ·  Сетка {columns}  ·  {effective}%" +
+        string dimensions = grid.VisibleRows == 0 ? $"Столбцы · {columns}" : $"Сетка {columns} × {grid.VisibleRows}";
+        details.Text = $"{info}  ·  {dimensions}  ·  {effective}%" +
             (view.LocalScale == 0 ? "" : " на телефоне") +
+            (field.Columns > columns || field.Rows > grid.VisibleRows ? "\nРазмер плиток ограничен минимумом 48 dp" : "") +
             (Phone != null && measured == null ? "\nПоверните телефон для точного размера" : "") +
             (hideWidgets ? "\nВиджеты скрыты в правах телефона" : "");
         var outline = new Border
@@ -206,24 +223,33 @@ sealed class MobileBoardPreview : Border
             content.Children.Add(music);
         }
 
-        var canvas = new Canvas { Width = available, HorizontalAlignment = HorizontalAlignment.Left, Background = Brushes.Transparent };
+        var canvas = new Canvas { Width = available, HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top, Background = Brushes.Transparent };
         var scroll = new ScrollViewer
         {
             Content = canvas, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         content.Children.Add(scroll);
+        faces.Clear();
+        normalEdge = colors.Edge;
+        activeEdge = colors.Accent;
         var placement = new MobileBoardPlacement(columns);
         var dropTargets = new List<DropTile>(cells.Count);
         foreach (var cell in cells)
         {
             var slot = placement.Add(cell.Columns, cell.Rows);
-            var (tileWidth, tileHeight) = (slot.Columns * pitch - gap, slot.Rows * pitch - gap);
-            var card = cell.IsWidget ? Widget(cell, tileWidth, tileHeight, factor, colors) : App(cell, apps, tileHeight, factor, colors, landscape);
+            var (tileWidth, tileHeight) = (slot.Columns * pitchX - gap, slot.Rows * pitchY - gap);
+            var card = cell.IsWidget ? Widget(cell, tileWidth, tileHeight, factor, colors)
+                : App(cell, apps, slot.Columns * grid.PitchX - Px(8), slot.Rows * grid.PitchY - Px(8), scale,
+                    colors, view, field.IconScale);
+            faces[cell.Id] = card;
+            if (selected == cell.Id) card.BorderBrush = activeEdge;
             FrameworkElement tile = card;
             if (select is not null)
             {
                 var button = Button(card, () => select(cell.Id), Brushes.Transparent, new Thickness(0));
+                button.BorderThickness = new Thickness(0);
                 button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 button.VerticalContentAlignment = VerticalAlignment.Stretch;
                 tile = button;
@@ -232,7 +258,7 @@ sealed class MobileBoardPreview : Border
                 System.Windows.Automation.AutomationProperties.SetName(tile, title);
             }
             if (TileDropped is not null) EnableDrag(tile, cell.Id);
-            var bounds = new Rect(slot.Column * pitch, slot.Row * pitch + Dp(6), tileWidth, tileHeight);
+            var bounds = new Rect(slot.Column * pitchX, slot.Row * pitchY + Dp(6), tileWidth, tileHeight);
             dropTargets.Add(new DropTile(cell.Id, bounds));
             tile.Width = bounds.Width;
             tile.Height = bounds.Height;
@@ -342,20 +368,42 @@ sealed class MobileBoardPreview : Border
         return x * x + y * y;
     }
 
-    Border App(MobilePanelCell cell, IReadOnlyDictionary<Guid, Item> apps, double height, double scale, BoardColors colors, bool landscape)
+    Border App(MobilePanelCell cell, IReadOnlyDictionary<Guid, Item> apps, int width, int height, int requestedScale,
+        BoardColors colors, MobileViewport view, int iconScale)
     {
+        int Px(int units) => view.Px(units, requestedScale);
+        double density = view.DensityDpi / 160d;
+        double scale = view.Scale(requestedScale) / 100d;
+        bool caption = width >= Px(58) && height >= Px(64);
+        bool compact = height < Px(96);
+        int pad = Px(compact ? 4 : 6);
         var item = apps[cell.Id];
-        var frame = Panel(colors.AppSurface, 19 * scale, new Thickness(7 * scale, 6 * scale, 7 * scale, 8 * scale), colors.Edge);
+        var frame = Panel(colors.AppSurface, 19 * scale, new Thickness(Math.Max(0, pad / density - 1)), colors.Edge);
         var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center };
         if (!icons.TryGetValue(cell.Id, out var saved) || saved.App != item)
-            icons[cell.Id] = saved = (item, MobileImLauncher.Icon(item));
-        double size = Math.Min(height / 2, 79 * scale);
-        string badge = MobileImLauncher.Badge(item);
-        bool compact = height < 152 * scale;
-        if (badge.Length > 0) size = Math.Min(size, Math.Max(22 * scale, height - (compact ? 65 : 79) * scale));
+        {
+            // Reuse the host's high-resolution artwork without asking Explorer
+            // for a jumbo icon while dragging the scale slider.
+            Catalog.Icons.TryGet("phone|" + Catalog.IconKey(item, 256, false), out var cached);
+            icons[cell.Id] = saved = (item, cached ?? MobileImLauncher.Icon(item));
+        }
+        string badge = compact || !caption ? "" : MobileImLauncher.Badge(item);
+        int remaining = height - 2 * pad;
+        int line = Px(compact ? 14 : 16);
+        int captionGap = compact ? 2 : 4;
+        if (badge.Length != 0) remaining -= Px(14) + Px(4);
+        int lines = compact || remaining < 2 * line + Px(captionGap + 32) ? 1 : 2;
+        if (caption) remaining -= lines * line + Px(captionGap);
+        int desired = (int)Math.Floor(.54f * Math.Min(width, height) * iconScale / 100 + .5d);
+        double size = Math.Max(1, Math.Min(Math.Min(desired, Px(144)), Math.Min(width - 2 * pad, remaining))) / density;
         var icon = Panel(colors.IconSurface, 13 * scale, default);
         if (saved.Image is { } source)
-            icon.Child = new Image { Source = source, Stretch = Stretch.Uniform, Margin = new Thickness(6 * scale) };
+        {
+            icon.Background = Brushes.Transparent;
+            var image = new Image { Source = source, Stretch = Stretch.Uniform };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+            icon.Child = image;
+        }
         else
         {
             // Android hashes the lowercase string representation of the UUID.
@@ -364,27 +412,30 @@ sealed class MobileBoardPreview : Border
             if (colors.UsePalette) icon.Background = Emblems[(int)((uint)hash % Emblems.Length)];
             string name = MobileImLauncher.Title(item);
             var initial = Label(name.Length == 0 ? "?" : System.Globalization.StringInfo.GetNextTextElement(name).ToUpperInvariant(),
-                (landscape ? 22 : 24) * scale, new SolidColorBrush(TextColor(((SolidColorBrush)icon.Background).Color)), true);
+                Math.Min(size * .58, 24 * scale), new SolidColorBrush(TextColor(((SolidColorBrush)icon.Background).Color)), true);
             initial.HorizontalAlignment = HorizontalAlignment.Center;
             initial.VerticalAlignment = VerticalAlignment.Center;
             icon.Child = initial;
         }
         icon.Width = icon.Height = size;
         icon.HorizontalAlignment = HorizontalAlignment.Center;
-        var title = Label(MobileImLauncher.Title(item), 12 * scale, colors.Paper, true);
-        title.TextAlignment = TextAlignment.Center;
-        title.TextTrimming = TextTrimming.CharacterEllipsis;
-        title.TextWrapping = TextWrapping.Wrap;
-        title.MaxHeight = (compact && badge.Length > 0 ? 16 : 32) * scale;
-        title.Margin = new Thickness(0, 6 * scale, 0, 0);
         stack.Children.Add(icon);
-        stack.Children.Add(title);
+        if (caption)
+        {
+            var title = Label(MobileImLauncher.Title(item), (compact ? 10 : 12) * scale, colors.Paper, true);
+            title.TextAlignment = TextAlignment.Center;
+            title.TextTrimming = TextTrimming.CharacterEllipsis;
+            title.TextWrapping = lines == 1 ? TextWrapping.NoWrap : TextWrapping.Wrap;
+            title.MaxHeight = lines * line / density;
+            title.Margin = new Thickness(0, Px(captionGap) / density, 0, 0);
+            stack.Children.Add(title);
+        }
         if (badge.Length > 0)
         {
             var action = Label(badge, 10 * scale, colors.Accent, true);
             action.TextAlignment = TextAlignment.Center;
             action.TextTrimming = TextTrimming.CharacterEllipsis;
-            action.Margin = new Thickness(0, 4, 0, 0);
+            action.Margin = new Thickness(0, Px(4) / density, 0, 0);
             stack.Children.Add(action);
         }
         frame.Child = stack;
@@ -397,15 +448,17 @@ sealed class MobileBoardPreview : Border
         bool wide = width >= height * 1.5 && width >= 158 * scale;
         bool large = height >= 176 * scale;
         bool roomy = width >= 170 * scale;
-        bool ring = percent && (wide || large);
-        double edge = (roomy ? 14 : 9) * scale;
+        bool compact = height < 76 * scale || width < 75 * scale;
+        bool ring = percent && !compact && (wide || large);
+        double edge = (compact ? 4 : roomy ? 14 : 9) * scale;
+        double vertical = (compact ? 4 : 7) * scale;
         var surface = ((SolidColorBrush)colors.WidgetSurface).Color;
         var accent = ((SolidColorBrush)colors.Accent).Color;
         var ink = TextColor(surface);
         var tint = new SolidColorBrush(VisibleAccent(accent, surface, ink));
         var gradient = new LinearGradientBrush(surface, Blend(surface, accent, .085) with { A = surface.A },
             new Point(0, 1), new Point(1, 0));
-        var frame = Panel(gradient, 18 * scale, new Thickness(edge, 6 * scale, edge, 6 * scale), colors.Edge);
+        var frame = Panel(gradient, 18 * scale, new Thickness(edge, vertical, edge, vertical), colors.Edge);
         var layout = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
         var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         var (name, badge, reading) = cell.Metric switch
@@ -416,10 +469,18 @@ sealed class MobileBoardPreview : Border
             WidgetMetric.DiskUsed => ("Диск занят", "Диск", 74),
             _ => (cell.Title, "Диск", 24)
         };
-        var title = Label(name, (roomy ? 13 : 11) * scale, new SolidColorBrush(ink), true);
+        var title = Label(compact && percent ? badge : name, (compact ? 10 : roomy ? 13 : 11) * scale, new SolidColorBrush(ink), true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;
-        if (!roomy && height >= 100 * scale) { title.TextWrapping = TextWrapping.Wrap; title.MaxHeight = 30 * scale; }
-        stack.Children.Add(title);
+        if (!compact && !roomy && height >= 100 * scale) { title.TextWrapping = TextWrapping.Wrap; title.MaxHeight = 30 * scale; }
+        if (compact)
+        {
+            title.TextAlignment = TextAlignment.Center;
+            stack.Children.Add(new Viewbox { Child = title, Height = 13 * scale, StretchDirection = StretchDirection.DownOnly });
+        }
+        else if (ring && wide)
+            stack.Children.Add(new Viewbox { Child = title, HorizontalAlignment = HorizontalAlignment.Left,
+                StretchDirection = StretchDirection.DownOnly });
+        else stack.Children.Add(title);
         var sample = cell.Status == MobileStatusWidget.Aura ? "AURA · пауза" :
             cell.Status == MobileStatusWidget.Call ? "Нет звонка" :
             percent ? $"{reading}%" : $"12 {WidgetMetrics.Unit(cell.Metric)}".TrimEnd();
@@ -427,7 +488,14 @@ sealed class MobileBoardPreview : Border
         var value = Label(sample, font * scale, tint, true);
         value.Margin = new Thickness(0, 3 * scale, 0, 0);
         if (large && !wide) title.TextAlignment = value.TextAlignment = TextAlignment.Center;
-        if (cell.IsMetric) stack.Children.Add(new Viewbox { Child = value, StretchDirection = StretchDirection.DownOnly,
+        if (compact)
+        {
+            value.FontSize = (cell.IsMetric ? 18 : 13) * scale;
+            value.Margin = new Thickness(0);
+            stack.Children.Add(new Viewbox { Child = value, StretchDirection = StretchDirection.DownOnly,
+                Height = Math.Min(23 * scale, height - 2 * vertical - 13 * scale - 2) });
+        }
+        else if (cell.IsMetric) stack.Children.Add(new Viewbox { Child = value, StretchDirection = StretchDirection.DownOnly,
             HorizontalAlignment = large && !wide ? HorizontalAlignment.Center : HorizontalAlignment.Left });
         else { value.TextWrapping = TextWrapping.Wrap; value.TextTrimming = TextTrimming.CharacterEllipsis; stack.Children.Add(value); }
         var track = tint.Clone();
@@ -456,7 +524,7 @@ sealed class MobileBoardPreview : Border
             DockPanel.SetDock(dial, wide ? Dock.Right : Dock.Top);
             layout.Children.Add(dial);
         }
-        else if (percent)
+        else if (percent && !compact)
         {
             var bar = Panel(track, 4);
             bar.Height = 5 * scale;
@@ -500,7 +568,7 @@ sealed class MobileBoardPreview : Border
 sealed class MobileBoardPlacement(int columns)
 {
     internal readonly record struct Slot(int Column, int Row, int Columns, int Rows);
-    readonly int width = Math.Clamp(columns, 1, 8);
+    readonly int width = Math.Clamp(columns, 1, 12);
     readonly List<int> occupancy = new();
 
     internal Slot Add(int columns, int rows)

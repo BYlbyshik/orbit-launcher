@@ -48,7 +48,8 @@ $work = $null
 $granted = $false
 try {
     Select-OrbitAction 'Локальные чаты'
-    Select-OrbitAction 'Настройки'
+    Select-OrbitAction 'Группа и настройки чатов'
+    Select-OrbitAction 'Настройки чатов'
     $network = Find-OrbitControl 'Локальная сеть'
     if ($network.checked -ne 'false') { throw 'Start with an empty standalone profile.' }
     Tap-OrbitControl $network

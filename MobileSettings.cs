@@ -396,7 +396,8 @@ sealed partial class OrbitSession
         int version = ++mobilePanelVersion;
         if (mobileStatus == ChangedImBinding) mobileStatus = "";
         var selected = settings.MobileShortcuts.Where(tile => !Hidden(tile.App)).Take(MobileHost.ShortcutLimit).ToArray();
-        host.UpdateShortcuts(selected, portraitLayout: settings.MobilePortrait, landscapeLayout: settings.MobileLandscape, scale: settings.MobileUiScale);
+        host.UpdateShortcuts(selected, portraitLayout: settings.MobilePortrait, landscapeLayout: settings.MobileLandscape, scale: settings.MobileUiScale,
+            portraitGrid: settings.MobilePortraitGrid, landscapeGrid: settings.MobileLandscapeGrid);
         if (selected.Any(tile => MobileImLauncher.LegacyJoin(tile.App)))
         {
             var catalog = await Task.Run(ImLauncherIntegration.Read);
@@ -405,36 +406,17 @@ sealed partial class OrbitSession
             {
                 Save();
                 selected = settings.MobileShortcuts.Where(tile => !Hidden(tile.App)).Take(MobileHost.ShortcutLimit).ToArray();
-                host.UpdateShortcuts(selected, portraitLayout: settings.MobilePortrait, landscapeLayout: settings.MobileLandscape, scale: settings.MobileUiScale);
+                host.UpdateShortcuts(selected, portraitLayout: settings.MobilePortrait, landscapeLayout: settings.MobileLandscape, scale: settings.MobileUiScale,
+                    portraitGrid: settings.MobilePortraitGrid, landscapeGrid: settings.MobileLandscapeGrid);
             }
         }
-        var icons = new Dictionary<Guid, string>();
-        foreach (var tile in selected)
-        {
-            await Dispatcher.Yield(DispatcherPriority.Background);
-            if (exiting || !ReferenceEquals(mobileHost, host) || version != mobilePanelVersion) return;
-            try
-            {
-                if (MobileImLauncher.Icon(tile.App) is not { Width: > 0, Height: > 0 } source) continue;
-                const int size = 32;
-                double ratio = size / Math.Max(source.Width, source.Height);
-                var rect = new Rect((size - source.Width * ratio) / 2, (size - source.Height * ratio) / 2,
-                    source.Width * ratio, source.Height * ratio);
-                var visual = new DrawingVisual();
-                using (var draw = visual.RenderOpen()) draw.DrawImage(source, rect);
-                var image = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
-                image.Render(visual);
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(image));
-                using var buffer = new MemoryStream();
-                encoder.Save(buffer);
-                if (buffer.Length <= MobileHost.MaximumIconBytes) icons.Add(tile.Id, Convert.ToBase64String(buffer.ToArray()));
-            }
-            catch (Exception ex) when (ChatError(ex) || ex is NotSupportedException or ArgumentException) { }
-        }
+        var artwork = await MobilePanelIcons.Prepare(selected, host.CurrentArtwork(),
+            () => version != Volatile.Read(ref mobilePanelVersion));
+        if (exiting || !ReferenceEquals(mobileHost, host) || version != mobilePanelVersion) return;
         static List<MobilePanelCell>? Available(List<MobilePanelCell>? tiles) => OrbitComponents.Transport ? tiles :
             tiles?.Where(tile => tile.Status != MobileStatusWidget.Call).ToList();
-        host.UpdateShortcuts(selected, icons, Available(settings.MobilePortrait), Available(settings.MobileLandscape), settings.MobileUiScale);
+        host.UpdateShortcuts(selected, null, Available(settings.MobilePortrait), Available(settings.MobileLandscape),
+            settings.MobileUiScale, settings.MobilePortraitGrid, settings.MobileLandscapeGrid, artwork);
     }
 
     FrameworkElement MobileOptions(GameConsoleWindow? console = null)
@@ -576,7 +558,8 @@ sealed partial class OrbitSession
             var apps = PhonePreviewCatalog();
             var cells = MobilePanelCell.Normalize(previewOrientation.Value ? settings.MobileLandscape : settings.MobilePortrait, apps.Keys);
             var look = PhoneLook();
-            boardPreview.Render(previewOrientation.Value, cells, apps, settings.MobileUiScale, look, MobileWallpaperFor(look)?.Preview);
+            var field = previewOrientation.Value ? settings.MobileLandscapeGrid : settings.MobilePortraitGrid;
+            boardPreview.Render(previewOrientation.Value, cells, apps, settings.MobileUiScale, look, MobileWallpaperFor(look)?.Preview, field);
             if (console is null)
             {
                 double width = boardPreview.ActualWidth > 0 ? boardPreview.ActualWidth : 640;
@@ -607,7 +590,7 @@ sealed partial class OrbitSession
         var choose = Button(Label("Выбрать плитки", 12, Accent, true), null,
             Chrome(ThemeTone.Control, "#50476285"));
         var layoutActions = new WrapPanel();
-        var layouts = Button(Label("Раскладка и виджеты", 12, Dark, true),
+        var layouts = Button(Label("Сетка, плитки и виджеты", 12, Dark, true),
             () => { EditMobileLayouts(previewOrientation.Value); PreviewLayout(); }, Accent);
         var appearance = Button(Label(console is null ? "Палитра и обои" : "Оформление телефона", 12, Dark, true),
             () => { EditMobileAppearance(previewOrientation.Value); PreviewLayout(); }, Accent);
