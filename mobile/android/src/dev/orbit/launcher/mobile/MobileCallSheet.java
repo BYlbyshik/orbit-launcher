@@ -29,7 +29,9 @@ final class MobileCallSheet {
     private final FrameLayout stage;
     private final LinearLayout header;
     private final TextView expand, source;
-    private boolean enlarged;
+    private boolean enlarged, sourceSelectable;
+    private String sourceName;
+    private long shownSeconds = -1;
     private Runnable onSourceChange;
     private CallCameraPicker cameraPicker;
 
@@ -71,7 +73,10 @@ final class MobileCallSheet {
     static void decorate(MainActivity owner, TextView button, String name) {
         button.setCompoundDrawablesRelative(symbol(owner, name, 19, owner.themeColor(MainActivity.MINT)), null, null, null);
         button.setCompoundDrawablePadding(owner.dp(9));
-        button.setBackground(owner.touch(0xFF1B363C, 14, 0));
+        var look = owner.connectionTheme();
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(MobileAppearance.alpha(look.accent, 21)),
+                MobileConnections.glass(owner, look, 16, false), null));
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         button.setPadding(owner.dp(12), owner.dp(7), owner.dp(10), owner.dp(7));
         button.setTextSize(owner.sp(13));
@@ -85,11 +90,17 @@ final class MobileCallSheet {
 
         var root = activity.column();
         root.setPadding(dp(16), dp(12), dp(16), dp(12));
-        root.setBackground(activity.shape(0xFF142C34, 24, MainActivity.STROKE));
+        var look = activity.connectionTheme();
+        // Keep text legible over live video even for a translucent home screen.
+        var panel = MobileConnections.glass(activity, look, 24, false);
+        panel.setColors(new int[] { MobileAppearance.blend(look.surface, look.accent, .12),
+                look.surface, MobileAppearance.blend(look.surface, look.accent, .035) });
+        root.setBackground(panel);
         dialog.setContentView(root);
 
         header = new LinearLayout(activity);
         header.setBaselineAligned(false);
+        header.setGravity(Gravity.CENTER_VERTICAL);
         var identity = activity.column();
         title = activity.label("", 22, MainActivity.PAPER, true);
         title.setMaxLines(2);
@@ -169,9 +180,9 @@ final class MobileCallSheet {
         var control = activity.button(label, false, action);
         control.setTextSize(activity.sp(12));
         control.setTextColor(Color.WHITE);
-        control.setBackground(activity.shape(0xBE070912, 16, 0x30FFFFFF));
+        control.setBackground(activity.touch(0xCE070912, 16, 0x30FFFFFF));
         control.setSingleLine();
-        control.setMinHeight(activity.rawDp(40));
+        control.setMinHeight(activity.rawDp(48));
         control.setPadding(dp(12), dp(4), dp(12), dp(4));
         control.setEllipsize(TextUtils.TruncateAt.END);
         return control;
@@ -184,10 +195,13 @@ final class MobileCallSheet {
     }
 
     void source(String label, Runnable change) {
+        onSourceChange = change;
+        if (TextUtils.equals(sourceName, label) && sourceSelectable == (change != null)) return;
+        sourceName = label;
+        sourceSelectable = change != null;
         source.setVisibility(label == null ? View.GONE : View.VISIBLE);
         setLabel(source, label == null ? "" : label + (change == null ? "" : "  ▾"));
         source.setContentDescription(change == null ? label : "Сменить источник видео");
-        onSourceChange = change;
         source.setClickable(change != null);
         source.setFocusable(change != null);
     }
@@ -224,11 +238,13 @@ final class MobileCallSheet {
     void speaking(boolean active) {
         if (elapsed.isActivated() == active) return;
         elapsed.setActivated(active);
-        elapsed.setTextColor(activity.themeColor(active ? 0xFF142C34 : MainActivity.MINT));
+        elapsed.setTextColor(active ? activity.connectionTheme().accentText() : activity.themeColor(MainActivity.MINT));
         elapsed.setBackground(activity.shape(active ? MainActivity.MINT : 0xFF1B363C, 14, 0));
     }
 
     void elapsed(long seconds) {
+        if (shownSeconds == seconds) return;
+        shownSeconds = seconds;
         elapsed.setVisibility(seconds < 0 ? View.GONE : View.VISIBLE);
         if (seconds >= 0) setLabel(elapsed, android.text.format.DateUtils.formatElapsedTime(seconds));
     }
@@ -269,12 +285,17 @@ final class MobileCallSheet {
         if (window == null) return;
         var configuration = activity.getResources().getConfiguration();
         int width = configuration.screenWidthDp;
+        // Reserve room for the timer and close button in split screen.
+        boolean compact = width < 380 || configuration.fontScale > 1.15f;
+        title.setTextSize(activity.sp(compact ? 18 : 22));
+        title.setMaxLines(configuration.screenHeightDp < 420 ? 1 : 2);
+        caption.setMaxLines(configuration.screenHeightDp < 420 ? 1 : 3);
         int height = configuration.screenHeightDp;
         boolean hasVideo = stage.getVisibility() == View.VISIBLE;
         header.setVisibility(enlarged ? View.GONE : View.VISIBLE);
         scroll.setVisibility(enlarged ? View.GONE : View.VISIBLE);
         boolean wide = width >= 600 && width > height;
-        boolean split = wide && hasVideo && !enlarged;
+        boolean split = (wide || width >= 480 && height < 400) && hasVideo && !enlarged;
         body.setOrientation(split ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         var mediaBounds = split ? new LinearLayout.LayoutParams(0, MATCH, 1.55f)
                 : new LinearLayout.LayoutParams(MATCH, activity.rawDp(Math.max(112, Math.min(height / 3, 252))));
@@ -288,7 +309,7 @@ final class MobileCallSheet {
         scroll.setLayoutParams(controlBounds);
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setLayout(activity.rawDp(dialogWidth),
-                hasVideo && (enlarged || wide) ? activity.rawDp(Math.max(1, Math.min(height - 16, enlarged ? height : 690))) : WRAP);
+                hasVideo && (enlarged || split) ? activity.rawDp(Math.max(1, Math.min(height - 16, enlarged ? height : 690))) : WRAP);
     }
 
     private int dp(int value) { return activity.dp(value); }

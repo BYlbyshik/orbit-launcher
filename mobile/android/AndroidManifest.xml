@@ -16,7 +16,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <application android:allowBackup="false" android:label="Orbit Mobile"
+    <application android:allowBackup="false" android:label="Orbit Classic"
         android:icon="@mipmap/orbit_mark" android:roundIcon="@mipmap/orbit_mark"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="false" android:extractNativeLibs="true"

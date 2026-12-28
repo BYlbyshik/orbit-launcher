@@ -12,9 +12,12 @@ import java.util.regex.Pattern;
 // Only versioned, public assets from the Orbit repository are install candidates.
 final class MobileRelease {
     static final String HOME = "https://github.com/BYlbyshik/orbit-launcher";
-    static final String ASSET = "Orbit-Mobile.apk";
+    // The original stable profile and Complete share features, but not app data or package IDs.
+    static final String ASSET = MobileEdition.CURRENT == MobileEdition.COMPLETE &&
+            !MobileRelease.class.getName().endsWith(".preview.MobileRelease")
+            ? "Orbit-Classic.apk" : MobileEdition.CURRENT.releasePrefix + ".apk";
+    private static final String ANDROID = "android-";
     private static final Pattern VERSION = Pattern.compile("(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})");
-    private static final Pattern PREVIEW = Pattern.compile(VERSION.pattern() + "-preview\\.([1-9][0-9]{0,5})");
     final String version, url, sha;
     final long bytes;
 
@@ -35,36 +38,20 @@ final class MobileRelease {
         return 0;
     }
 
+    static boolean stableTag(String tag) {
+        return tag != null && tag.startsWith(ANDROID) && VERSION.matcher(tag.substring(ANDROID.length())).matches();
+    }
+
+    static String installedBase(String version) {
+        // Preview 3 is the one-time handoff from the Preview updater to stable Android releases.
+        return "3.0.14-preview.3".equals(version) ? "3.0.14" : version;
+    }
+
     static MobileRelease parse(String tag, String url, String digest, long bytes) {
-        if (tag == null || !tag.startsWith("v") || !VERSION.matcher(tag.substring(1)).matches() ||
-                !(HOME + "/releases/download/" + tag + "/" + ASSET).equals(url) ||
+        if (!stableTag(tag) || !(HOME + "/releases/download/" + tag + "/" + ASSET).equals(url) ||
                 digest == null || !digest.matches("sha256:[0-9a-fA-F]{64}") || bytes <= 0 || bytes > 128L * 1024 * 1024)
             return null;
-        return new MobileRelease(tag.substring(1), url, digest.substring(7).toLowerCase(Locale.ROOT), bytes);
-    }
-
-    static int compare(String a, String b, boolean preview) {
-        if (!preview) return compare(a, b);
-        var left = PREVIEW.matcher(a);
-        var right = PREVIEW.matcher(b);
-        if (!left.matches() || !right.matches()) throw new IllegalArgumentException();
-        int base = compare(a.substring(0, a.indexOf('-')), b.substring(0, b.indexOf('-')));
-        return base != 0 ? base : Integer.compare(Integer.parseInt(left.group(4)), Integer.parseInt(right.group(4)));
-    }
-
-    static String previewFile(String tag) {
-        if (tag == null || !tag.startsWith("android-")) return null;
-        String version = tag.substring(8);
-        if (!PREVIEW.matcher(version).matches()) return null;
-        return MobileEdition.CURRENT.releasePrefix + "-" + version.replace("-preview.", "-Preview.") + ".apk";
-    }
-
-    static MobileRelease parsePreview(String tag, String url, String digest, long bytes) {
-        String name = previewFile(tag);
-        if (name == null || !(HOME + "/releases/download/" + tag + "/" + name).equals(url) ||
-                digest == null || !digest.matches("sha256:[0-9a-fA-F]{64}") || bytes <= 0 || bytes > 128L * 1024 * 1024)
-            return null;
-        return new MobileRelease(tag.substring(8), url, digest.substring(7).toLowerCase(Locale.ROOT), bytes);
+        return new MobileRelease(tag.substring(ANDROID.length()), url, digest.substring(7).toLowerCase(Locale.ROOT), bytes);
     }
 
     static boolean assetRedirect(URL address) {

@@ -9,7 +9,6 @@ import android.net.Uri;
 import android.provider.MediaStore;
 import android.content.Context;
 import android.content.res.Configuration;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -44,7 +43,6 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.concurrent.Callable;
@@ -97,6 +95,8 @@ public final class MainActivity extends Activity {
     private String pendingLaunch;
     private boolean showLaunchWait;
     private int panelDraw;
+    private final PanelIcons panelIcons = new PanelIcons();
+    private CharSequence appName;
     private final int[] boardScrollY = new int[2];
     private OrbitLink.PanelSize panelSize = new OrbitLink.PanelSize();
     private String lastBoard = "";
@@ -130,6 +130,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        appName = getApplicationInfo().loadLabel(getPackageManager());
         directAvailable = MobileEdition.CHAT && TransportActivity.available(this);
         appearance = new PhoneAppearance(this);
         updates = new MobileUpdates(this);
@@ -152,7 +153,13 @@ public final class MainActivity extends Activity {
         device = store.device();
         nameDraft = Build.MODEL == null ? "Телефон" : Build.MODEL.substring(0, Math.min(48, Build.MODEL.length()));
         busy = true;
-        draw();
+        // Avoid building and tearing down a disabled form during link restoration.
+        var loading = column();
+        loading.setGravity(Gravity.CENTER);
+        var mark = new ImageView(this);
+        mark.setImageResource(getApplicationInfo().icon);
+        loading.addView(mark, dp(68), dp(68));
+        showThemedRoot(loading);
         run(store::load, restored -> {
             link = restored;
             if (MobileEdition.CHAT && restored == null) AssistantOutbox.purge(this, null);
@@ -216,6 +223,7 @@ public final class MainActivity extends Activity {
         contactScan = null;
         generation++;
         ui.removeCallbacksAndMessages(null);
+        panelIcons.close();
         io.shutdownNow();
         telemetryIo.shutdownNow();
         stopMetrics();
@@ -576,12 +584,14 @@ public final class MainActivity extends Activity {
 
         void paint() {
             boolean compact = mode > 0;
-            title.setText(compact ? computer : getApplicationInfo().loadLabel(getPackageManager()));
+            CharSequence identity = compact ? computer : appName;
+            if (!TextUtils.equals(identity, title.getText())) title.setText(identity);
             String status = pcOnline == null ? "Подключение…" : !pcOnline ? "Нет связи" :
                     !busy ? "На связи" : pendingLaunch == null ? "Обновляем…" : "Ждём ПК…";
             String full = linked ? computer + " · " + status : directAvailable ? "Связь и пульт ПК" : "Ассистент";
-            state.setText(compact ? status : full);
-            state.setContentDescription(full);
+            String shown = compact ? status : full;
+            if (!TextUtils.equals(shown, state.getText())) state.setText(shown);
+            if (!TextUtils.equals(full, state.getContentDescription())) state.setContentDescription(full);
             paintHeader(state, Boolean.TRUE.equals(pcOnline) && linked ? MINT : MUTED);
         }
 
@@ -599,7 +609,7 @@ public final class MainActivity extends Activity {
                 identity.leftMargin = mode == 0 ? dp(11) : 0;
                 identity.rightMargin = stacked ? 0 : dp(6);
                 names.setLayoutParams(identity);
-                title.setTextSize(sp(mode == 0 ? (wide ? 19 : 23) : 16));
+                title.setTextSize(sp(mode == 0 ? (wide || width < dp(310) ? 19 : 23) : 16));
                 title.setLayoutParams(stacked ? new LinearLayout.LayoutParams(0, -2, 1) : new LinearLayout.LayoutParams(-1, -2));
                 title.setImportantForAccessibility(mode == 0 ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_NO);
                 actions.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
@@ -615,6 +625,11 @@ public final class MainActivity extends Activity {
         stopMetrics();
         syncBars();
         boardHeader = null;
+        status = null;
+        panelDraw++;
+        panelIcons.reset();
+        gameTiles.clear();
+        readingViews.clear();
         syncCallControls();
         if (localVisible && localChatScreen != null) {
             localChatScreen.draw();
@@ -679,65 +694,102 @@ public final class MainActivity extends Activity {
     }
 
     private void drawPairForm(ScrollView scroll) {
+        var config = getResources().getConfiguration();
+        boolean split = rawDp(config.screenWidthDp) >= dp(620);
+        boolean compact = rawDp(config.screenHeightDp) < dp(split ? 505 : 650);
+        boolean assistant = MobileEdition.CURRENT == MobileEdition.ASSISTANT;
+        var center = column();
+        center.setGravity(Gravity.CENTER_HORIZONTAL);
+        scroll.addView(center);
         var sections = column();
-        scroll.addView(sections);
-        boolean split = directAvailable && rawDp(getResources().getConfiguration().screenWidthDp) >= dp(720);
+        int max = dp(split ? 940 : 535);
+        int width = rawDp(config.screenWidthDp) > max + dp(48) ? max : -1;
+        center.addView(sections, new LinearLayout.LayoutParams(width, -2));
+        sections.setPadding(0, dp(compact ? 4 : split ? 6 : 12), 0, dp(compact ? 4 : 12));
         var navigation = split ? column() : sections;
         if (split) {
             sections.setOrientation(LinearLayout.HORIZONTAL);
-            sections.setGravity(Gravity.TOP);
-            var left = new LinearLayout.LayoutParams(0,-2,.87f);
-            left.setMarginEnd(dp(13));
+            sections.setGravity(Gravity.CENTER_VERTICAL);
+            var left = new LinearLayout.LayoutParams(0,-2,.93f);
+            left.setMarginEnd(dp(15));
             sections.addView(navigation,left);
         }
-        if (directAvailable) {
-            add(navigation, MobileConnections.home(this, !busy && !localOpening, this::openLocalChats), 6);
-        }
+        if (directAvailable)
+            add(navigation, MobileConnections.home(this, !busy && !localOpening, this::openLocalChats), 0);
+        if (assistant) add(navigation, MobileConnections.pairingIntro(this, split), 0);
+
         var card = card();
         card.setBackground(MobileConnections.glass(this, appearance.style(), 22, false));
-        if (split) {
-            var right = new LinearLayout.LayoutParams(0,-2,1);
-            right.topMargin = dp(6);
-            sections.addView(card,right);
-        } else add(sections, card, directAvailable ? 12 : 0);
-        if (MobileEdition.CURRENT == MobileEdition.ASSISTANT)
-            add(card, MobileConnections.pairingIntro(this), 0);
-        else add(card, label("Пульт для ПК", 20, PAPER, true), 0);
-        add(card, label("Откройте «Телефон» в Orbit на ПК и создайте код. После подключения сверьте цифры.", 14, MUTED, false), 8);
+        if (compact) card.setPadding(dp(13), dp(9), dp(13), dp(10));
+        if (split) sections.addView(card, new LinearLayout.LayoutParams(0, -2, 1));
+        else add(sections, card, compact ? 8 : assistant ? 19 : 13);
+        if (!assistant || !compact) add(card, label(assistant ? "Подключение" : "Пульт для ПК", compact ? 17 : 20, PAPER, true), 0);
+        add(card, label("На ПК откройте «Телефон» в Orbit и создайте код подключения.", compact ? 13 : 14, MUTED, false), compact ? 2 : 5);
         var name = field("Имя этого телефона", nameDraft, 48, false);
-        add(card, name, 15);
-        watch(name, value -> nameDraft = value);
+        name.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+        name.setId(View.generateViewId());
+        var nameLabel = label("Имя телефона", 12, MINT, true);
+        nameLabel.setLabelFor(name.getId());
+        add(card, nameLabel, compact ? 6 : 14);
+        add(card, name, compact ? 3 : 5);
         var scan = button("Сканировать QR", true, view -> openPairScanner());
-        scan.setEnabled(!busy && !localOpening);
-        add(card, scan, 10);
+        scan.setMinHeight(dp(compact ? 46 : 49));
+        add(card, scan, compact ? 6 : 10);
+
         var code = field("Код Orbit", codeDraft, 900, true);
-        watch(code, value -> codeDraft = value);
-        add(card, code, 9);
-        var actions = new LinearLayout(this);
+        code.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE |
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        code.setId(View.generateViewId());
+        name.setNextFocusForwardId(code.getId());
+        var codeLabel = label("Или введите код вручную", 12, MUTED, false);
+        codeLabel.setLabelFor(code.getId());
+        if (!compact || !split) add(card, codeLabel, compact ? 8 : 16);
+        var input = new LinearLayout(this);
+        input.setGravity(Gravity.CENTER_VERTICAL);
+        input.setBaselineAligned(false);
         var paste = button("Вставить", false, view -> {
             var clipboard = (ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
-            if (clipboard != null && clipboard.hasPrimaryClip()) {
-                var clip = clipboard.getPrimaryClip();
-                if (clip != null && clip.getItemCount() > 0) code.setText(clip.getItemAt(0).coerceToText(this));
+            var clip = clipboard == null ? null : clipboard.getPrimaryClip();
+            CharSequence value = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
+            if (TextUtils.isEmpty(value)) {
+                update("Скопируйте текст кода на телефоне.");
+                return;
             }
+            code.setText(value.toString().trim());
+            code.setSelection(code.length());
         });
-        var connect = button(busy ? "Подключаем…" : "Подключиться", false, view -> {
-            nameDraft = name.getText().toString();
-            codeDraft = code.getText().toString();
-            pair();
+        input.addView(code, new LinearLayout.LayoutParams(0, -2, 1));
+        var pasteBounds = new LinearLayout.LayoutParams(-2, dp(47));
+        pasteBounds.leftMargin = dp(7);
+        paste.setPadding(dp(13), 0, dp(13), 0);
+        input.addView(paste,pasteBounds);
+        add(card,input,6);
+        var connect = button(busy ? "Подключаем…" : "Подключиться", false, view -> pair());
+        add(card, connect, compact ? 6 : 9);
+        Runnable valid = () -> {
+            boolean canScan = !busy && !localOpening && !nameDraft.trim().isEmpty();
+            boolean canConnect = canScan && !codeDraft.trim().isEmpty();
+            scan.setEnabled(canScan);
+            scan.setAlpha(canScan ? 1f : .52f);
+            connect.setEnabled(canConnect);
+            connect.setAlpha(canConnect || busy ? 1f : .58f);
+        };
+        watch(name, value -> { nameDraft = value; valid.run(); });
+        watch(code, value -> { codeDraft = value; valid.run(); });
+        valid.run();
+        code.setOnEditorActionListener((v, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE || !connect.isEnabled()) return false;
+            return connect.performClick();
         });
-        connect.setEnabled(!busy);
-        var first = new LinearLayout.LayoutParams(0, dp(48), 1);
-        first.rightMargin = dp(8);
-        actions.addView(paste, first);
-        actions.addView(connect, new LinearLayout.LayoutParams(0, dp(48), 1.3f));
-        add(card, actions, 12);
         if (MobileEdition.CHAT && !directAvailable) {
             var local = button(localOpening ? "Открываем чаты…" : "Локальные чаты", false, view -> openLocalChats());
             local.setEnabled(!busy && !localOpening);
-            add(sections, local, 12);
+            add(navigation, local, 12);
         }
-        add(navigation, button("Обновления", false, view -> showUpdates()), 10);
+        var updates = button("Обновления", false, view -> showUpdates());
+        paintHeader(updates, MUTED);
+        updates.setBackground(touch(Color.TRANSPARENT, 14, 0));
+        add(navigation, updates, 8);
     }
 
     @SuppressWarnings("deprecation")
@@ -842,9 +894,6 @@ public final class MainActivity extends Activity {
     }
 
     private void drawPanel(BoardScroll scroll) {
-        gameTiles.clear();
-        readingViews.clear();
-        panelDraw++;
         var body = column();
         scroll.addView(body);
         if (accessRevoked) {
@@ -887,6 +936,7 @@ public final class MainActivity extends Activity {
             if (width <= 0 || width == oldR - oldL || viewId != panelDraw) return;
             grid.post(() -> {
                 if (!grid.isAttachedToWindow() || grid.getWidth() != width || panelDraw != viewId) return;
+                panelIcons.reset();
                 grid.removeAllViews();
                 readingViews.clear();
                 gameTiles.clear();
@@ -920,7 +970,15 @@ public final class MainActivity extends Activity {
                 scheduleMetrics(0);
             });
         });
-        String scene = (landscape() ? "wide:" : "tall:") + interfaceScale() + ":" + layout;
+        // The layout can contain Base64 icons on older PCs. Don't serialize them
+        // on the main thread just to decide whether to animate the grid.
+        StringBuilder key = new StringBuilder(landscape() ? "wide:" : "tall:").append(interfaceScale());
+        for (int i = 0; i < cells.length(); i++) {
+            var cell = cells.optJSONObject(i);
+            if (cell != null) key.append('/').append(cell.optString("id"))
+                    .append(':').append(cell.optInt("columns", 1)).append('x').append(cell.optInt("rows", 1));
+        }
+        String scene = key.toString();
         if (!scene.equals(lastBoard)) {
             lastBoard = scene;
             if (motionEnabled()) {
@@ -932,7 +990,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean motionEnabled() {
+    boolean motionEnabled() {
         return android.animation.ValueAnimator.areAnimatorsEnabled() &&
                 getPreferences(MODE_PRIVATE).getBoolean("panel-motion", true);
     }
@@ -962,9 +1020,9 @@ public final class MainActivity extends Activity {
         state.setGravity(Gravity.CENTER);
         state.setSingleLine(true);
         state.setPadding(dp(4), dp(1), dp(4), dp(1));
-        state.setTextColor(appearance.style().accentText());
-        state.setBackground(shape(MINT, 8, 0));
         add(square, state, 4);
+        final var look = appearance.style();
+        final int[] previous = {-1};
         Runnable paint = () -> {
             boolean online = Boolean.TRUE.equals(pcOnline);
             boolean active = online && enabled && id.equals(gameShortcut);
@@ -972,21 +1030,31 @@ public final class MainActivity extends Activity {
             boolean pending = active && gameStarting;
             boolean blocked = busy && !waiting && !pending;
             boolean actionable = online && enabled && !pending && !busy;
+            int visual = (online ? 1 : 0) | (active ? 2 : 0) | (waiting ? 4 : 0) | (pending ? 8 : 0)
+                    | (busy ? 16 : 0) | (waiting && showLaunchWait ? 32 : 0) | (blocked && pendingLaunch != null ? 64 : 0);
+            if (visual == previous[0]) return;
+            int old = previous[0];
+            previous[0] = visual;
             if (square.isEnabled() && !actionable) square.cancelPendingInputEvents();
             square.setEnabled(actionable);
             square.setFocusable(actionable);
             square.setAlpha(enabled && online && !blocked ? 1f : .52f);
-            square.setBackground(touch(SURFACE, 19, active ? appearance.style().accentOn(appearance.style().surface) : STROKE));
+            if (old < 0 || ((old ^ visual) & 2) != 0) {
+                var glass = MobileConnections.glass(this, look, 19, active);
+                square.setBackground(new RippleDrawable(ColorStateList.valueOf(MobileAppearance.alpha(look.accent, 24)), glass, null));
+                state.setTextColor(active ? look.accentText() : look.accentOn(look.surface));
+                state.setBackground(active ? shape(MINT, 8, 0) : null);
+            }
             square.setContentDescription(!online ? title + " · нет связи с ПК" :
                     !enabled ? title + " · запуск отключён на ПК" :
                     blocked ? title + (pendingLaunch == null ? " · обновляем панель" : " · ожидаем ответ ПК") :
                     (pending ? "Запускается " : waiting ? "Ожидаем ответ ПК, " : active ? "Продолжить " : verb) + title);
             boolean marked = pending || waiting && showLaunchWait || active || !badge.isEmpty();
-            state.setText(pending ? "Запуск…" : waiting && showLaunchWait ? "Ждём ПК…" : active ? "Продолжить" : badge);
+            String marker = pending ? "Запуск…" : waiting && showLaunchWait ? "Ждём ПК…" : active ? "Продолжить" : badge;
+            if (!marker.contentEquals(state.getText())) state.setText(marker);
             state.setVisibility(marked ? View.VISIBLE : View.GONE);
-            state.setTextColor(active ? appearance.style().accentText() : appearance.style().accentOn(appearance.style().surface));
-            state.setBackground(active ? shape(MINT, 8, 0) : null);
-            caption.setMaxLines(marked && height < dp(152) ? 1 : 2);
+            int lines = marked && height < dp(152) ? 1 : 2;
+            if (caption.getMaxLines() != lines) caption.setMaxLines(lines);
             int size = marked ? Math.min(iconSize, Math.max(dp(22), height - dp(height < dp(152) ? 65 : 79))) : iconSize;
             var params = icon.getLayoutParams();
             if (params.height != size) {
@@ -1096,22 +1164,6 @@ public final class MainActivity extends Activity {
 
 
     private View appIcon(String encoded, String title, String id) {
-        if (!encoded.isEmpty() && encoded.length() <= 3600) {
-            try {
-                byte[] bytes = Base64.getDecoder().decode(encoded);
-                var bounds = new BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-                if (bounds.outWidth == 32 && bounds.outHeight == 32) {
-                    var image = new ImageView(this);
-                    image.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.length));
-                    image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    image.setPadding(dp(6), dp(6), dp(6), dp(6));
-                    image.setBackground(shape(0xFF2C5154, 13, 0));
-                    return image;
-                }
-            } catch (IllegalArgumentException ignored) { }
-        }
         var initial = label(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(java.util.Locale.ROOT),
                 landscape() ? 22 : 24, PAPER, true);
         initial.setGravity(Gravity.CENTER);
@@ -1120,7 +1172,15 @@ public final class MainActivity extends Activity {
                 ? TILE_COLORS[Math.floorMod(id.hashCode(), TILE_COLORS.length)] : 0xFF2C5154;
         initial.setBackground(shape(fallback, 13, 0));
         initial.setTextColor(MobileAppearance.textOn(look.material(fallback)));
-        return initial;
+        if (encoded.isEmpty() || encoded.length() > 3600) return initial;
+        var frame = new FrameLayout(this);
+        frame.addView(initial, -1, -1);
+        var image = new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setPadding(dp(4), dp(4), dp(4), dp(4));
+        frame.addView(image, -1, -1);
+        panelIcons.show(image, encoded, () -> initial.setVisibility(View.INVISIBLE));
+        return frame;
     }
 
     private void pair() {
@@ -1894,7 +1954,7 @@ public final class MainActivity extends Activity {
     private void update(String text) {
         feedback = text;
         if (status != null) {
-            status.setText(text);
+            if (!TextUtils.equals(status.getText(), text)) status.setText(text);
             status.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
         }
     }
@@ -1973,11 +2033,18 @@ public final class MainActivity extends Activity {
 
     TextView button(String title, boolean primary, View.OnClickListener action) {
         var view = label(title, 14, primary ? INK : PAPER, true);
-        if (primary) view.setTextColor(appearance.style().accentText());
+        var look = appearance.style();
+        if (primary) view.setTextColor(look.accentText());
         view.setGravity(Gravity.CENTER);
-        view.setMinHeight(dp(44));
+        view.setMinHeight(dp(46));
         view.setPadding(dp(7), dp(5), dp(7), dp(5));
-        view.setBackground(touch(primary ? MINT : SURFACE, 13, primary ? 0 : STROKE));
+        var base = primary ? shape(MINT, 15, 0) : MobileConnections.glass(this, look, 15, false);
+        if (primary) {
+            base.setOrientation(GradientDrawable.Orientation.TL_BR);
+            base.setColors(new int[] { MobileAppearance.blend(look.accent, Color.WHITE, .16), look.accent });
+        }
+        int highlight = MobileAppearance.alpha(primary ? look.accentText() : look.accent, 21);
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(highlight), base, null));
         view.setFocusable(true);
         view.setOnClickListener(action);
         return view;

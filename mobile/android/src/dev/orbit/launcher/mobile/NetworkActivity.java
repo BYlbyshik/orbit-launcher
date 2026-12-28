@@ -65,7 +65,8 @@ public final class NetworkActivity extends Activity {
     private int directoryChanges;
     private EditText draft, answer;
     private String answerTicket = "";
-    private LinearLayout transcript;
+    private LinearLayout transcript, composer;
+    private int shownSeconds = -1;
     private int drawnMessages = -1;
 
     @Override public void onCreate(Bundle state) {
@@ -100,6 +101,18 @@ public final class NetworkActivity extends Activity {
         });
         scroll.addView(stage, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        composer = new LinearLayout(this);
+        composer.setGravity(Gravity.CENTER_VERTICAL);
+        composer.setPadding(dp(16),dp(6),dp(16),dp(12));
+        composer.setVisibility(View.GONE);
+        var bar = new LinearLayout.LayoutParams(Math.min(dp(690), getResources().getDisplayMetrics().widthPixels), -2);
+        bar.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(composer, bar);
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            int width = Math.min(dp(690), r-l);
+            if (width > 0 && width != bar.width) { bar.width = width; composer.setLayoutParams(bar); }
+        });
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         setContentView(root);
         session = NetworkSession.get(this);
         coordinationUi = new NetworkCoordinationUi(this, session);
@@ -168,7 +181,7 @@ public final class NetworkActivity extends Activity {
     }
     LinearLayout card() {
         var box = vertical();
-        box.setBackground(glass(0xff1a313b, 0xff13262f, EDGE, 22));
+        box.setBackground(MobileConnections.glass(this, look, 22, false));
         box.setPadding(dp(16), dp(12), dp(16), dp(14));
         ((LinearLayout.LayoutParams)box.getLayoutParams()).bottomMargin = dp(12);
         return box;
@@ -231,12 +244,14 @@ public final class NetworkActivity extends Activity {
         return v;
     }
     EditText field(LinearLayout parent, String title, String prompt, String value, int length) {
-        var name = label(title, 14, MINT, true);
-        name.setPadding(0,dp(12),0,dp(6));
-        parent.addView(name);
         var v = new EditText(this);
         v.setId(View.generateViewId());
-        name.setLabelFor(v.getId());
+        if (title != null) {
+            var name = label(title, 14, MINT, true);
+            name.setPadding(0,dp(12),0,dp(6));
+            name.setLabelFor(v.getId());
+            parent.addView(name);
+        }
         v.setSaveEnabled(false);
         v.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         v.setTextColor(look.panelText());
@@ -320,6 +335,18 @@ public final class NetworkActivity extends Activity {
 
     private String signature(JSONObject s, JSONObject p) {
         String key = session.profileId() + "/" + page + "/" + s.optString("Room") + (page.equals("chat") ? "/" + chatPeer : "");
+        // Directory updates and other rooms must not steal focus from the composer.
+        if (page.equals("chat")) {
+            var members = NetworkSession.array(s, "Members");
+            for (int i=0; i<members.length(); ++i) {
+                var m = members.optJSONObject(i);
+                if (m == null || !chatPeer.equals(m.optString("ID"))) continue;
+                return key + "/" + s.optString("Name") + "/" + m.optString("Name") + "/" + m.optString("Ticket")
+                        + "/" + m.optBoolean("Linked") + m.optBoolean("Active") + m.optBoolean("MediaReady")
+                        + m.optBoolean("IncomingCall") + m.optBoolean("IncomingFile");
+            }
+            return key + "/gone";
+        }
         if (p != null) return key + "/" + p.optString("Ticket") + "/" + p.optString("Stage") + "/" +
                 p.optBoolean("Recovery") + "/" + p.optBoolean("Allowed") + "/" +
                 p.optBoolean("Bridged") + "/" + p.optString("ViaName") + "/" +
@@ -359,6 +386,10 @@ public final class NetworkActivity extends Activity {
             String key = session.failed ? "error" : "loading";
             if (drawn.equals(key)) return;
             drawn = key;
+            composer.removeAllViews();
+            composer.setVisibility(View.GONE);
+            draft = null;
+            transcript = null;
             body.removeAllViews();
             error.setVisibility(View.GONE);
             var card = card();
@@ -400,7 +431,7 @@ public final class NetworkActivity extends Activity {
             message = page.equals("home") && pending == null
                     ? "Соединение прервано. Проверьте автосвязь в разделе «Координация»." : "";
         }
-        error.setText(message);
+        if (!android.text.TextUtils.equals(message,error.getText())) error.setText(message);
         error.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
         String key = signature(s, pending);
         if (!key.equals(drawn)) {
@@ -409,8 +440,12 @@ public final class NetworkActivity extends Activity {
             String oldDraft = draft == null ? "" : draft.getText().toString();
             route = pending == null ? page : pending.optString("Stage");
             drawn = key;
+            boolean restoreFocus = draft != null && draft.hasFocus() && page.equals("chat");
             draft = null;
             transcript = null;
+            composer.removeAllViews();
+            composer.setVisibility(View.GONE);
+            shownSeconds = -1;
             time = null;
             body.removeAllViews();
             if (page.equals("revoked")) revoked();
@@ -419,6 +454,7 @@ public final class NetworkActivity extends Activity {
             else if (page.equals("coordination")) coordinationUi.show(body);
             else if (!page.equals("home")) form(page);
             else home();
+            if (restoreFocus && draft != null) draft.requestFocus();
             if (pending == null || !route.equals("offer")) { answer = null; answerTicket = ""; }
             if (change && ValueAnimator.areAnimatorsEnabled()) {
                 body.animate().cancel();
@@ -430,7 +466,8 @@ public final class NetworkActivity extends Activity {
         }
         if (time != null && pending != null) {
             int seconds = pending.optInt("Seconds");
-            time.setText(seconds > 0 ? String.format(Locale.ROOT, "Код действует ещё %d:%02d", seconds/60, seconds%60) : "Ждём соединения…");
+            if (seconds != shownSeconds) time.setText(seconds > 0 ? String.format(Locale.ROOT, "Код действует ещё %d:%02d", seconds/60, seconds%60) : "Ждём соединения…");
+            shownSeconds = seconds;
         }
         if (transcript != null) fillTranscript();
     }
@@ -526,7 +563,7 @@ public final class NetworkActivity extends Activity {
 
     LinearLayout spotlight() {
         var highlight = card();
-        highlight.setBackground(glass(0xff20413f,0xff152832,0xff3d655f,22));
+        highlight.setBackground(MobileConnections.glass(this, look, 22, true));
         return highlight;
     }
 
@@ -610,7 +647,7 @@ public final class NetworkActivity extends Activity {
         if (!joined) {
             if (session.discovery.busy()) return;
             var first = spotlight();
-            first.addView(label("Общая сеть",22,PAPER,true));
+            heading(first, "Orbit Network", "Общая сеть");
             first.addView(hint("Добавьте нескольких участников. Каждый выбирает, кому разрешить доступ по VPN."));
             first.addView(row(button("Создать сеть", true, () -> navigate("create")),
                     button("Войти по коду", false, () -> navigate("join"))));
@@ -1117,34 +1154,60 @@ public final class NetworkActivity extends Activity {
         if (selected == null) { page = "home"; home(); return; }
         String id = chatPeer;
         String ticket = selected.optString("Ticket");
-        body.addView(row(title(selected.optString("Name")),button("К сети",false,() -> navigate("home"))));
-        body.addView(hint(selected.optBoolean("Linked") ? state().optString("Name") +
-                "  ·  История в памяти до выхода из сети" : "Нет соединения"));
-        if (selected.optBoolean("Linked") && selected.optBoolean("MediaReady")) {
-            String profile = session.profileId();
-            String action = selected.optBoolean("IncomingCall") ? "Открыть входящий звонок" :
-                    selected.optBoolean("IncomingFile") ? "Открыть входящий файл" : "Звонки и файлы";
-            body.addView(button(action, false, () -> GroupConversationActivity.open(this, profile, id, ticket)));
-        }
+        boolean online = selected.optBoolean("Linked");
+        String profile = session.profileId();
+        var summary = card();
+        person(summary, selected.optString("Name"),
+                online ? state().optString("Name") + "  ·  История до выхода из сети" : "Нет соединения",
+                online, online ? selected.optBoolean("Active") ? "VPN активен" : "Orbit Network" : null);
+        var back = button("К сети", false, () -> navigate("home"));
+        if (online && selected.optBoolean("MediaReady")) {
+            String action = selected.optBoolean("IncomingCall") ? "Входящий звонок" :
+                    selected.optBoolean("IncomingFile") ? "Входящий файл" : "Звонки и файлы";
+            summary.addView(row(back, button(action, false,
+                    () -> GroupConversationActivity.open(this, profile, id, ticket))));
+        } else summary.addView(back);
+        body.addView(summary);
         transcript = vertical();
         drawnMessages = -1;
         body.addView(transcript);
-        draft = field(body,"Сообщение","Написать…",text,1000);
+        composer.setVisibility(View.VISIBLE);
+        draft = field(composer, null, "Сообщение…", text, 1000);
         var input = draft;
-        var send = button("Отправить",true,() -> {
+        input.setContentDescription("Сообщение");
+        input.setSelection(input.length());
+        input.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        input.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_SEND);
+        var send = button("↑",true,() -> {
             String message = input.getText().toString().trim();
-            if (message.isEmpty() || !session.hasPeer(session.profileId(), id, ticket, false)) return;
+            if (message.isEmpty()) return;
+            if (!session.hasPeer(profile, id, ticket, false)) {
+                notice("Собеседник отключился. Сообщение осталось в поле ввода.");
+                return;
+            }
             try {
                 String payload = new JSONObject().put("ID",UUID.randomUUID().toString().replace("-","")).put("Text",message).toString();
                 send(session.command("text","Ticket",ticket,"Peer",id,"Code",payload), () -> {
                     session.append(id,message,true);
-                    if (input.getText().toString().trim().equals(message)) input.setText("");
+                    if (draft != null && id.equals(chatPeer) && profile.equals(session.profileId())
+                            && draft.getText().toString().trim().equals(message)) draft.setText("");
                 });
             } catch (JSONException e) { notice("Не удалось отправить сообщение."); }
         });
-        send.setEnabled(selected.optBoolean("Linked"));
-        if (!send.isEnabled()) send.setAlpha(.45f);
-        body.addView(send);
+        send.setTextSize(22);
+        send.setPadding(0,0,0,0);
+        send.setContentDescription("Отправить");
+        send.setEnabled(online);
+        if (!online) send.setAlpha(.45f);
+        var bounds = new LinearLayout.LayoutParams(dp(50),dp(50));
+        bounds.setMarginStart(dp(8));
+        composer.addView(send,bounds);
+        input.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEND) return false;
+            if (send.isEnabled()) send.performClick();
+            else notice("Нет соединения. Черновик остался в поле ввода.");
+            return true;
+        });
     }
 
     private void fillTranscript() {
@@ -1152,12 +1215,28 @@ public final class NetworkActivity extends Activity {
         boolean bottom = drawnMessages < 0 || !scroll.canScrollVertically(1);
         drawnMessages = session.messageVersion;
         session.unread.remove(chatPeer);
-        transcript.removeAllViews();
         var lines = session.messages.get(chatPeer);
-        if (lines == null || lines.isEmpty()) transcript.addView(hint("Начните разговор"));
-        else for (var line : lines) {
+        if (lines == null || lines.isEmpty()) {
+            if (transcript.getChildCount() == 1 && transcript.getChildAt(0).getTag() == null) return;
+            transcript.removeAllViews();
+            transcript.addView(hint("Начните разговор"));
+            return;
+        }
+        // The session keeps a rolling window. Reuse unchanged views, including
+        // repeated text, by matching the actual Line instance instead of text.
+        int removed = 0;
+        while (transcript.getChildCount() > 0 && transcript.getChildAt(0).getTag() != lines.get(0)) {
+            var first = transcript.getChildAt(0);
+            removed += first.getHeight() + ((LinearLayout.LayoutParams) first.getLayoutParams()).topMargin;
+            transcript.removeViewAt(0);
+        }
+        if (transcript.getChildCount() == lines.size()) return;
+        for (int i = transcript.getChildCount(); i < lines.size(); ++i) {
+            var line = lines.get(i);
             var bubble = label(line.text,16,PAPER,false);
-            bubble.setBackground(line.self ? glass(0xff28564f,0xff21443e,0,15) : glass(0xff1d3842,0xff182d37,0,15));
+            bubble.setTag(line);
+            bubble.setOnLongClickListener(view -> { copy(line.text); return true; });
+            bubble.setBackground(MobileConnections.glass(this, look, 17, line.self));
             bubble.setPadding(dp(14),dp(9),dp(14),dp(9));
             var params = new LinearLayout.LayoutParams(-2,-2);
             params.gravity = line.self ? Gravity.END : Gravity.START;
@@ -1165,6 +1244,10 @@ public final class NetworkActivity extends Activity {
             if (line.self) params.setMarginStart(dp(32)); else params.setMarginEnd(dp(32));
             transcript.addView(bubble,params);
         }
-        if (bottom) scroll.post(() -> scroll.scrollTo(0,body.getHeight()));
+        if (!bottom && removed > 0) scroll.scrollBy(0, -removed);
+        if (bottom) {
+            var current = transcript;
+            scroll.post(() -> { if (transcript == current) scroll.scrollTo(0,body.getHeight()); });
+        }
     }
 }

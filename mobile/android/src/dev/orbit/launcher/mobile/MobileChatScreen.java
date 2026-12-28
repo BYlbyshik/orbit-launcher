@@ -80,6 +80,8 @@ final class MobileChatScreen {
     private int voicePlaybackGeneration;
     private String voicePlaybackKey;
     private TextView networkState, chatTitle;
+    private LinearLayout contactActions;
+    private java.text.DateFormat timeFormat;
     private LinearLayout groupInvite;
     private final MobileGroupRoster roster = new MobileGroupRoster();
     private ThreadPoolExecutor rosterReads;
@@ -197,7 +199,10 @@ final class MobileChatScreen {
             if (value) refreshPeers();
         }
         if (value) {
-            if (adapter != null && conversation != null) adapter.notifyDataSetChanged();
+            if (adapter != null && conversation != null) {
+                timeFormat = android.text.format.DateFormat.getTimeFormat(activity);
+                adapter.notifyDataSetChanged();
+            }
             schedule(0);
         } else {
             ui.removeCallbacks(poll);
@@ -259,7 +264,9 @@ final class MobileChatScreen {
         root.setPadding(dp(13), dp(8), dp(13), dp(8));
         activity.showThemedRoot(root);
 
+        if (conversation != null) timeFormat = android.text.format.DateFormat.getTimeFormat(activity);
         var header = new LinearLayout(activity);
+        header.setBaselineAligned(false);
         header.setGravity(Gravity.CENTER_VERTICAL);
         root.addView(header, new LinearLayout.LayoutParams(-1, dp(51)));
         boolean messengerHome = conversation == null && !MobileEdition.PANEL;
@@ -301,22 +308,17 @@ final class MobileChatScreen {
         reload.setContentDescription("Обновить");
         var reloadBounds = new LinearLayout.LayoutParams(dp(46), dp(44));
         reloadBounds.leftMargin = dp(6);
-        header.addView(reload, reloadBounds);
-
         if (standalone != null && conversation == null) {
-            if (activity.directAvailable)
-                activity.add(root, MobileConnections.lanes(activity, true, true, null), 6);
-            var actions = new LinearLayout(activity);
-            actions.setBaselineAligned(false);
-            var add = activity.button("＋ Контакт", true, view -> localOptions.add());
-            add.setContentDescription("Добавить");
-            actions.addView(add, new LinearLayout.LayoutParams(0, dp(44), 1.15f));
-            var code = activity.button("Мой код", false, view -> localOptions.code());
-            var middle = new LinearLayout.LayoutParams(0, dp(44), 1);
-            middle.setMargins(dp(7), 0, dp(7), 0);
-            actions.addView(code, middle);
             var options = activity.button("•••", false, view -> {
                 var menu = new PopupMenu(activity, view);
+                if (contactActions.getVisibility() != View.VISIBLE) {
+                    menu.getMenu().add("Добавить контакт").setOnMenuItemClickListener(item -> {
+                        localOptions.add(); return true;
+                    });
+                    menu.getMenu().add("Мой код").setOnMenuItemClickListener(item -> {
+                        localOptions.code(); return true;
+                    });
+                }
                 menu.getMenu().add("Создать группу").setOnMenuItemClickListener(item -> {
                     localOptions.createGroup(); return true;
                 });
@@ -331,20 +333,41 @@ final class MobileChatScreen {
                         activity.showUpdates(); return true;
                     });
                 }
+                menu.getMenu().add("Обновить").setOnMenuItemClickListener(item -> {
+                    refresh(); return true;
+                });
                 menu.show();
             });
             options.setContentDescription("Группа и настройки чатов");
-            actions.addView(options, new LinearLayout.LayoutParams(dp(47), dp(44)));
-            activity.add(root, actions, 8);
+            header.addView(options, reloadBounds);
+            if (activity.directAvailable)
+                activity.add(root, MobileConnections.lanes(activity, true, true, null), 6);
+            contactActions = new LinearLayout(activity);
+            contactActions.setBaselineAligned(false);
+            var add = activity.button("＋ Контакт", true, view -> localOptions.add());
+            add.setContentDescription("Добавить");
+            contactActions.addView(add, new LinearLayout.LayoutParams(0, dp(45), 1.1f));
+            var code = activity.button("Мой код", false, view -> localOptions.code());
+            var middle = new LinearLayout.LayoutParams(0, dp(45), 1);
+            middle.leftMargin = dp(8);
+            contactActions.addView(code, middle);
+            activity.add(root, contactActions, 8);
             networkState = activity.label(networkText(), 12, MainActivity.MINT, false);
             activity.paintHeader(networkState, MainActivity.MINT);
             networkState.setContentDescription("Настройки локальной сети");
             networkState.setOnClickListener(v -> localOptions.settings());
             networkState.setGravity(Gravity.CENTER_VERTICAL);
-            networkState.setMinHeight(dp(33));
+            networkState.setSingleLine(true);
+            networkState.setEllipsize(TextUtils.TruncateAt.END);
+            networkState.setMinHeight(dp(38));
             networkState.setPadding(dp(6),0,dp(6),0);
             activity.add(root, networkState, 3);
-        } else networkState = null;
+            refreshInboxActions();
+        } else {
+            networkState = null;
+            contactActions = null;
+            header.addView(reload, reloadBounds);
+        }
         groupInvite = null;
         callBanner = null;
         callCount = callNames = null;
@@ -408,9 +431,13 @@ final class MobileChatScreen {
                     ((OrbitChatPeers) view.getTag()).open(activity);
                     return;
                 }
-                int index = position - connectedPeers.size();
-                if (index == conversations.size() && moreChats) readChats(true);
-                else if (index >= 0 && index < conversations.size()) select(conversations.get(index));
+                if (view.getTag() instanceof JSONObject) {
+                    var tapped = (JSONObject)view.getTag();
+                    for (var entry : conversations) if (entry.optString("id").equals(tapped.optString("id"))) {
+                        select(entry);
+                        break;
+                    }
+                } else if (moreChats && position == connectedPeers.size() + conversations.size()) readChats(true);
             } else if (moreHistory && position == 0) readHistory(true);
         });
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
@@ -447,6 +474,7 @@ final class MobileChatScreen {
 
         var composer = new LinearLayout(activity);
         composer.setGravity(Gravity.BOTTOM);
+        composer.setBaselineAligned(false);
         root.addView(composer, new LinearLayout.LayoutParams(-1, -2));
         String id = conversation.optString("id");
         Draft draft = drafts.computeIfAbsent(id, key -> new Draft());
@@ -467,12 +495,13 @@ final class MobileChatScreen {
         input.setHintTextColor(activity.themeColor(MainActivity.MUTED));
         input.setTextSize(activity.sp(15));
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        input.setMaxLines(4);
+        input.setMaxLines(activity.getResources().getConfiguration().screenHeightDp < 420 ? 2 : 4);
         input.setMinHeight(dp(48));
         input.setPadding(dp(12), dp(8), dp(11), dp(8));
-        input.setBackground(activity.shape(0xFF17303A, 15, MainActivity.STROKE));
+        input.setBackground(MobileConnections.glass(activity, activity.connectionTheme(), 17, false));
         input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(2000) });
         input.setText(draft.text);
+        input.setSelection(input.length());
         attach = activity.button("+", false, view -> chooseAttachment());
         attach.setContentDescription("Добавить вложение");
         var attachPlace = new LinearLayout.LayoutParams(dp(43), dp(48));
@@ -492,8 +521,11 @@ final class MobileChatScreen {
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                // Typing only changes whether a draft can be sent. Avoid relayout of
+                // the attachment preview, voice controls and hint on every keystroke.
+                boolean wasBlank = draft.text.trim().isEmpty();
                 draft.text = value.toString();
-                updateComposer();
+                if (wasBlank != draft.text.trim().isEmpty()) updateSender(draft);
             }
             @Override public void afterTextChanged(Editable value) { }
         });
@@ -501,6 +533,15 @@ final class MobileChatScreen {
         root.requestFocus();
         updateComposer();
         if (!history.isEmpty()) list.setSelection(adapter.getCount() - 1);
+    }
+
+    private void updateSender(Draft draft) {
+        if (conversation == null || send == null) return;
+        boolean ready = !restoring && conversation.optBoolean("canSend") && !preparingAttachment && recording == null
+                && draft != null && (draft.voice == null && draft.audio == null || soundAvailable())
+                && (draft.file == null || filesAvailable()) && (draft.hasAttachment() || !draft.text.trim().isEmpty());
+        send.setEnabled(ready);
+        send.setAlpha(ready ? 1f : .45f);
     }
 
     private void updateComposer() {
@@ -513,17 +554,18 @@ final class MobileChatScreen {
         var voice = draft == null ? null : draft.voice;
         var audio = draft == null ? null : draft.audio;
         var file = draft == null ? null : draft.file;
-        input.setHint(photo != null ? "Подпись к фото" : voice != null || audio != null ? "Подпись к аудио" :
-                file != null ? "Подпись к файлу" : "Сообщение");
-        send.setEnabled(writable && !busy && (voice == null && audio == null || soundAvailable()) &&
-                (file == null || filesAvailable()) &&
-                (draft != null && draft.hasAttachment() || !input.getText().toString().trim().isEmpty()));
+        String hint = photo != null ? "Подпись к фото" : voice != null || audio != null ? "Подпись к аудио" :
+                file != null ? "Подпись к файлу" : "Сообщение";
+        if (!TextUtils.equals(input.getHint(), hint)) input.setHint(hint);
+        updateSender(draft);
         attach.setVisibility(photoAvailable() || soundAvailable() || filesAvailable() ? View.VISIBLE : View.GONE);
         attach.setEnabled(writable && !busy && voice == null && audio == null && file == null);
         photoTray.setVisibility(photo == null ? View.GONE : View.VISIBLE);
-        photoThumbnail.setImageBitmap(photo == null ? null : photo.thumbnail);
+        if (photoThumbnail.getTag() != photo) {
+            photoThumbnail.setTag(photo);
+            photoThumbnail.setImageBitmap(photo == null ? null : photo.thumbnail);
+        }
         removePhoto.setEnabled(!busy);
-        send.setAlpha(send.isEnabled() ? 1f : .45f);
         updateVoiceTray(writable && !preparingAttachment, photo != null, voice, audio, file);
     }
 
@@ -540,7 +582,7 @@ final class MobileChatScreen {
         details.addView(voiceLabel);
         voiceMeter = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         voiceMeter.setMax(100);
-        voiceMeter.setProgressTintList(android.content.res.ColorStateList.valueOf(MainActivity.MINT));
+        voiceMeter.setProgressTintList(android.content.res.ColorStateList.valueOf(activity.themeColor(MainActivity.MINT)));
         details.addView(voiceMeter, new LinearLayout.LayoutParams(-1, dp(7)));
         voiceTray.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
         voicePlay = activity.button("▶", false, view -> {
@@ -732,7 +774,7 @@ final class MobileChatScreen {
 
     private void refresh() {
         if (!active || closed) return;
-        if (networkState != null) networkState.setText(networkText());
+        refreshInboxActions();
         if (standalone != null && conversation != null && !refreshLocalChat()) return;
         if (polling) { schedule(400); return; }
         if (conversation == null) readChats(false);
@@ -821,8 +863,17 @@ final class MobileChatScreen {
     private void localChanged() {
         notice = attachmentNotice = "";
         showNotice();
-        if (networkState != null) networkState.setText(networkText());
+        refreshInboxActions();
         schedule(0);
+    }
+
+    private void refreshInboxActions() {
+        if (networkState == null || contactActions == null || standalone == null) return;
+        boolean visible = standalone.enabled() || !conversations.isEmpty() || !connectedPeers.isEmpty();
+        contactActions.setVisibility(visible ? View.VISIBLE : View.GONE);
+        networkState.setVisibility(visible ? View.VISIBLE : View.GONE);
+        String status = networkText();
+        if (!status.contentEquals(networkState.getText())) networkState.setText(status);
     }
 
     private String networkText() {
@@ -834,17 +885,31 @@ final class MobileChatScreen {
     private boolean soundAvailable() { return standalone != null || activity.canUseChatSound(); }
     private boolean filesAvailable() { return standalone != null || activity.canUseChatFiles(); }
 
+    /** Snapshot the JSON once on the read worker, outside scrolling and input. */
+    private static final class ChatPage {
+        final JSONObject response;
+        final JSONArray rows;
+        final String snapshot;
+
+        ChatPage(JSONObject response, String kind, boolean compare) {
+            this.response = response;
+            rows = response.optJSONArray(kind);
+            snapshot = compare && rows != null ? rows.toString() : "";
+        }
+    }
+
     private void readChats(boolean older) {
         if (!active || polling) return;
         int offset = older ? conversations.size() : 0;
         var current = link;
         int view = viewGeneration;
         polling = true;
-        run(reads, () -> current.chats(offset), result -> {
+        run(reads, () -> new ChatPage(current.chats(offset), "chats", !older), page -> {
+            JSONObject result = page.response;
             polling = false;
             if (view == viewGeneration && active && accept(result, "chats")) {
-                JSONArray rows = result.optJSONArray("chats");
-                if (rows != null && (older || !rows.toString().equals(chatPage) ||
+                JSONArray rows = page.rows;
+                if (rows != null && (older || !page.snapshot.equals(chatPage) ||
                         chatPages == 1 && moreChats != result.optBoolean("more"))) {
                     var existing = new ArrayList<>(conversations);
                     var unique = new HashSet<String>();
@@ -853,7 +918,7 @@ final class MobileChatScreen {
                     appendChats(items(rows), unique);
                     if (older) chatPages++;
                     else {
-                        chatPage = rows.toString();
+                        chatPage = page.snapshot;
                         if (chatPages > 1 && result.optBoolean("more")) appendChats(existing, unique);
                     }
                     int at = list.getFirstVisiblePosition();
@@ -881,7 +946,8 @@ final class MobileChatScreen {
         String before = older && !history.isEmpty() ? history.get(0).optString("key") : null;
         int mutation = historyMutation;
         polling = true;
-        run(reads, () -> current.messages(id, before), result -> {
+        run(reads, () -> new ChatPage(current.messages(id, before), "messages", before == null), page -> {
+            JSONObject result = page.response;
             polling = false;
             if (mutation != historyMutation) { schedule(0); return; }
             if (view == viewGeneration && active && accept(result, "history")) {
@@ -901,8 +967,8 @@ final class MobileChatScreen {
                         return;
                     }
                 }
-                JSONArray rows = result.optJSONArray("messages");
-                if (rows != null && (before != null || !rows.toString().equals(latestPage))) {
+                JSONArray rows = page.rows;
+                if (rows != null && (before != null || !page.snapshot.equals(latestPage))) {
                     boolean bottom = list.getLastVisiblePosition() >= adapter.getCount() - 1;
                     int first = Math.max(0, list.getFirstVisiblePosition());
                     int top = list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop();
@@ -915,7 +981,7 @@ final class MobileChatScreen {
                         history.addAll(0, incoming);
                         moreHistory = result.optBoolean("more");
                     } else {
-                        latestPage = rows.toString();
+                        latestPage = page.snapshot;
                         int overlap = incoming.isEmpty() ? -1 : indexOf(incoming.get(0).optString("key"));
                         if (overlap < 0) history.clear();
                         else history.subList(overlap, history.size()).clear();
@@ -1465,11 +1531,25 @@ final class MobileChatScreen {
         }
         @Override public long getItemId(int position) { return position; }
 
+        @Override public int getItemViewType(int position) {
+            if (!detail && position < connectedPeers.size()) return 0;
+            JSONObject row = at(position);
+            // Attachment controls have individual players, pending media loads and actions.
+            // Never hand their views to a different message.
+            if (row == null || detail && withMedia(row)) return android.widget.Adapter.IGNORE_ITEM_VIEW_TYPE;
+            return 0;
+        }
+
+        @Override public void notifyDataSetChanged() {
+            if (!detail && this == adapter) refreshInboxActions();
+            super.notifyDataSetChanged();
+        }
+
         @Override public View getView(int position, View recycled, ViewGroup parent) {
             if (!detail && position < connectedPeers.size()) {
                 var peer = connectedPeers.get(position);
-                var view = chatRow(peer.name, peer.detail, peer.unread, false);
-                view.setTag(peer);
+                var view = recycled instanceof InboxRow ? (InboxRow)recycled : new InboxRow();
+                view.bind(peer.name, peer.detail, peer.unread, false, peer);
                 return view;
             }
             JSONObject row = at(position);
@@ -1479,50 +1559,83 @@ final class MobileChatScreen {
                 more.setPadding(dp(8), dp(13), dp(8), dp(13));
                 return more;
             }
-            return detail ? bubble(parent, row) : chatRow(row);
+            if (detail) {
+                boolean media = withMedia(row);
+                var bubble = !media && recycled instanceof MessageRow ? (MessageRow)recycled : new MessageRow();
+                bubble.bind(parent, row, media);
+                return bubble;
+            }
+            var view = recycled instanceof InboxRow ? (InboxRow)recycled : new InboxRow();
+            boolean group = row.optBoolean("group");
+            view.bind(row.optString("name"), row.optBoolean("invited") ? "Приглашение" :
+                    group ? "Группа" : "Личный чат", row.optInt("unread"), group, row);
+            return view;
         }
     }
 
-    private View chatRow(JSONObject row) {
-        boolean group = row.optBoolean("group");
-        return chatRow(row.optString("name"), row.optBoolean("invited") ? "Приглашение" :
-                group ? "Группа" : "Личный чат", row.optInt("unread"), group);
+    private static boolean withMedia(JSONObject row) {
+        return row.has("photo") || row.has("voice") || row.has("audio") || row.has("file");
     }
 
-    private View chatRow(String titleText, String subtitle, int unread, boolean group) {
-        var frame = new LinearLayout(activity);
-        frame.setPadding(0, dp(3), 0, dp(3));
-        var title = activity.label(titleText, 15, MainActivity.PAPER, true);
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        var detail = activity.label(subtitle, 11, MainActivity.MUTED, false);
-        detail.setSingleLine(true);
-        detail.setEllipsize(TextUtils.TruncateAt.END);
-        var name = activity.column();
-        name.addView(title);
-        activity.add(name, detail, 2);
-        var bar = new LinearLayout(activity);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(9), dp(12), dp(9));
-        var look = activity.connectionTheme();
-        bar.setBackground(MobileConnections.glass(activity, look, 18, unread > 0));
-        var avatar = activity.label(initial(titleText), 16, MainActivity.PAPER, true);
-        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(MobileConnections.glass(activity, look, group ? 13 : 24, true));
-        var place = new LinearLayout.LayoutParams(dp(40), dp(40));
-        place.rightMargin = dp(11);
-        bar.addView(avatar, place);
-        bar.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        if (unread > 0) {
-            var badge = activity.label(unread > 99 ? "99+" : Integer.toString(unread), 12, MainActivity.MINT, true);
-            badge.setContentDescription(unread + " непрочитанных");
+    /** Inbox cells keep their child views, backgrounds and measurements while scrolling. */
+    private final class InboxRow extends LinearLayout {
+        final MobileAppearance look = activity.connectionTheme();
+        final TextView avatar = activity.label("", 17, MainActivity.PAPER, true);
+        final TextView title = activity.label("", 16, MainActivity.PAPER, true);
+        final TextView detail = activity.label("", 12, MainActivity.MUTED, false);
+        final TextView badge = activity.label("", 12, MainActivity.MINT, true);
+        final LinearLayout bar = new LinearLayout(activity);
+        boolean highlighted, squared;
+
+        InboxRow() {
+            super(activity);
+            setPadding(0, dp(3), 0, dp(3));
+            setBaselineAligned(false);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            detail.setSingleLine(true);
+            detail.setEllipsize(TextUtils.TruncateAt.END);
+            var name = activity.column();
+            name.addView(title);
+            activity.add(name, detail, 2);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            bar.setBaselineAligned(false);
+            bar.setPadding(dp(12), dp(10), dp(12), dp(10));
+            avatar.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            avatar.setGravity(Gravity.CENTER);
+            var place = new LayoutParams(dp(44), dp(44));
+            place.rightMargin = dp(12);
+            bar.addView(avatar, place);
+            bar.addView(name, new LayoutParams(0, -2, 1));
+            badge.setGravity(Gravity.CENTER);
             badge.setPadding(dp(8), dp(4), dp(8), dp(4));
-            badge.setBackground(activity.shape(0xFF295553, 13, 0));
+            badge.setMinWidth(dp(25));
+            badge.setTextColor(look.accentText());
+            badge.setBackground(activity.shape(MainActivity.MINT, 14, 0));
             bar.addView(badge);
+            addView(bar, new LayoutParams(-1, -2));
         }
-        frame.addView(bar, new LinearLayout.LayoutParams(-1, -2));
-        return frame;
+
+        void bind(String name, String caption, int unread, boolean group, Object target) {
+            setTag(target);
+            boolean marked = unread > 0;
+            if (bar.getBackground() == null || highlighted != marked) {
+                highlighted = marked;
+                bar.setBackground(MobileConnections.glass(activity, look, 19, marked));
+            }
+            if (avatar.getBackground() == null || squared != group) {
+                squared = group;
+                avatar.setBackground(MobileConnections.glass(activity, look, group ? 14 : 24, true));
+            }
+            title.setText(name);
+            avatar.setText(initial(name));
+            detail.setText(caption);
+            badge.setVisibility(marked ? VISIBLE : GONE);
+            if (marked) {
+                badge.setText(unread > 99 ? "99+" : Integer.toString(unread));
+                badge.setContentDescription(unread + " непрочитанных");
+            }
+        }
     }
 
     private static String initial(String name) {
@@ -1886,57 +1999,89 @@ final class MobileChatScreen {
         });
     }
 
-    private View bubble(ViewGroup parent, JSONObject row) {
-        boolean outgoing = row.optBoolean("outgoing");
-        var frame = new LinearLayout(activity);
-        frame.setGravity(outgoing ? Gravity.RIGHT : Gravity.LEFT);
-        frame.setPadding(dp(3), dp(3), dp(3), dp(3));
-        var card = activity.column();
-        card.setPadding(dp(10), dp(8), dp(10), dp(7));
-        card.setBackground(activity.shape(outgoing ? 0xFF25554F : 0xFF1B363E, 15, 0));
-        String author = row.optString("author");
-        if (!author.isEmpty()) card.addView(activity.label(author, 11, MainActivity.MINT, true));
-        JSONObject photo = row.optJSONObject("photo");
-        if (photo != null) bindAttachment(card, photo, outgoing, Kind.PHOTO);
-        JSONObject voice = row.optJSONObject("voice");
-        if (voice != null) bindAttachment(card, voice, outgoing, Kind.VOICE);
-        JSONObject audio = row.optJSONObject("audio");
-        if (audio != null) bindAttachment(card, audio, outgoing, Kind.AUDIO);
-        JSONObject file = row.optJSONObject("file");
-        if (file != null) bindAttachment(card, file, outgoing, Kind.FILE);
-        var content = activity.label(row.optString("text"), 15, MainActivity.PAPER, false);
-        int width = parent.getWidth() > 0 ? parent.getWidth() : activity.getResources().getDisplayMetrics().widthPixels;
-        content.setMaxWidth(Math.max(dp(130), (int)(width * .71)));
-        content.setTextIsSelectable(true);
-        if (canDelete()) content.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback() {
-            @Override public boolean onCreateActionMode(android.view.ActionMode mode, android.view.Menu menu) {
-                menu.add(0, 0x7f100501, 10, "Удалить у себя");
-                return true;
-            }
-            @Override public boolean onPrepareActionMode(android.view.ActionMode mode, android.view.Menu menu) { return false; }
-            @Override public boolean onActionItemClicked(android.view.ActionMode mode, android.view.MenuItem item) {
-                if (item.getItemId() != 0x7f100501) return false;
-                mode.finish();
-                confirmDelete(row);
-                return true;
-            }
-            @Override public void onDestroyActionMode(android.view.ActionMode mode) { }
-        });
-        if (!row.optString("text").isEmpty()) activity.add(card, content, author.isEmpty() ? 0 : 3);
-        String time = android.text.format.DateFormat.getTimeFormat(activity).format(new Date(row.optLong("time")));
-        String delivery = row.optString("delivery");
-        if ("queued".equals(delivery)) time += " · В очереди";
-        if ("delivered".equals(delivery)) time += " · Доставлено";
-        if ("partial".equals(delivery)) time += " · Доставлено не всем";
-        if ("cancelled".equals(delivery)) time += " · Отменено";
-        var stamp = activity.label(time, 10, MainActivity.MUTED, false);
-        stamp.setGravity(Gravity.RIGHT);
-        if (canDelete()) {
-            card.setOnLongClickListener(anchor -> messageOptions(anchor, row));
-            stamp.setOnLongClickListener(anchor -> messageOptions(anchor, row));
+    private final class MessageRow extends LinearLayout {
+        final LinearLayout card = activity.column();
+        final TextView byline = activity.label("", 12, MainActivity.MINT, true);
+        final TextView content = activity.label("", 15, MainActivity.PAPER, false);
+        final TextView stamp = activity.label("", 11, MainActivity.MUTED, false);
+        JSONObject message, selection;
+        boolean sent;
+
+        MessageRow() {
+            super(activity);
+            setPadding(dp(3), dp(3), dp(3), dp(3));
+            card.setPadding(dp(13), dp(9), dp(13), dp(8));
+            byline.setSingleLine(true);
+            byline.setEllipsize(TextUtils.TruncateAt.END);
+            stamp.setGravity(Gravity.RIGHT);
+            content.setTextIsSelectable(true);
+            content.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback() {
+                @Override public boolean onCreateActionMode(android.view.ActionMode mode, android.view.Menu menu) {
+                    selection = message;
+                    if (canDelete()) menu.add(0, 0x7f100501, 10, "Удалить у себя");
+                    return true;
+                }
+                @Override public boolean onPrepareActionMode(android.view.ActionMode mode, android.view.Menu menu) { return false; }
+                @Override public boolean onActionItemClicked(android.view.ActionMode mode, android.view.MenuItem item) {
+                    if (item.getItemId() != 0x7f100501) return false;
+                    var selected = selection;
+                    mode.finish();
+                    if (selected != null && message != null && selected.optString("key").equals(message.optString("key")))
+                        confirmDelete(selected);
+                    return true;
+                }
+                @Override public void onDestroyActionMode(android.view.ActionMode mode) { selection = null; }
+            });
+            card.setOnLongClickListener(anchor -> messageOptions(anchor, message));
+            stamp.setOnLongClickListener(anchor -> messageOptions(anchor, message));
+            card.addView(byline);
+            addView(card, new LayoutParams(-2, -2));
         }
-        activity.add(card, stamp, 4);
-        frame.addView(card, new LinearLayout.LayoutParams(-2, -2));
-        return frame;
+
+        void bind(ViewGroup parent, JSONObject row, boolean media) {
+            boolean outgoing = row.optBoolean("outgoing");
+            if (message == null || sent != outgoing) {
+                sent = outgoing;
+                setGravity(outgoing ? Gravity.RIGHT : Gravity.LEFT);
+                var shape = MobileConnections.glass(activity, activity.connectionTheme(), 17, outgoing);
+                float r = dp(17), small = dp(6);
+                shape.setCornerRadii(outgoing ? new float[]{r,r,r,r,small,small,r,r} :
+                        new float[]{r,r,r,r,r,r,small,small});
+                card.setBackground(shape);
+            }
+            message = row;
+            int width = parent.getWidth() > 0 ? parent.getWidth() : activity.getResources().getDisplayMetrics().widthPixels;
+            int maximum = Math.min(dp(490), Math.max(dp(120), (int)(width * .74)));
+            content.setMaxWidth(maximum);
+            byline.setMaxWidth(maximum);
+            String author = row.optString("author");
+            byline.setVisibility(author.isEmpty() ? GONE : VISIBLE);
+            byline.setText(author);
+            if (media) {
+                JSONObject photo = row.optJSONObject("photo");
+                if (photo != null) bindAttachment(card, photo, outgoing, Kind.PHOTO);
+                JSONObject voice = row.optJSONObject("voice");
+                if (voice != null) bindAttachment(card, voice, outgoing, Kind.VOICE);
+                JSONObject audio = row.optJSONObject("audio");
+                if (audio != null) bindAttachment(card, audio, outgoing, Kind.AUDIO);
+                JSONObject file = row.optJSONObject("file");
+                if (file != null) bindAttachment(card, file, outgoing, Kind.FILE);
+            }
+            if (content.getParent() == null) {
+                activity.add(card, content, 0);
+                activity.add(card, stamp, 4);
+            }
+            content.setPadding(0, author.isEmpty() && !media ? 0 : dp(3), 0, 0);
+            String text = row.optString("text");
+            if (!TextUtils.equals(text, content.getText())) content.setText(text);
+            content.setVisibility(text.isEmpty() ? GONE : VISIBLE);
+            String time = timeFormat.format(new Date(row.optLong("time")));
+            String delivery = row.optString("delivery");
+            if ("queued".equals(delivery)) time += " · В очереди";
+            if ("delivered".equals(delivery)) time += " · Доставлено";
+            if ("partial".equals(delivery)) time += " · Доставлено не всем";
+            if ("cancelled".equals(delivery)) time += " · Отменено";
+            stamp.setText(time);
+        }
     }
 }

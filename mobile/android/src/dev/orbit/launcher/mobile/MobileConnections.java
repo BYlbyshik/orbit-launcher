@@ -39,9 +39,11 @@ final class MobileConnections {
 
     static GradientDrawable glass(Activity host, MobileAppearance look, int radius, boolean selected) {
         int dark = MobileAppearance.blend(look.surface, look.accent, selected ? .18 : .01);
-        int light = MobileAppearance.blend(look.surface, look.accent, selected ? .31 : .09);
+        int middle = MobileAppearance.blend(look.surface, look.accent, selected ? .23 : .035);
+        int light = MobileAppearance.blend(look.surface, look.accent, selected ? .34 : .13);
         var fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{MobileAppearance.alpha(light, look.opacity), MobileAppearance.alpha(dark, look.opacity)});
+                new int[]{MobileAppearance.alpha(light, look.opacity), MobileAppearance.alpha(middle, look.opacity),
+                        MobileAppearance.alpha(dark, look.opacity)});
         fill.setCornerRadius(dp(host, radius));
         fill.setStroke(Math.max(1, dp(host, 1)), MobileAppearance.alpha(selected ? look.accent : look.edge(), selected ? 49 : 78));
         return fill;
@@ -146,16 +148,16 @@ final class MobileConnections {
         var row = strip(activity, look);
         String[] titles = {"Чаты", "Сети"};
         Runnable[] actions = {chats, activity::openNetworks};
-        boolean simple = local || activity.getResources().getConfiguration().screenHeightDp < 420;
+        boolean simple = local;
         for (int i = 0; i < titles.length; i++) {
             var button = tab(activity, look, titles[i], local && i == 0, actions[i]);
             button.setEnabled(enabled);
             if (!enabled) button.setAlpha(.55f);
-            int height = Math.max(46, simple ? 46 : 77);
+            int height = simple ? 44 : 53;
             View item = button;
             if (!simple) {
                 var cell = new LinearLayout(activity);
-                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setBaselineAligned(false);
                 cell.setGravity(Gravity.CENTER);
                 cell.setContentDescription(titles[i]);
                 cell.setBackground(press(look, glass(activity, look, 15, false)));
@@ -165,16 +167,20 @@ final class MobileConnections {
                 cell.setOnClickListener(v -> actions[page].run());
                 var icon = new Symbol(activity, i, look.accentOn(look.surface));
                 icon.setAlpha(enabled ? 1f : .55f);
-                cell.addView(icon, dp(activity, 27), dp(activity, 27));
+                cell.addView(icon, dp(activity, 22), dp(activity, 22));
                 button.setClickable(false);
                 button.setFocusable(false);
                 button.setBackground(null);
                 button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                cell.addView(button, -1, dp(activity, 25));
+                var label = new LinearLayout.LayoutParams(-2, dp(activity, 34));
+                label.leftMargin = dp(activity, 8);
+                button.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+                button.setTextSize(15);
+                cell.addView(button, label);
                 item = cell;
             }
             var part = new LinearLayout.LayoutParams(0, dp(activity, height), 1);
-            if (i != 0 && !simple) part.leftMargin = dp(activity, 4);
+            if (i != 0 && !simple) part.leftMargin = dp(activity, 9);
             row.addView(item, part);
         }
         return row;
@@ -184,10 +190,10 @@ final class MobileConnections {
         var look = theme(host);
         var box = host.column();
         box.setBackground(glass(host, look, 23, false));
-        box.setPadding(host.dp(9),host.dp(7),host.dp(9),host.dp(9));
+        box.setPadding(host.dp(13),host.dp(11),host.dp(13),host.dp(13));
         var info = new LinearLayout(host);
         info.setGravity(Gravity.CENTER_VERTICAL);
-        info.setPadding(host.dp(8),host.dp(4),host.dp(5),host.dp(10));
+        info.setPadding(host.dp(3),host.dp(1),0,host.dp(9));
         var text = host.column();
         var title = host.label("", 20, MainActivity.PAPER, true);
         title.setMaxLines(2);
@@ -198,9 +204,9 @@ final class MobileConnections {
         host.add(text,subtitle,4);
         info.addView(text,new LinearLayout.LayoutParams(0,-2,1));
         var mark = new OrbitMark(host, look);
-        info.addView(mark,host.dp(128),host.dp(84));
+        info.addView(mark,host.dp(102),host.dp(70));
         info.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
-            int show = r-l >= host.dp(315) ? View.VISIBLE : View.GONE;
+            int show = r-l >= host.dp(300) ? View.VISIBLE : View.GONE;
             if (show != mark.getVisibility()) mark.setVisibility(show);
         });
         Runnable sync = () -> {
@@ -235,33 +241,52 @@ final class MobileConnections {
         return box;
     }
 
-    static View pairingIntro(MainActivity host) {
-        var card = new LinearLayout(host);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        var copy = host.column();
-        host.add(copy,host.label("Пульт для ПК",20,MainActivity.PAPER,true),0);
-        host.add(copy,host.label("Приложения, музыка и виджеты",13,MainActivity.MUTED,false),5);
-        card.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
-        if (host.getResources().getConfiguration().screenWidthDp >= 340)
-            card.addView(new OrbitMark(host,theme(host)),host.dp(115),host.dp(76));
+    static View pairingIntro(MainActivity host, boolean side) {
+        var card = host.column();
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        var config = host.getResources().getConfiguration();
+        boolean compact = !side && host.rawDp(config.screenHeightDp) < host.dp(650);
+        int artHeight = side ? Math.max(105, Math.min(163, config.screenHeightDp / 3)) :
+                compact ? 78 : Math.min(170, config.screenHeightDp / 5);
+        card.addView(new PairingArtwork(host, theme(host), host.motionEnabled()), -1, host.dp(artHeight));
+        var title = host.label("Пульт для ПК", compact ? 21 : 25, MainActivity.PAPER, true);
+        title.setGravity(Gravity.CENTER);
+        host.paintHeader(title, MainActivity.PAPER);
+        host.add(card, title, 0);
+        if (compact) return card;
+        var copy = host.label("Запускайте приложения, управляйте музыкой и следите за показателями ПК.", 14, MainActivity.MUTED, false);
+        copy.setMaxWidth(host.dp(315));
+        copy.setGravity(Gravity.CENTER);
+        host.paintHeader(copy, MainActivity.MUTED);
+        var info = new LinearLayout.LayoutParams(-2, -2);
+        info.topMargin = host.dp(5);
+        card.addView(copy, info);
         return card;
     }
 
     static View welcome(MainActivity host, Runnable openLan) {
         var scroll = new android.widget.ScrollView(host);
         scroll.setFillViewport(true);
+        var area = host.column();
+        boolean split = host.rawDp(host.getResources().getConfiguration().screenWidthDp) >= host.dp(595);
+        if (split) area.setOrientation(LinearLayout.HORIZONTAL);
+        area.setGravity(Gravity.CENTER);
+        int side = host.dp(15);
+        area.setPadding(side,host.dp(6),side,host.dp(12));
+        var graphic = new OrbitMark(host,theme(host),true);
+        int height = host.rawDp(host.getResources().getConfiguration().screenHeightDp) < host.dp(650) ? 96 : 148;
+        area.addView(graphic, split ? new LinearLayout.LayoutParams(0, host.dp(140), .7f) :
+                new LinearLayout.LayoutParams(-1, host.dp(height)));
         var content = host.column();
         content.setGravity(Gravity.CENTER);
-        int side = host.dp(18);
-        content.setPadding(side,host.dp(8),side,host.dp(18));
-        var graphic = new OrbitMark(host,theme(host),true);
-        content.addView(graphic,new LinearLayout.LayoutParams(-1,host.dp(127)));
+        area.addView(content, split ? new LinearLayout.LayoutParams(0, -2, 1) :
+                new LinearLayout.LayoutParams(-1,-2));
         var title = host.label("Начните общение",22,MainActivity.PAPER,true);
         title.setGravity(Gravity.CENTER);
         host.paintHeader(title,MainActivity.PAPER);
         host.add(content,title,8);
         var copy = host.label(host.directAvailable ?
-                "Подключитесь через Orbit Network или обменяйтесь кодами в одной сети Wi-Fi." :
+                "Пригласите друга через интернет или обменяйтесь кодами в общей сети Wi-Fi." :
                 "Подключитесь к одной сети Wi-Fi и обменяйтесь кодами контактов.",14,MainActivity.MUTED,false);
         copy.setMaxWidth(host.dp(310));
         copy.setGravity(Gravity.CENTER);
@@ -271,10 +296,10 @@ final class MobileConnections {
         content.addView(copy,info);
         if (host.directAvailable) {
             var connect = host.button("Подключить друга",true,v -> host.openNetworks());
-            host.add(content,connect,22);
+            host.add(content,connect,20);
         }
-        host.add(content,host.button("Локальная сеть",false,v -> openLan.run()),host.directAvailable ? 9 : 22);
-        scroll.addView(content);
+        host.add(content,host.button("Локальная сеть",false,v -> openLan.run()),host.directAvailable ? 9 : 20);
+        scroll.addView(area);
         return scroll;
     }
 
@@ -292,7 +317,7 @@ final class MobileConnections {
             this.speech = speech;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             tint = look.accentOn(look.surface);
-            glow = new android.graphics.RadialGradient(0,0,46,
+            glow = new android.graphics.RadialGradient(0,0,41,
                     MobileAppearance.alpha(tint,38), MobileAppearance.alpha(tint,0),android.graphics.Shader.TileMode.CLAMP);
             planet = new android.graphics.RadialGradient(-9,-12,41,new int[]{
                     MobileAppearance.blend(tint,Color.WHITE,.91),tint,
@@ -301,7 +326,7 @@ final class MobileConnections {
         }
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            if (getContext() instanceof MainActivity && ((MainActivity) getContext()).motionEnabled()) {
                 setRotation(13); setAlpha(.15f);
                 animate().rotation(0).alpha(1).setDuration(460).start();
             }

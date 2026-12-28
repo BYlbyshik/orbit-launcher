@@ -4,6 +4,8 @@ param(
     [string] $Output = (Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-Assistant-Preview.apk'),
     [string] $QrLibrary,
     [switch] $Release,
+    [switch] $Classic,
+    [switch] $Transition,
     [switch] $Isolated,
     [switch] $WithTransport,
     [ValidateSet('Complete','Assistant','Messenger')]
@@ -19,7 +21,10 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($WithTransport -and !($Isolated -or $Release)) { throw 'Use -Isolated or -Release with -WithTransport.' }
 if ($Isolated -and $Release) { throw 'Isolated previews cannot be published as release updates.' }
-if ($Edition -ne 'Complete' -and !$Isolated) { throw 'The separate apps use the Android Preview channel. Add -Isolated.' }
+if ($Classic -and (!$Release -or $Edition -ne 'Complete' -or $Transition)) { throw 'Use -Classic only for the original stable Complete package with -Release.' }
+if ($Transition -and !$Release) { throw 'The Preview 3 migration requires release signing.' }
+if ($Edition -ne 'Complete' -and !($Isolated -or $Release)) { throw 'Choose -Isolated or -Release for the separate editions.' }
+if ($Release -and $Edition -ne 'Assistant' -and !$WithTransport) { throw 'Complete and Messenger releases require -WithTransport.' }
 if ($Edition -eq 'Assistant' -and $WithTransport) { throw 'The Assistant edition does not include Transport.' }
 if ($Edition -eq 'Messenger' -and !$WithTransport) { throw 'Build Messenger with -WithTransport to include networks and calls.' }
 $variant = switch ($Edition) {
@@ -27,8 +32,15 @@ $variant = switch ($Edition) {
     'Assistant' { @{ id = '.assistant'; label = 'Orbit Mobile'; apk = 'Orbit-Assistant'; icon = 'orbit_assistant' } }
     'Messenger' { @{ id = '.messenger'; label = 'Orbit Messenger'; apk = 'Orbit-Messenger'; icon = 'orbit_messenger' } }
 }
-if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
-    $Output = Join-Path $PSScriptRoot ("..\..\dist\" + $variant.apk + "-3.0.14-Preview.2.apk")
+# APK identity is permanent. A historical .preview suffix does not select the update channel.
+$editionPackage = $Isolated -or ($Release -and !$Classic)
+$versionCode = if ($Transition -or $Isolated) { '30142' } elseif ($Release) { '30150' } else { '30037' }
+$versionName = if ($Transition -or $Isolated) { '3.0.14-preview.3' } elseif ($Release) { '3.0.15' } else { '3.0-mobile-preview.37' }
+if (($Isolated -or $Release) -and !$PSBoundParameters.ContainsKey('Output')) {
+    $file = if ($Transition -or $Isolated) { $variant.apk + '-' + $versionName.Replace('-preview.', '-Preview.') }
+        elseif ($Classic) { 'Orbit-Classic' }
+        else { 'Orbit-' + $Edition }
+    $Output = Join-Path $PSScriptRoot ("..\..\dist\" + $file + ".apk")
 }
 if ($WithTransport) {
     $transportRoot = [IO.Path]::GetFullPath($TransportRoot)
@@ -117,9 +129,9 @@ if (!$WithTransport) {
     }
     $appXml.Save($manifest)
 }
-if ($Isolated) {
+if ($editionPackage) {
     # Keep provider authorities, app actions, class names and package ID in the same private namespace.
-    # Only the disposable build tree is changed. The installed release keeps its data and update channel.
+    # Only the disposable build tree is changed. Existing profiles keep their original private storage.
     $sourceRoot = Join-Path $buildPath 'src'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'src') -Destination $sourceRoot -Recurse
     $package = 'dev.orbit.launcher.mobile'
@@ -159,7 +171,7 @@ $sources = @(Get-ChildItem -LiteralPath $sourceRoot -Filter '*.java' -File -Recu
 Invoke-BuildTool 'javac' (@('--release', '11', '-encoding', 'UTF-8', '-classpath', ($androidJar + [IO.Path]::PathSeparator + $QrLibrary), '-d', $classes) + $sources)
 Invoke-BuildTool 'jar' @('cf', $jarFile, '-C', $classes, '.')
 if ($CheckState) {
-    & (Join-Path $PSScriptRoot '../../tests/Check-MobileState.ps1') -ClassesJar $jarFile -Isolated:$Isolated -Edition $Edition
+    & (Join-Path $PSScriptRoot '../../tests/Check-MobileState.ps1') -ClassesJar $jarFile -Isolated:$editionPackage -Edition $Edition
 }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'd8.bat') @('--min-api', '26', '--lib', $androidJar, '--output', $dex, $jarFile, $QrLibrary)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'res') -Destination $resourceInput -Recurse
@@ -186,8 +198,6 @@ if ($Edition -ne 'Assistant') {
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
-$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30141' } else { '30037' }
-$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.14-preview.2' } else { '3.0-mobile-preview.37' }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, $resources,
     '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)

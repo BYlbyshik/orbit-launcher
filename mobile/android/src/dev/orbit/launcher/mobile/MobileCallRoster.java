@@ -115,13 +115,20 @@ final class MobileCallRoster extends HorizontalScrollView {
             if (same && title.equals(label) && state == next && level == volume) return;
             if (!same) {
                 cancelPendingInputEvents();
+                avatar.animate().cancel();
+                avatar.setScaleX(1f);
+                avatar.setScaleY(1f);
                 setPressed(false);
             }
             boolean talking = next == State.SPEAKING && level != 0;
             boolean live = next != State.CONNECTING && next != State.RECONNECTING;
             if (!same || state != next || (volume == 0) != (level == 0)) {
                 int accent = owner.themeColor(MainActivity.MINT);
-                setBackground(owner.touch(0xFF1B363C, 16, talking ? accent : MainActivity.STROKE));
+                var look = owner.connectionTheme();
+                var card = MobileConnections.glass(owner, look, 18, talking);
+                if (talking) card.setStroke(Math.max(1, owner.dp(1)), accent);
+                setBackground(new android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf(MobileAppearance.alpha(look.accent, 21)), card, null));
                 avatar.setBackground(owner.shape(talking ? MainActivity.MINT : 0xFF142C34, 17, 0));
                 avatar.setTextColor(talking ? accentText : accent);
                 status.setTextColor(talking ? accent : owner.themeColor(MainActivity.MUTED));

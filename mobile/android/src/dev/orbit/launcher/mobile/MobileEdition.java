@@ -2,7 +2,7 @@ package dev.orbit.launcher.mobile;
 
 /** Package-private install identity. Never trust a deep link to select an edition. */
 enum MobileEdition {
-    COMPLETE("Orbit Complete", "Orbit-Mobile"),
+    COMPLETE("Orbit Complete", "Orbit-Complete"),
     ASSISTANT("Orbit Mobile", "Orbit-Assistant"),
     MESSENGER("Orbit Messenger", "Orbit-Messenger");
 

@@ -1,31 +1,63 @@
 # Orbit for Android
 
-The three editions install side by side on Android 8 or later. Each has a separate app ID, private storage, permissions, update provider and shortcuts.
+Choose **Orbit Mobile** to control your PC, **Orbit Messenger** to talk without a PC, or **Orbit Complete** for both. Android 8 or later is required. Each edition has its own private app data, permissions and update provider. They can run side by side.
 
-| Edition | What opens first | Preview app ID | Asset prefix |
+| Edition | What opens first | Stable APK | Android package |
 | --- | --- | --- | --- |
-| Orbit Mobile | PC pairing and the remote dashboard | `dev.orbit.launcher.mobile.assistant.preview` | `Orbit-Assistant-` |
-| Orbit Messenger | Chats, calls and Orbit Network | `dev.orbit.launcher.mobile.messenger.preview` | `Orbit-Messenger-` |
-| Orbit Complete | The remote dashboard and Messenger | `dev.orbit.launcher.mobile.preview` | `Orbit-Mobile-` |
+| Orbit Mobile | PC pairing and the remote dashboard | [Orbit-Assistant.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.15/Orbit-Assistant.apk) | `dev.orbit.launcher.mobile.assistant.preview` |
+| Orbit Messenger | Chats, calls and Orbit Network | [Orbit-Messenger.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.15/Orbit-Messenger.apk) | `dev.orbit.launcher.mobile.messenger.preview` |
+| Orbit Complete | The remote dashboard and Messenger | [Orbit-Complete.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.15/Orbit-Complete.apk) | `dev.orbit.launcher.mobile.preview` |
 
-**Upgrading an existing Preview?** Install Orbit Complete over it. Its app ID and asset name preserve the original update path and profile. Mobile and Messenger start with their own identities. The stable Android app has a separate channel. Its [3.0.14 source](https://github.com/BYlbyshik/orbit-launcher/tree/android-stable-3.0.14) carries the adaptive icon fix on the 3.0.3 codebase.
+Orbit Mobile uses the camera to scan a pairing QR code. Its APK omits the native transport, voice assets, VPN and call services, microphone access and screen capture permissions. Orbit Messenger works without a PC pairing. Complete also supports PC call integration.
 
-Orbit Mobile can pair with a PC and use the camera to scan a pairing QR code. Its APK omits the native transport, voice assets, VPN and call services, microphone and screen capture permissions. Orbit Messenger does not load a PC pairing, and Android Back from the inbox puts it in the background. Complete retains the two modes and PC call integration.
+## Keep your existing profile
 
-## Build and check Preview APKs
+**Install the matching APK over your existing app.** Uninstalling clears that app's private data. Installing a different edition creates a separate profile.
 
-Run these commands from the repository root with a JDK, Android SDK 34 or later and the Android NDK for the shared native library. See the [transport build guide](../../Transport/README.md) for Go and NDK prerequisites.
+- **Existing stable Orbit Mobile 3.0.3 or 3.0.14** — install [Orbit-Classic.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.15/Orbit-Classic.apk) once. This build has all of Complete's features under the original `dev.orbit.launcher.mobile` ID. The old updater only understands combined Windows release tags. From 3.0.15 onward it checks the Android channel.
+- **Android Preview** — choose the matching APK in the table or use the in-app updater. The latter first installs [3.0.14 Preview 3](https://github.com/BYlbyshik/orbit-launcher/releases/tag/android-3.0.14-preview.3), which can read the stable Android feed. Reopen Orbit and check for the stable update. If your previous file was `Orbit-Mobile-…-Preview.2.apk`, choose **Orbit Complete**.
+- **New installation** — use the table. The `.preview` package suffix is retained for Android upgrade compatibility. All three applications now use the stable channel.
+
+Orbit checks GitHub when opened, at most once per day per version unless you check manually. It downloads an update only when you request it. Orbit checks the release URL, size, SHA-256 digest, package ID, version name, increasing Android version code and signing history before Android asks for permission to install.
+
+## Build and check
+
+Run from the repository root with a JDK, Android SDK Platform 34 or later and Android Build Tools. The [transport build guide](../../Transport/README.md) lists Go and NDK prerequisites for Messenger and Complete. Assistant needs neither Go nor the NDK. Use `-QrLibrary` to supply a local copy of the pinned ZXing JAR.
+
+### Development
 
 ```powershell
 ./Transport/Build-Core.ps1 -Android
 ./mobile/android/Build-Preview.ps1 -Isolated -Edition Assistant -CheckState
 ./mobile/android/Build-Preview.ps1 -Isolated -Edition Messenger -WithTransport -CheckState
 ./mobile/android/Build-Preview.ps1 -Isolated -Edition Complete -WithTransport -CheckState
-./tests/Check-MobileEditions.ps1
+./tests/Check-MobileEditions.ps1 -Version 3.0.14-Preview.3
 ```
 
-Default output goes to `dist`. Use `-TransportRoot` to select an alternate directory containing `lib/arm64-v8a` and `lib/x86_64`. The Assistant build needs neither dependency. Build tools verify the ZXing download, or accept a local pinned JAR via `-QrLibrary`.
+Local builds use your development key and the same package IDs as the three public editions. Use a disposable emulator to avoid signing conflicts with installed releases. Default output goes to `dist`. Use `-TransportRoot` to select an alternate directory containing `lib/arm64-v8a` and `lib/x86_64`.
 
-The install check reads packaged manifests, permissions, providers, assets, native libraries and Android signatures without connecting to a phone. Supply `-PreviousPreview <old.apk>` to check signer continuity for Complete. Local builds use the developer's Preview signing identity. Keep it outside the repository.
+### Signed releases
 
-Preview updates come from the public GitHub prerelease tagged `android-3.0.14-preview.2` with asset names ending in `3.0.14-Preview.2.apk`. Each edition filters the feed by its own name before checking the digest, package, Android version code and signing identity.
+Build all four native ABIs with `./Transport/Build-Core.ps1 -Android -AllAndroidAbis`. Supply the release key password through the process environment variable `ORBIT_APK_PASSWORD`. Keep the signing materials outside version control.
+
+```powershell
+$release = @{
+    Release = $true
+    CheckState = $true
+    SigningKey = $env:ORBIT_SIGNING_KEY
+    SigningLineage = $env:ORBIT_SIGNING_LINEAGE
+    PreviousKey = $env:ORBIT_PREVIOUS_KEY
+}
+foreach ($edition in 'Assistant', 'Messenger', 'Complete') {
+    $network = $edition -ne 'Assistant'
+    ./mobile/android/Build-Preview.ps1 @release -Edition $edition -WithTransport:$network
+    ./mobile/android/Build-Preview.ps1 @release -Edition $edition -WithTransport:$network -Transition
+}
+./mobile/android/Build-Preview.ps1 @release -Classic -WithTransport
+./tests/Check-MobileEditions.ps1
+./tests/Check-MobileEditions.ps1 -Version 3.0.14-Preview.3
+```
+
+The stable release uses tag `android-3.0.15` and version code `30150`. The one-time migration uses the same source with `-Transition`, tag `android-3.0.14-preview.3` and version code `30142`. Publish stable Android assets before the migration prerelease. Keep the Windows release marked Latest.
+
+The APK checks inspect package names, providers, permissions, native libraries and Android signatures offline. Pass `-PreviousStable <old-stable.apk>` and `-PreviousPreview <old-preview.apk>` to verify both signing identities. The [upgrade test](../../tests/Check-MobileUpgrade.ps1) runs only on a blank Android 15 emulator named `OrbitUpgrade35`. Its previous-release folder must contain the original APKs in subdirectories named `v3.0.3`, `v3.0.14` and `android-3.0.14-preview.2`. Use `-Direct` to test skipping the migration APK on a separate blank emulator.

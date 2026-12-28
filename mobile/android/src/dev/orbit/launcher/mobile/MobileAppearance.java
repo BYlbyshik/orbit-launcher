@@ -7,6 +7,9 @@ import org.json.JSONObject;
 import java.util.Locale;
 
 final class MobileAppearance {
+    // Text contrast is queried for every label and tile. Convert each possible
+    // 8-bit channel once instead of performing six powers per comparison.
+    private static final double[] LINEAR = channels();
     static final MobileAppearance DEFAULT = new MobileAppearance(0xFF102127, 0xFF172B34, 0xFF99EBCB, 100, 48, 100, null);
     final int background, surface, accent, opacity, shade, scale;
     final String wallpaper;
@@ -108,12 +111,17 @@ final class MobileAppearance {
     }
 
     private static double luminance(int color) {
-        return .2126 * linear(Color.red(color) / 255.0) + .7152 * linear(Color.green(color) / 255.0) +
-                .0722 * linear(Color.blue(color) / 255.0);
+        return .2126 * LINEAR[Color.red(color)] + .7152 * LINEAR[Color.green(color)] +
+                .0722 * LINEAR[Color.blue(color)];
     }
 
-    private static double linear(double value) {
-        return value <= .04045 ? value / 12.92 : Math.pow((value + .055) / 1.055, 2.4);
+    private static double[] channels() {
+        var table = new double[256];
+        for (int i = 0; i < table.length; i++) {
+            double value = i / 255.0;
+            table[i] = value <= .04045 ? value / 12.92 : Math.pow((value + .055) / 1.055, 2.4);
+        }
+        return table;
     }
 
     static int readColor(String input, int fallback) {

@@ -4,7 +4,8 @@
 param(
     [string] $Folder = (Join-Path $PSScriptRoot '../dist'),
     [string] $Sdk = $env:ANDROID_SDK_ROOT,
-    [string] $Version = '3.0.14-Preview.2',
+    [string] $Version = '3.0.15',
+    [string] $PreviousStable,
     [string] $PreviousPreview
 )
 $ErrorActionPreference = 'Stop'
@@ -14,8 +15,9 @@ $tools = Get-ChildItem (Join-Path $Sdk 'build-tools') -Directory | Where-Object 
 $aapt = Join-Path $tools.FullName 'aapt2.exe'
 $signer = Join-Path $tools.FullName 'apksigner.bat'
 
-function Get-OrbitApkSigner([string] $File) {
-    $result = & $signer verify --print-certs $File
+function Get-OrbitApkSigner([string] $File, [switch] $Legacy) {
+    $sdkFlags = if ($Legacy) { @('--max-sdk-version', '27') } else { @() }
+    $result = & $signer verify --print-certs @sdkFlags $File
     if ($LASTEXITCODE -or ($result -join " ") -notmatch 'certificate SHA-256 digest: ([a-fA-F0-9]{64})') {
         throw "Cannot verify APK signature for $File"
     }
@@ -23,24 +25,36 @@ function Get-OrbitApkSigner([string] $File) {
 }
 
 $previous = if ($PreviousPreview) { Get-OrbitApkSigner (Resolve-Path -LiteralPath $PreviousPreview).Path }
+$signed = if ($PreviousStable) { Get-OrbitApkSigner (Resolve-Path -LiteralPath $PreviousStable).Path }
+$preview = $Version -like '*-Preview.*'
+$code = switch ($Version) { '3.0.14-Preview.3' { 30142 } '3.0.15' { 30150 } }
 $products = @(
     @{ file = 'Mobile'; label = 'Orbit Complete'; id = ''; chat = $true; pcVoice = $true },
     @{ file = 'Assistant'; label = 'Orbit Mobile'; id = '.assistant'; chat = $false; pcVoice = $false },
     @{ file = 'Messenger'; label = 'Orbit Messenger'; id = '.messenger'; chat = $true; pcVoice = $false }
 )
 
+if (!$preview) {
+    $products += @{ file = 'Classic'; label = 'Orbit Classic'; chat = $true; pcVoice = $true }
+}
+
 # aapt2 cannot open absolute paths with some Windows non-ASCII folder names.
 Push-Location -LiteralPath $Folder
 try {
     foreach ($product in $products) {
-        $file = "Orbit-$($product.file)-$Version.apk"
-        $package = "dev.orbit.launcher.mobile$($product.id).preview"
+        $file = if ($preview) { "Orbit-$($product.file)-$Version.apk" }
+            elseif ($product.file -eq 'Mobile') { 'Orbit-Complete.apk' }
+            else { "Orbit-$($product.file).apk" }
+        $package = 'dev.orbit.launcher.mobile'
+        if ($product.file -ne 'Classic') { $package += "$($product.id).preview" }
         $identity = Get-OrbitApkSigner $file
-        if ($product.file -eq 'Mobile' -and $previous -and $identity -ne $previous) {
-            throw 'Orbit Complete no longer uses the previous Preview signer.'
+        if ($signed -and $identity -ne $signed) { throw "$file does not use the stable release signer." }
+        if ($previous -and (Get-OrbitApkSigner $file -Legacy) -ne $previous) {
+            throw "$file does not retain the Android 8 signer."
         }
         $info = (& $aapt dump badging $file) -join "`n"
         if ($LASTEXITCODE -or !$info.Contains("name='$package'") -or
+                ($code -and !$info.Contains("versionCode='$code'")) -or
                 !$info.Contains("versionName='$($Version.ToLowerInvariant())'") -or
                 !$info.Contains("application-label:'$($product.label)'")) {
             throw "Unexpected install identity in $file"
@@ -56,7 +70,9 @@ try {
         }
         $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $file).Path)
         try {
-            foreach ($item in 'assets/lan-call.html','assets/direct-mobile.js','lib/arm64-v8a/liborbit.so','lib/x86_64/liborbit.so') {
+            $content = @('assets/lan-call.html','assets/direct-mobile.js','lib/arm64-v8a/liborbit.so','lib/x86_64/liborbit.so')
+            if (!$preview -or $signed) { $content += 'lib/armeabi-v7a/liborbit.so','lib/x86/liborbit.so' }
+            foreach ($item in $content) {
                 if (($null -ne $archive.GetEntry($item)) -ne $product.chat) { throw "$file has incorrect contents for $item" }
             }
             if (($null -ne $archive.GetEntry('assets/orbit-voice.html')) -ne $product.pcVoice) {

@@ -19,30 +19,29 @@ public final class MobileReleaseChecks {
     }
 
     public static void main(String[] args) throws Exception {
-        String tag = "v3.0.10";
-        String link = MobileRelease.HOME + "/releases/download/" + tag + "/Orbit-Mobile.apk";
+        String tag = "android-3.0.15";
+        String link = MobileRelease.HOME + "/releases/download/" + tag + "/" + MobileRelease.ASSET;
         String sha = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         check(MobileRelease.compare("3.0.10", "3.0.9") > 0);
-        String testTag = "android-3.0.8-preview.1";
+        String testTag = "android-3.0.14-preview.3";
         String edition = args.length == 0 ? "Complete" : args[0];
         check(MobileEdition.CURRENT.name().equalsIgnoreCase(edition));
         check(MobileEdition.CHAT == !edition.equals("Assistant"));
         check(MobileEdition.PANEL == !edition.equals("Messenger"));
-        String prefix = edition.equals("Complete") ? "Mobile" : edition;
-        String testUrl = MobileRelease.HOME + "/releases/download/" + testTag + "/Orbit-" + prefix + "-3.0.8-Preview.1.apk";
-        for (String other : new String[]{"Mobile", "Assistant", "Messenger"}) {
-            if (!other.equals(prefix)) check(MobileRelease.parsePreview(testTag,
-                    testUrl.replace("Orbit-" + prefix, "Orbit-" + other), sha, 3) == null);
+        String profile = edition.equals("Complete") && !MobileReleaseChecks.class.getName().endsWith(".preview.MobileReleaseChecks")
+                ? "Classic" : edition;
+        check(MobileRelease.ASSET.equals("Orbit-" + profile + ".apk"));
+        check(MobileRelease.compare("3.0.15", MobileRelease.installedBase("3.0.14-preview.3")) > 0);
+        check(MobileRelease.installedBase("3.0.15").equals("3.0.15"));
+        for (String other : new String[]{"Mobile", "Classic", "Complete", "Assistant", "Messenger"}) {
+            if (!other.equals(profile)) check(MobileRelease.parse(tag, link.replace(MobileRelease.ASSET, "Orbit-" + other + ".apk"), sha, 3) == null);
         }
-        check(MobileRelease.parsePreview(testTag, testUrl, sha, 3).version.equals("3.0.8-preview.1"));
-        check(MobileRelease.compare("3.0.8-preview.10", "3.0.8-preview.9", true) > 0);
-        check(MobileRelease.compare("3.0.8-preview.1", "3.0.9-preview.1", true) < 0);
-        check(MobileRelease.parse(testTag, testUrl, sha, 3) == null);
-        check(MobileRelease.parsePreview(tag, link, sha, 3) == null);
-        check(MobileRelease.parsePreview(testTag, testUrl + "?x", sha, 3) == null);
-        check(MobileRelease.parsePreview(testTag, testUrl, "", 3) == null);
-        check(MobileRelease.previewFile("android-3.0.8-preview.01") == null);
-        check(MobileRelease.previewFile("android-3.0.8-preview.0") == null);
+        for (String ignored : new String[]{testTag, "v3.0.16", "android-3.0.015", "android-3.0.16-rc.1", "3.0.16", ""}) {
+            check(!MobileRelease.stableTag(ignored));
+            check(MobileRelease.parse(ignored, link.replace(tag, ignored), sha, 3) == null);
+        }
+        check(!MobileRelease.stableTag(null));
+        check(MobileRelease.stableTag(tag));
         check(MobileRelease.compare("3.0.0", "3.0.0") == 0);
         check(MobileRelease.compare("3.3.50", "4.0.0") < 0);
         check(MobileRelease.parse(tag + "-rc1", link, sha, 3) == null);

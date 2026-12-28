@@ -39,7 +39,6 @@ final class MobileUpdates implements AutoCloseable {
     private final SharedPreferences preferences;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final String version;
-    private final boolean preview;
     private volatile boolean closed;
     private boolean foreground, busy, ready;
     private MobileRelease next;
@@ -53,16 +52,17 @@ final class MobileUpdates implements AutoCloseable {
         String current;
         try { current = owner.getPackageManager().getPackageInfo(owner.getPackageName(), 0).versionName; }
         catch (PackageManager.NameNotFoundException failure) { current = ""; }
-        version = current;
-        preview = owner.getPackageName().endsWith(".preview");
-        if (preview) detail = "Канал Preview. Обновления из GitHub устанавливаются с вашего подтверждения.";
+        version = current == null ? "" : current;
+        if (version.equals("3.0.14-preview.3"))
+            detail = "Переход на стабильный канал. Установка сохранит ваши данные.";
     }
 
     void foreground(boolean visible) {
         foreground = visible;
         if (!visible) return;
         paint();
-        long elapsed = System.currentTimeMillis() - preferences.getLong("attempt", 0);
+        long elapsed = version.equals(preferences.getString("checkedVersion", ""))
+                ? System.currentTimeMillis() - preferences.getLong("attempt", 0) : DAY;
         if (preferences.getBoolean("daily", true) && (elapsed >= DAY || elapsed < 0)) check(false);
     }
 
@@ -78,7 +78,7 @@ final class MobileUpdates implements AutoCloseable {
         scroll.setBackground(MobileConnections.glass(owner, owner.connectionTheme(), 24, false));
         scroll.addView(page);
         page.addView(owner.label("Обновления", 22, MainActivity.PAPER, true));
-        owner.add(page, owner.label((preview ? MobileEdition.CURRENT.label : "Orbit Mobile") + "  ·  " + version, 14, MainActivity.MINT, true), 6);
+        owner.add(page, owner.label(MobileEdition.CURRENT.label + "  ·  " + version, 14, MainActivity.MINT, true), 6);
         status = owner.label("", 14, MainActivity.PAPER, false);
         owner.add(page, status, 16);
         action = owner.button("", true, v -> {
@@ -134,7 +134,7 @@ final class MobileUpdates implements AutoCloseable {
         if (busy || closed) return;
         busy = true;
         detail = "Проверяем релизы на GitHub…";
-        preferences.edit().putLong("attempt", System.currentTimeMillis()).apply();
+        preferences.edit().putString("checkedVersion", version).putLong("attempt", System.currentTimeMillis()).apply();
         paint();
         worker.execute(() -> {
             try {
@@ -185,8 +185,8 @@ final class MobileUpdates implements AutoCloseable {
         throw new IOException();
     }
 
-    private MobileRelease latest() throws Exception {
-        var http = connect(new URL(API), false);
+    private JSONArray releasePage(int page) throws Exception {
+        var http = connect(new URL(API + "&page=" + page), false);
         JSONArray releases;
         try (var input = http.getInputStream(); var data = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[16384];
@@ -196,30 +196,43 @@ final class MobileUpdates implements AutoCloseable {
             }
             releases = new JSONArray(data.toString("UTF-8"));
         } finally { http.disconnect(); }
+        return releases;
+    }
+
+    private MobileRelease latest() throws Exception {
+        // Android and Windows share one feed. Scan older pages only if desktop releases
+        // have pushed all Android packages off the first page.
+        for (int page = 1; page <= 4 && !closed; page++) {
+            var releases = releasePage(page);
+            MobileRelease best = bestOnPage(releases);
+            if (best != null) {
+                if (MobileRelease.compare(best.version, MobileRelease.installedBase(version)) > 0) return best;
+                return null;
+            }
+            if (releases.length() < 15) break;
+        }
+        throw new IOException("No stable Android package in the release feed");
+    }
+
+    private static MobileRelease bestOnPage(JSONArray releases) throws IOException, org.json.JSONException {
         MobileRelease best = null;
-        String installed = !preview && version.contains("-") ? "0.0.0" : version;
-        boolean found = false;
         for (int i = 0; i < releases.length(); i++) {
             var item = releases.getJSONObject(i);
-            if (item.optBoolean("draft", true) || item.optBoolean("prerelease", !preview) != preview) continue;
+            if (item.optBoolean("draft", true) || item.optBoolean("prerelease", true)) continue;
             String tag = item.optString("tag_name");
-            String name = preview ? MobileRelease.previewFile(tag) : MobileRelease.ASSET;
-            if (name == null) continue;
+            if (!MobileRelease.stableTag(tag)) continue;
             var assets = item.optJSONArray("assets");
             if (assets == null) continue;
             for (int a = 0; a < assets.length(); a++) {
                 var asset = assets.getJSONObject(a);
-                if (!name.equals(asset.optString("name")) || !"uploaded".equals(asset.optString("state"))) continue;
+                if (!MobileRelease.ASSET.equals(asset.optString("name")) || !"uploaded".equals(asset.optString("state"))) continue;
                 String url = asset.optString("browser_download_url"), digest = asset.optString("digest");
                 long size = asset.optLong("size");
-                var release = preview ? MobileRelease.parsePreview(tag, url, digest, size)
-                        : MobileRelease.parse(tag, url, digest, size);
+                var release = MobileRelease.parse(tag, url, digest, size);
                 if (release == null) throw new IOException();
-                found = true;
-                if (MobileRelease.compare(release.version, best == null ? installed : best.version, preview) > 0) best = release;
+                if (best == null || MobileRelease.compare(release.version, best.version) > 0) best = release;
             }
         }
-        if (!found) throw new IOException();
         return best;
     }
 

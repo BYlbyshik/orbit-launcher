@@ -14,7 +14,7 @@ import java.io.FileNotFoundException;
 
 // The installer receives a temporary read grant to this one private cache entry.
 public final class MobileUpdateProvider extends ContentProvider {
-    static final Uri URI = Uri.parse("content://dev.orbit.launcher.mobile.updates/Orbit-Mobile.apk");
+    static final Uri URI = Uri.parse("content://dev.orbit.launcher.mobile.updates/" + MobileRelease.ASSET);
     static final String MIME = "application/vnd.android.package-archive";
 
     static File file(Context context) { return new File(context.getCacheDir(), MobileRelease.ASSET); }
