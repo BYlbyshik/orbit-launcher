@@ -20,7 +20,7 @@ The text transport supports direct IPv4 connections on a local network or on exi
 
 Each code contains a device's public certificate fingerprint and current addresses. The fingerprint is the persistent ID for that Windows profile. Both ends verify the other device's certificate before exchanging messages. Only devices added as contacts can send messages. The private key is kept in the current user's Windows certificate store. Chat history and messages waiting to send stay in the Orbit profile on each PC.
 
-You can write to existing contacts and groups while the network is off. Orbit saves the message before clearing the composer and retries after the network is available. The chat shows whether the message is queued or acknowledged. Right-click a queued message to try again or cancel further attempts. Right-click a message or attachment and choose **Удалить у себя…** to remove it from this history. Removing a queued item cancels further delivery attempts. The other participants keep their delivered copies, and files saved outside the chat stay on disk. Accepted photos appear in the transcript. Click a photo to open the full image.
+You can write to existing contacts and groups while the network is off. Orbit saves the message before clearing the composer and retries after the network is available. The chat shows whether the message is queued or acknowledged. Right-click a queued message to try again or cancel further attempts. Right-click a message or attachment and choose **Delete for me…** (`Удалить у себя…`) to remove it from this history. Removing a queued item cancels further delivery attempts. The other participants keep their delivered copies, and files saved outside the chat stay on disk. Accepted photos appear in the transcript. Click a photo to open the full image.
 
 Incoming messages add an unread count beside the conversation and on Chats in the launcher footer. Orbit clears the count after you reach the latest messages in the active conversation window. Read status stays on this PC.
 
@@ -28,7 +28,7 @@ Resize the chat window to switch between two panes and one pane. Use the back ar
 
 ![Orbit chat showing an unread count beside a fictional contact](screenshots/chat-unread.png)
 
-Right-click a contact and choose **Имя у меня…** to give them a nickname in your Orbit profile. Choose **Вернуть имя из профиля** to remove it. Orbit sends profile name changes to connected contacts and checks names when connecting. The chat window shows a notice when a profile name changes. Your local nicknames stay private.
+Right-click a contact and choose **Local nickname…** (`Имя у меня…`) to give them a nickname in your Orbit profile. Choose **Restore profile name** (`Вернуть имя из профиля`) to remove it. Orbit sends profile name changes to connected contacts and checks names when connecting. The chat window shows a notice when a profile name changes. Your local nicknames stay private.
 
 ## Island and call controls
 
@@ -54,7 +54,7 @@ Nearby search uses IPv4 multicast on UDP 32719 and direct pairing on TCP 32719. 
 
 Use the speaker button on a participant's card to set their voice volume from 0% to 200% on your device. The incoming voice limiter reduces sudden peaks before playback. The boost for one participant does not change how other participants hear them.
 
-Choose a source with audio in the Windows screen-sharing picker to share its sound. Open the demonstration to hear that audio. Closing the viewer stops its audio while the call stays active. The viewer opens in a framed window roughly 85% of the monitor work area. **Скрыть показ** stops sending that viewer this screen stream when both participants use an updated Orbit. Choose **Смотреть показ** to resume it.
+Choose a source with audio in the Windows screen-sharing picker to share its sound. Open the demonstration to hear that audio. Closing the viewer stops its audio while the call stays active. The viewer opens in a framed window roughly 85% of the monitor work area. **Hide stream** (`Скрыть показ`) stops sending that viewer this screen stream when both participants use an updated Orbit. Choose **Watch stream** (`Смотреть показ`) to resume it.
 
 ![Orbit call window with fictional contacts](screenshots/call.png)
 ![Orbit call window in its compact layout](screenshots/call-compact.png)

@@ -1,6 +1,6 @@
 # Orbit Mobile 3.0.8 Preview 1
 
-[Download the Android APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.8-preview.1/Orbit-Mobile-3.0.8-Preview.1.apk) · [Windows 3.0.8](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.8) · [Инструкция на русском](#ru)
+[Download the Android APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.8-preview.1/Orbit-Mobile-3.0.8-Preview.1.apk) · [Windows 3.0.8](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.8) · [Phone setup](#phone-setup)
 
 Android 8 or later, ARM64 or x86-64. Install this APK directly over Orbit Preview 3.0.5. The stable app keeps its own identity, data and settings. From this build onwards, **Updates** can check GitHub for newer Android previews. Download and installation both require your action. Orbit checks the release URL, file digest, package, version and Android signing history.
 
@@ -20,16 +20,16 @@ The Android client uses Telegram to exchange encrypted connection information. T
 
 <a id="ru"></a>
 
-## Как настроить на телефоне
+## Phone setup
 
-1. Установите APK поверх прежней Preview. Стабильная версия останется рядом. Следующие сборки Preview можно будет проверять в разделе **Обновления**.
-2. В разделе **Сети** создайте общую сеть или войдите по коду. Сверьте код с другом и выберите **Только Orbit** для чата и звонков. Доступ по VPN настраивается отдельно для каждого участника.
-3. Откройте **Сети → Координация → Автосвязь**. При следующем открытии Orbit телефон вернётся в последнюю сеть. Если нажали **Отключиться**, выберите сохранённый профиль в меню **Сменить сеть**.
-4. Для возврата по Wi-Fi войдите в сеть через подтверждённый локальный контакт. Оставьте локальные чаты включёнными с обеих сторон. После ручного обмена кодами у Orbit может ещё не быть связи между участником сети и локальным контактом.
-5. Для разных сетей нажмите **Настроить бота**. Создайте отдельного бота на каждом устройстве. Включите у обоих **Bot-to-Bot Communication Mode** в [BotFather](https://t.me/BotFather). Пока друг на связи, нажмите **Запросить привязку** и подтвердите запрос на втором устройстве. Токен никому не отправляйте.
-6. Если для Telegram нужен прокси, откройте **Координация → Прокси → SOCKS5**. Укажите адрес и порт. Заполните оба поля авторизации или оставьте их пустыми. Нажмите **Проверить**, затем **Сохранить**. Адрес `127.0.0.1` относится к самому телефону.
+1. Install the APK over the previous preview. The stable app stays installed alongside it. Use **Updates** (`Обновления`) to check for later preview builds.
+2. In **Networks** (`Сети`), create a shared network or join with a code. Verify it with your friend and choose **Orbit only** (`Только Orbit`) for messaging and calls. Set VPN access separately for each member.
+3. Enable **Networks → Coordination → Automatic reconnection** (`Сети → Координация → Автосвязь`). The next time you open Orbit, your phone will return to the last network. If you selected **Disconnect** (`Отключиться`), choose the saved profile under **Switch network** (`Сменить сеть`).
+4. To reconnect over Wi-Fi, join through a verified local contact. Keep local chats enabled on both devices. After a manual code exchange, Orbit may still need to associate a network member with a local contact.
+5. For devices on different networks, tap **Set up bot** (`Настроить бота`). Create a separate bot on each device. In [BotFather](https://t.me/BotFather), enable **Bot-to-Bot Communication Mode** for both. With your friend online, tap **Request pairing** (`Запросить привязку`) and approve the request on the other device. Never share your token.
+6. If Telegram needs a proxy, open **Coordination → Proxy → SOCKS5** (`Координация → Прокси → SOCKS5`). Enter the address and port. Fill in both authentication fields or leave both blank. Tap **Test** (`Проверить`), then **Save** (`Сохранить`). The address `127.0.0.1` refers to the phone itself.
 
-Для работы без создателя друзья должны один раз подтвердить соединение друг с другом. При смене интернета боты помогают им найти новый прямой маршрут. Если Android остановил приложение, откройте Orbit снова. Разрешения VPN сохраняются, создание туннеля требует отдельного действия.
+To connect without the creator online, friends must verify their own connection once. If their internet connection changes, the bots help them find a new direct route. Reopen Orbit if Android stops the app. VPN permissions persist, but starting the tunnel requires a separate action.
 
 ## Verification
 

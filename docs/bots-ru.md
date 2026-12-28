@@ -1,98 +1,106 @@
-# Автосвязь Orbit через Telegram
+# Reconnect Orbit devices with Telegram
 
-После первой ручной сверки Orbit запоминает сеть и подтверждённые устройства. На обоих ПК откройте **Сети → Настройки сети** и включите **Возвращаться в эту сеть при запуске Orbit**. При следующем запуске Orbit проверит устройства заново без ввода кодов. Запуск самого Orbit при входе в Windows настраивается отдельно.
+After you verify a connection for the first time, Orbit remembers the network and the devices you approved. On both PCs, open **Networks → Network settings** (`Сети → Настройки сети`) and turn on **Return to this network when Orbit starts** (`Возвращаться в эту сеть при запуске Orbit`). Orbit will check those devices again at startup without asking for new codes. Starting Orbit at Windows sign-in is a separate setting.
 
-- **В одной локальной сети** достаточно, чтобы у обоих работал локальный чат, а сохранённый контакт был доступен. Если локальный чат выключен или нет пути к другу, одного сохранённого имени недостаточно.
-- **В разных сетях** привяжите по одному боту на каждом ПК. Координация передаёт зашифрованные данные для поиска нового прямого пути после перезапуска, смены Wi-Fi или IP. Голос, демонстрация и VPN идут напрямую. Для резервной доставки текста нужно отдельное согласие. Если в сети трое, привяжите друг к другу и тех двух друзей, которые хотят оставаться на связи после выхода создателя.
-- **Отключиться** останавливает возврат до повторного открытия сети. Для одного друга можно выбрать паузу в меню участника. После возврата доступ к VPN останется прежним, запуск адаптера требует отдельного действия.
-- **Адаптер прямой связи** позволяет выбрать Wi-Fi или Ethernet для новых соединений этой сети вместо системного маршрута. Изменение действует на этом ПК, для действующего соединения понадобится переподключение. Если VPN запрещает трафик вне туннеля, выбор адаптера не отменит этот запрет.
+## Choose a reconnection method
 
-![Возврат и адаптер прямой связи](screenshots/3.0.8-network-settings.png)
+- **On the same LAN**, both devices need local chat enabled and a reachable saved contact. A saved name alone is insufficient. Orbit checks available local networks before trying the paired bots.
+- **On different networks**, connect a separate Telegram bot on each PC. The bots exchange encrypted connection details to help Orbit find a new direct route after a restart, a Wi-Fi change, or a new IP address. Voice, screen sharing, and VPN traffic travel directly between devices. Both people must agree separately to fallback text delivery.
+- **In a group**, pair devices that need to reconnect independently. For example, in a three-person network, the two guests should pair with each other to stay connected when the creator goes offline.
 
-## Как понять, где остановилось восстановление
+**Disconnect** (`Отключиться`) stops automatic reconnection until you reopen the network. To pause reconnection for one friend, use that member's menu. A pause applies to both local and bot-assisted recovery. Reconnecting preserves VPN permissions. Starting the VPN adapter takes a separate action.
 
-Откройте **Сети → Координация** на обоих устройствах. Вверху показано состояние вашего бота, под именем каждого друга — ход восстановления этой пары. Время указано по часам устройства. Закрывать сеть и удалять профиль для повторной попытки не нужно.
+On Windows, **Direct connection adapter** (`Адаптер прямой связи`) lets you choose Wi-Fi or Ethernet for new connections in the selected network. This setting applies only to the current PC. Reconnect for it to take effect on an existing session. A VPN policy that blocks traffic outside the tunnel still applies.
 
-Если в Orbit 3.0.11 на Windows форма возвращается к началу без ошибки на шаге **Telegram** или **Webhook**, обновитесь до версии 3.0.12 или новее и повторите подключение в той же сети. Пересоздавать сеть или выпускать новый токен из-за такого сброса не нужно.
+![Reconnection settings and direct connection adapter](screenshots/3.0.8-network-settings.png)
 
-В Windows подключение своего бота разделено на четыре шага.
+## 1. Connect your own bot
 
-1. **Токен.** Orbit проверяет формат и настройки на вашем устройстве. Вставьте только токен целиком, без ссылки, кавычек и команды.
-2. **Telegram · getMe.** Orbit запрашивает данные вашего бота. При ошибке соединения проверьте маршрут в **Прокси**. Проверка маршрута не использует токен. Если Telegram отклонил токен, возьмите актуальный в BotFather.
-3. **Webhook · getWebhookInfo.** Если бот уже передаёт события другому приложению, используйте отдельного бота. Orbit не отключает чужую интеграцию.
-4. **Профиль.** Orbit сохраняет настройки на этом ПК. При ошибке проверьте свободное место и доступ к профилю Windows.
+Each person should complete these steps on their own PC under **Networks → Coordination** (`Сети → Координация`).
 
-После подключения отдельно показывается **приём сигналов · getUpdates**. Проверка может ждать активную привязку. Конфликт возможен, если несколько приложений одновременно получают сообщения одного бота. Не присылайте токен или пароль прокси для диагностики. Достаточно названия этапа и текста ошибки.
+1. Choose **Open BotFather** (`Открыть BotFather`) to open Telegram's official [@BotFather](https://t.me/BotFather).
+2. Send `/newbot`, choose a name, and enter a unique username ending in `bot`.
+3. Open the bot's settings in BotFather. Enable **Bot-to-Bot Communication Mode** on [both bots](https://core.telegram.org/bots/features#bot-to-bot-communication) for private exchanges.
+4. Copy the token from BotFather's reply. Paste it into Orbit and choose **Connect** (`Подключить`). Wait for your bot's name and the connected status (`на связи`). **Keep the token private.** Your friend needs only their own token.
 
-| Что вы видите | Что это значит и что проверить |
-|---|---|
-| Поиск в локальной сети | Сначала Orbit пробует известный контакт в доступных сетях локального чата. Если локальный путь недоступен, привязанные боты помогают найти другой. Ручная пауза сохраняется для обоих путей. |
-| Ошибка проверки или приёма у вашего бота | На этом устройстве проверьте доступ к Telegram и SOCKS5. При конфликте проверьте, где ещё запущен тот же бот. |
-| Telegram принял запрос, ответа нет | Отправка на стороне Telegram прошла. Факт получения у друга пока неизвестен. Сравните время последних проверенных сигналов на двух устройствах и проверьте приём на обоих. |
-| У друга виден свежий сигнал от вас | Запрос дошёл. Проверьте отправку ответа на его устройстве и приём на вашем. |
-| Ответ получен, прямого пути нет | Проверьте совпадение режима сети, доступность выбранного сетевого адаптера и возможность прямого соединения. Повторите после смены сети. |
-| Не совпал код сверки | Остановите попытку и свяжитесь с другом по независимому каналу. Подтверждайте только полное совпадение кода. |
-
-### Обмен кодами для той же сети
-
-1. Откройте сохранённую сеть на обоих устройствах. На ПК рядом с именем друга выберите **••• → Код восстановления → Создать код восстановления**. На Android откройте действия участника и выберите восстановление по коду.
-2. Передайте код **OG3** лично. На ПК друг может вставить его в том же окне у вашего имени, на телефоне — через **Ввести код**. Друг возвращает вам ответ **GA3**. Коды содержат данные подключения, не публикуйте их.
-3. Введите ответ, сравните три группы символов голосом и подтвердите восстановление с обеих сторон. Если срок истёк, создайте новый код.
-
-Код привязан к уже подтверждённому устройству и конкретной сети. Он не заменит утраченный профиль. До подтверждения можно отменить обмен и продолжать пользоваться действующей связью. При переключении канала текущая передача или звонок могут прерваться. Адреса и разрешения останутся прежними. На Android при смене подключения может потребоваться снова включить VPN.
-
-## 1. Подключите своего бота
-
-Откройте **Сети → Координация**. Каждый выполняет эти шаги на своём ПК.
-
-1. Нажмите **Открыть BotFather**. Это официальный [@BotFather](https://t.me/BotFather).
-2. Отправьте `/newbot`, задайте имя и уникальное имя пользователя с окончанием `bot`.
-3. Откройте настройки этого бота в BotFather. Включите **Bot-to-Bot Communication Mode**. Для личного обмена эта настройка нужна [обоим ботам](https://core.telegram.org/bots/features#bot-to-bot-communication).
-4. Скопируйте свой токен из ответа BotFather, вставьте его в поле Orbit и нажмите **Подключить**. Дождитесь имени своего бота со статусом «на связи». Сохраните токен в тайне. Orbit не просит присылать его другу.
-
-![Подключение бота в Orbit](screenshots/3.0.8-setup.png)
+![Connecting a Telegram bot to Orbit](screenshots/3.0.8-setup.png)
 
 <a id="proxy"></a>
-### SOCKS5 и Cloudflare One Client
 
-В Orbit для Windows 3.0.8 откройте **Сети → Координация → Прокси**. Настройка действует только для Telegram-бота этой сети на текущем ПК. Можно настроить её до ввода токена.
+### SOCKS5 and Cloudflare One Client
 
-1. Выберите **SOCKS5** и укажите адрес с портом. Логин и пароль вводятся в отдельные поля. Оставьте оба пустыми, если прокси работает без авторизации.
-2. Если в профиле устройства [Cloudflare One Client](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/configure/modes/#local-proxy-mode) включён **Local proxy** с протоколом MASQUE, нажмите **Cloudflare One Client**. Кнопка заполняет стандартный адрес `127.0.0.1:40000`. Если в профиле указан другой порт, замените его. Профилем управляет администратор Zero Trust. В режиме полного туннеля этот локальный порт может быть недоступен.
-3. Нажмите **Проверить**, затем **Сохранить**. Проверка обращается к Telegram без токена бота. Сохранение применяет выбор и оставляет привязки друзей. При отключении прокси Orbit не переключится сам на прямой маршрут.
-4. Чтобы убрать SOCKS5, выберите **Система** для настроек Windows или **Напрямую** для подключения без системного прокси. Оба режима учитывают сетевые маршруты Windows, включая активный VPN.
+In Orbit for Windows 3.0.8, open **Networks → Coordination → Proxy** (`Сети → Координация → Прокси`). The setting applies only to the selected network's Telegram bot on this PC. You can set it before entering the token.
 
-![Локальный SOCKS5 Cloudflare One Client](screenshots/3.0.8-cloudflare.png)
+1. Choose **SOCKS5**. Enter the address and port, then fill in the separate username and password fields. Leave both credentials blank if the proxy does not require authentication.
+2. If your [Cloudflare One Client](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/configure/modes/#local-proxy-mode) device profile uses **Local proxy** with MASQUE, choose **Cloudflare One Client**. This fills in `127.0.0.1:40000`. If your profile uses a different port, enter it instead. Your Zero Trust administrator manages the device profile. The local port may be unavailable in full-tunnel mode.
+3. Choose **Test** (`Проверить`), then **Save** (`Сохранить`). The test contacts Telegram without using the bot token. Saving keeps your friend pairings. If the proxy goes offline, Orbit does not automatically switch to a direct connection.
+4. To stop using SOCKS5, choose **System** (`Система`) to follow Windows proxy settings or **Direct** (`Напрямую`) to connect without the system proxy. Both modes use Windows network routes, including any active VPN.
 
-![SOCKS5 с паролем](screenshots/3.0.8-socks5.png)
+![Cloudflare One Client local SOCKS5 settings](screenshots/3.0.8-cloudflare.png)
 
-## 2. Один отправляет запрос, второй принимает
+![SOCKS5 with password authentication](screenshots/3.0.8-socks5.png)
 
-Если вы уже видите друг друга в «Сетях» и оба на связи, сразу переходите к привязке.
+## 2. Pair the two devices
 
-Если вы только общаетесь по локальной сети, добавьте друг друга в «Чатах». Один создаёт сеть Orbit и включает **Показывать друзьям**. Второй открывает **Сети → Сети друзей → Запросить вход**. После одобрения сверьте код и выберите **Только Orbit**. Если потом планируете пользоваться разными интернет-подключениями, настройте **Через интернет** и STUN на обоих ПК.
+If both people already appear online in **Networks**, go straight to the pairing request.
 
-- **Первый ПК** — в **Координации** рядом с другом нажмите **Запросить привязку**.
-- **Второй ПК** — откройте запрос и проверьте имя друга. Нажмите **Принять привязку**.
-- Убедитесь, что у обоих появилась надпись **автосвязь включена**. Имена ботов и данные для повторного соединения передаются автоматически по подтверждённому каналу.
-- Если вы хотите так подключать всех подтверждённых участников, включите **Автопривязка подтверждённых устройств** на обоих ПК. Для отдельных друзей достаточно запроса.
-- Для восстановления после перезапуска приложения включите **Запускать координацию вместе с Orbit** на обоих ПК.
+If you currently use only local chat, add each other in **Chats** (`Чаты`). One person creates an Orbit network and turns on **Show to friends** (`Показывать друзьям`). The other person opens **Networks → Friends' networks → Request access** (`Сети → Сети друзей → Запросить вход`). Once approved, compare the verification code and choose **Orbit Network** (`Только Orbit` in older builds). To reconnect across different internet connections later, configure **Over the internet** (`Через интернет`) and STUN on both PCs.
 
-![Пример запроса между тестовыми профилями](screenshots/3.0.7-request.png)
+1. **First PC** — open **Coordination** and choose **Request pairing** (`Запросить привязку`) next to your friend's name.
+2. **Second PC** — open the request, check the friend's name, and choose **Accept pairing** (`Принять привязку`).
+3. **Both PCs** — check that automatic reconnection is enabled (`автосвязь включена`). Orbit exchanges bot names and reconnection details automatically over the verified channel.
 
-![Статус после успешной привязки](screenshots/3.0.7-ready.png)
+To pair all verified members this way, turn on **Automatically pair verified devices** (`Автопривязка подтверждённых устройств`) on both PCs. For individual friends, a pairing request is enough. To resume after an app restart, enable **Start coordination with Orbit** (`Запускать координацию вместе с Orbit`) on both PCs.
 
-## 3. Если сменился Wi-Fi или связь не вернулась
+![A pairing request between test profiles](screenshots/3.0.7-request.png)
 
-Сохраните прежнюю сеть в **Мои сети**. При восстановлении интернета Orbit повторит попытку. Дождитесь подключения к Telegram. Боты помогают найти прямой маршрут. Если его блокирует роутер или провайдер, сама координация трафик игры не передаст.
+![Status after successful pairing](screenshots/3.0.7-ready.png)
 
-| Что видно | Что сделать |
+## 3. Restore a connection after changing Wi-Fi
+
+Keep the existing network in **My networks** (`Мои сети`). Orbit retries when internet access returns. Wait for Telegram to connect. The bots help find a direct route. If a router or internet provider blocks that route, coordination cannot relay game traffic.
+
+| Status | Next step |
 | --- | --- |
-| Без автосвязи | Подключитесь один раз в старой сети и примите запрос на втором ПК. |
-| Ждём согласия | Другу нужно открыть «Координацию» и подтвердить запрос. |
-| Автосвязь на паузе | На ПК, где включили паузу, нажмите **Возобновить**. |
-| Бот отключён | Подключите сохранённого бота. Проверьте доступ к Telegram и режим общения между ботами. |
-| Восстанавливаем связь | Проверьте, что оба ПК используют прежние профили, оба бота доступны, в настройках сети совпадает режим. Нажмите **Повторить**. |
-| Два одинаковых ника | Сравните ID под именем с «Мой ID» в шапке у друга. Это разные профили. Не переносите разрешения по совпадению имени. |
+| No automatic reconnection | Connect once in the existing network and accept the request on the second PC. |
+| Waiting for approval | Ask your friend to open **Coordination** and approve the request. |
+| Automatic reconnection paused | Choose **Resume** (`Возобновить`) on the PC where you paused it. |
+| Bot disconnected | Reconnect the saved bot. Check Telegram access and the bot-to-bot communication setting on both bots. |
+| Reconnecting | Check that both PCs are using their original profiles, both bots are reachable, and the network modes match. Choose **Retry** (`Повторить`). |
+| Two identical display names | Compare the ID under each name with **My ID** (`Мой ID`) in your friend's header. These are different profiles. A matching name is insufficient to transfer permissions. |
 
-Используйте **••• → Забыть на этом ПК** только для точно определённой старой связи. Если это старая регистрация, администратор может отдельно исключить её из сети. Смена Wi-Fi сама по себе не требует удаления сети, нового приглашения или повторной выдачи доступа к VPN.
+Use **••• → Forget on this PC** (`Забыть на этом ПК`) only after identifying the old connection by ID. The administrator can remove an obsolete registration separately. A Wi-Fi change alone requires no new invitation, network deletion, or change to VPN permissions.
+
+## Find where recovery stopped
+
+Open **Networks → Coordination** on both devices. The top section shows your own bot's status. The text under each friend's name tracks recovery for that pair. Each device uses its local clock for timestamps. You can retry while keeping the network open and the profile intact.
+
+If Orbit 3.0.11 for Windows returns to the start of the form without an error during **Telegram** or **Webhook**, update to 3.0.12 or later and reconnect in the same network. Keep the existing network and token.
+
+### Check the four setup stages on Windows
+
+1. **Token** — Orbit checks the token format and local settings. Paste the complete token alone, without a link, quotes, or a command.
+2. **Telegram · `getMe`** — Orbit requests your bot's details. If the connection fails, test the route in **Proxy**. This test does not use your token. If Telegram rejects the token, get the current one from BotFather.
+3. **Webhook · `getWebhookInfo`** — if another app already receives events from this bot, use a separate bot. Orbit leaves the other integration in place.
+4. **Profile** — Orbit saves the settings on this PC. If this fails, check free disk space and access to your Windows profile.
+
+After setup, **Receiving signals · `getUpdates`** appears separately. The check may wait for an active pairing. Two apps receiving messages from the same bot can conflict. When reporting an issue, share the stage name and error text. Keep the bot token and proxy password private.
+
+### Compare the two devices
+
+| What you see | What to check |
+| --- | --- |
+| Searching the local network | Orbit tries the saved contact on available local chat networks first. Paired bots help find another path if the local one fails. A manual pause applies to both paths. |
+| Your bot failed verification or cannot receive signals | Check access to Telegram and SOCKS5 on this device. If a conflict appears, check where else the same bot is running. |
+| Telegram accepted the request, but there is no reply | Delivery to your friend is still unconfirmed. Compare the times of the last verified signals on both devices and check reception at each end. |
+| Your friend sees a recent signal from you | The request arrived. Check whether their device sent the reply and whether yours received it. |
+| A reply arrived, but there is no direct route | Check that both network modes match, the selected adapter is available, and a direct connection is possible. Retry after switching networks. |
+| Verification codes differ | Stop the attempt and contact your friend through an independent channel. Confirm only if the entire code matches. |
+
+## Exchange recovery codes for an existing network
+
+1. Open the saved network on both devices. On Windows, choose **••• → Recovery code → Create recovery code** (`Код восстановления → Создать код восстановления`) next to your friend's name. On Android, open the member actions and choose recovery by code.
+2. Send the **OG3** code privately. Your friend can paste it in the same window next to your name on Windows or choose **Enter code** (`Ввести код`) on Android. They should return the **GA3** response privately. The codes contain connection details. Keep them out of public posts.
+3. Enter the response, compare the three groups of characters aloud, and confirm recovery on both devices. Generate another code if the first expires.
+
+Each code is tied to a previously verified device and a specific network. It cannot replace a lost profile. You can cancel before confirmation and keep using the existing connection. Switching channels can interrupt an active transfer or call. Addresses and permissions stay the same. On Android, you may need to turn VPN back on after switching.

@@ -13,17 +13,17 @@ This Android build runs alongside the stable app. The preview has its own contac
 
 The main screen has three destinations. Pairing with a PC is optional.
 
-- **Чаты** opens your independent contact list for an existing LAN or VPN.
-- **Прямая связь** lets two devices send messages, voice notes and files, or make a call. Create an invitation on one device, return the answer and check all three groups of symbols together. Select **Через интернет** on both devices for different networks. The STUN service learns the requesting address and port.
-- **Сети** opens saved PC and phone networks. Use the same Windows and Android preview generation for friend discovery. To create a network, name it and choose whether connected friends can see its name. For a private network, turn visibility off and send an invitation directly. Treat codes as private.
+- **Chats** opens your independent contact list for an existing LAN or VPN.
+- **Direct connection** lets two devices send messages, voice notes and files, or make a call. Create an invitation on one device, return the answer and check all three groups of symbols together. Select **Over the internet** on both devices for different networks. The STUN service learns the requesting address and port.
+- **Networks** opens saved PC and phone networks. Use the same Windows and Android preview generation for friend discovery. To create a network, name it and choose whether connected friends can see its name. For a private network, turn visibility off and send an invitation directly. Treat codes as private.
 
-Friends can request access through an existing direct conversation or a local contact. Orbit sends the network invitation and response after approval. Always compare the verification text with your friend before you confirm. Pick **Только чат** for messaging alone. Choose **Чат и доступ по VPN** only for participants you want to connect over IP.
+Friends can request access through an existing direct conversation or a local contact. Orbit sends the network invitation and response after approval. Always compare the verification text with your friend before you confirm. Pick **Chat only** for messaging alone. Choose **Chat and VPN access** only for participants you want to connect over IP.
 
 ## VPN and saved profiles
 
-Grant access to each person separately. Both participants enable VPN on their own devices. Android shows its VPN approval prompt when required. An existing VPN may be disconnected by Android. Orbit requests routes to individual approved peer addresses. VPN permissions can be changed through **Доступ**. If the set of connected routes changes, review the participants and start VPN again. You can stop the service from its notification.
+Grant access to each person separately. Both participants enable VPN on their own devices. Android shows its VPN approval prompt when required. An existing VPN may be disconnected by Android. Orbit requests routes to individual approved peer addresses. VPN permissions can be changed through **Access**. If the set of connected routes changes, review the participants and start VPN again. You can stop the service from its notification.
 
-Use **Сменить сеть** to create another network or return to an existing one. One network is active at a time. Android background restrictions can suspend discovery. Keep both apps open during pairing. This preview uses Orbit channels for network invitations. Telegram bot configuration remains on Windows.
+Use **Switch network** to create another network or return to an existing one. One network is active at a time. Android background restrictions can suspend discovery. Keep both apps open during pairing. This preview uses Orbit channels for network invitations. Telegram bot configuration remains on Windows.
 
 ## Build and test
 

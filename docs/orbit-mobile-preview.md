@@ -4,7 +4,7 @@ For the public Windows and Android builds, use the [Orbit 3.0 guide](orbit-3.md)
 
 ## Mobile Preview 35 and Desktop Preview 38
 
-- In the assistant, **Отменить вызов** stops lookup before a call is sent. The attempt has its own ID so an old tap cannot end the next call. The PC rechecks permission before sending an invitation.
+- In the assistant, **Cancel call** stops lookup before a call is sent. The attempt has its own ID so an old tap cannot end the next call. The PC rechecks permission before sending an invitation.
 - A verified direct call on Windows can move audio to a paired phone. The Direct video slot can show the phone camera or screen. See [Direct calls and attachments](../Transport/README.md#direct-calls-and-attachments) for permissions, microphone behavior and the local package requirements.
 - In LAN screen sharing, a late viewer can receive a static image. A rotation with a missing first frame retries the surface on the same projection. An interrupted playback capture can resume independently of the picture. The phone reports a persistent audio failure.
 - Run `node tests/mobile-projection.cjs` for the renderer. The disposable fixture in [New-ProjectionFixture.ps1](../tests/New-ProjectionFixture.ps1) exercises the real projection path with injected failures. On an Android 14 emulator the relay recovered a rotated picture and test tone. The second, closed viewer received neither stream. Revoke, return to muted PC and stale stop checks passed. Physical devices, app-specific capture policies and external networks remain field tests.
@@ -13,25 +13,25 @@ The Windows assistant opens in a separate window and uses its own profile in `%L
 
 ## Desktop Preview 37 with Android Preview 34
 
-Both devices can offer original files without the legacy attachment size ceiling. Select **Выбрать оригинал** and approve a location on the receiver. The preview and camera paths still prepare a small attachment. Android may ask to stage a local copy if the storage provider cannot report the size. It tries to remove or truncate unfinished documents. Check the destination if the provider refuses cleanup.
+Both devices can offer original files without the legacy attachment size ceiling. Select **Choose original** and approve a location on the receiver. The preview and camera paths still prepare a small attachment. Android may ask to stage a local copy if the storage provider cannot report the size. It tries to remove or truncate unfinished documents. Check the destination if the provider refuses cleanup.
 
 The [Windows group network](../Transport/README.md#orbit-network-on-windows) and its optional bot settings are currently desktop features. A standalone phone keeps its own one-to-one direct connection and the optional two-device IP link.
 
 ## Desktop Preview 36 with Android Preview 33
 
-In the [local direct preview](../Transport/README.md), **Выбрать файл** opens a camera, gallery and original-file chooser. Check the preview and tap **Прикрепить фото**, then **Предложить**. The receiver can decline before the image is sent. The original-file option retains metadata. The camera and gallery options produce a smaller JPEG without EXIF.
+In the [local direct preview](../Transport/README.md), **Choose file** opens a camera, gallery and original-file chooser. Check the preview and tap **Attach photo**, then **Offer**. The receiver can decline before the image is sent. The original-file option retains metadata. The camera and gallery options produce a smaller JPEG without EXIF.
 
-When the phone controls a PC, **Открыть на ПК** displays the incoming direct call on that computer. The PC user accepts there. The launcher, widgets, island and Game Mode share the call status. Control access on the phone still requires pairing and permission. Opening a separate direct chat on the phone starts an independent session.
+When the phone controls a PC, **Open on PC** displays the incoming direct call on that computer. The PC user accepts there. The launcher, widgets, island and Game Mode share the call status. Control access on the phone still requires pairing and permission. Opening a separate direct chat on the phone starts an independent session.
 
 ## Desktop Preview 35 with Android Preview 32
 
-The [direct session guide](../Transport/README.md) covers the optional Transport build, consent flow and local tests. Use **Прямая связь** for a new direct session. Use **Локальные чаты** for existing contacts. The assistant still acts through the PC. The direct panel has its own device identity and asks for a fresh verification code. The optional IP link is limited to the two participants.
+The [direct session guide](../Transport/README.md) covers the optional Transport build, consent flow and local tests. Use **Direct connection** for a new direct session. Use **Local chats** for existing contacts. The assistant still acts through the PC. The direct panel has its own device identity and asks for a fresh verification code. The optional IP link is limited to the two participants.
 
 ## Desktop Preview 34 with Android Preview 31
 
 ### Camera and delivery
 
-In a chat choose **+ → Камера**. The private preview starts with the rear lens when available. Change lenses, rotate the phone and take a photo. Orbit keeps a local draft until you tap Send. Removing the draft sends nothing. If the device cannot capture stills through this preview, the camera dialog offers the system camera. Incoming photos require acceptance before the recipient can see the image.
+In a chat choose **+ → Camera**. The private preview starts with the rear lens when available. Change lenses, rotate the phone and take a photo. Orbit keeps a local draft until you tap Send. Removing the draft sends nothing. If the device cannot capture stills through this preview, the camera dialog offers the system camera. Incoming photos require acceptance before the recipient can see the image.
 
 A temporary busy reply from a paired PC leaves the same media item in the queue. Automatic retries reuse the original request ID. Accepted photos get up to two quick preview retries for a transient failure. Leaving the conversation invalidates pending previews. Permanent access failures require user action.
 
@@ -64,7 +64,7 @@ Check for an unchanged mute state after a simulated second phone issues commands
 
 ## Desktop Preview 33 with Android Preview 30
 
-- **Add a phone.** Open local chats on both devices, turn on networking and choose **Мой код** on the first phone. On the other phone use **Добавить** → **Сканировать QR** or select an image of the code. Review the name and compare the four groups of hexadecimal characters with the sender before confirming. Exchange codes in both directions. The original text code works with previous versions. Keep this code private because it contains local connection addresses.
+- **Add a phone.** Open local chats on both devices, turn on networking and choose **My code** on the first phone. On the other phone use **Add** → **Scan QR** or select an image of the code. Review the name and compare the four groups of hexadecimal characters with the sender before confirming. Exchange codes in both directions. The original text code works with previous versions. Keep this code private because it contains local connection addresses.
 - **Send attachments.** Android now starts work when a message arrives in the queue or a route returns. Two deliveries may run at once. Idle queues have no polling timer. Temporary limits on either platform leave the sender waiting. A declined offer still ends delivery. Removing a pending item withdraws the prompt. A recipient who already received the file keeps their copy.
 - **Slow networks.** The Android payload watchdog allows 15 seconds without progress. It also bounds the total time by transfer size, up to 10 minutes per connection. Documents can resume from a saved offset. Inline media restart at byte zero. A title, size or digest mismatch never authorizes a different file.
 - **Screen sharing.** After a failed track replacement, Orbit retries the affected track for that viewer. Stopping or hiding the share invalidates the pending retry.
@@ -86,7 +86,7 @@ See the [network integration map](network-integration.md) for v1 framing, protoc
 
 ### Calls with a group
 
-The Android call panel shows one card per participant in a standalone group and while a paired phone is handling group audio. Tap a card to adjust just that person's volume on the phone from 0 to 200% in steps of 5%. **Без звука** sets it to zero. **Сбросить** returns it to 100%. The phone remembers the level for that contact across calls. **Громкость** opens all levels together.
+The Android call panel shows one card per participant in a standalone group and while a paired phone is handling group audio. Tap a card to adjust just that person's volume on the phone from 0 to 200% in steps of 5%. **Mute** sets it to zero. **Reset** returns it to 100%. The phone remembers the level for that contact across calls. **Volume** opens all levels together.
 
 When you accept an invitation or join an existing group, a lost join message no longer requires another tap. The phone retries after about seven seconds. Windows makes up to three additional attempts. Only missing participants are contacted. A retry does not ring the group again. The initial retry window ends after 40 seconds on Android and 35 seconds on Windows.
 
@@ -108,11 +108,11 @@ The relay check simulates a lost stop message while the PC call status is unavai
 
 ### Open the running app
 
-Click a pinned app or use its tile on the phone. Orbit first looks for a window belonging to that installation. If the app is running without a visible window, Orbit looks for one matching notification icon, including in the hidden icons panel. The AURA button in Game Mode now uses the dock's window history and can reveal the compact tray. **Продолжить** follows the original process even if the app created a new window.
+Click a pinned app or use its tile on the phone. Orbit first looks for a window belonging to that installation. If the app is running without a visible window, Orbit looks for one matching notification icon, including in the hidden icons panel. The AURA button in Game Mode now uses the dock's window history and can reveal the compact tray. **Resume** follows the original process even if the app created a new window.
 
 If Windows exposes several matching icons or the app has no usable icon, Orbit skips the click. It can still show a previously visible main window that it recognizes. When the running app cannot be restored, use its own tray menu. Orbit will not start another copy as a fallback. For a cold launch, repeated clicks are suppressed while Windows processes the command and for another 1.8 seconds after it returns.
 
-The assistant shows **Ждём ПК…** during a slow request. A successful response means Windows accepted the launch or Orbit restored the existing window. It does not measure application load time. Removing a shortcut or revoking launch access invalidates a pending request, even if access is granted again. A timeout never sends another launch.
+The assistant shows **Waiting for PC…** during a slow request. A successful response means Windows accepted the launch or Orbit restored the existing window. It does not measure application load time. Removing a shortcut or revoking launch access invalidates a pending request, even if access is granted again. A timeout never sends another launch.
 
 ### Calls
 
@@ -129,11 +129,11 @@ The Android checks used an isolated API 34 emulator, virtual cameras and synthet
 
 ### Ruby glass
 
-On Windows, choose **Настройки → Оформление → Готовые темы → Жидкое стекло**. The dock has a moving red highlight when dock effects are enabled. The menu uses the ruby artwork with the **Атлас** background. A custom photo or a plain glass background keeps its place. The optional **Применить** action also switches Game Mode to ruby glass and sends the matching palette to phones that follow the PC.
+On Windows, choose **Settings → Appearance → Presets → Liquid Glass**. The dock has a moving red highlight when dock effects are enabled. The menu uses the ruby artwork with the **Atlas** background. A custom photo or a plain glass background keeps its place. The optional **Apply** action also switches Game Mode to ruby glass and sends the matching palette to phones that follow the PC.
 
-To try it only in Game Mode, open **Оформление → Тема и вид → Фон и стекло → Жидкое стекло · Рубин** and save. The backdrop is generated once on a worker and shared while in use. Highlights run on hover, focus and press. Minimize stops them, and Windows reduced motion disables them. Games with missing covers get a local illustration.
+To try it only in Game Mode, open **Appearance → Theme and layout → Background and glass → Liquid Glass · Ruby** and save. The backdrop is generated once on a worker and shared while in use. Highlights run on hover, focus and press. Minimize stops them, and Windows reduced motion disables them. Games with missing covers get a local illustration.
 
-Open **Быстрый запуск** with **Ctrl+K** or **L3**. Use **Виджеты**, **Ctrl+I** or **Menu** to show the player, photo, clock and meters. **LT / RT** switch pages. The on-screen keyboard temporarily uses the space taken by the shelf. Returning from chats, queue or meter settings restores the search and selection. Background charts follow the game actually running, even if a different entry is selected.
+Open **Quick launch** with **Ctrl+K** or **L3**. Use **Widgets**, **Ctrl+I** or **Menu** to show the player, photo, clock and meters. **LT / RT** switch pages. The on-screen keyboard temporarily uses the space taken by the shelf. Returning from chats, queue or meter settings restores the search and selection. Background charts follow the game actually running, even if a different entry is selected.
 
 ### Reopen a running application
 
@@ -151,7 +151,7 @@ Run `tests/Check-GameConsole.ps1 -IsolatedInput` separately with each of `-Tray`
 
 ### Fit the launcher to a paired phone
 
-Open the assistant on the phone and turn it once in each direction. On Windows, open **Телефон → Настроить раскладку**. The device selector appears after a paired phone reports its usable area. Choose the phone to see its grid, or **Пример экрана** for a sample. The same choice is available in **Оформление телефона**. The layout is still shared by all phones.
+Open the assistant on the phone and turn it once in each direction. On Windows, open **Phone → Edit layout**. The device selector appears after a paired phone reports its usable area. Choose the phone to see its grid, or **Screen preview** for a sample. The same choice is available in **Phone appearance**. The layout is still shared by all phones.
 
 The preview uses Android's integer pixel calculations, including the screen density, system insets and any local scale override. It marks an unmeasured orientation as an example. Switch to PC appearance settings on the phone if you want the desktop size slider to control it. Widgets that the device lacks permission to see are hidden in that preview. The editor keeps separate scroll positions for portrait and landscape. Text metrics, the connection label and example readings are illustrative.
 
@@ -177,9 +177,9 @@ For Android use a fresh, disposable Android 14 AVD at the pairing screen, portra
 
 On Windows, press **Ctrl+F** in Chats to search saved conversations, contact names, groups, messages, file names and captions. Each conversation shows its latest matching message. Press Enter to open the first result, or choose a conversation. Orbit can load older history around a match. Clear the query with Escape. Search runs locally, without sending queries to peers.
 
-Use the paperclip, drag a file or paste an image with **Ctrl+V** in the desktop or game chat. The draft keeps one attachment and its caption. Switch **Фото** to **Файл** for the original bytes, including any embedded metadata. Photo mode creates a JPEG up to 1,600 pixels on the longest side and 2 MiB. Larger or unsupported source files use regular transfer. Each recipient decides separately whether to accept. You can keep typing while Orbit prepares a file. Accepted short audio clips play on request.
+Use the paperclip, drag a file or paste an image with **Ctrl+V** in the desktop or game chat. The draft keeps one attachment and its caption. Switch **Photo** to **File** for the original bytes, including any embedded metadata. Photo mode creates a JPEG up to 1,600 pixels on the longest side and 2 MiB. Larger or unsupported source files use regular transfer. Each recipient decides separately whether to accept. You can keep typing while Orbit prepares a file. Accepted short audio clips play on request.
 
-In standalone Android calls, declining microphone access lets you stay in the call and listen. Keep the app open in this mode. Tap **Подключить микрофон** to request access, then **Включить микрофон** to speak. A disconnected track stops transmitting. Camera preview stays private until you decide to share.
+In standalone Android calls, declining microphone access lets you stay in the call and listen. Keep the app open in this mode. Tap **Connect microphone** to request access, then **Unmute** to speak. A disconnected track stops transmitting. Camera preview stays private until you decide to share.
 
 ### Reproducing the checks
 
@@ -231,7 +231,7 @@ The PC keeps up to four interrupted uploads for two minutes each. Permission rev
 
 ## Desktop Preview 24
 
-The Game Mode footer shows the first available global exit shortcut. Orbit tries **Ctrl+Alt+G**, **Ctrl+Alt+Shift+G** and **Ctrl+Alt+Shift+F11** in that order. If another app already owns all three combinations, switch back to Orbit and choose **Выйти в Windows**. Esc or controller B backs out of open panels first.
+The Game Mode footer shows the first available global exit shortcut. Orbit tries **Ctrl+Alt+G**, **Ctrl+Alt+Shift+G** and **Ctrl+Alt+Shift+F11** in that order. If another app already owns all three combinations, switch back to Orbit and choose **Exit to Windows**. Esc or controller B backs out of open panels first.
 
 When a controller takes time to respond, Orbit drops an outdated confirmation if a phone has answered the call or taken over its microphone. The same check protects AURA playback when the player, track or play state changes. Speaker names and elapsed time can still update during a press.
 
@@ -303,7 +303,7 @@ For a standalone phone calling Windows, use the separate `-DirectPhone -VirtualC
 
 Build with `./Build-Network-Preview.ps1 -Desktop`. The desktop preview keeps the separate `OrbitGamePreview` profile and uses the same phone protocol as Android Preview 21.
 
-Open a title in the library, choose **Профиль**, enable **Меню с геймпада**, then **Сохранить**. Launch the title from Orbit. Release the controls after switching windows. While Orbit recognizes the foreground game, hold **View + Menu** together on one XInput controller for one second to bring the console back. Release both, then press **Menu** to resume. Windows still decides which window receives focus. The game also receives those buttons, so leave this shortcut off for titles that use the same combination. It is off by default, including for previously saved profiles. Steam entries without a known install directory cannot enable it.
+Open a title in the library, choose **Profile**, enable **Controller menu**, then **Save**. Launch the title from Orbit. Release the controls after switching windows. While Orbit recognizes the foreground game, hold **View + Menu** together on one XInput controller for one second to bring the console back. Release both, then press **Menu** to resume. Windows still decides which window receives focus. The game also receives those buttons, so leave this shortcut off for titles that use the same combination. It is off by default, including for previously saved profiles. Steam entries without a known install directory cannot enable it.
 
 In the main library **LT** and **RT** cycle through Steam, apps and ImLauncher. Orbit remembers a selection for each tab until the console closes. The D-pad moves through the launch profile, **A** activates a control and **B** cancels. Using a keyboard or clicking returns to mouse and keyboard hints.
 
@@ -382,25 +382,25 @@ The Java test in `tests/LanDeliveryRetryChecks.java` covers the retry schedule, 
 
 ### Pair an assistant
 
-In the Windows game console starting with Preview 8, select the phone icon or press **Ctrl+P**. The console opens the landscape layout first. Pick a Steam game or Windows app in the library and choose **Добавить на пульт** to place it on both layouts without moving existing tiles. This publishes the shortcut to devices paired with this profile. Launch permission remains a separate choice for each device. Press **Esc** or **B** to return to the library.
+In the Windows game console starting with Preview 8, select the phone icon or press **Ctrl+P**. The console opens the landscape layout first. Pick a Steam game or Windows app in the library and choose **Add to remote** to place it on both layouts without moving existing tiles. This publishes the shortcut to devices paired with this profile. Launch permission remains a separate choice for each device. Press **Esc** or **B** to return to the library.
 
 The standalone game preview stores its pairing in `%LOCALAPPDATA%\OrbitGamePreview`. Pair it separately from the assistant-only preview. Enable the phone listener on only one Windows profile at a time for the same address.
 
-1. Install and open the latest Orbit Mobile preview APK. In the Windows Orbit launcher, choose **Телефон** in the footer. The standalone Windows preview opens these settings directly. Choose the address the phone can reach over Wi‑Fi or VPN, then click **Включить и привязать**.
-2. Open **Выбрать плитки** and select the shortcuts to publish. Use **Настроить раскладку** to arrange the portrait and landscape boards separately, resize tiles, and add widgets. Drag tiles on the large phone preview to reorder them. The mint marker shows where the tile will be inserted. Click a preview tile to jump to its row. Later tiles fill gaps left by wider widgets when they fit.
-3. In Preview 29, choose **Сканировать QR** in Orbit Mobile and point the camera at the Windows invitation. You can also use **Выбрать изображение** to scan a saved picture, or paste the invitation and tap **Подключиться**. The invitation expires after two minutes. Choose **Привязать телефон** on Windows to create another.
-4. Compare the six digits on the two screens. On Windows, choose whether this device can launch apps and view PC information, then click **Подтвердить**.
-5. The phone receives the panel with the approval. Rotate it sideways for the full-screen layout. Tap a tile to launch or reopen that app on Windows. With Preview 33 on both devices, edits and permission changes appear while the panel is open. An older Windows preview still accepts **⋯ → Обновить панель**.
+1. Install and open the latest Orbit Mobile preview APK. In the Windows Orbit launcher, choose **Phone** in the footer. The standalone Windows preview opens these settings directly. Choose the address the phone can reach over Wi‑Fi or VPN, then click **Enable and pair**.
+2. Open **Choose tiles** and select the shortcuts to publish. Use **Edit layout** to arrange the portrait and landscape boards separately, resize tiles, and add widgets. Drag tiles on the large phone preview to reorder them. The mint marker shows where the tile will be inserted. Click a preview tile to jump to its row. Later tiles fill gaps left by wider widgets when they fit.
+3. In Preview 29, choose **Scan QR** in Orbit Mobile and point the camera at the Windows invitation. You can also use **Choose image** to scan a saved picture, or paste the invitation and tap **Connect**. The invitation expires after two minutes. Choose **Pair phone** on Windows to create another.
+4. Compare the six digits on the two screens. On Windows, choose whether this device can launch apps and view PC information, then click **Confirm**.
+5. The phone receives the panel with the approval. Rotate it sideways for the full-screen layout. Tap a tile to launch or reopen that app on Windows. With Preview 33 on both devices, edits and permission changes appear while the panel is open. An older Windows preview still accepts **⋯ → Refresh panel**.
 
-If the desktop address changes, Preview 30 follows the selected Windows network adapter. With Orbit Mobile open, a paired phone can find that PC again on the same local network. Orbit verifies the saved PC identity and the device's access before saving the new address. Discovery uses UDP port 32721 and the assistant connection uses TCP port 32720. If your Wi-Fi or VPN blocks local discovery, use **⋯ → Изменить адрес ПК** on the phone.
+If the desktop address changes, Preview 30 follows the selected Windows network adapter. With Orbit Mobile open, a paired phone can find that PC again on the same local network. Orbit verifies the saved PC identity and the device's access before saving the new address. Discovery uses UDP port 32721 and the assistant connection uses TCP port 32720. If your Wi-Fi or VPN blocks local discovery, use **⋯ → Change PC address** on the phone.
 
-Use the device list on Windows to change launch permission or revoke the pairing with **Отвязать**. **Отключить** stops the listener and preserves the list. An app launched earlier stays open on Windows.
+Use the device list on Windows to change launch permission or revoke the pairing with **Unpair**. **Disable** stops the listener and preserves the list. An app launched earlier stays open on Windows.
 
-The panel supports CPU, GPU, memory, disks, network, the current AURA track, and Orbit call status. The phone polls visible orientation widgets while it is in the foreground. PC information and app launch are separate permissions. On Windows, **Открыть чаты на ПК** opens the local chat profile used by the assistant. Set up contacts and enable the local chat network there as needed.
+The panel supports CPU, GPU, memory, disks, network, the current AURA track, and Orbit call status. The phone polls visible orientation widgets while it is in the foreground. PC information and app launch are separate permissions. On Windows, **Open chats on PC** opens the local chat profile used by the assistant. Set up contacts and enable the local chat network there as needed.
 
 ### Resume a game from the phone
 
-Use **Game Mode Preview 9** on Windows with **Orbit Mobile Preview 34** on Android. Open the console, add the game or app to the remote, and grant launch permission to the phone. Start it from the console or the remote. A short **Запуск…** label marks the handoff. Once Orbit identifies the game window, tap **Продолжить** to bring it back. The two orientations use their own layout and share this status.
+Use **Game Mode Preview 9** on Windows with **Orbit Mobile Preview 34** on Android. Open the console, add the game or app to the remote, and grant launch permission to the phone. Start it from the console or the remote. A short **Launching…** label marks the handoff. Once Orbit identifies the game window, tap **Resume** to bring it back. The two orientations use their own layout and share this status.
 
 The PC sends a shortcut ID for a matching published tile. The update contains no executable path or icon data. The phone disables launching when it detects a lost connection and refreshes the board after reconnecting. A delayed resume request for a game that has already closed cannot start a new process. Older previews still support regular app tiles.
 
@@ -408,17 +408,17 @@ To repeat the integration check, install the APK on a disposable Android 14 emul
 
 ### Desktop session continuity
 
-Use `Orbit-Mobile-Preview.36.apk` with `Orbit-3.0-Desktop-Preview.17-x64.exe` for independent video selection on the phone. Start the EXE and use **Игры** or **Ctrl+Alt+F9**. The desktop and console share the Game Preview profile and its paired devices. Close any older standalone Game Preview before opening Desktop Preview. The separate Windows assistant profile and the stable launcher keep their own devices and settings.
+Use `Orbit-Mobile-Preview.36.apk` with `Orbit-3.0-Desktop-Preview.17-x64.exe` for independent video selection on the phone. Start the EXE and use **Games** or **Ctrl+Alt+F9**. The desktop and console share the Game Preview profile and its paired devices. Close any older standalone Game Preview before opening Desktop Preview. The separate Windows assistant profile and the stable launcher keep their own devices and settings.
 
-Leaving the console keeps the phone connection and chat identity. A published tile can resume a recognized game from the desktop while the original window and launch permission remain valid. A delayed resume request cannot relaunch a closed game. Use **Завершить Orbit 3.0** in the tray to close the shared session.
+Leaving the console keeps the phone connection and chat identity. A published tile can resume a recognized game from the desktop while the original window and launch permission remain valid. A delayed resume request cannot relaunch a closed game. Use **Quit Orbit 3.0** in the tray to close the shared session.
 
-Select **Рубин**, **Аметист** or **Обсидиан** under **Настройки → Оформление** in the desktop menu. Press **Применить** below the presets to use that theme in the console and on the remote. Choose **С компьютера** on Android to follow the PC palette. Applying the theme once preserves wallpaper, shade, opacity, scale and per-theme console adjustments. You can continue editing each surface independently.
+Select **Ruby**, **Amethyst** or **Obsidian** under **Settings → Appearance** in the desktop menu. Press **Apply** below the presets to use that theme in the console and on the remote. Choose **From computer** on Android to follow the PC palette. Applying the theme once preserves wallpaper, shade, opacity, scale and per-theme console adjustments. You can continue editing each surface independently.
 
 ### Game island
 
-Starting with Desktop Preview 16, open **Оформление → Палитра → Акцент** to choose a theme color, the current game cover, the current background (**Из фона**) or a custom color. The background option samples the image that the console has already loaded. A matte or neutral background falls back to the theme. Each of the six previews reflects its own palette, including unsaved edits. Use **Отмена** to revert the draft or **Сохранить** to keep it. The mobile app keeps its own appearance unless you choose to sync it.
+Starting with Desktop Preview 16, open **Appearance → Palette → Accent** to choose a theme color, the current game cover, the current background (**From background**) or a custom color. The background option samples the image that the console has already loaded. A matte or neutral background falls back to the theme. Each of the six previews reflects its own palette, including unsaved edits. Use **Cancel** to revert the draft or **Save** to keep it. The mobile app keeps its own appearance unless you choose to sync it.
 
-Starting with Desktop Preview 15, use **Ctrl+Alt+F8** while the game library or a game window recognized by Orbit is in front. If that shortcut is taken, check the library footer for **Ctrl+Alt+Shift+F8**. Under **Оформление → Остров**, choose top, bottom or off, preview the position and save a timeout of 5, 10 or 20 seconds, or select manual dismissal. Switching to another application closes the island. Start testing in a borderless window. Exclusive fullscreen has not been verified.
+Starting with Desktop Preview 15, use **Ctrl+Alt+F8** while the game library or a game window recognized by Orbit is in front. If that shortcut is taken, check the library footer for **Ctrl+Alt+Shift+F8**. Under **Appearance → Island**, choose top, bottom or off, preview the position and save a timeout of 5, 10 or 20 seconds, or select manual dismissal. Switching to another application closes the island. Start testing in a borderless window. Exclusive fullscreen has not been verified.
 
 The island shows unread chats, a clock, calls and AURA playback. The microphone and player buttons keep the game in focus. Opening the library, chat or full call window switches to that window. Tap the end button twice within three seconds to leave an active call. While the island is visible, use **Ctrl+Alt+F5** to switch between an active call and music, **Ctrl+Alt+F6** for play or pause on the music page and **Ctrl+Alt+F7** for the call microphone. These shortcuts are temporary and depend on availability. When the library itself has focus, use the D-pad and A/B or the arrow keys, Enter and Escape.
 
@@ -432,77 +432,77 @@ Accept or decline each photo, voice message or supported audio file separately. 
 
 ### ImLauncher on the remote
 
-Use Windows Game Mode Preview 12 and Android Preview 35. In the **ImLauncher** library, select a pack, a linked server to join, or a local server to start. Press **Ctrl+P** and choose **Добавить на пульт** to publish that action on both boards. **Выбрать плитки** also offers **Сборки**, **Вход**, and **Свои серверы** filters. Each action has its own icon and caption, even when the names match. Older clients can display the action as part of the shortcut title.
+Use Windows Game Mode Preview 12 and Android Preview 35. In the **ImLauncher** library, select a pack, a linked server to join, or a local server to start. Press **Ctrl+P** and choose **Add to remote** to publish that action on both boards. **Choose tiles** also offers **Modpacks**, **Join**, and **My servers** filters. Each action has its own icon and caption, even when the names match. Older clients can display the action as part of the shortcut title.
 
-Grant launch permission to the paired device. The phone submits an opaque shortcut ID. Windows checks permissions again after reading the current ImLauncher catalog, then resolves the exact action and object ID locally. A missing target produces an error. **Продолжить** is available only for the matching tracked game while its window can be restored.
+Grant launch permission to the paired device. The phone submits an opaque shortcut ID. Windows checks permissions again after reading the current ImLauncher catalog, then resolves the exact action and object ID locally. A missing target produces an error. **Resume** is available only for the matching tracked game while its window can be restored.
 
 Run `./tests/Check-GameMobile.ps1 -Serial emulator-5554 -ImLauncher` using the emulator setup above and your actual serial. A temporary Windows executable records all three requests using fictional entries with the same title. The check removes the test server and verifies that the phone shows an error. A real game server and physical device still need a separate play test.
 
 ## Appearance
 
-**Рубин**, **Аметист**, and **Обсидиан** apply the console's red, violet, and neutral dark colors to the remote. Choose a palette in **Оформление телефона** on the PC or in **Оформление → Телефон** on Android, then adjust the background, surface and accent independently. Changing palettes keeps the wallpaper, dimming, opacity and scale. On paired phones select **С компьютера** to use the PC's version.
+**Ruby**, **Amethyst**, and **Obsidian** apply the console's red, violet, and neutral dark colors to the remote. Choose a palette in **Phone appearance** on the PC or in **Appearance → Phone** on Android, then adjust the background, surface and accent independently. Changing palettes keeps the wallpaper, dimming, opacity and scale. On paired phones select **From computer** to use the PC's version.
 
-On Windows, open **Оформление телефона** to set a wallpaper, background and panel colors, the button accent, panel opacity, wallpaper shading, and interface size. Preview the actual layout in portrait and landscape before saving. A connected phone following the PC picks up these changes on its next check-in. The wallpaper is downloaded separately after pairing and requested again when the picture changes.
+On Windows, open **Phone appearance** to set a wallpaper, background and panel colors, the button accent, panel opacity, wallpaper shading, and interface size. Preview the actual layout in portrait and landscape before saving. A connected phone following the PC picks up these changes on its next check-in. The wallpaper is downloaded separately after pairing and requested again when the picture changes.
 
-On Android, open **⋯ → Оформление** or the gear on the pairing screen. Use **Телефон** for local choices and **С компьютера** to follow the paired PC. The same editor is available from the standalone chat settings. A local wallpaper stays on the phone and also appears in local chats.
+On Android, open **⋯ → Appearance** or the gear on the pairing screen. Use **Phone** for local choices and **From computer** to follow the paired PC. The same editor is available from the standalone chat settings. A local wallpaper stays on the phone and also appears in local chats.
 
 ## PC music remote
 
-Enable **Управлять музыкой на ПК** for the paired phone in the Windows phone settings. Refresh the phone panel and open **Музыка на ПК**. The remote follows the active player until you pick a specific source. It shows the current title, cover when available, playback progress, and the controls that player supports. You can play, pause, skip, and seek. AURA also exposes its favorite button. Playback stays on the PC.
+Enable **Control music on PC** for the paired phone in the Windows phone settings. Refresh the phone panel and open **Music on PC**. The remote follows the active player until you pick a specific source. It shows the current title, cover when available, playback progress, and the controls that player supports. You can play, pause, skip, and seek. AURA also exposes its favorite button. Playback stays on the PC.
 
 The phone requests music status while the remote is open. The PC shares music metadata and accepts controls only from devices with the music permission.
 
 ## Chats through the PC
 
-In the Windows phone settings, enable **Разрешить чтение, отправку и удаление в чатах** for the paired phone. Refresh the panel and open **Чаты** on Android. Personal and joined group chats use the same local Windows profile, including your contact nicknames. Open a conversation to read the recent text, and use **Показать ранние сообщения** to load earlier pages. Viewed text updates the unread indicators on both devices. Hold a message or an attachment card and choose **Удалить у себя**. In the assistant, this edits the history on the paired PC. In local mode, it edits the history on the phone.
+In the Windows phone settings, enable **Allow reading, sending and deleting chat messages** for the paired phone. Refresh the panel and open **Chats** on Android. Personal and joined group chats use the same local Windows profile, including your contact nicknames. Open a conversation to read the recent text, and use **Show earlier messages** to load earlier pages. Viewed text updates the unread indicators on both devices. Hold a message or an attachment card and choose **Delete for me**. In the assistant, this edits the history on the paired PC. In local mode, it edits the history on the phone.
 
 Text is stored in the Windows outbox before the phone receives confirmation. The PC delivers it when its chat network is available. If the phone loses its connection before confirmation, submit the unchanged draft again to retry the same message. Android drafts are kept during the current app session.
 
 Use **+** in a chat to choose the camera or gallery. Preview the photo or add a caption before sending. The preview sends one JPEG at a time, up to 2 MB with a longest side of 1600 pixels. Orbit converts the image without carrying over the original camera metadata. The recipient accepts the offer before their PC receives the image. An authorized assistant can accept or decline that offer and open the received photo in the chat. The Windows chat can show these photos too.
 
-Starting with Preview 22 on both devices, the assistant can also record a voice message with the phone's microphone or attach an MP3, M4A, or WAV file up to 8 MB from **+ → Аудиофайл**. Listen to the draft, then send it with an optional caption. The paired PC keeps the attachment in its conversation and offers it to recipients under the PC's identity. They choose whether to receive it. For incoming audio, the assistant can accept or decline on behalf of the PC and play an accepted attachment directly in the chat. The Windows chat permission covers these actions. Revoking it also closes the assistant's access to the audio.
+Starting with Preview 22 on both devices, the assistant can also record a voice message with the phone's microphone or attach an MP3, M4A, or WAV file up to 8 MB from **+ → Audio file**. Listen to the draft, then send it with an optional caption. The paired PC keeps the attachment in its conversation and offers it to recipients under the PC's identity. They choose whether to receive it. For incoming audio, the assistant can accept or decline on behalf of the PC and play an accepted attachment directly in the chat. The Windows chat permission covers these actions. Revoking it also closes the assistant's access to the audio.
 
 ### Files in mobile chats
 
-Preview 25 adds **+ → Файл** in the assistant and standalone chat modes. Choose a file from Android's document picker, add an optional caption, and send the draft. The receiver can accept or decline before the transfer starts. Once a file has arrived, use **Сохранить…** to pick an export location. [Android document picker](https://developer.android.com/training/data-storage/shared/documents-files)
+Preview 25 adds **+ → File** in the assistant and standalone chat modes. Choose a file from Android's document picker, add an optional caption, and send the draft. The receiver can accept or decline before the transfer starts. Once a file has arrived, use **Save…** to pick an export location. [Android document picker](https://developer.android.com/training/data-storage/shared/documents-files)
 
 The assistant sends and receives using the paired Windows PC's chat profile. Standalone transfers use the phone's own profile and resume interrupted uploads from the portion already written by the receiver. Preview 26 on both devices removes the fixed file-size limits. The sender and receiver need space to stage or save a copy. The Windows assistant streams approved files to the chosen Android document and resumes an interrupted download from the bytes already saved. Older Orbit versions still apply their original limits.
 
 ### Paste from the Android clipboard
 
-Preview 26 adds **+ → Вставить из буфера** and **Ctrl+V** in both chat modes. Text is pasted at the cursor. A file copied as an Android attachment is staged beside the current caption. Images show a photo preview, supported MP3, M4A, and WAV files use the audio player, and other files use the regular file card. Paste one attachment at a time. If a draft already contains an attachment, remove it or send it before pasting another. Tap **Отправить** to offer the attachment to the recipient, who can accept or decline it. [Android clipboard formats](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
+Preview 26 adds **+ → Paste from clipboard** and **Ctrl+V** in both chat modes. Text is pasted at the cursor. A file copied as an Android attachment is staged beside the current caption. Images show a photo preview, supported MP3, M4A, and WAV files use the audio player, and other files use the regular file card. Paste one attachment at a time. If a draft already contains an attachment, remove it or send it before pasting another. Tap **Send** to offer the attachment to the recipient, who can accept or decline it. [Android clipboard formats](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
 
 ## Call controls
 
 Android Preview 32 keeps the microphone and hang-up buttons in the bottom row in both call modes. In portrait, video sits above the other controls. In landscape on wider screens, Orbit puts video and those controls side by side. Rotating the phone rearranges the open call window.
 
-Enable **Управлять звонками и микрофоном ПК** for the paired phone in Windows settings. This permission is separate from chats. Tap the phone button on the remote or in a chat. From an open conversation you can start a personal or group call. If there is already a call, the panel shows its state and offers answer, decline, mute and hang up where applicable. Control actions target the displayed call, so a delayed tap from an old call cannot affect a new one.
+Enable **Control PC calls and microphone** for the paired phone in Windows settings. This permission is separate from chats. Tap the phone button on the remote or in a chat. From an open conversation you can start a personal or group call. If there is already a call, the panel shows its state and offers answer, decline, mute and hang up where applicable. Control actions target the displayed call, so a delayed tap from an old call cannot affect a new one.
 
-With Preview 24 on both devices, open **⋯ → Звонки с ПК в фоне** in assistant mode and grant Android notification access. While Orbit is minimized, it keeps one waiting connection to the paired PC. The PC sends new invitations as they arrive. Use **Ответить** to open the assistant and answer on the PC, or **Отклонить** to refuse a pending invitation. To move the call audio to the phone after answering, open **Звук на телефоне**. Choose **Отключить** in the ongoing notification to stop waiting for calls. Revoking call permissions on Windows also stops the phone from receiving these notifications.
+With Preview 24 on both devices, open **⋯ → PC calls in the background** in assistant mode and grant Android notification access. While Orbit is minimized, it keeps one waiting connection to the paired PC. The PC sends new invitations as they arrive. Use **Answer** to open the assistant and answer on the PC, or **Decline** to refuse a pending invitation. To move the call audio to the phone after answering, open **Audio on phone**. Choose **Disable** in the ongoing notification to stop waiting for calls. Revoking call permissions on Windows also stops the phone from receiving these notifications.
 
-Enable **Переносить звук звонка на телефон** for that device to use the phone during an established call. Open the call panel, tap **Звук на телефоне**, and grant Android microphone access. Orbit moves the conversation audio to the phone and starts with its microphone muted. Use **Включить микрофон** to speak. The PC relays the audio to the existing call participants. On Android, open **Громкость** after moving the sound. Each slider adjusts one voice from 0% to 200% for this phone, with 100% as the default. Levels are saved by contact on this phone. Windows keeps its own levels, accessible from the speaker button on each participant. Both outputs limit voice peaks.
+Enable **Transfer call audio to phone** for that device to use the phone during an established call. Open the call panel, tap **Audio on phone**, and grant Android microphone access. Orbit moves the conversation audio to the phone and starts with its microphone muted. Use **Unmute** to speak. The PC relays the audio to the existing call participants. On Android, open **Volume** after moving the sound. Each slider adjusts one voice from 0% to 200% for this phone, with 100% as the default. Levels are saved by contact on this phone. Windows keeps its own levels, accessible from the speaker button on each participant. Both outputs limit voice peaks.
 
-Starting in Android Preview 31, you can tap **Свернуть Orbit** to keep using the phone's microphone and speaker while another app is open. If Android asks for permission, allow notifications to access the ongoing call card. Tap the card to reopen the call controls, or tap **Вернуть звук на ПК** to move the audio back during the same call. Orbit turns off the phone camera and pauses incoming video when you switch apps. You can turn them on again in the call. Screen sharing continues under its own Android controls.
+Starting in Android Preview 31, you can tap **Minimize Orbit** to keep using the phone's microphone and speaker while another app is open. If Android asks for permission, allow notifications to access the ongoing call card. Tap the card to reopen the call controls, or tap **Return audio to PC** to move the audio back during the same call. Orbit turns off the phone camera and pauses incoming video when you switch apps. You can turn them on again in the call. Screen sharing continues under its own Android controls.
 
-Tap **Звук на ПК** in the mobile call panel to return audio to Windows. Orbit also returns audio when the phone loses its connection or its audio permission. The PC microphone stays muted until someone re-enables it.
+Tap **Audio on PC** in the mobile call panel to return audio to Windows. Orbit also returns audio when the phone loses its connection or its audio permission. The PC microphone stays muted until someone re-enables it.
 
 ### Choose a participant's screen or camera
 
-On the PC, enable **Камера телефона и видео звонка** for the paired phone before moving sound to it. On Android, **Включить камеру** asks for camera access and sends the front camera through the PC. You can watch someone else's video with your own camera off.
+On the PC, enable **Phone camera and call video** for the paired phone before moving sound to it. On Android, **Turn on camera** asks for camera access and sends the front camera through the PC. You can watch someone else's video with your own camera off.
 
-In Mobile Preview 36 with Desktop Preview 17, **Видео · 2** means two feeds are available. Tap the button to choose a screen or camera by name. With several feeds available, tap the label in the top left of the picture to switch. **Развернуть** gives the video more space and keeps the microphone and hang-up controls visible. Tap **Свернуть** to return to the panel. This choice is local to the phone. On an older PC that does not send a source list, **Видео участников** follows the screen selected on Windows or an available camera.
+In Mobile Preview 36 with Desktop Preview 17, **Video · 2** means two feeds are available. Tap the button to choose a screen or camera by name. With several feeds available, tap the label in the top left of the picture to switch. **Expand** gives the video more space and keeps the microphone and hang-up controls visible. Tap **Collapse** to return to the panel. This choice is local to the phone. On an older PC that does not send a source list, **Participant video** follows the screen selected on Windows or an available camera.
 
-**Скрыть видео** stops the incoming picture and its shared audio. A camera never adds the sound of another person's screen. When the selected feed ends, choose another to resume viewing. Closing the panel stops incoming video and the phone camera while keeping voice on the phone. Returning sound to Windows also stops mobile video.
+**Hide video** stops the incoming picture and its shared audio. A camera never adds the sound of another person's screen. When the selected feed ends, choose another to resume viewing. Closing the panel stops incoming video and the phone camera while keeping voice on the phone. Returning sound to Windows also stops mobile video.
 
 ## Share the phone screen
 
-Enable **Разрешить показ экрана телефона** along with call audio and video in the paired device settings on the PC. Move the call audio to the phone and tap **Показать экран**. Select the app or display to share in Android’s permission dialog. Orbit relays the captured screen through the PC to the other callers. Picture and microphone controls remain separate.
+Enable **Allow phone screen sharing** along with call audio and video in the paired device settings on the PC. Move the call audio to the phone and tap **Share screen**. Select the app or display to share in Android’s permission dialog. Orbit relays the captured screen through the PC to the other callers. Picture and microphone controls remain separate.
 
 Sharing continues while you switch apps. Stop it from Orbit on either device, from Android’s system capture control, or from the ongoing Orbit notification when notifications are available. Each new screen share opens the Android consent dialog. The preview captures at up to 1280 pixels on the long side and targets up to 30 FPS, depending on the device and network.
 
 ### Device audio during screen sharing
 
-Starting with Preview 27, Android 10 or later can share eligible app and game audio. Choose **Экран со звуком** for the whole display or **Без звука** for a silent share. Android asks for permission each time. The call microphone remains separate. Orbit excludes its own playback and follows each source app's capture policy. Preview 27 on Windows also relays device audio from the paired assistant. Recipients hear the demonstration while their viewer is open. Hiding the share unsubscribes that recipient and leaves the voice call active. Playback starts with a short fade at a lower level. [Android playback capture](https://developer.android.com/media/platform/av-capture)
+Starting with Preview 27, Android 10 or later can share eligible app and game audio. Choose **Screen with audio** for the whole display or **Without audio** for a silent share. Android asks for permission each time. The call microphone remains separate. Orbit excludes its own playback and follows each source app's capture policy. Preview 27 on Windows also relays device audio from the paired assistant. Recipients hear the demonstration while their viewer is open. Hiding the share unsubscribes that recipient and leaves the voice call active. Playback starts with a short fade at a lower level. [Android playback capture](https://developer.android.com/media/platform/av-capture)
 
 With Preview 28 on both the phone and paired PC, the PC requests one upstream screen feed only while at least one recipient subscribes. A preview requests picture only. An open viewer also requests device audio if it was included in the Android share. When the last recipient hides the share, the phone releases the audio capture and pauses encoding the picture. The approved Android share stays available for viewers to reopen. The voice call and its microphone controls stay active.
 
@@ -510,13 +510,13 @@ The launcher footer and paired-device list show whether the phone has checked in
 
 ## Standalone local chats
 
-Choose **Локальные чаты** on the first screen or from the remote’s menu. Turn on **Локальная сеть** in the standalone settings. Use **Мой код** to share this phone’s contact code and **Добавить** to paste the other device’s code. For a Windows contact, use the code from Orbit’s Windows chat window. Each side needs to add the other before delivery.
+Choose **Local chats** on the first screen or from the remote’s menu. Turn on **Local network** in the standalone settings. Use **My code** to share this phone’s contact code and **Add** to paste the other device’s code. For a Windows contact, use the code from Orbit’s Windows chat window. Each side needs to add the other before delivery.
 
 The phone has its own persistent identity, contacts, and conversation history. It connects directly to the other device over local Wi‑Fi or a compatible VPN. Text waits in the phone’s outbox when a peer is unavailable. Reopen local mode to resume delivery. The chat menu lets you set a nickname, block a contact, or remove them.
 
-Standalone mode supports personal and group text chats. Choose **Группа** to select two to seven contacts. Invitations are stored on the phone and retried when the recipients return. Open a received invitation and choose **Принять** or **Отклонить**. Messages are sent directly to each group member. Add each participant’s code on both devices so that they can exchange group messages. Messages stay queued for unavailable members, and the chat reports when some recipients declined or could not be included.
+Standalone mode supports personal and group text chats. Choose **Group** to select two to seven contacts. Invitations are stored on the phone and retried when the recipients return. Open a received invitation and choose **Accept** or **Decline**. Messages are sent directly to each group member. Add each participant’s code on both devices so that they can exchange group messages. Messages stay queued for unavailable members, and the chat reports when some recipients declined or could not be included.
 
-Use **+** in a personal or group chat to take a picture or choose one from the gallery. Add a caption if you like. Orbit keeps the photo in the phone’s local queue and sends the image directly after the recipient accepts the offer. Each group member can accept or decline separately. Reopen local chat mode to continue processing the queue. Open a received or outgoing photo using **Посмотреть**. Accepted photos open visibly in the chat. Tap the image to enlarge it. Images are JPEGs up to 2 MB, with the longest side limited to 1600 pixels.
+Use **+** in a personal or group chat to take a picture or choose one from the gallery. Add a caption if you like. Orbit keeps the photo in the phone’s local queue and sends the image directly after the recipient accepts the offer. Each group member can accept or decline separately. Reopen local chat mode to continue processing the queue. Open a received or outgoing photo using **View**. Accepted photos open visibly in the chat. Tap the image to enlarge it. Images are JPEGs up to 2 MB, with the longest side limited to 1600 pixels.
 
 Tap the microphone to record a voice message. Tap the square to stop, then listen to the draft, add a caption, or send it. Recordings last up to 60 seconds. The recipient can accept or decline before the audio is sent. Completed clips can be played from the conversation.
 
@@ -524,25 +524,25 @@ For Windows contacts, use a Windows preview that supports photo and voice attach
 
 ### Audio files in standalone chats
 
-In Orbit Mobile Preview 21, tap **+ → Аудиофайл** and choose an MP3, M4A, or WAV file up to 8 MB. Add a caption if you want and send the draft. The receiver can accept or decline before any audio data is transferred. Use the play and stop buttons inside the message after receiving it. In the Windows preview, attach the same formats with the normal file picker. An incoming file opens the save dialog when accepted and can play from the message once the transfer finishes. The Preview 21 transfer check used a synthetic WAV and a Windows client. It verified consent before transfer, refusal, identical bytes in the reverse direction, and playback completion on both Windows and the Android 14 emulator.
+In Orbit Mobile Preview 21, tap **+ → Audio file** and choose an MP3, M4A, or WAV file up to 8 MB. Add a caption if you want and send the draft. The receiver can accept or decline before any audio data is transferred. Use the play and stop buttons inside the message after receiving it. In the Windows preview, attach the same formats with the normal file picker. An incoming file opens the save dialog when accepted and can play from the message once the transfer finishes. The Preview 21 transfer check used a synthetic WAV and a Windows client. It verified consent before transfer, refusal, identical bytes in the reverse direction, and playback completion on both Windows and the Android 14 emulator.
 
 ### Direct personal and group calls
 
-Open a personal conversation or joined group in **Локальные чаты** and tap the phone button. In a group Orbit looks for an existing call before inviting members to a new one. Participants accept the call through Orbit and need each other’s contact codes for direct media links.
+Open a personal conversation or joined group in **Local chats** and tap the phone button. In a group Orbit looks for an existing call before inviting members to a new one. Participants accept the call through Orbit and need each other’s contact codes for direct media links.
 
-Orbit Mobile asks for microphone access when you start or join the call. The call panel shows connected participants and includes microphone, camera, and individual volume controls. Tap **Смотреть показ** to choose a participant’s shared screen. The share’s sound plays while it is open. **Скрыть показ** unsubscribes with compatible Orbit clients.
+Orbit Mobile asks for microphone access when you start or join the call. The call panel shows connected participants and includes microphone, camera, and individual volume controls. Tap **Watch stream** to choose a participant’s shared screen. The share’s sound plays while it is open. **Hide stream** unsubscribes with compatible Orbit clients.
 
-To share the phone screen, use **Показать экран** and confirm the Android capture prompt. The preview sends the image from the phone screen. The microphone remains a separate control. Android’s screen-share service keeps an approved capture running while switching apps. An established voice call can continue while another app is open. Tap **Свернуть Orbit** to minimize the app and allow call notifications if prompted. The notification can return to the call or hang up. Orbit pauses the phone camera when leaving the call screen for another app. Opening Orbit again lets you resume camera use. The foreground call service starts from the active call window after you grant microphone access. [Android microphone service requirements](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)
+To share the phone screen, use **Share screen** and confirm the Android capture prompt. The preview sends the image from the phone screen. The microphone remains a separate control. Android’s screen-share service keeps an approved capture running while switching apps. An established voice call can continue while another app is open. Tap **Minimize Orbit** to minimize the app and allow call notifications if prompted. The notification can return to the call or hang up. Orbit pauses the phone camera when leaving the call screen for another app. Opening Orbit again lets you resume camera use. The foreground call service starts from the active call window after you grant microphone access. [Android microphone service requirements](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)
 
 ### Incoming local calls while minimized
 
-In Android Preview 23, open **Локальные чаты → Настройки** and turn on **Входящие звонки в фоне**. Allow Orbit notifications. The ongoing **Orbit · Локальные звонки** notification shows that the local receiver is available. Choose **Отключить** there or use the switch to stop waiting for new calls in the background.
+In Android Preview 23, open **Local chats → Settings** and turn on **Incoming calls in the background**. Allow Orbit notifications. The ongoing **Orbit · Local calls** notification shows that the local receiver is available. Choose **Disable** there or use the switch to stop waiting for new calls in the background.
 
-An incoming call from a saved contact can display **Ответить** and **Отклонить** while another app is open. Answering returns to Orbit and starts the usual microphone permission and connection flow. Declining closes that invitation without opening Orbit. The background setting is off on a fresh install and applies while local chat mode and its network are enabled. Closing the task ends its background session. Reopening local chats restores the saved setting. [Android foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use)
+An incoming call from a saved contact can display **Answer** and **Decline** while another app is open. Answering returns to Orbit and starts the usual microphone permission and connection flow. Declining closes that invitation without opening Orbit. The background setting is off on a fresh install and applies while local chat mode and its network are enabled. Closing the task ends its background session. Reopening local chats restores the saved setting. [Android foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use)
 
 The upgrade test preserved a previously queued personal message and personal history. One Android emulator and two Windows peers verified group creation in both directions, delivery after joining, and the partial receipt when a member declined.
 
-The remote menu’s **Анимации пульта** switch controls the entrance transition and tile press feedback. Android’s system animation setting takes precedence.
+The remote menu’s **Remote animations** switch controls the entrance transition and tile press feedback. Android’s system animation setting takes precedence.
 
 ## Build
 
