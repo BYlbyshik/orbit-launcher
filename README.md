@@ -6,7 +6,7 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 **Windows · 3.0.14** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.14/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Settings → Updates**.
 
-**Android · 3.0.14 Preview 1** — [Orbit Mobile](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.14-preview.1/Orbit-Assistant-3.0.14-Preview.1.apk) · [Orbit Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.14-preview.1/Orbit-Messenger-3.0.14-Preview.1.apk) · [Orbit Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.14-preview.1/Orbit-Mobile-3.0.14-Preview.1.apk). **Choose Complete to keep an existing Preview profile.** Mobile and Messenger use separate app identities and storage. [Compare the editions](mobile/android/README.md) or [set up reconnection and SOCKS5](docs/mobile-3.0.8.md). Stable Android has a separate app and update channel.
+**Android · 3.0.14 Preview 2** — [Orbit Mobile](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.14-preview.2/Orbit-Assistant-3.0.14-Preview.2.apk) · [Orbit Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.14-preview.2/Orbit-Messenger-3.0.14-Preview.2.apk) · [Orbit Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.14-preview.2/Orbit-Mobile-3.0.14-Preview.2.apk). **Choose Complete to keep an existing Preview profile.** Mobile and Messenger use separate app identities and storage. [Compare the editions](mobile/android/README.md) or [set up reconnection and SOCKS5](docs/mobile-3.0.8.md). Stable Android has a separate app and update channel.
 
 See who's in a group call before joining. When a connection drops, Orbit tries a trusted local contact first, then uses paired Telegram bots if needed. [Reconnect an existing device or check the last signal from a friend](docs/bots-ru.md).
 
@@ -70,7 +70,7 @@ In **Chats**, each verified Windows chat identity has a single conversation. Orb
 
 ## Orbit Mobile
 
-[Download the stable Android 3.0.3 APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.3/Orbit-Mobile.apk) for Android 8 or later. Pair it with Windows to use the phone as a remote, or choose **Local chats** for a separate identity. No Orbit account is required.
+[Download the stable Android 3.0.14 APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.14/Orbit-Mobile.apk) for Android 8 or later. Pair it with Windows to use the phone as a remote, or choose **Local chats** for a separate identity. No Orbit account is required.
 
 - **Assistant** lets you launch published shortcuts, control music and view PC information. Configure portrait and landscape layouts independently. In a call, move audio to the phone and choose a shared screen or camera.
 - **Standalone** connects directly to other phones and Windows clients. Send text, voice, photos and files, join a group call or share your screen. File transfers require consent.

@@ -4,7 +4,7 @@
 param(
     [string] $Folder = (Join-Path $PSScriptRoot '../dist'),
     [string] $Sdk = $env:ANDROID_SDK_ROOT,
-    [string] $Version = '3.0.14-Preview.1',
+    [string] $Version = '3.0.14-Preview.2',
     [string] $PreviousPreview
 )
 $ErrorActionPreference = 'Stop'

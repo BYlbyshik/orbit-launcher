@@ -28,7 +28,7 @@ $variant = switch ($Edition) {
     'Messenger' { @{ id = '.messenger'; label = 'Orbit Messenger'; apk = 'Orbit-Messenger'; icon = 'orbit_messenger' } }
 }
 if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
-    $Output = Join-Path $PSScriptRoot ("..\..\dist\" + $variant.apk + "-3.0.14-Preview.1.apk")
+    $Output = Join-Path $PSScriptRoot ("..\..\dist\" + $variant.apk + "-3.0.14-Preview.2.apk")
 }
 if ($WithTransport) {
     $transportRoot = [IO.Path]::GetFullPath($TransportRoot)
@@ -132,7 +132,9 @@ if ($Isolated) {
     $xml = [xml][IO.File]::ReadAllText($manifest).Replace($package, $previewPackage)
     $app = $xml.SelectSingleNode('/manifest/application')
     $null = $app.SetAttribute('label', $androidNs, $variant.label)
-    $null = $app.SetAttribute('icon', $androidNs, '@drawable/' + $variant.icon)
+    foreach ($attribute in 'icon', 'roundIcon') {
+        $null = $app.SetAttribute($attribute, $androidNs, '@mipmap/' + $variant.icon)
+    }
     if ($Edition -eq 'Assistant') {
         # Keep the pairing camera and the update provider, but never declare
         # incoming calls, screen capture, downloads of chat media or VPN here.
@@ -184,9 +186,9 @@ if ($Edition -ne 'Assistant') {
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
-$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30140' } else { '30037' }
-$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.14-preview.1' } else { '3.0-mobile-preview.37' }
-Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, '-R', $resources,
+$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30141' } else { '30037' }
+$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.14-preview.2' } else { '3.0-mobile-preview.37' }
+Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, $resources,
     '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)
 Invoke-BuildTool 'jar' @('uf', $unsigned, '-C', $dex, 'classes.dex')
