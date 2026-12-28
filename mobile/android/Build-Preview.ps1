@@ -6,6 +6,9 @@ param(
     [switch] $Release,
     [switch] $Isolated,
     [switch] $WithTransport,
+    [ValidateSet('Complete','Assistant','Messenger')]
+    [string] $Edition = 'Complete',
+    [string] $TransportRoot = (Join-Path $PSScriptRoot '..\..\artifacts\transport'),
     [switch] $CheckState,
     [string] $SigningKey,
     [string] $SigningAlias = 'orbit-mobile',
@@ -16,11 +19,19 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($WithTransport -and !($Isolated -or $Release)) { throw 'Use -Isolated or -Release with -WithTransport.' }
 if ($Isolated -and $Release) { throw 'Isolated previews cannot be published as release updates.' }
+if ($Edition -ne 'Complete' -and !$Isolated) { throw 'The separate apps use the Android Preview channel. Add -Isolated.' }
+if ($Edition -eq 'Assistant' -and $WithTransport) { throw 'The Assistant edition does not include Transport.' }
+if ($Edition -eq 'Messenger' -and !$WithTransport) { throw 'Build Messenger with -WithTransport to include networks and calls.' }
+$variant = switch ($Edition) {
+    'Complete'  { @{ id = ''; label = 'Orbit Complete'; apk = 'Orbit-Mobile'; icon = 'orbit_mark' } }
+    'Assistant' { @{ id = '.assistant'; label = 'Orbit Mobile'; apk = 'Orbit-Assistant'; icon = 'orbit_assistant' } }
+    'Messenger' { @{ id = '.messenger'; label = 'Orbit Messenger'; apk = 'Orbit-Messenger'; icon = 'orbit_messenger' } }
+}
 if ($Isolated -and !$PSBoundParameters.ContainsKey('Output')) {
-    $Output = Join-Path $PSScriptRoot '..\..\dist\Orbit-Mobile-3.0.11-Preview.1.apk'
+    $Output = Join-Path $PSScriptRoot ("..\..\dist\" + $variant.apk + "-3.0.14-Preview.1.apk")
 }
 if ($WithTransport) {
-    $transportRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\artifacts\transport'))
+    $transportRoot = [IO.Path]::GetFullPath($TransportRoot)
     $transportLibs = @('lib/arm64-v8a/liborbit.so', 'lib/x86_64/liborbit.so')
     # A universal signed update must also install over the older Java-only APK on 32-bit phones.
     if ($Release) { $transportLibs += 'lib/armeabi-v7a/liborbit.so', 'lib/x86/liborbit.so' }
@@ -112,20 +123,41 @@ if ($Isolated) {
     $sourceRoot = Join-Path $buildPath 'src'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'src') -Destination $sourceRoot -Recurse
     $package = 'dev.orbit.launcher.mobile'
-    $previewPackage = "$package.preview"
+    $previewPackage = $package + $variant.id + '.preview'
     foreach ($source in Get-ChildItem -LiteralPath $sourceRoot -File -Filter '*.java' -Recurse) {
         $text = [IO.File]::ReadAllText($source.FullName)
         [IO.File]::WriteAllText($source.FullName, $text.Replace($package, $previewPackage))
     }
-    $xml = [IO.File]::ReadAllText($manifest).Replace($package, $previewPackage)
-    [IO.File]::WriteAllText($manifest, $xml.Replace('android:label="Orbit Mobile"', 'android:label="Orbit Preview"'))
+    $androidNs = 'http://schemas.android.com/apk/res/android'
+    $xml = [xml][IO.File]::ReadAllText($manifest).Replace($package, $previewPackage)
+    $app = $xml.SelectSingleNode('/manifest/application')
+    $null = $app.SetAttribute('label', $androidNs, $variant.label)
+    $null = $app.SetAttribute('icon', $androidNs, '@drawable/' + $variant.icon)
+    if ($Edition -eq 'Assistant') {
+        # Keep the pairing camera and the update provider, but never declare
+        # incoming calls, screen capture, downloads of chat media or VPN here.
+        foreach ($node in @($app.SelectNodes('service|provider'))) {
+            if ($node.GetAttribute('name', $androidNs) -ne '.MobileUpdateProvider') {
+                $null = $app.RemoveChild($node)
+            }
+        }
+        foreach ($node in @($xml.SelectNodes('/manifest/uses-permission|/manifest/uses-feature'))) {
+            if ($node.GetAttribute('name',$androidNs) -notin 'android.permission.INTERNET',
+                'android.permission.ACCESS_NETWORK_STATE','android.permission.REQUEST_INSTALL_PACKAGES',
+                'android.permission.CAMERA','android.hardware.camera','android.permission.CHANGE_WIFI_MULTICAST_STATE',
+                'android.permission.VIBRATE') {
+                $null = $node.ParentNode.RemoveChild($node)
+            }
+        }
+    }
+    $xml.Save($manifest)
 }
 $sources = @(Get-ChildItem -LiteralPath $sourceRoot -Filter '*.java' -File -Recurse |
     Select-Object -ExpandProperty FullName)
 Invoke-BuildTool 'javac' (@('--release', '11', '-encoding', 'UTF-8', '-classpath', ($androidJar + [IO.Path]::PathSeparator + $QrLibrary), '-d', $classes) + $sources)
 Invoke-BuildTool 'jar' @('cf', $jarFile, '-C', $classes, '.')
 if ($CheckState) {
-    & (Join-Path $PSScriptRoot '../../tests/Check-MobileState.ps1') -ClassesJar $jarFile -Isolated:$Isolated
+    & (Join-Path $PSScriptRoot '../../tests/Check-MobileState.ps1') -ClassesJar $jarFile -Isolated:$Isolated -Edition $Edition
 }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'd8.bat') @('--min-api', '26', '--lib', $androidJar, '--output', $dex, $jarFile, $QrLibrary)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'res') -Destination $resourceInput -Recurse
@@ -139,17 +171,21 @@ if ($WithTransport) {
     [IO.File]::WriteAllText((Join-Path $voiceAssets 'direct-theme.css'), $theme.Substring(0,$desktopOnly), [Text.UTF8Encoding]::new($false))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/direct-photo.js'),(Join-Path $PSScriptRoot 'assets/direct-mobile.js'),(Join-Path $PSScriptRoot 'assets/direct-mobile.css') -Destination $voiceAssets
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join-Path $PSScriptRoot 'assets/orbit-voice.js'),
-    (Join-Path $PSScriptRoot 'assets/orbit-voice.css'),
-    (Join-Path $PSScriptRoot 'assets/lan-call.html'),(Join-Path $PSScriptRoot 'assets/lan-call.js'),
-    (Join-Path $PSScriptRoot 'assets/lan-call.css'),(Join-Path $PSScriptRoot 'assets/call-projection.js'),
-    (Join-Path $PSScriptRoot '../../Assets/LocalCall/call-output.js'),
-    (Join-Path $PSScriptRoot '../../Assets/LocalCall/voice-ice.js'),
-    (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
+if ($Edition -eq 'Complete') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/orbit-voice.html'),(Join-Path $PSScriptRoot 'assets/orbit-voice.js'),
+        (Join-Path $PSScriptRoot 'assets/orbit-voice.css') -Destination $voiceAssets
+}
+if ($Edition -ne 'Assistant') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'assets/lan-call.html'),(Join-Path $PSScriptRoot 'assets/lan-call.js'),
+        (Join-Path $PSScriptRoot 'assets/lan-call.css'),(Join-Path $PSScriptRoot 'assets/call-projection.js'),
+        (Join-Path $PSScriptRoot '../../Assets/LocalCall/call-output.js'),
+        (Join-Path $PSScriptRoot '../../Assets/LocalCall/voice-ice.js') -Destination $voiceAssets
+}
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-LICENSE.txt'),
     (Join-Path $PSScriptRoot '../../Assets/ThirdParty/ZXing-NOTICE.txt') -Destination $voiceAssets
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('compile', '--dir', $resourceInput, '-o', $resources)
-$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30110' } else { '30037' }
-$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.11-preview.1' } else { '3.0-mobile-preview.37' }
+$versionCode = if ($Release) { '30058' } elseif ($Isolated) { '30140' } else { '30037' }
+$versionName = if ($Release) { '3.0.3' } elseif ($Isolated) { '3.0.14-preview.1' } else { '3.0-mobile-preview.37' }
 Invoke-BuildTool (Join-Path $androidTools.FullName 'aapt2.exe') @('link', '-I', $androidJar, '-R', $resources,
     '-A', $voiceAssets, '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', $versionName, '-o', $unsigned)

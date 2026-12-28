@@ -147,12 +147,24 @@ sealed partial class LocalMessenger
 
     bool RecentLan(string peer) => LanListening && seen.TryGetValue(peer,out var stamp) &&
         Environment.TickCount64 - stamp < 30000 && VerifiedRoutes(peer,30000).Any();
-    internal string ChatPath(string peer)
+    internal enum PathKind { Unknown, Lan, Vpn, Network }
+
+    internal PathKind ChatRouteKind(string peer)
     {
         if (RecentLan(peer) && VerifiedRoutes(peer,30000).FirstOrDefault() is { } route)
-            return route.Address.StartsWith("10.215.",StringComparison.Ordinal) ? "На связи · VPN" : "На связи · локальная сеть";
-        return HasOrbitRoute(peer) ? "На связи · Orbit" : "На связи";
+            return route.Address.StartsWith("10.215.",StringComparison.Ordinal) ? PathKind.Vpn : PathKind.Lan;
+        return HasOrbitRoute(peer) ? PathKind.Network : PathKind.Unknown;
     }
+
+    internal string ChatPath(string peer) => PathLabel(ChatRouteKind(peer));
+
+    internal static string PathLabel(PathKind path) => path switch
+    {
+        PathKind.Lan => "На связи · локальная сеть",
+        PathKind.Vpn => "На связи · VPN",
+        PathKind.Network => "На связи · Orbit Network",
+        _ => "На связи"
+    };
 
     internal async Task<OrbitIceServer?> OrbitIce(string peer, CancellationToken token, bool answering = false)
     {

@@ -32,7 +32,7 @@ sealed partial class OrbitSession
         };
         sections = sections.Where(s => s.Group switch
         {
-            SettingsGroup.Mobile => OrbitComponents.Transport,
+            SettingsGroup.Mobile => true,
             SettingsGroup.Appearance or SettingsGroup.System or SettingsGroup.Updates => true,
             _ => OrbitComponents.Desktop
         }).ToArray();
@@ -53,8 +53,7 @@ sealed partial class OrbitSession
         navigationScroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = ScrollbarStyle;
         var rail = new DockPanel();
         navigation.Child = rail;
-        var mode = Label(OrbitComponents.TransportOnly ? "Transport" : OrbitComponents.Transport ? "Orbit + Transport" : "Только Orbit",
-            11, Muted, true);
+        var mode = Label(OrbitComponents.Edition, 11, Muted, true);
         mode.Margin = new Thickness(9, 8, 3, 4);
         mode.ToolTip = "Компоненты можно изменить в установщике без сброса профиля";
         DockPanel.SetDock(mode, Dock.Bottom);

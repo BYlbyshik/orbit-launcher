@@ -652,9 +652,10 @@ sealed partial class MobileHost : IDisposable
     Reply PhonePanel(MobileDevice device, string state) => new(state, Name: Environment.MachineName,
         Tiles: tiles, CanLaunch: device.CanLaunch,
         Portrait: Layout(portrait, device.CanReadMetrics), Landscape: Layout(landscape, device.CanReadMetrics),
-        CanReadMetrics: device.CanReadMetrics, CanUseChats: device.CanUseChats, CanSendPhotos: device.CanUseChats,
+        CanReadMetrics: device.CanReadMetrics, CanUseChats: openChat is not null && device.CanUseChats,
+        CanSendPhotos: openChat is not null && device.CanUseChats,
         CanDeleteMessages: openChat is not null && device.CanUseChats, CanUseChatSound: openChat is not null && device.CanUseChats,
-        CanUseChatFiles: openChat is not null && device.CanUseChats, ChatGrant: device.CanUseChats ? device.ChatGrant : null,
+        CanUseChatFiles: openChat is not null && device.CanUseChats, ChatGrant: openChat is not null && device.CanUseChats ? device.ChatGrant : null,
         CanControlMusic: device.CanControlMusic,
         CanControlCalls: dispatchCall is not null && device.CanControlCalls,
         CanWatchCalls: dispatchCall is not null && device.CanControlCalls,
@@ -695,7 +696,7 @@ sealed partial class MobileHost : IDisposable
 
     // A grant scopes queued messages to one continuous permission period. Older
     // clients omit the field, while an explicit empty ID belongs to an old profile.
-    bool ChatPermitted(Command command, string digest) => !closed && devices.Any(entry =>
+    bool ChatPermitted(Command command, string digest) => openChat != null && !closed && devices.Any(entry =>
         entry.Device.Id == command.Device && entry.Device.CanUseChats &&
         (command.ChatGrant is null || command.ChatGrant == entry.Device.ChatGrant) && MatchesSecret(entry.KeyHash, digest));
 

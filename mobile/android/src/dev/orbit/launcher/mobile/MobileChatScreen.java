@@ -262,10 +262,20 @@ final class MobileChatScreen {
         var header = new LinearLayout(activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
         root.addView(header, new LinearLayout.LayoutParams(-1, dp(51)));
-        var back = activity.button("‹", false, view -> back());
-        back.setContentDescription(conversation == null ? "Вернуться к пульту" : "Вернуться к списку чатов");
-        header.addView(back, new LinearLayout.LayoutParams(dp(47), dp(44)));
-        var text = chatTitle = activity.label(conversation == null ? standalone == null ? "Чаты на ПК" : "Чаты" : conversation.optString("name"), 20, MainActivity.PAPER, true);
+        boolean messengerHome = conversation == null && !MobileEdition.PANEL;
+        if (!messengerHome) {
+            var back = activity.button("‹", false, view -> back());
+            back.setContentDescription(conversation == null ? "Вернуться к пульту" : "Вернуться к списку чатов");
+            header.addView(back, new LinearLayout.LayoutParams(dp(47), dp(44)));
+        } else {
+            var mark = new android.widget.ImageView(activity);
+            mark.setImageResource(activity.getApplicationInfo().icon);
+            mark.setContentDescription("Orbit Messenger");
+            header.addView(mark, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        }
+        var text = chatTitle = activity.label(messengerHome ? "Orbit Messenger" : conversation == null ?
+                standalone == null ? "Чаты на ПК" : "Чаты" : conversation.optString("name"),
+                messengerHome ? 18 : 20, MainActivity.PAPER, true);
         activity.paintHeader(text, MainActivity.PAPER);
         text.setSingleLine(true);
         text.setEllipsize(TextUtils.TruncateAt.END);
@@ -289,7 +299,9 @@ final class MobileChatScreen {
         }
         var reload = activity.button("↻", false, view -> refresh());
         reload.setContentDescription("Обновить");
-        header.addView(reload, new LinearLayout.LayoutParams(dp(48), dp(44)));
+        var reloadBounds = new LinearLayout.LayoutParams(dp(46), dp(44));
+        reloadBounds.leftMargin = dp(6);
+        header.addView(reload, reloadBounds);
 
         if (standalone != null && conversation == null) {
             if (activity.directAvailable)
@@ -311,6 +323,14 @@ final class MobileChatScreen {
                 menu.getMenu().add("Настройки чатов").setOnMenuItemClickListener(item -> {
                     localOptions.settings(); return true;
                 });
+                if (messengerHome) {
+                    menu.getMenu().add("Оформление").setOnMenuItemClickListener(item -> {
+                        activity.showAppearance(); return true;
+                    });
+                    menu.getMenu().add("Обновления").setOnMenuItemClickListener(item -> {
+                        activity.showUpdates(); return true;
+                    });
+                }
                 menu.show();
             });
             options.setContentDescription("Группа и настройки чатов");
@@ -376,6 +396,11 @@ final class MobileChatScreen {
         adapter = new Rows(conversation != null);
         list.setAdapter(adapter);
         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (standalone != null && conversation == null) {
+            var empty = MobileConnections.welcome(activity,localOptions::settings);
+            root.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
+            list.setEmptyView(empty);
+        }
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (conversation == null) {
                 // Bind a tap to what was drawn even if a link drops during the gesture.
@@ -836,8 +861,8 @@ final class MobileChatScreen {
                     adapter.notifyDataSetChanged();
                     if (at > 0) list.setSelection(at);
                 }
-                setNotice(conversations.isEmpty() && connectedPeers.isEmpty() ? standalone == null ? "Добавьте контакт или группу в Orbit на ПК." :
-                        "Обменяйтесь кодами контактов по Wi-Fi или откройте «Сети», чтобы подключиться через интернет." : "");
+                setNotice(standalone == null && conversations.isEmpty() && connectedPeers.isEmpty()
+                        ? "Добавьте контакт или группу в Orbit на ПК." : "");
             }
             schedule(view == viewGeneration ? 3000 : 0);
         }, error -> readFailed(error, view));

@@ -34,6 +34,18 @@ sealed partial class OrbitSession
     int mobilePanelVersion;
     string mobileStatus = "";
     string mobileCallStatus = "Нет звонка";
+    // Switching editions must not turn a previously paired phone into a
+    // messaging client. Launcher starts with its remote switched off.
+    bool PhoneRemoteEnabled
+    {
+        get => OrbitComponents.Transport ? settings.MobileEnabled : settings.LauncherPhoneEnabled;
+        set
+        {
+            if (OrbitComponents.Transport) settings.MobileEnabled = value;
+            else settings.LauncherPhoneEnabled = value;
+        }
+    }
+
     string MobileFolder => Path.Combine(Catalog.Data, "Mobile");
 
     void OpenPhoneSettings()
@@ -124,7 +136,7 @@ sealed partial class OrbitSession
 
     void RestoreMobileNetwork()
     {
-        if (!OrbitComponents.Transport || !settings.MobileEnabled || preview || exiting) return;
+        if (!PhoneRemoteEnabled || preview || exiting) return;
         WatchMobileNetwork(true);
         var route = FindMobileRoute(ChatIdentity.LocalInterfaceAddresses(), settings.MobileAddress, settings.MobileAdapter);
         if (route is { } current) _ = EnableMobile(current.Address.ToString());
@@ -173,7 +185,7 @@ sealed partial class OrbitSession
         if (app.Dispatcher.HasShutdownStarted) return;
         _ = app.Dispatcher.InvokeAsync(() =>
         {
-            if (!settings.MobileEnabled || !mobileNetworkWatching || exiting || mobileNetworkTimer is null) return;
+            if (!PhoneRemoteEnabled || !mobileNetworkWatching || exiting || mobileNetworkTimer is null) return;
             mobileNetworkTimer.Stop();
             mobileNetworkTimer.Start();
         }, DispatcherPriority.Background);
@@ -182,7 +194,7 @@ sealed partial class OrbitSession
     void RebindMobile(object? sender, EventArgs args)
     {
         mobileNetworkTimer?.Stop();
-        if (exiting || !settings.MobileEnabled) return;
+        if (exiting || !PhoneRemoteEnabled) return;
         if (mobileStarting) { mobileNetworkTimer?.Start(); return; }
         try
         {
@@ -218,7 +230,7 @@ sealed partial class OrbitSession
 
     async Task EnableMobile(string selectedAddress)
     {
-        if (!OrbitComponents.Transport || preview || exiting || mobileHost is not null || mobileStarting) return;
+        if (preview || exiting || mobileHost is not null || mobileStarting) return;
         int revision = ++mobileEnableRevision;
         mobileStarting = true;
         mobileStatus = "Открываем подключение…";
@@ -234,9 +246,11 @@ sealed partial class OrbitSession
                 var created = new MobileHost(MobileFolder, current.Address, DispatchMobileLaunch, readStatus: kind => kind switch
                 {
                     MobileStatusWidget.Aura => player.PlaybackSummary(),
-                    MobileStatusWidget.Call => Volatile.Read(ref mobileCallStatus),
+                    MobileStatusWidget.Call when OrbitComponents.Transport => Volatile.Read(ref mobileCallStatus),
                     _ => null
-                }, openChat: ResolveMobileChat, dispatchCall: DispatchMobileCall, dispatchVoice: DispatchMobileVoice);
+                }, openChat: OrbitComponents.Transport ? ResolveMobileChat : null,
+                    dispatchCall: OrbitComponents.Transport ? DispatchMobileCall : null,
+                    dispatchVoice: OrbitComponents.Transport ? DispatchMobileVoice : null);
                 return (Host: created, current.Adapter);
             });
             var (host, adapter) = opened;
@@ -247,13 +261,13 @@ sealed partial class OrbitSession
             }
 
             mobileHost = host;
-            PublishMobileIncomingCall();
+            if (OrbitComponents.Transport) PublishMobileIncomingCall();
             PublishMobileGame();
             var look = PhoneLook();
             host.UpdateAppearance(look, MobileWallpaperFor(look), settings.MobileUiScale);
             PublishMobileShortcuts(host);
             host.Changed += OnMobileHostChanged;
-            settings.MobileEnabled = true;
+            PhoneRemoteEnabled = true;
             settings.MobileAddress = host.Address.Address.ToString();
             settings.MobileAdapter = adapter;
             WatchMobileNetwork(true);
@@ -292,7 +306,7 @@ sealed partial class OrbitSession
             host.Changed -= OnMobileHostChanged;
             host.Dispose();
         }
-        settings.MobileEnabled = false;
+        PhoneRemoteEnabled = false;
         WatchMobileNetwork(false);
         mobileStatus = "";
         Save();
@@ -418,7 +432,9 @@ sealed partial class OrbitSession
             }
             catch (Exception ex) when (ChatError(ex) || ex is NotSupportedException or ArgumentException) { }
         }
-        host.UpdateShortcuts(selected, icons, settings.MobilePortrait, settings.MobileLandscape, settings.MobileUiScale);
+        static List<MobilePanelCell>? Available(List<MobilePanelCell>? tiles) => OrbitComponents.Transport ? tiles :
+            tiles?.Where(tile => tile.Status != MobileStatusWidget.Call).ToList();
+        host.UpdateShortcuts(selected, icons, Available(settings.MobilePortrait), Available(settings.MobileLandscape), settings.MobileUiScale);
     }
 
     FrameworkElement MobileOptions(GameConsoleWindow? console = null)
@@ -427,6 +443,13 @@ sealed partial class OrbitSession
         var connection = new StackPanel();
         root.Children.Add(connection);
         var network = new StackPanel();
+        if (!OrbitComponents.Transport)
+        {
+            var remoteHint = Label("По желанию включите доступ для телефона. Работают запуск приложений, показатели и музыка. Чаты и звонки отключены.",12,Muted);
+            remoteHint.TextWrapping = TextWrapping.Wrap;
+            remoteHint.Margin = new Thickness(0,0,0,8);
+            network.Children.Add(remoteHint);
+        }
         var addresses = ChatIdentity.LocalAddresses().Select(address => (Value: address.ToString(), Label: address.ToString()))
             .DefaultIfEmpty(("", "Нет адреса локальной сети или VPN")).ToArray();
         var picker = new MonitorPicker<string>(addresses, settings.MobileAddress);
@@ -505,15 +528,15 @@ sealed partial class OrbitSession
         var metricsConsent = Option("Показывать показатели и состояние ПК", false);
         confirmation.Children.Add(metricsConsent);
         var chatConsent = Option("Разрешить чтение, отправку и удаление в чатах", false);
-        confirmation.Children.Add(chatConsent);
+        if (OrbitComponents.Transport) confirmation.Children.Add(chatConsent);
         var callConsent = Option("Управлять звонками и микрофоном ПК", false);
-        confirmation.Children.Add(callConsent);
+        if (OrbitComponents.Transport) confirmation.Children.Add(callConsent);
         var voiceConsent = Option("Переносить звук звонка на телефон", false);
-        confirmation.Children.Add(voiceConsent);
+        if (OrbitComponents.Transport) confirmation.Children.Add(voiceConsent);
         var videoConsent = Option("Камера телефона и видео звонка", false);
-        confirmation.Children.Add(videoConsent);
+        if (OrbitComponents.Transport) confirmation.Children.Add(videoConsent);
         var screenConsent = Option("Разрешить показ экрана телефона", false);
-        confirmation.Children.Add(screenConsent);
+        if (OrbitComponents.Transport) confirmation.Children.Add(screenConsent);
         var musicConsent = Option("Управлять музыкой на ПК", false);
         confirmation.Children.Add(musicConsent);
         var choices = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
@@ -656,7 +679,7 @@ sealed partial class OrbitSession
             picker.Control.IsEnabled = !available && !mobileStarting;
             turnOn.IsEnabled = picker.Value.Length > 0 && !mobileStarting && !preview;
             turnOn.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
-            turnOff.Visibility = available || settings.MobileEnabled ? Visibility.Visible : Visibility.Collapsed;
+            turnOff.Visibility = available || PhoneRemoteEnabled ? Visibility.Visible : Visibility.Collapsed;
             pair.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
             state.Text = mobileStatus.Length > 0 ? mobileStatus :
                 host is not null ? $"Доступно по адресу {host.Address}" : "Приём подключений выключен.";
@@ -713,26 +736,29 @@ sealed partial class OrbitSession
                     metrics.Checked += (_, _) => Perform(() => mobileHost?.SetMetricsPermission(device.Id, true));
                     metrics.Unchecked += (_, _) => Perform(() => mobileHost?.SetMetricsPermission(device.Id, false));
                     entry.Children.Add(metrics);
-                    var chat = Option("Разрешить чтение, отправку и удаление в чатах", device.CanUseChats);
-                    chat.Checked += (_, _) => Perform(() => mobileHost?.SetChatPermission(device.Id, true));
-                    chat.Unchecked += (_, _) => Perform(() => mobileHost?.SetChatPermission(device.Id, false));
-                    entry.Children.Add(chat);
-                    var calls = Option("Управлять звонками и микрофоном ПК", device.CanControlCalls);
-                    calls.Checked += (_, _) => Perform(() => mobileHost?.SetCallPermission(device.Id, true));
-                    calls.Unchecked += (_, _) => Perform(() => mobileHost?.SetCallPermission(device.Id, false));
-                    entry.Children.Add(calls);
-                    var voice = Option("Переносить звук звонка на телефон", device.CanUseCallAudio);
-                    voice.Checked += (_, _) => Perform(() => mobileHost?.SetVoicePermission(device.Id, true));
-                    voice.Unchecked += (_, _) => Perform(() => mobileHost?.SetVoicePermission(device.Id, false));
-                    entry.Children.Add(voice);
-                    var video = Option("Камера телефона и видео звонка", device.CanUseCallVideo);
-                    video.Checked += (_, _) => Perform(() => mobileHost?.SetVideoPermission(device.Id, true));
-                    video.Unchecked += (_, _) => Perform(() => mobileHost?.SetVideoPermission(device.Id, false));
-                    entry.Children.Add(video);
-                    var screen = Option("Разрешить показ экрана телефона", device.CanShareCallScreen);
-                    screen.Checked += (_, _) => Perform(() => mobileHost?.SetCallScreenPermission(device.Id, true));
-                    screen.Unchecked += (_, _) => Perform(() => mobileHost?.SetCallScreenPermission(device.Id, false));
-                    entry.Children.Add(screen);
+                    if (OrbitComponents.Transport)
+                    {
+                        var chat = Option("Разрешить чтение, отправку и удаление в чатах", device.CanUseChats);
+                        chat.Checked += (_, _) => Perform(() => mobileHost?.SetChatPermission(device.Id, true));
+                        chat.Unchecked += (_, _) => Perform(() => mobileHost?.SetChatPermission(device.Id, false));
+                        entry.Children.Add(chat);
+                        var calls = Option("Управлять звонками и микрофоном ПК", device.CanControlCalls);
+                        calls.Checked += (_, _) => Perform(() => mobileHost?.SetCallPermission(device.Id, true));
+                        calls.Unchecked += (_, _) => Perform(() => mobileHost?.SetCallPermission(device.Id, false));
+                        entry.Children.Add(calls);
+                        var voice = Option("Переносить звук звонка на телефон", device.CanUseCallAudio);
+                        voice.Checked += (_, _) => Perform(() => mobileHost?.SetVoicePermission(device.Id, true));
+                        voice.Unchecked += (_, _) => Perform(() => mobileHost?.SetVoicePermission(device.Id, false));
+                        entry.Children.Add(voice);
+                        var video = Option("Камера телефона и видео звонка", device.CanUseCallVideo);
+                        video.Checked += (_, _) => Perform(() => mobileHost?.SetVideoPermission(device.Id, true));
+                        video.Unchecked += (_, _) => Perform(() => mobileHost?.SetVideoPermission(device.Id, false));
+                        entry.Children.Add(video);
+                        var screen = Option("Разрешить показ экрана телефона", device.CanShareCallScreen);
+                        screen.Checked += (_, _) => Perform(() => mobileHost?.SetCallScreenPermission(device.Id, true));
+                        screen.Unchecked += (_, _) => Perform(() => mobileHost?.SetCallScreenPermission(device.Id, false));
+                        entry.Children.Add(screen);
+                    }
                     var music = Option("Управлять музыкой на ПК", device.CanControlMusic);
                     music.Checked += (_, _) => Perform(() => mobileHost?.SetMusicPermission(device.Id, true));
                     music.Unchecked += (_, _) => Perform(() => mobileHost?.SetMusicPermission(device.Id, false));

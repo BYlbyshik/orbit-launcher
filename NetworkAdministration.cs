@@ -151,10 +151,10 @@ internal sealed partial class GroupNetworkWindow
             bool forgotten = s.Forgotten.Contains(item);
             string note = forgotten ? "Участие сохранено   ·   На этом ПК связь удалена" :
                 !item.Approved ? "Требуется повторная сверка" :
-                !item.Linked ? item.Allowed ? "Не в сети   ·   VPN разрешён" : "Не в сети   ·   Только Orbit" :
-                item.Active ? "Полноценный VPN" : !item.Allowed ? "Только Orbit" :
-                !s.Active ? "Только Orbit   ·   VPN разрешён" :
-                !item.Remote ? "Только Orbit   ·   Ждём VPN друга" : "Только Orbit   ·   Подключаем VPN…";
+                !item.Linked ? item.Allowed ? "Не в сети   ·   VPN разрешён" : "Не в сети   ·   Без VPN" :
+                item.Active ? "На связи" : !item.Allowed ? "На связи без VPN" :
+                !s.Active ? "VPN разрешён" :
+                !item.Remote ? "Ждём VPN друга" : "Подключаем VPN…";
             if (repeated.Contains(item.Name.Trim())) note = "ID " + DeviceTag(item.ID) + "   ·   " + note;
             if (HasBindingRequest(item)) note += "   ·   Запрос привязки";
             else if (item.Approved && coordinator?.Peer(item.ID) is { } binding)
@@ -231,7 +231,7 @@ internal sealed partial class GroupNetworkWindow
                 details.PlacementTarget = more;
                 actions.Children.Add(more);
             }
-            meshBody.Children.Add(MeshMember(item,note,actions));
+            meshBody.Children.Add(MeshMember(item,note,actions,!forgotten && item.Approved && item.Linked));
         }
         if (s.Pending==null && joining==null) ShowNetworkNeighbours();
     }

@@ -55,6 +55,9 @@ sealed partial class OrbitSession
         {
             var chat = AddAction("\uE8BD", Ui("Чаты", "Chats"), Ui("Открыть чаты", "Open chats"), OpenChatsOrCall);
             ConfigureChatEntry(chat.Button, chat.Icon, chat.Caption);
+        }
+        if (OrbitComponents.Desktop)
+        {
             var phone = AddAction("\uE8EA", Ui("Телефон", "Phone"), Ui("Подключение телефона", "Phone connection"), OpenPhoneSettings);
             ConfigurePhoneEntry(phone.Button, phone.Icon, phone.Caption);
         }

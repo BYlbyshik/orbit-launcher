@@ -20,12 +20,20 @@ dotnet build $project -c Release -o $out -p:StartupObject=Orbit.ChatWindowChecks
 if($LASTEXITCODE){throw 'Chat build failed'}
 foreach ($mode in 'orbit','transport') {
     [IO.File]::WriteAllText((Join-Path $out 'Orbit.components'),$mode)
-    $proc=Start-Process -FilePath (Join-Path $out 'Orbit.exe') -ArgumentList '--check-chat-window',$mode -WorkingDirectory $work -PassThru -WindowStyle Hidden
-    if(!$proc.WaitForExit(55000)){throw "Chat checks timed out in $work"}
+    $errors=Join-Path $work "$mode-errors.txt"
+    $proc=Start-Process -FilePath (Join-Path $out 'Orbit.exe') -ArgumentList '--check-chat-window',$mode -WorkingDirectory $work -PassThru -WindowStyle Hidden -RedirectStandardError $errors
+    if(!$proc.WaitForExit(70000)){
+        if(!$proc.HasExited){$proc.Kill()}
+        throw "Chat checks timed out in $work"
+    }
     $report=Join-Path $work 'report.txt'
     if($proc.ExitCode -ne 0 -or !(Test-Path -LiteralPath $report)){
+        if(Test-Path -LiteralPath $errors){Get-Content -LiteralPath $errors -First 24}
         if(Test-Path -LiteralPath $report){Get-Content -LiteralPath $report}
         throw "Chat checks failed in $work"
     }
+}
+foreach ($screen in 'chat-start','chat-start-narrow','chat-group','chat-group-narrow','chat-list-narrow','chat-personal','chat-personal-narrow','chat-series','chat-search','chat-light') {
+    if (!(Test-Path -LiteralPath "$work/$screen.png" -PathType Leaf)) { throw "Missing $screen screenshot in $work" }
 }
 Get-Content -LiteralPath $report

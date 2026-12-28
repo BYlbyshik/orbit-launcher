@@ -76,6 +76,7 @@ sealed partial class OrbitSession
         var widgetOptions = new[] { ((WidgetMetric.Default, MobileStatusWidget.None), "Добавить виджет"),
             ((WidgetMetric.Default, MobileStatusWidget.Aura), "Музыка AURA"),
             ((WidgetMetric.Default, MobileStatusWidget.Call), "Звонок Orbit") }
+            .Where(item => OrbitComponents.Transport || item.Item1.Item2 != MobileStatusWidget.Call)
             .Concat(Enum.GetValues<WidgetMetric>().Where(kind => kind != WidgetMetric.Default)
                 .Select(kind => ((kind, MobileStatusWidget.None), WidgetMetrics.Label(kind)))).ToArray();
         var metric = new MonitorPicker<(WidgetMetric Metric, MobileStatusWidget Status)>(widgetOptions, default);

@@ -56,7 +56,7 @@ sealed partial class TransportWindow
         if (State.Verified && (!ChatStarting(DirectThread) || State.HasCall || State.Unread > 0))
         {
             string status = State.Paused ? "Восстанавливаем связь" : State.Ringing ? "Входящий звонок" :
-                State.HasCall ? "Звонок Orbit" : "На связи  ·  Orbit";
+                State.HasCall ? "Звонок Orbit" : "На связи · Orbit Network";
             yield return new(DirectThread, pairedName ?? "Друг в Orbit", status, !State.Paused, State.Unread,NativePeer(DirectThread) ?? pairedContact);
         }
         if (network != null)

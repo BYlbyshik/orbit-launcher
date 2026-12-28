@@ -112,7 +112,7 @@ internal sealed partial class GroupNetworkWindow
         choices.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         choices.ColumnDefinitions.Add(new ColumnDefinition());
         choices.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var first = MeshModeButton("\uE8BD", "Только Orbit", "Общение через Orbit без сетевого доступа к ПК.", orbit, vpnSelected == false);
+        var first = MeshModeButton("\uE8BD", "Orbit Network", "Сообщения и звонки без VPN и доступа к сетевым службам ПК.", orbit, vpnSelected == false);
         var second = MeshModeButton("\uE968", "Полноценный VPN", vpnHint, vpn, vpnSelected == true);
         second.IsEnabled = vpnEnabled;
         choices.Children.Add(first);
@@ -134,7 +134,7 @@ internal sealed partial class GroupNetworkWindow
         return available;
     }
 
-    static Border MeshMember(GroupMember item, string status, WrapPanel actions)
+    static Border MeshMember(GroupMember item, string status, WrapPanel actions, bool online)
     {
         var name = MeshText(item.Name + (item.Founder ? "   ·   Администратор" : ""), 16, Text, true);
         name.Margin = new Thickness(0, 0, 0, 2);
@@ -156,7 +156,17 @@ internal sealed partial class GroupNetworkWindow
         dot.Margin=new Thickness(0,0,-1,-1);
         identity.Children.Add(new Grid { Margin=new Thickness(0,0,13,0),VerticalAlignment=VerticalAlignment.Center,
             Children={avatar,dot} });
-        identity.Children.Add(MeshStack(name, details));
+        var heading = new WrapPanel { Children={ name } };
+        if (online)
+        {
+            var badge = Panel(MeshControl,10,new Thickness(9,3,9,3));
+            badge.Margin = new Thickness(6,0,0,2);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            badge.Child = Label(item.Active ? "VPN" : "Orbit Network",12,OrbitPalette.Accent,true);
+            badge.ToolTip = item.Active ? "Подключение по IP" : "Чат и звонки без VPN";
+            heading.Children.Add(badge);
+        }
+        identity.Children.Add(MeshStack(heading, details));
         var card = MeshTile(false, MeshActionLine(identity, actions, 724));
         card.Padding = new Thickness(16, 12, 8, 12);
         card.Margin = new Thickness(0, 0, 0, 8);
@@ -212,7 +222,7 @@ internal sealed partial class GroupNetworkWindow
         var stop = MeshButton("Отключиться", () =>
         {
             if (!mesh.Members.Any(m => m.Linked) ||
-                MeshAsk("Отключиться от всех участников этой сети? Чтобы продолжить общение без VPN, выберите «Только Orbit»."))
+                MeshAsk("Отключиться от всех участников этой сети? Чтобы продолжить общение без VPN, выберите «Orbit Network»."))
             {
                 Host.UpdateSlot(slot=>slot with {Offline=true});
                 Close();
@@ -479,7 +489,7 @@ internal sealed partial class GroupNetworkWindow
         };
         var welcome = MeshTile(false,
             MeshText("ЧАТ И ЗВОНКИ", 12, OrbitPalette.Accent, true),
-            MeshText("Только Orbit", 22, Text, true),
+            MeshText("Orbit Network", 22, Text, true),
             MeshText("Друг появится в «Чатах». Можно позвонить, показать экран и отправить файлы.", 14, Muted),
             MeshRow(connect),
             new Border { Background = MeshRule, Height = 1, Margin = new Thickness(0, 17, 0, 17) },
@@ -606,8 +616,8 @@ internal sealed partial class GroupNetworkWindow
         var s = mesh;
         var info = NetworkHeading(s);
         var settings = MeshButton("Настройки сети", () => MeshPage("settings"));
-        var hint = s.Starting ? "Ожидаем разрешения Windows. Выберите «Только Orbit», чтобы отменить включение VPN." :
-            s.Active ? $"Участников с доступом по IP   ·   {s.Members.Count(m => m.Active)}. Переход на «Только Orbit» сохранит разговоры." :
+        var hint = s.Starting ? "Ожидаем разрешения Windows. Выберите «Orbit Network», чтобы отменить включение VPN." :
+            s.Active ? $"Участников с доступом по IP   ·   {s.Members.Count(m => m.Active)}. Переход на «Orbit Network» сохранит разговоры." :
             s.Ready ? "Для игр и других программ включите VPN на обоих устройствах. Windows может запросить разрешение." :
             s.Members.Any(m => m.Linked) ? "Для VPN разрешите сетевой доступ нужному участнику ниже. Каждый включает VPN у себя." :
             "Чаты и звонки работают без VPN. Для игр разрешите доступ на обоих ПК.";
@@ -899,14 +909,14 @@ internal sealed partial class GroupNetworkWindow
             case "allow" when p.Recovery:
                 card.Children.Add(MeshText("Сохранить прежний доступ",22,Text,true));
                 card.Children.Add(MeshText(p.Allowed ? "Разрешение VPN сохранится. Для доступа его нужно включить на обоих устройствах." :
-                    "Только Orbit. Разрешение на доступ по VPN останется выключенным.",15,Muted));
+                    "Orbit Network. Разрешение на доступ по VPN останется выключенным.",15,Muted));
                 if (!p.Local) card.Children.Add(MeshRow(MeshButton("Восстановить связь",()=>Act("allow"),true)));
                 else card.Children.Add(MeshText("Ждём подтверждения друга",14,Muted));
                 break;
             case "allow":
                 card.Children.Add(MeshText("Какой доступ дать участнику?", 22, Text, true));
                 card.Children.Add(MeshText($"Сеть «{mesh.Name}»", 15, Muted));
-                card.Children.Add(MeshText("«Только Orbit» сохраняет общение без сетевого доступа к ПК. «Полноценный VPN» разрешает другу подключаться к сетевым службам ПК, когда оба включат VPN. Разрешение можно отозвать в списке участников.", 15));
+                card.Children.Add(MeshText("«Orbit Network» сохраняет общение без сетевого доступа к ПК. «Полноценный VPN» разрешает другу подключаться к сетевым службам ПК, когда оба включат VPN. Разрешение можно отозвать в списке участников.", 15));
                 card.Children.Add(MeshText(p.Remote ? "Друг уже выбрал режим" : "Ждём решения друга", 14, Muted));
                 if (!p.Local) card.Children.Add(MeshModes(() => Act("allow-chat"), () => Act("allow-vpn"),
                     "Разрешить доступ к сетевым службам ПК, когда оба участника включат VPN."));
@@ -919,7 +929,7 @@ internal sealed partial class GroupNetworkWindow
         }
         var controls = MeshRow(MeshButton("Отменить", () => Act("cancel"), danger: true));
         if (mesh.Active || mesh.Starting)
-            controls.Children.Add(MeshButton("Вернуться к «Только Orbit»", () => ManualMesh("stop")));
+            controls.Children.Add(MeshButton("Вернуться к «Orbit Network»", () => ManualMesh("stop")));
         card.Children.Add(controls);
         meshBody.Children.Add(MeshTile(true, card));
     }

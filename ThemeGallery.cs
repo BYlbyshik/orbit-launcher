@@ -299,7 +299,7 @@ sealed partial class OrbitSession
         }
         if (OrbitComponents.Desktop) Link("\uE7FC", "Игровой режим", settings.GameFollowTheme,
             "Переключить между общей темой и сохранённой палитрой игр. Раскладка и виджеты сохранятся.", LinkGameColors);
-        if (OrbitComponents.Transport) Link("\uE8EA", "Телефон", PhoneFollowsTheme,
+        Link("\uE8EA", "Телефон", PhoneFollowsTheme,
             "На телефоне выбери «С компьютера». Свою палитру и обои можно настроить в разделе «Телефон».",
             () => { TogglePhoneColors(); BuildLauncher(); });
         content.Children.Add(links);

@@ -130,37 +130,49 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        directAvailable = TransportActivity.available(this);
+        directAvailable = MobileEdition.CHAT && TransportActivity.available(this);
         appearance = new PhoneAppearance(this);
         updates = new MobileUpdates(this);
-        store = new LinkStore(this);
-        assistantCalls = new AssistantCalls(this);
-        assistantIncoming = new AssistantIncoming(this);
-        musicRemote = new MobileMusicRemote(this);
-        NetworkDiscovery.onLanVisibility(this::onNetworkDirectoryChanged);
+        if (MobileEdition.CURRENT == MobileEdition.COMPLETE) {
+            assistantCalls = new AssistantCalls(this);
+            assistantIncoming = new AssistantIncoming(this);
+        }
         if (directAvailable) {
+            NetworkDiscovery.onLanVisibility(this::onNetworkDirectoryChanged);
             NetworkSession.get(this).restore();
             onNetworkDirectoryChanged();
         }
+        // Messenger never reads a pairing store or opens the PC control board.
+        if (!MobileEdition.PANEL) {
+            openLocalChats();
+            return;
+        }
+        store = new LinkStore(this);
+        musicRemote = new MobileMusicRemote(this);
         device = store.device();
         nameDraft = Build.MODEL == null ? "Телефон" : Build.MODEL.substring(0, Math.min(48, Build.MODEL.length()));
         busy = true;
         draw();
         run(store::load, restored -> {
             link = restored;
-            if (restored == null) AssistantOutbox.purge(this, null);
+            if (MobileEdition.CHAT && restored == null) AssistantOutbox.purge(this, null);
             busy = false;
             draw();
-            if (MobileConnections.takeChatsRequest() || getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
+            if (resumeChats()) openLocalChats();
             else if (link != null) refresh();
         }, failure -> {
             forgetLink();
-            AssistantOutbox.purge(this, null);
+            if (MobileEdition.CHAT) AssistantOutbox.purge(this, null);
             busy = false;
             feedback = "Сохранённое подключение недоступно. Привяжите телефон заново.";
             draw();
-            if (MobileConnections.takeChatsRequest() || getPreferences(MODE_PRIVATE).getBoolean("local-mode", false)) openLocalChats();
+            if (resumeChats()) openLocalChats();
         });
+    }
+
+    private boolean resumeChats() {
+        return MobileEdition.CHAT && (MobileConnections.takeChatsRequest() ||
+                getPreferences(MODE_PRIVATE).getBoolean("local-mode", false));
     }
 
     @Override protected void onStart() {
@@ -187,7 +199,7 @@ public final class MainActivity extends Activity {
         updates.foreground(false);
         stopRecovery();
         stopPresence();
-        musicRemote.dismiss();
+        if (musicRemote != null) musicRemote.dismiss();
         syncCallControls();
         ui.removeCallbacks(checkPair);
         stopMetrics();
@@ -200,7 +212,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         closing = true;
-        NetworkDiscovery.onLanVisibility(null);
+        if (directAvailable) NetworkDiscovery.onLanVisibility(null);
         contactScan = null;
         generation++;
         ui.removeCallbacksAndMessages(null);
@@ -215,9 +227,9 @@ public final class MainActivity extends Activity {
         if (localChatScreen != null) localChatScreen.close();
         if (localCalls != null) localCalls.close();
         if (localMessenger != null) localMessenger.close();
-        assistantIncoming.close();
-        assistantCalls.close();
-        musicRemote.close();
+        if (assistantIncoming != null) assistantIncoming.close();
+        if (assistantCalls != null) assistantCalls.close();
+        if (musicRemote != null) musicRemote.close();
         updates.close();
         appearance.close();
         if (captureUri != null) releaseCapture(captureUri);
@@ -227,8 +239,8 @@ public final class MainActivity extends Activity {
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         draw();
-        musicRemote.resize();
-        assistantCalls.resize();
+        if (musicRemote != null) musicRemote.resize();
+        if (assistantCalls != null) assistantCalls.resize();
         if (localCalls != null) localCalls.resize();
     }
 
@@ -243,7 +255,7 @@ public final class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void syncBars() {
-        boolean wide = landscape() && !chatVisible && !localVisible;
+        boolean wide = MobileEdition.PANEL && landscape() && !chatVisible && !localVisible;
         var look = appearance.style();
         var window = getWindow();
         if (Build.VERSION.SDK_INT >= 28) {
@@ -311,6 +323,7 @@ public final class MainActivity extends Activity {
     }
 
     private void syncCallControls() {
+        if (assistantCalls == null) return;
         assistantCalls.configure(!localVisible && panel != null && panel.optBoolean("canControlCalls") ? link : null, foreground,
                 panel != null && panel.optBoolean("canUseCallAudio"), panel != null && panel.optBoolean("canUseCallVideo"),
                 panel != null && panel.optBoolean("canShareCallScreen"), panel != null && panel.optBoolean("phoneScreenAudio"),
@@ -319,7 +332,7 @@ public final class MainActivity extends Activity {
     }
 
     void addCallButton(LinearLayout header, String peer, String name) {
-        if (panel != null && panel.optBoolean("canControlCalls")) {
+        if (assistantCalls != null && panel != null && panel.optBoolean("canControlCalls")) {
             var bounds = new LinearLayout.LayoutParams(dp(47), dp(44));
             bounds.setMarginEnd(dp(6));
             header.addView(assistantCalls.button(peer, name), bounds);
@@ -328,6 +341,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (!MobileEdition.CHAT) return;
         String action = intent.getAction();
         if (CallAudioService.Mode.LOCAL.openAction.equals(action) || CallAudioService.Mode.ASSISTANT.openAction.equals(action) ||
                 IncomingCallService.OPEN.equals(action) || IncomingCallService.ANSWER.equals(action))
@@ -336,6 +350,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPostResume() {
         super.onPostResume();
+        if (!MobileEdition.CHAT) return;
         if (!busy && MobileConnections.takeChatsRequest()) {
             if (localVisible && localChatScreen != null) localChatScreen.showInbox();
             else openLocalChats();
@@ -348,13 +363,13 @@ public final class MainActivity extends Activity {
             return;
         }
         if (CallAudioService.Mode.ASSISTANT.openAction.equals(action.getAction())) {
-            if (!localVisible) assistantCalls.openActive();
+            if (!localVisible && assistantCalls != null) assistantCalls.openActive();
             return;
         }
         String ticket = action.getStringExtra(IncomingCallService.TICKET);
         boolean answer = IncomingCallService.ANSWER.equals(action.getAction());
         if (localVisible && localCalls != null) localCalls.openIncoming(ticket, answer);
-        else assistantCalls.openIncoming(assistantIncoming.opened(ticket), answer);
+        else if (assistantCalls != null) assistantCalls.openIncoming(assistantIncoming.opened(ticket), answer);
     }
 
     void moveCallToBackground(java.util.function.BooleanSupplier stillActive) {
@@ -422,7 +437,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canReceivePcCalls() {
-        return !localVisible && link != null && panel != null && panel.optBoolean("canWatchCalls");
+        return assistantIncoming != null && !localVisible && link != null && panel != null && panel.optBoolean("canWatchCalls");
     }
 
     private boolean pcBackgroundCallsEnabled() {
@@ -430,6 +445,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean syncAssistantAvailability() {
+        if (assistantIncoming == null) return false;
         boolean enabled = canReceivePcCalls() && pcBackgroundCallsEnabled() && IncomingCallService.canNotify(this);
         return assistantIncoming.configure(enabled ? link : null, foreground);
     }
@@ -513,9 +529,13 @@ public final class MainActivity extends Activity {
             setGravity(Gravity.CENTER_VERTICAL);
             setBaselineAligned(false);
             var look = appearance.style();
-            brand.setImageResource(getResources().getIdentifier("orbit_glyph", "drawable", getPackageName()));
-            brand.setImageTintList(ColorStateList.valueOf(look.accentOn(look.surface)));
-            brand.setBackground(shape(SURFACE, 13, STROKE));
+            if (MobileEdition.CURRENT == MobileEdition.ASSISTANT) {
+                brand.setImageResource(getApplicationInfo().icon);
+            } else {
+                brand.setImageResource(getResources().getIdentifier("orbit_glyph", "drawable", getPackageName()));
+                brand.setImageTintList(ColorStateList.valueOf(look.accentOn(look.surface)));
+                brand.setBackground(shape(SURFACE, 13, STROKE));
+            }
             brand.setScaleType(ImageView.ScaleType.FIT_CENTER);
             addView(brand, new LinearLayout.LayoutParams(dp(42), dp(40)));
             names.setGravity(Gravity.CENTER_VERTICAL);
@@ -532,7 +552,7 @@ public final class MainActivity extends Activity {
             names.addView(state, new LinearLayout.LayoutParams(-2, -2));
             addView(actions);
             if (linked) {
-                if (panel != null && panel.optBoolean("canUseChats")) {
+                if (MobileEdition.CHAT && panel != null && panel.optBoolean("canUseChats")) {
                     var openChats = button("Чаты", false, view -> openChats());
                     actions.addView(openChats, new LinearLayout.LayoutParams(dp(62), dp(44)));
                 }
@@ -556,7 +576,7 @@ public final class MainActivity extends Activity {
 
         void paint() {
             boolean compact = mode > 0;
-            title.setText(compact ? computer : "Orbit Mobile");
+            title.setText(compact ? computer : getApplicationInfo().loadLabel(getPackageManager()));
             String status = pcOnline == null ? "Подключение…" : !pcOnline ? "Нет связи" :
                     !busy ? "На связи" : pendingLaunch == null ? "Обновляем…" : "Ждём ПК…";
             String full = linked ? computer + " · " + status : directAvailable ? "Связь и пульт ПК" : "Ассистент";
@@ -602,6 +622,24 @@ public final class MainActivity extends Activity {
         }
         if (chatVisible && assistantChat != null) {
             assistantChat.draw();
+            return;
+        }
+        if (!MobileEdition.PANEL) {
+            // A failed profile read stays recoverable without exposing pairing.
+            var shell = column();
+            shell.setGravity(Gravity.CENTER);
+            shell.setPadding(dp(24),dp(10),dp(24),dp(10));
+            var title = label("Orbit Messenger", 24, PAPER, true);
+            title.setGravity(Gravity.CENTER);
+            add(shell, title, 0);
+            status = label(feedback,14,MUTED,false);
+            status.setGravity(Gravity.CENTER);
+            add(shell, status, 10);
+            if (!localOpening) {
+                add(shell, button("Повторить",true,v -> openLocalChats()),20);
+                add(shell, button("Обновления",false,v -> showUpdates()),8);
+            }
+            showThemedRoot(shell);
             return;
         }
         var backdrop = new LinearLayout(this);
@@ -662,8 +700,10 @@ public final class MainActivity extends Activity {
             right.topMargin = dp(6);
             sections.addView(card,right);
         } else add(sections, card, directAvailable ? 12 : 0);
-        add(card, label("Пульт для ПК", 20, PAPER, true), 0);
-        add(card, label("Откройте «Телефон» в Orbit на ПК и создайте код. После подключения сверьте цифры.", 14, MUTED, false), 6);
+        if (MobileEdition.CURRENT == MobileEdition.ASSISTANT)
+            add(card, MobileConnections.pairingIntro(this), 0);
+        else add(card, label("Пульт для ПК", 20, PAPER, true), 0);
+        add(card, label("Откройте «Телефон» в Orbit на ПК и создайте код. После подключения сверьте цифры.", 14, MUTED, false), 8);
         var name = field("Имя этого телефона", nameDraft, 48, false);
         add(card, name, 15);
         watch(name, value -> nameDraft = value);
@@ -692,7 +732,7 @@ public final class MainActivity extends Activity {
         actions.addView(paste, first);
         actions.addView(connect, new LinearLayout.LayoutParams(0, dp(48), 1.3f));
         add(card, actions, 12);
-        if (!directAvailable) {
+        if (MobileEdition.CHAT && !directAvailable) {
             var local = button(localOpening ? "Открываем чаты…" : "Локальные чаты", false, view -> openLocalChats());
             local.setEnabled(!busy && !localOpening);
             add(sections, local, 12);
@@ -1289,8 +1329,8 @@ public final class MainActivity extends Activity {
         setPanel(response);
         pcOnline = true;
         computer = response.optString("name", "Компьютер");
-        if (panel.optBoolean("canControlCalls")) assistantCalls.permissionRefreshed();
-        if (panel.optBoolean("canWatchCalls")) assistantIncoming.permissionRefreshed();
+        if (assistantCalls != null && panel.optBoolean("canControlCalls")) assistantCalls.permissionRefreshed();
+        if (assistantIncoming != null && panel.optBoolean("canWatchCalls")) assistantIncoming.permissionRefreshed();
         update("");
         draw();
         schedulePresence(panelRevision() == null ? 25000 : 0);
@@ -1398,7 +1438,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openLocalChats() {
-        if (closing || busy || localOpening) return;
+        if (!MobileEdition.CHAT || closing || busy || localOpening) return;
         stopRecovery();
         stopPresence();
         if (localMessenger != null) { showLocalChats(); return; }
@@ -1411,7 +1451,7 @@ public final class MainActivity extends Activity {
     // A visible network directory may need contacts before the user visits
     // Chats. Share one load with a simultaneous request to open the list.
     private void loadLocalProfile() {
-        if (loadingLocalProfile || closing || localMessenger != null) return;
+        if (!MobileEdition.CHAT || loadingLocalProfile || closing || localMessenger != null) return;
         loadingLocalProfile = true;
         io.execute(() -> {
             try {
@@ -1457,6 +1497,10 @@ public final class MainActivity extends Activity {
     }
 
     private void leaveLocalChats() {
+        if (!MobileEdition.PANEL) {
+            moveTaskToBack(true);
+            return;
+        }
         localVisible = false;
         localChatScreen.active(false);
         localCalls.leave();
@@ -1468,7 +1512,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openChats() {
-        if (link == null || panel == null || !panel.optBoolean("canUseChats")) return;
+        if (!MobileEdition.CHAT || link == null || panel == null || !panel.optBoolean("canUseChats")) return;
         if (assistantChat == null) assistantChat = new MobileChatScreen(this, link.forChats(panel), this::leaveChats, this::chatsDenied);
         chatVisible = true;
         ui.removeCallbacks(checkMetrics);
@@ -1656,6 +1700,7 @@ public final class MainActivity extends Activity {
     private boolean chatQueueCleared;
 
     private void discardAssistantChat() {
+        if (MobileEdition.CURRENT != MobileEdition.COMPLETE) return;
         if (assistantChat != null) assistantChat.close();
         if (!chatQueueCleared) AssistantOutbox.purge(this, link);
         chatQueueCleared = true;
@@ -1693,7 +1738,7 @@ public final class MainActivity extends Activity {
         menu.getMenu().add(0, 1, 0, "Обновить панель").setEnabled(!busy);
         menu.getMenu().add(0, 2, 1, "Изменить адрес ПК").setEnabled(!busy);
         menu.getMenu().add(0, 3, 2, "Забыть ПК на телефоне");
-        menu.getMenu().add(0, 4, 3, "Чаты на телефоне").setEnabled(!busy);
+        if (MobileEdition.CHAT) menu.getMenu().add(0, 4, 3, "Чаты на телефоне").setEnabled(!busy);
         if (directAvailable) menu.getMenu().add(0, 11, 4, "Сети");
         menu.getMenu().add(0, 6, 4, "Оформление");
         menu.getMenu().add(0, 9, 8, "Обновления");

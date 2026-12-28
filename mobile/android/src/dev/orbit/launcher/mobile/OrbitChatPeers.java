@@ -83,7 +83,7 @@ final class OrbitChatPeers {
             String status = !linked ? "Нет соединения" :
                     media && member.optBoolean("IncomingCall") ? "Входящий звонок" :
                     media && member.optBoolean("IncomingFile") ? "Входящий файл" :
-                    member.optBoolean("Active") ? "В сети  ·  VPN" : "В сети  ·  Orbit";
+                    member.optBoolean("Active") ? "В сети  ·  VPN" : "В сети  ·  Orbit Network";
             list.add(new OrbitChatPeers(member.optString("Name"), status + "  ·  " + state.optString("Name"),
                     group.unread.getOrDefault(id, 0), ticket, group.profileId(), id,
                     media && (member.optBoolean("IncomingCall") || member.optBoolean("IncomingFile"))));

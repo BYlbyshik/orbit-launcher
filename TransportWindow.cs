@@ -236,7 +236,7 @@ sealed class TransportSession
 
     Process Launch(CancellationToken token)
     {
-        if (!OrbitComponents.Transport) throw new InvalidOperationException("Transport отключён в установщике.");
+        if (!OrbitComponents.Transport) throw new InvalidOperationException("Messenger отключён в установщике.");
         string folder = group ? NetworkSlot.Folder(groupSlot) : Path.Combine(Catalog.Data,"Transport");
         Directory.CreateDirectory(folder);
         using var source = typeof(TransportSession).Assembly.GetManifestResourceStream(Resource) ?? throw new FileNotFoundException();
@@ -557,7 +557,8 @@ sealed partial class TransportWindow : Window
         Phone=new DirectPhoneRelay(()=>State,
             json=>Post("phone|"+this.link+"|"+generation+"|"+json),
             ()=>{State=State with {PhoneDevice=Phone?.Device};Changed?.Invoke();});
-        Title = OrbitComponents.TransportOnly ? "Orbit Transport" : "Общение · Orbit";
+        Title = "Orbit Messenger";
+        Icon = OrbitComponents.MessengerIcon;
         FontFamily = font;
         Background = Chrome(ThemeTone.Window, "#161421");
         Foreground = Text;

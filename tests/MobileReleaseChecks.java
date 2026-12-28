@@ -24,7 +24,16 @@ public final class MobileReleaseChecks {
         String sha = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         check(MobileRelease.compare("3.0.10", "3.0.9") > 0);
         String testTag = "android-3.0.8-preview.1";
-        String testUrl = MobileRelease.HOME + "/releases/download/" + testTag + "/Orbit-Mobile-3.0.8-Preview.1.apk";
+        String edition = args.length == 0 ? "Complete" : args[0];
+        check(MobileEdition.CURRENT.name().equalsIgnoreCase(edition));
+        check(MobileEdition.CHAT == !edition.equals("Assistant"));
+        check(MobileEdition.PANEL == !edition.equals("Messenger"));
+        String prefix = edition.equals("Complete") ? "Mobile" : edition;
+        String testUrl = MobileRelease.HOME + "/releases/download/" + testTag + "/Orbit-" + prefix + "-3.0.8-Preview.1.apk";
+        for (String other : new String[]{"Mobile", "Assistant", "Messenger"}) {
+            if (!other.equals(prefix)) check(MobileRelease.parsePreview(testTag,
+                    testUrl.replace("Orbit-" + prefix, "Orbit-" + other), sha, 3) == null);
+        }
         check(MobileRelease.parsePreview(testTag, testUrl, sha, 3).version.equals("3.0.8-preview.1"));
         check(MobileRelease.compare("3.0.8-preview.10", "3.0.8-preview.9", true) > 0);
         check(MobileRelease.compare("3.0.8-preview.1", "3.0.9-preview.1", true) < 0);

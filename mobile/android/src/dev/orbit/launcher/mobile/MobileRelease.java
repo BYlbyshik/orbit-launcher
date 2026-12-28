@@ -56,7 +56,7 @@ final class MobileRelease {
         if (tag == null || !tag.startsWith("android-")) return null;
         String version = tag.substring(8);
         if (!PREVIEW.matcher(version).matches()) return null;
-        return "Orbit-Mobile-" + version.replace("-preview.", "-Preview.") + ".apk";
+        return MobileEdition.CURRENT.releasePrefix + "-" + version.replace("-preview.", "-Preview.") + ".apk";
     }
 
     static MobileRelease parsePreview(String tag, String url, String digest, long bytes) {

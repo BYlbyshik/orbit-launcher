@@ -120,6 +120,9 @@ sealed class Preferences
     public int ClockSize { get; set; } = 100;
     public bool IslandEnabled { get; set; }
     public bool MobileEnabled { get; set; }
+    // Installing Launcher must never silently resume the Messenger listener.
+    // A user may opt into the phone remote separately for this edition.
+    public bool LauncherPhoneEnabled { get; set; }
     public string MobileAddress { get; set; } = "";
     public string MobileAdapter { get; set; } = "";
     public List<MobileShortcut> MobileShortcuts { get; set; } = new();

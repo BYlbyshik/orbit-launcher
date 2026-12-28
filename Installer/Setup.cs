@@ -16,6 +16,10 @@ static partial class Setup
     const string UninstallExe = "OrbitUninstall.exe";
     const string AppExe = "Orbit.exe";
     const string ComponentFile = "Orbit.components";
+    const string Launcher = "Orbit Launcher";
+    const string Messenger = "Orbit Messenger";
+    static readonly string[] Entries = { Launcher, Messenger };
+    static readonly string[] Links = { Launcher, Messenger, "Orbit" };
     const string Marker = "orbit-install.txt";
     const string Identity = "Orbit Launcher for Windows";
     const string RealKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OrbitLauncher";
@@ -116,8 +120,7 @@ static partial class Setup
         public string App { get { return Path.Combine(Root, AppExe); } }
         public string Components { get { return Path.Combine(Root, ComponentFile); } }
         public string Uninstaller { get { return Path.Combine(Root, UninstallExe); } }
-        public string Shortcut { get { return Path.Combine(ShortcutFolder, "Orbit.lnk"); } }
-        public string DesktopShortcut { get { return Path.Combine(DesktopFolder, "Orbit.lnk"); } }
+        public string Entry(string edition) { return Path.Combine(Root, edition + ".exe"); }
         public string Ownership { get { return Path.Combine(Root, Marker); } }
         public bool IsInstalled { get { return Owns(Root); } }
 
@@ -132,6 +135,35 @@ static partial class Setup
 
     // The launcher, Start menu shortcut and login task share this one selection.
     // Updating an older installation without a component file keeps all features.
+    static string EditionName(string selection)
+    {
+        return selection == "transport" ? Messenger : selection == "orbit" ? Launcher : "Orbit Complete";
+    }
+
+    static bool Includes(string selection, string edition)
+    {
+        return selection == "all" || edition == EditionName(selection);
+    }
+
+    // Bulba can preselect one of the three editions, never bypass confirmation
+    // or change the feature set of a background update.
+    static string ChooseEdition(string[] args)
+    {
+        int position = Array.IndexOf(args, "--edition");
+        if (position < 0) return null;
+        if (position + 1 >= args.Length || position != Array.LastIndexOf(args, "--edition") ||
+            Array.IndexOf(args, "--quiet") >= 0 || Array.IndexOf(args, "--update") >= 0 ||
+            Array.IndexOf(args, "--components") >= 0)
+            throw new InvalidOperationException("Редакцию Orbit можно выбрать только при установке с подтверждением.");
+        switch (args[position + 1])
+        {
+            case "launcher": return "orbit";
+            case "messenger": return "transport";
+            case "complete": return "all";
+            default: throw new InvalidOperationException("Выберите Orbit Launcher, Messenger или Complete.");
+        }
+    }
+
     static bool IsSelection(string value)
     {
         return value == "all" || value == "orbit" || value == "transport";
@@ -194,6 +226,9 @@ static partial class Setup
         try
         {
             var paths = new InstallPaths();
+#if !UNINSTALL
+            string edition = ChooseEdition(args);
+#endif
 #if TEST_PATHS && !UNINSTALL
             int target = Array.IndexOf(args, "--target");
             if (target >= 0)
@@ -205,16 +240,15 @@ static partial class Setup
             int preview = Array.IndexOf(args, "--preview");
             if (preview >= 0 && preview + 1 < args.Length)
             {
-                using (var window = new SetupWindow(paths, Array.IndexOf(args, "--preview-removal") >= 0))
+                using (var window = new SetupWindow(paths, Array.IndexOf(args, "--preview-removal") >= 0, edition))
                     window.SavePreview(args[preview + 1]);
                 return 0;
             }
             int fixture = Array.IndexOf(args, "--test-select");
             if (fixture >= 0)
             {
-                using (var window = new SetupWindow(paths, false))
-                    return window.TestSelection(args[fixture+1], args[fixture+2],
-                        Array.IndexOf(args, "--test-aura") >= 0, Array.IndexOf(args, "--test-launcher") >= 0);
+                using (var window = new SetupWindow(paths, false, edition))
+                    return window.TestSelection(args[fixture+1], args[fixture+2]);
             }
 #endif
 #if UNINSTALL
@@ -251,11 +285,13 @@ static partial class Setup
             }
             Action install = delegate
             {
-                if (desktopShortcut) ValidateDesktopShortcut(paths);
-                Install(paths, null, selection ?? ReadSelection(paths));
+                string selected = selection ?? ReadSelection(paths);
+                bool keepDesktop = desktopShortcut || OwnDesktopShortcut(paths);
+                if (keepDesktop) ValidateDesktopShortcut(paths, selected);
+                Install(paths, null, selected);
                 if (startAtLogin) SetStartup(paths, true);
                 else MigrateStartup(paths);
-                if (desktopShortcut || OwnDesktopShortcut(paths)) SetDesktopShortcut(paths, true);
+                if (keepDesktop) SetDesktopShortcut(paths, true);
             };
             if (update)
             {
@@ -266,7 +302,7 @@ static partial class Setup
             else if (quiet) Maintain(paths, install);
             else
             {
-                using (var window = new SetupWindow(paths, false)) Application.Run(window);
+                using (var window = new SetupWindow(paths, false, edition)) Application.Run(window);
             }
 #endif
             return 0;
@@ -332,6 +368,11 @@ static partial class Setup
     {
         Progress(progress, 10, "Проверяем папку установки");
         ValidateTarget(paths);
+        RequireOrdinaryFolder(paths.ShortcutFolder);
+        ValidateLinks(paths, paths.ShortcutFolder, selection);
+        foreach (var edition in Entries)
+            if (Includes(selection, edition) && File.Exists(paths.Entry(edition)) && !OwnEntry(paths, edition))
+                throw new IOException("В папке уже есть другой файл " + edition + ".exe.");
         Directory.CreateDirectory(paths.Root);
         if (!paths.IsInstalled) File.WriteAllText(paths.Ownership, Identity);
 
@@ -341,17 +382,23 @@ static partial class Setup
         if (newApp) SaveSelection(paths, selection);
         Extract(AppExe, paths.App, progress, 16, 75, "Копируем файлы Orbit");
         Extract(UninstallExe, paths.Uninstaller, progress, 75, 82, "Устанавливаем деинсталлятор");
+        foreach (var edition in Entries)
+            if (Includes(selection, edition))
+            {
+                string resource = edition + ".exe";
+                Extract(resource, paths.Entry(edition), null, 0, 0, null);
+            }
         if (!newApp) SaveSelection(paths, selection);
-        Progress(progress, 85, "Создаём ярлык в меню «Пуск»");
-        RequireOrdinaryFolder(paths.ShortcutFolder);
-        Directory.CreateDirectory(paths.ShortcutFolder);
-        CreateShortcut(paths, paths.Shortcut);
+        Progress(progress, 85, "Создаём ярлыки в меню «Пуск»");
+        SyncLinks(paths, paths.ShortcutFolder, selection);
+        foreach (var edition in Entries)
+            if (!Includes(selection, edition)) RemoveEntry(paths, edition);
         Progress(progress, 91, "Регистрируем Orbit в Windows");
         using (var key = Registry.CurrentUser.CreateSubKey(paths.RegistryKey))
         {
-            key.SetValue("DisplayName", "Orbit");
+            key.SetValue("DisplayName", EditionName(selection));
             key.SetValue("DisplayVersion", FileVersionInfo.GetVersionInfo(paths.App).ProductVersion ?? "1.0");
-            key.SetValue("DisplayIcon", Quote(paths.App) + ",0");
+            key.SetValue("DisplayIcon", Quote(paths.Entry(selection == "transport" ? Messenger : Launcher)) + ",0");
             key.SetValue("Publisher", "Orbit");
             key.SetValue("InstallLocation", paths.Root);
             key.SetValue("UninstallString", Quote(paths.Uninstaller));
@@ -411,26 +458,34 @@ static partial class Setup
         });
     }
 
-    static void CreateShortcut(InstallPaths paths, string shortcutPath)
+    static bool OwnEntry(InstallPaths paths, string edition)
     {
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        dynamic shortcut = shell.CreateShortcut(shortcutPath);
-        shortcut.TargetPath = paths.App;
-        shortcut.Arguments = "";
-        shortcut.WorkingDirectory = paths.Root;
-        shortcut.Description = ReadSelection(paths) == "transport" ? "Orbit · Чаты и звонки" : "Orbit";
-        shortcut.Save();
+        string entry = paths.Entry(edition);
+        return File.Exists(entry) && (File.GetAttributes(entry) & FileAttributes.ReparsePoint) == 0 &&
+            FileVersionInfo.GetVersionInfo(entry).ProductName == "Orbit Windows Entry";
     }
 
-    static bool OwnDesktopShortcut(InstallPaths paths)
+    static void RemoveEntry(InstallPaths paths, string edition)
     {
-        if (string.IsNullOrEmpty(paths.DesktopFolder) || !File.Exists(paths.DesktopShortcut)) return false;
+        if (OwnEntry(paths, edition))
+            RetryFile(delegate { File.Delete(paths.Entry(edition)); });
+    }
+
+    static string Shortcut(string folder, string edition)
+    {
+        return Path.Combine(folder, edition + ".lnk");
+    }
+
+    static bool OwnLink(InstallPaths paths, string folder, string edition)
+    {
+        string file = Shortcut(folder, edition);
+        if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) return false;
         try
         {
-            if ((File.GetAttributes(paths.DesktopShortcut) & FileAttributes.ReparsePoint) != 0) return false;
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-            dynamic shortcut = shell.CreateShortcut(paths.DesktopShortcut);
-            return string.Equals((string)shortcut.TargetPath, paths.App, StringComparison.OrdinalIgnoreCase);
+            dynamic shortcut = shell.CreateShortcut(file);
+            return string.Equals((string)shortcut.TargetPath, paths.Entry(edition), StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrEmpty((string)shortcut.Arguments);
         }
         catch (Exception ex)
         {
@@ -439,22 +494,54 @@ static partial class Setup
         }
     }
 
-    static void SetDesktopShortcut(InstallPaths paths, bool enabled)
+    static void ValidateLinks(InstallPaths paths, string folder, string selection)
     {
-        if (string.IsNullOrEmpty(paths.DesktopFolder)) return;
-        if (enabled)
-        {
-            ValidateDesktopShortcut(paths);
-            Directory.CreateDirectory(paths.DesktopFolder);
-            CreateShortcut(paths, paths.DesktopShortcut);
-        }
-        else if (OwnDesktopShortcut(paths)) File.Delete(paths.DesktopShortcut);
+        foreach (string name in Entries)
+            if (Includes(selection, name) && File.Exists(Shortcut(folder, name)) && !OwnLink(paths, folder, name))
+                throw new InvalidOperationException("Ярлык «" + name + "» уже занят. Переименуйте его или отключите создание ярлыка.");
     }
 
-    static void ValidateDesktopShortcut(InstallPaths paths)
+    static void SyncLinks(InstallPaths paths, string folder, string selection)
     {
-        if (!string.IsNullOrEmpty(paths.DesktopFolder) && File.Exists(paths.DesktopShortcut) && !OwnDesktopShortcut(paths))
-            throw new InvalidOperationException("На рабочем столе уже есть другой ярлык Orbit. Снимите флажок ярлыка или переименуйте существующий.");
+        if (selection != null)
+        {
+            ValidateLinks(paths, folder, selection);
+            Directory.CreateDirectory(folder);
+            foreach (string name in Entries)
+            {
+                if (!Includes(selection, name)) continue;
+                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                dynamic shortcut = shell.CreateShortcut(Shortcut(folder, name));
+                shortcut.TargetPath = paths.Entry(name);
+                shortcut.IconLocation = paths.Entry(name) + ",0";
+                shortcut.Arguments = "";
+                shortcut.WorkingDirectory = paths.Root;
+                shortcut.Description = name;
+                shortcut.Save();
+            }
+        }
+        foreach (string name in Links)
+            if ((name == "Orbit" || selection == null || !Includes(selection, name)) && OwnLink(paths, folder, name))
+                File.Delete(Shortcut(folder, name));
+    }
+
+    static bool OwnDesktopShortcut(InstallPaths paths)
+    {
+        if (!string.IsNullOrEmpty(paths.DesktopFolder))
+            foreach (string name in Links)
+                if (OwnLink(paths, paths.DesktopFolder, name)) return true;
+        return false;
+    }
+
+    static void SetDesktopShortcut(InstallPaths paths, bool enabled)
+    {
+        if (!string.IsNullOrEmpty(paths.DesktopFolder))
+            SyncLinks(paths, paths.DesktopFolder, enabled ? ReadSelection(paths) : null);
+    }
+
+    static void ValidateDesktopShortcut(InstallPaths paths, string selection)
+    {
+        if (!string.IsNullOrEmpty(paths.DesktopFolder)) ValidateLinks(paths, paths.DesktopFolder, selection);
     }
 
     static void Remove(InstallPaths paths, IProgress<SetupProgress> progress)
@@ -469,7 +556,8 @@ static partial class Setup
         File.Delete(paths.Uninstaller + ".pending");
         Progress(progress, 70, "Убираем ярлыки Orbit");
         RequireOrdinaryFolder(paths.ShortcutFolder);
-        File.Delete(paths.Shortcut);
+        SyncLinks(paths, paths.ShortcutFolder, null);
+        foreach (string name in Entries) RemoveEntry(paths, name);
         RemoveEmpty(paths.ShortcutFolder);
         SetDesktopShortcut(paths, false);
         Progress(progress, 86, "Завершаем удаление");

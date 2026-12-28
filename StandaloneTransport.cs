@@ -15,14 +15,14 @@ sealed partial class OrbitSession
         // The invisible HWND only receives the messaging shortcut. Do not start
         // shell hooks, desktop widgets, app scans or the taskbar watchdog here.
         _ = new WindowInteropHelper(dock).EnsureHandle();
-        tray.Icon = System.Drawing.SystemIcons.Application;
-        tray.Text = "Orbit Transport";
+        tray.Icon = OrbitComponents.TrayIcon;
+        tray.Text = OrbitComponents.Edition;
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("Открыть чаты", null, (_, _) => ChatFromMenu());
         if (TransportWindow.Available) menu.Items.Add("Сети", null, (_, _) => OpenGroupNetwork());
-        menu.Items.Add("Настройки Transport", null, (_, _) => OpenTransportSettings());
+        menu.Items.Add("Настройки Messenger", null, (_, _) => OpenTransportSettings());
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add("Выйти из Transport", null, (_, _) => Exit());
+        menu.Items.Add("Выйти из Messenger", null, (_, _) => Exit());
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => PresentTransport();
         tray.Visible = true;
@@ -35,8 +35,8 @@ sealed partial class OrbitSession
 
     internal void PresentTransport()
     {
-        if (exiting || !OrbitComponents.TransportOnly) return;
-        ChatHotkeyPressed();
+        if (exiting || !OrbitComponents.Transport) return;
+        OpenLocalChat();
     }
 
     FrameworkElement TransportSettingsContent()
@@ -48,7 +48,7 @@ sealed partial class OrbitSession
         var icon = Glyph("\uE713", 20, Accent);
         icon.Margin = new Thickness(0, 0, 11, 0);
         header.Children.Add(icon);
-        header.Children.Add(Label("Настройки Transport", 20, Text, true));
+        header.Children.Add(Label("Настройки Messenger", 20, Text, true));
         body.Children.Add(SettingsPage());
         return body;
     }
@@ -66,7 +66,7 @@ sealed partial class OrbitSession
         var area = SystemParameters.WorkArea;
         var dialog = transportSettings = new Window
         {
-            Title = "Настройки · Orbit Transport", FontFamily = launcher.FontFamily,
+            Title = "Настройки · Orbit Messenger", Icon = OrbitComponents.MessengerIcon, FontFamily = launcher.FontFamily,
             Width = Math.Min(965, area.Width), Height = Math.Min(720, area.Height),
             MinWidth = Math.Min(445, area.Width), MinHeight = Math.Min(355, area.Height),
             WindowStartupLocation = WindowStartupLocation.CenterScreen, UseLayoutRounding = true,

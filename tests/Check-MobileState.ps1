@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$ClassesJar,
-    [switch]$Isolated
+    [switch]$Isolated,
+    [ValidateSet('Complete','Assistant','Messenger')][string]$Edition='Complete'
 )
 
 # Work only with the compiled classes. No Android runtime, storage or network is required.
@@ -10,7 +11,8 @@ $classes = (Resolve-Path -LiteralPath $ClassesJar).Path
 $work = Join-Path ([IO.Path]::GetTempPath()) ('orbit-jvm-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
 $package = 'dev.orbit.launcher.mobile'
-$target = if ($Isolated) { "$package.preview" } else { $package }
+$suffix = if ($Edition -ne 'Complete') { '.' + $Edition.ToLowerInvariant() } else { '' }
+$target = if ($Isolated) { "$package$suffix.preview" } else { $package }
 $checks = 'LinkStoreChecks', 'ChatSendQueueChecks', 'LanTransferWatchChecks', 'LanCallRecoveryChecks',
     'LanDeliveryRetryChecks', 'LanGroupJoinRetryChecks', 'MobileCallRosterChecks', 'MobileReleaseChecks'
 $files = foreach ($name in $checks) {
@@ -22,6 +24,6 @@ $files = foreach ($name in $checks) {
 javac --release 11 -encoding UTF-8 -cp $classes -d $work @files
 if ($LASTEXITCODE) { throw 'Android state checks did not compile.' }
 foreach ($name in $checks) {
-    java -cp ($work + [IO.Path]::PathSeparator + $classes) "$target.$name"
+    java -cp ($work + [IO.Path]::PathSeparator + $classes) "$target.$name" $Edition
     if ($LASTEXITCODE) { throw "$name failed." }
 }

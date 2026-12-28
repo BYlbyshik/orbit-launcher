@@ -36,13 +36,10 @@ static partial class Setup
         readonly Label percent;
         readonly CheckBox startup;
         readonly CheckBox desktop;
-        readonly CheckBox aura;
-        readonly CheckBox launcher;
         readonly ComponentCard full;
         readonly ComponentCard orbit;
         readonly ComponentCard transport;
         readonly TableLayoutPanel components;
-        readonly TableLayoutPanel recommendations;
         readonly TableLayoutPanel stack;
         readonly Panel content;
         readonly Panel footer;
@@ -58,7 +55,7 @@ static partial class Setup
         bool finished;
         InstallPaths completedPaths;
 
-        internal SetupWindow(InstallPaths paths, bool removing)
+        internal SetupWindow(InstallPaths paths, bool removing, string edition = null)
         {
             original = paths;
             this.removing = removing;
@@ -69,7 +66,7 @@ static partial class Setup
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(680, removing ? 375 : 603);
+            ClientSize = new Size(680, removing ? 375 : 540);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = true;
@@ -100,20 +97,19 @@ static partial class Setup
             content = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(25, 14, 25, 0) };
             stack = new TableLayoutPanel
             {
-                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 6,
+                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 5,
                 GrowStyle = TableLayoutPanelGrowStyle.FixedSize
             };
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 48 : 30));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 135));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 144));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 40));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 85));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
 
             description = Copy(removing ? "Профиль, закрепления и настройки останутся доступны для переустановки."
-                : updating ? "Состав Orbit можно изменить. Настройки и закрепления сохранятся."
-                : "Выберите, как использовать Orbit", Ink, 11F, true);
+                : updating ? "Выберите редакцию. Переписка, контакты и настройки сохранятся."
+                : "Какой Orbit установить?", Ink, 11F, true);
             description.Dock = DockStyle.Fill;
             description.Margin = new Padding(0, 0, 0, 3);
             stack.Controls.Add(description, 0, 0);
@@ -126,13 +122,13 @@ static partial class Setup
             for (int i = 0; i < 3; i++) components.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3F));
             components.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 #if LOCAL_CHAT_ONLY
-            full = new ComponentCard(0, "Orbit + чаты", "Док, виджеты и игры\nс локальным чатом");
-            transport = new ComponentCard(2, "Только чаты", "Локальные чаты и звонки\nбез дока и виджетов");
+            full = new ComponentCard(0, "Orbit Complete", "Launcher и Messenger\nс локальным чатом");
+            transport = new ComponentCard(2, Messenger, "Локальные чаты и звонки\nбез дока и виджетов");
 #else
-            full = new ComponentCard(0, "Orbit + Transport", "Док, виджеты, игры,\nчаты, звонки и VPN");
-            transport = new ComponentCard(2, "Только Transport", "Чаты, звонки и VPN\nбез дока и виджетов");
+            full = new ComponentCard(0, "Orbit Complete", "Launcher и Messenger\nс общими виджетами");
+            transport = new ComponentCard(2, Messenger, "Чаты, звонки и VPN\nбез дока и виджетов");
 #endif
-            orbit = new ComponentCard(1, "Только Orbit", "Док, виджеты и игры\nбез чатов, звонков и VPN");
+            orbit = new ComponentCard(1, Launcher, "Док, виджеты и игры\nбез чатов и VPN");
             components.Controls.Add(full, 0, 0);
             components.Controls.Add(orbit, 1, 0);
             components.Controls.Add(transport, 2, 0);
@@ -140,7 +136,7 @@ static partial class Setup
             if (!removing)
             {
                 string selection;
-                try { selection = ReadSelection(paths); }
+                try { selection = edition ?? ReadSelection(paths); }
                 catch (InvalidDataException) { selection = "orbit"; }
                 SelectComponents(selection);
             }
@@ -187,34 +183,14 @@ static partial class Setup
             options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             startup = Check("Запускать при входе в Windows", originalStartup);
-            desktop = Check("Создать ярлык на рабочем столе", !removing && updating && OwnDesktopShortcut(paths));
+            desktop = Check("Ярлыки на рабочем столе", !removing && !string.IsNullOrEmpty(paths.DesktopFolder)
+                && (!updating || OwnDesktopShortcut(paths)));
             desktop.Enabled = !string.IsNullOrEmpty(paths.DesktopFolder);
+            foreach (var card in new[] {full, orbit, transport})
+                card.CheckedChanged += delegate { if (card.Checked) UpdateEdition(); };
             options.Controls.Add(startup, 0, 0);
             options.Controls.Add(desktop, 1, 0);
             stack.Controls.Add(options, 0, 3);
-
-            recommendations = new RecommendationPanel
-            {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Margin = new Padding(0, 0, 0, 0),
-                Padding = new Padding(12, 8, 12, 4), BackColor = Surface, Visible = !removing, TabIndex = 3
-            };
-            recommendations.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            recommendations.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            recommendations.RowStyles.Add(new RowStyle(SizeType.Absolute, 21));
-            recommendations.RowStyles.Add(new RowStyle(SizeType.Absolute, 21));
-            recommendations.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            var caption = Copy("Также рекомендуем", Ink, 10F, true);
-            var hint = Copy("После установки откроем страницы выбранных приложений на GitHub.", Muted, 9.5F);
-            caption.Dock = hint.Dock = DockStyle.Fill;
-            recommendations.Controls.Add(caption, 0, 0);
-            recommendations.Controls.Add(hint, 0, 1);
-            recommendations.SetColumnSpan(caption, 2);
-            recommendations.SetColumnSpan(hint, 2);
-            aura = Check("AURA  ·  музыкальный плеер", false);
-            launcher = Check("ImLauncher  ·  запуск сборок", false);
-            recommendations.Controls.Add(aura, 0, 2);
-            recommendations.Controls.Add(launcher, 1, 2);
-            stack.Controls.Add(recommendations, 0, 4);
 
             var feedback = new TableLayoutPanel
             {
@@ -236,7 +212,8 @@ static partial class Setup
             percent.Margin = new Padding(0, 5, 0, 0);
             percent.TextAlign = ContentAlignment.TopRight;
             feedback.Controls.Add(percent, 1, 1);
-            stack.Controls.Add(feedback, 0, 5);
+            stack.Controls.Add(feedback, 0, 4);
+            if (!removing) UpdateEdition();
             content.Controls.Add(stack);
 
             footer = new Panel { Dock = DockStyle.Bottom, Height = 72, BackColor = Surface, Padding = new Padding(19, 13, 25, 12) };
@@ -270,7 +247,22 @@ static partial class Setup
         }
 
         string SelectedComponents { get { return transport.Checked ? "transport" : orbit.Checked ? "orbit" : "all"; } }
-        string SelectionHint { get { return removing ? "" : "Чтобы изменить состав Orbit, запустите установщик ещё раз."; } }
+        string SelectionHint
+        {
+            get
+            {
+                if (removing) return "";
+                if (full.Checked) return "Два ярлыка и общий профиль. Звонки и чаты доступны в виджетах Orbit.";
+                if (transport.Checked) return "Messenger открывается отдельно и оставляет меню «Пуск» и панель Windows на месте.";
+                return "Launcher управляет рабочим столом. Messenger и VPN можно добавить позже.";
+            }
+        }
+
+        void UpdateEdition()
+        {
+            desktop.Text = full.Checked ? "Два ярлыка на рабочем столе" : "Ярлык на рабочем столе";
+            if (!busy && !finished) ShowStatus(SelectionHint, false);
+        }
 
         protected override void OnLoad(EventArgs e)
         {
@@ -388,7 +380,7 @@ static partial class Setup
 
             if (!removing && desktop.Checked)
             {
-                try { ValidateDesktopShortcut(paths); }
+                try { ValidateDesktopShortcut(paths, SelectedComponents); }
                 catch (InvalidOperationException ex) { ShowStatus(ex.Message, true); desktop.Focus(); return; }
             }
 
@@ -426,7 +418,7 @@ static partial class Setup
             {
                 primary.Text = ActionTitle;
                 primary.Enabled = secondary.Enabled = folder.Enabled = browse.Enabled = startup.Enabled = true;
-                components.Enabled = recommendations.Enabled = true;
+                components.Enabled = true;
                 desktop.Enabled = !string.IsNullOrEmpty(paths.DesktopFolder);
                 progress.Visible = false;
                 percent.Text = "";
@@ -434,37 +426,13 @@ static partial class Setup
                 return;
             }
             Finish(paths);
-            if (!removing)
-            {
-                if (aura.Checked) OpenReleasePage("AURA");
-                if (launcher.Checked) OpenReleasePage("ImLauncher");
-            }
-        }
-
-        void OpenReleasePage(string project)
-        {
-            string url = "https://github.com/BYlbyshik/" + project + "/releases";
-            try
-            {
-#if TEST_PATHS
-                File.AppendAllText(Path.Combine(Path.GetDirectoryName(original.DefaultRoot), "recommendations.txt"),
-                    url + Environment.NewLine);
-#else
-                using (Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
-#endif
-            }
-            catch (Exception ex)
-            {
-                if (!(ex is Win32Exception) && !IsPathError(ex)) throw;
-                ShowStatus("Orbit установлен. Не удалось открыть " + url, true);
-            }
         }
 
         void SetBusy()
         {
             primary.Text = removing ? "Удаление…" : updating ? "Обновление…" : "Установка…";
             primary.Enabled = secondary.Enabled = folder.Enabled = browse.Enabled = startup.Enabled = desktop.Enabled = false;
-            components.Enabled = recommendations.Enabled = false;
+            components.Enabled = false;
             validation.SetError(folder, "");
             ReportProgress(2, updating || removing ? "Готовим Orbit к завершению работы" : "Подготавливаем установку");
             content.ScrollControlIntoView(status);
@@ -489,19 +457,19 @@ static partial class Setup
         {
             finished = true;
             completedPaths = paths;
-            heading.Text = removing ? "Orbit удалён" : "Orbit готов";
+            heading.Text = removing ? "Orbit удалён" : EditionName(SelectedComponents) + " готов";
             description.Text = removing ? "Настройки и закрепления сохранены для переустановки."
-                : transport.Checked ? "При запуске Orbit откроются чаты без дока и виджетов."
-                : orbit.Checked ? "Orbit запустится без чатов, звонков и VPN."
-                : "Можно запустить Orbit сейчас или позже из меню «Пуск».";
+                : transport.Checked ? "Откройте Messenger сейчас или запустите позже из меню «Пуск»."
+                : orbit.Checked ? "Orbit Launcher установлен без чатов и VPN."
+                : "Launcher и Messenger теперь доступны в меню «Пуск».";
             folder.Text = paths.Root;
             folder.ReadOnly = true;
             folder.Enabled = !removing;
             browse.Text = "Открыть";
             browse.Enabled = !removing;
             options.Visible = false;
-            components.Visible = recommendations.Visible = false;
-            stack.RowStyles[1].Height = stack.RowStyles[3].Height = stack.RowStyles[4].Height = 0;
+            components.Visible = false;
+            stack.RowStyles[1].Height = stack.RowStyles[3].Height = 0;
             if (!removing)
             {
                 int oldHeight = Height;
@@ -510,7 +478,7 @@ static partial class Setup
                     stack.Height + content.Padding.Vertical + 12));
                 Top += (oldHeight - Height) / 2;
             }
-            primary.Text = removing ? "Готово" : transport.Checked ? "Открыть чаты" : "Открыть Orbit";
+            primary.Text = removing ? "Готово" : transport.Checked ? "Открыть Messenger" : "Открыть Orbit";
             primary.Danger = false;
             primary.Enabled = true;
             secondary.Text = "Закрыть";
@@ -526,9 +494,9 @@ static partial class Setup
         }
 
 #if TEST_PATHS
-        internal int TestSelection(string expected, string choice, bool music, bool games)
+        internal int TestSelection(string expected, string choice)
         {
-            if (!IsSelection(choice) || SelectedComponents != expected || aura.Checked || launcher.Checked) return 2;
+            if (!IsSelection(choice) || SelectedComponents != expected) return 2;
             StartPosition = FormStartPosition.Manual;
             Location = new Point(-2600, -2600);
             ShowInTaskbar = false;
@@ -543,8 +511,6 @@ static partial class Setup
                     Close();
                     return;
                 }
-                aura.Checked = music;
-                launcher.Checked = games;
                 await PerformAction();
                 result = finished && ReadSelection(completedPaths) == choice ? 0 : 4;
                 Close();
@@ -596,11 +562,6 @@ static partial class Setup
     sealed class FolderPanel : Panel
     {
         protected override void OnPaintBackground(PaintEventArgs e) { PaintSurface(e.Graphics, ClientRectangle, 10); }
-    }
-
-    sealed class RecommendationPanel : TableLayoutPanel
-    {
-        protected override void OnPaintBackground(PaintEventArgs e) { PaintSurface(e.Graphics, ClientRectangle, 14); }
     }
 
     sealed class HeaderArt : Panel
@@ -715,14 +676,26 @@ static partial class Setup
             {
                 g.DrawEllipse(pen, mark-7, 16, 14, 14);
                 if (Checked) g.FillEllipse(dot, mark-4, 19, 8, 8);
-                if (TabIndex == 2)
+                if (!HighContrast)
                 {
-                    g.DrawEllipse(pen,24,13,7,7);
-                    g.DrawEllipse(pen,16,27,7,7);
-                    g.DrawEllipse(pen,32,27,7,7);
-                    g.DrawLine(pen,26,20,21,27);
-                    g.DrawLine(pen,29,20,34,27);
-                    g.DrawLine(pen,23,30,32,30);
+                    if (TabIndex == 0)
+                    {
+                        var layer = g.Save();
+                        g.TranslateTransform(14,11);
+                        g.ScaleTransform(.24F,.24F);
+                        EditionIcons.Paint(g,false,false);
+                        g.Restore(layer);
+                    }
+                    g.TranslateTransform(TabIndex == 0 ? 37 : 14,11);
+                    g.ScaleTransform(.24F,.24F);
+                    EditionIcons.Paint(g,TabIndex != 1,false);
+                }
+                else if (TabIndex == 2)
+                {
+                    using (var balloon = Rounded(new Rectangle(15,13,26,18),7)) g.DrawPath(pen,balloon);
+                    g.DrawLine(pen,22,31,20,36);
+                    g.DrawLine(pen,20,36,29,31);
+                    for (int x=21;x<=33;x+=6) g.FillEllipse(dot,x-1,21,2.4F,2.4F);
                 }
                 else if (TabIndex == 1)
                 {
@@ -741,7 +714,7 @@ static partial class Setup
             }
             g.Restore(state);
             int pad = (int)Math.Round(14*scale);
-            int y = (int)Math.Round(43*scale);
+            int y = (int)Math.Round(46*scale);
             int h = (int)Math.Round(24*scale);
             var flags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
             TextRenderer.DrawText(g,Text,titleFont,new Rectangle(pad,y,Width-2*pad,h),Enabled ? Ink : Muted,flags);

@@ -69,6 +69,23 @@ try {
     $startupSource = Join-Path $PSScriptRoot 'Installer\LoginStartup.cs'
     $compile = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
         '/reference:System.Windows.Forms.dll,System.Drawing.dll,Microsoft.CSharp.dll', "/win32manifest:$manifest", "/win32icon:$icon")
+    # Each entry has a native Windows icon. Both use the same local engine,
+    # updater and profile, so Complete does not carry a second .NET runtime.
+    $artwork = Join-Path $payload 'EditionIcons.exe'
+    & $csc /nologo /target:exe /optimize+ /define:BUILD_ARTWORK /reference:System.Drawing.dll "/out:$artwork" 'Installer\EditionIcons.cs'
+    if ($LASTEXITCODE) { throw 'Не удалось подготовить значки Orbit.' }
+    & $artwork $payload
+    if ($LASTEXITCODE) { throw 'Не удалось создать значки Orbit.' }
+    $entryResources = @()
+    foreach ($edition in 'Launcher','Messenger') {
+        $entry = Join-Path $payload "Orbit $edition.exe"
+        $editionIcon = Join-Path $payload "$edition.ico"
+        & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll `
+            "/win32manifest:$manifest" "/win32icon:$editionIcon" "/define:$($edition.ToUpperInvariant())" "/out:$entry" 'Installer\EditionEntry.cs'
+        if ($LASTEXITCODE) { throw "Не удалось создать Orbit $edition." }
+        Assert-GuiExecutable $entry
+        $entryResources += "/resource:$entry,Orbit $edition.exe"
+    }
     $uninstaller = Join-Path $payload 'OrbitUninstall.exe'
     $setup = Join-Path $dist 'Orbit-Setup-x64.exe'
     $uninstallDefine = '/define:UNINSTALL'
@@ -91,9 +108,9 @@ try {
 
     $versionResource = Join-Path $payload 'installer-version.txt'
     [IO.File]::WriteAllText($versionResource, (Get-Item -LiteralPath $app).VersionInfo.ProductVersion, [Text.UTF8Encoding]::new($false))
-    & $csc @compile $uninstallDefine "/out:$uninstaller" $source $windowSource $startupSource
+    & $csc @compile $uninstallDefine "/out:$uninstaller" $source $windowSource $startupSource 'Installer\EditionIcons.cs'
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать деинсталлятор.' }
-    & $csc @compile @setupDefine "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" "/resource:$versionResource,Orbit.Version.txt" $source $windowSource $startupSource
+    & $csc @compile @setupDefine @entryResources "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" "/resource:$versionResource,Orbit.Version.txt" $source $windowSource $startupSource 'Installer\EditionIcons.cs'
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать установщик.' }
     Assert-GuiExecutable $uninstaller
     Assert-GuiExecutable $setup

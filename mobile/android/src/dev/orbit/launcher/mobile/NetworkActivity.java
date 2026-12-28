@@ -492,6 +492,10 @@ public final class NetworkActivity extends Activity {
 
     /** Keep identity and live status visible even when the action row wraps. */
     void person(LinearLayout card, String name, String detail, boolean online) {
+        person(card, name, detail, online, null);
+    }
+
+    void person(LinearLayout card, String name, String detail, boolean online, String route) {
         var line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER_VERTICAL);
         String initial = name.trim();
@@ -505,7 +509,15 @@ public final class NetworkActivity extends Activity {
         line.addView(badge, new LinearLayout.LayoutParams(dp(44), dp(44)));
         var info = vertical();
         info.addView(label(name, 17, PAPER, true));
-        info.addView(label(detail, 13, online ? MINT : MUTED, false));
+        if (route != null && online) {
+            var mode = label(route, 12, MINT, true);
+            mode.setBackground(glass(0xff244d47,0xff1a373b,0xff397462,11));
+            mode.setPadding(dp(9),dp(3),dp(9),dp(3));
+            var bounds = new LinearLayout.LayoutParams(-2,-2);
+            bounds.topMargin = dp(4);
+            info.addView(mode, bounds);
+        }
+        if (!detail.isEmpty()) info.addView(label(detail, 13, online ? MINT : MUTED, false));
         var rest = new LinearLayout.LayoutParams(0, -2, 1);
         rest.setMarginStart(dp(11));
         line.addView(info, rest);
@@ -628,13 +640,15 @@ public final class NetworkActivity extends Activity {
             if (m == null) continue;
             String id = m.optString("ID");
             boolean linked = m.optBoolean("Linked"), approved = m.optBoolean("Approved");
-            String status = !approved ? "Нужна повторная сверка" : !linked ? "Нет соединения" :
-                    m.optBoolean("Active") ? "VPN активен" : "Только Orbit";
-            if (m.optBoolean("Allowed") && !m.optBoolean("Active")) status += "   ·   VPN разрешён";
-            if (m.optBoolean("Founder")) status = "Администратор   ·   " + status;
-            if (repeated.contains(m.optString("Name").trim().toLowerCase(Locale.ROOT))) status += "   ·   ID " + tag(id);
+            String route = !linked || !approved ? null : m.optBoolean("Active") ? "VPN активен" : "Orbit Network";
+            var notes = new java.util.ArrayList<String>();
+            if (m.optBoolean("Founder")) notes.add("Администратор");
+            if (!approved) notes.add("Нужна повторная сверка");
+            else if (!linked) notes.add("Нет соединения");
+            if (m.optBoolean("Allowed") && !m.optBoolean("Active")) notes.add("VPN разрешён");
+            if (repeated.contains(m.optString("Name").trim().toLowerCase(Locale.ROOT))) notes.add("ID " + tag(id));
             var card = card();
-            person(card, m.optString("Name"), status, linked);
+            person(card, m.optString("Name"), String.join("  ·  ",notes), linked && approved, route);
             coordinationUi.memberNote(card, m);
             int unread = session.unread.getOrDefault(id, 0);
             var chat = button("Чат" + (unread == 0 ? "" : "   ·   " + unread),true,() -> openChat(id));
@@ -737,9 +751,9 @@ public final class NetworkActivity extends Activity {
                 member.optBoolean("Linked"));
         if (member.optBoolean("Approved")) {
             card.addView(hint(allowed ? "VPN разрешён. Изменение доступа может остановить VPN на телефоне." :
-                    "Только Orbit. Настройки действуют на этом телефоне."));
+                    "Orbit Network без VPN. Настройки действуют на этом телефоне."));
             if (allowed)
-                card.addView(button("Оставить только Orbit", true, () -> {
+                card.addView(button("Использовать Orbit Network", true, () -> {
                     dismiss();
                     send(session.command("vpn-off", "Peer", id, "Ticket", ticket), null);
                 }));
@@ -1035,15 +1049,15 @@ public final class NetworkActivity extends Activity {
             card.addView(title("Сохранить прежний доступ"));
             card.addView(hint(p.optBoolean("Allowed") ?
                     "Разрешение VPN сохранится. Для доступа его потребуется включить на обоих устройствах." :
-                    "Только Orbit. Разрешение на доступ по VPN останется выключенным."));
+                    "Orbit Network. Разрешение на доступ по VPN останется выключенным."));
             if (!local) card.addView(button("Восстановить связь", true, () -> act(p, "allow", "")));
             else card.addView(label("Ждём подтверждения друга", 15, MINT, true));
         } else if (stage.equals("allow")) {
             card.addView(title("Что разрешить участнику?"));
-            card.addView(hint("Только Orbit оставляет общение внутри приложения. В режиме VPN друг сможет подключаться к сетевым службам телефона, когда вы оба включите VPN."));
+            card.addView(hint("Orbit Network оставляет общение внутри приложения. В режиме VPN друг сможет подключаться к сетевым службам телефона, когда вы оба включите VPN."));
             card.addView(hint(remote ? "Друг уже выбрал режим." : "Ждём решения друга."));
             if (!local) {
-                card.addView(button("Только Orbit",true,() -> act(p,"allow-chat","")));
+                card.addView(button("Orbit Network",true,() -> act(p,"allow-chat","")));
                 card.addView(button("Полноценный VPN",false,() -> act(p,"allow-vpn","")));
             } else card.addView(label("Вы подтвердили подключение",15,MINT,true));
         } else {

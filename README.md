@@ -4,9 +4,9 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.13** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.13/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
+**Windows · 3.0.14** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.14/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Настройки → Обновления**.
 
-**Android · 3.0.11 Preview 1** — [Get the APK](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.11-preview.1/Orbit-Mobile-3.0.11-Preview.1.apk) or [set up reconnection and SOCKS5](docs/mobile-3.0.8.md). Install over the previous Preview to keep its profile. Stable Android has a separate app and update channel.
+**Android · 3.0.14 Preview 1** — [Orbit Mobile](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.14-preview.1/Orbit-Assistant-3.0.14-Preview.1.apk) · [Orbit Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.14-preview.1/Orbit-Messenger-3.0.14-Preview.1.apk) · [Orbit Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.14-preview.1/Orbit-Mobile-3.0.14-Preview.1.apk). **Choose Complete to keep an existing Preview profile.** Mobile and Messenger use separate app identities and storage. [Compare the editions](mobile/android/README.md) or [set up reconnection and SOCKS5](docs/mobile-3.0.8.md). Stable Android has a separate app and update channel.
 
 See who's in a group call before joining. When a connection drops, Orbit tries a trusted local contact first, then uses paired Telegram bots if needed. [Reconnect an existing device or check the last signal from a friend](docs/bots-ru.md).
 
@@ -18,13 +18,17 @@ Download `Orbit-Setup-x64.exe` from the [latest release](https://github.com/BYlb
 
 | Setup option | Enabled features |
 | --- | --- |
-| Orbit + Transport | Desktop, Game Mode, messaging, calls, screen sharing, phone pairing and networks. Existing installations keep this default. |
-| Только Orbit | The dock, launcher, widgets and Game Mode. Chat, calls, discovery, phone pairing and Orbit VPN stay off. Updates and optional online widgets can still use the internet. |
-| Только Transport | Chats, calls, file sharing, phone pairing and networks. The Windows shell and Win key stay unchanged. Use the tray icon to reopen chats or exit. |
+| Orbit Complete | Both apps with separate shortcuts, a shared profile, call widgets and desktop integration. Legacy installs with both components keep this edition. |
+| Orbit Launcher | Dock, launcher, widgets and Game Mode. Chat, calls and Orbit VPN stay off. You can enable the phone remote separately. |
+| Orbit Messenger | Chats, calls, file sharing, phone pairing and networks without a dock. The Windows shell and Win key stay unchanged. |
 
-Run setup again to switch modes. The three modes share one executable and profile. Setup records the selection in `Orbit.components` beside the executable and preserves it on update. Hidden widgets return when you enable their component again. The optional AURA and ImLauncher checkboxes open their GitHub releases after installation. Both start unchecked.
+Run setup again to switch editions. The Windows entry points share a single engine and preserve your choice through updates. Your existing settings and history stay in the same profile. The installer lets you choose whether to create desktop shortcuts.
 
-[Setup preview](docs/screenshots/setup-3.0.13.png) · [Group chat](docs/screenshots/group-3.0.13.png) · [Network controls](docs/screenshots/network-3.0.13.png)
+![Messenger group chat and live call roster](docs/screenshots/group-3.0.14.png)
+
+**Chat shortcuts** — Press Ctrl+F to search the directory, Ctrl+Shift+F to search within a chat and Shift+Enter to start a new line. Right-click a message to copy or quote it. The Orbit Network badge shows when a chat uses the direct Orbit channel.
+
+[Setup preview](docs/screenshots/setup-3.0.14.png) · [Messenger on a narrow screen](docs/screenshots/compact-3.0.14.png) · [Orbit Network](docs/screenshots/network-3.0.14.png)
 
 ## Make it yours
 
@@ -54,7 +58,7 @@ The screenshots use fictional shortcuts, original artwork, and synthetic perform
 
 **Чаты** keeps one conversation for each verified Windows chat identity. Orbit picks an available route for each friend and keeps the conversation when a connection changes. Open a conversation to send messages, offer a file, call or share a screen. Open **Сети** to connect to a friend or create a network.
 
-- **Только Orbit** supports individual and group calls, screen sharing and file offers with the virtual adapter off. For group calls, update each Windows PC to 3.0.7 and connect each pair of participants over Orbit or LAN.
+- **Orbit Network** supports individual and group calls, screen sharing and file offers with the virtual adapter off. For group calls, update each Windows PC to 3.0.7 and connect each pair of participants over Orbit or LAN.
 - **Полноценный VPN** adds private IPv4 routes to the participants you approve. Both people must enable VPN access. Connect a game to the other player's Orbit address.
 - **Сети** gives the creator control over invitations and membership. Each PC chooses its own VPN permissions. Existing members can connect independently of the creator.
 - **Сети → Настройки сети** remembers the last network and lets you choose a Windows adapter for new direct connections. Trusted peers can rejoin automatically when their authenticated LAN chat is reachable. VPN stays off until you enable it.
@@ -100,3 +104,11 @@ The installer is written to `dist/Orbit-Setup-x64.exe`. To regenerate the docume
 ```
 
 Orbit stores settings in `%LOCALAPPDATA%\OrbitLauncher\settings.json`. To uninstall, use **Orbit → Settings → System** or the Windows installed apps list. Personal settings are kept for a future reinstall.
+
+---
+
+## 🥔 [Bulba Launcher](https://github.com/BYlbyshik/Bulba-Launcher)
+
+**[Download for Windows](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest/download/Bulba-Launcher.exe) · [Download for Android](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest/download/Bulba-Launcher.apk)**
+
+Browse, install and update BYlbyshik apps from one catalog. Each app also remains available on its own release page.

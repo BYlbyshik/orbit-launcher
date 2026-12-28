@@ -78,7 +78,7 @@ final class MobileUpdates implements AutoCloseable {
         scroll.setBackground(MobileConnections.glass(owner, owner.connectionTheme(), 24, false));
         scroll.addView(page);
         page.addView(owner.label("Обновления", 22, MainActivity.PAPER, true));
-        owner.add(page, owner.label((preview ? "Orbit Preview  ·  " : "Orbit Mobile  ·  ") + version, 14, MainActivity.MINT, true), 6);
+        owner.add(page, owner.label((preview ? MobileEdition.CURRENT.label : "Orbit Mobile") + "  ·  " + version, 14, MainActivity.MINT, true), 6);
         status = owner.label("", 14, MainActivity.PAPER, false);
         owner.add(page, status, 16);
         action = owner.button("", true, v -> {
@@ -145,7 +145,7 @@ final class MobileUpdates implements AutoCloseable {
                     ready = ready && release != null && next != null && release.sha.equals(next.sha) &&
                             MobileUpdateProvider.file(owner).isFile();
                     next = release;
-                    detail = release == null ? "Установлена последняя версия." : "Доступна Orbit Mobile " + release.version;
+                    detail = release == null ? "Установлена последняя версия." : "Доступно обновление " + release.version;
                     if (release != null && !manual && sheet == null && preferences.getBoolean("daily", true))
                         notice(detail + ". Откройте «Обновления».");
                     paint();
@@ -275,7 +275,7 @@ final class MobileUpdates implements AutoCloseable {
                     ready = true;
                     detail = "Файл и подпись проверены. Перед установкой завершите звонок.";
                     paint();
-                    if (sheet == null) notice("Orbit Mobile готов к установке. Откройте «Обновления».");
+                    if (sheet == null) notice("Обновление готово. Откройте «Обновления» для установки.");
                 });
             } catch (Exception failure) {
                 failed("Не удалось скачать или проверить APK. Установка отменена.");

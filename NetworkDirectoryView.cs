@@ -191,7 +191,7 @@ internal sealed partial class GroupNetworkWindow
         var (peer,ad)=room;
         var form=MeshStack(MeshText(ad.Name,22,Text,true),
             MeshText(Host.NetworkPeerName(peer)??"Друг не в сети",14,OrbitPalette.Accent,true),
-            MeshText("После одобрения Orbit обменяется кодами. Сверьте их с другом, затем выберите «Только Orbit» или «Полноценный VPN». Заявка не включает VPN.",14,Muted));
+            MeshText("После одобрения Orbit обменяется кодами. Сверьте их с другом, затем выберите «Orbit Network» или «Полноценный VPN». Заявка не включает VPN.",14,Muted));
         var alias=mesh.Established ? null : MeshField(form,"Ваше имя в сети","Как вас увидит друг");
         var share=NeighbourVisibility(mesh.Share);
         if (!mesh.Established) form.Children.Add(share);

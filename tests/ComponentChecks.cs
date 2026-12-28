@@ -19,6 +19,11 @@ internal static class ComponentChecks
             if (OrbitComponents.Mode != expected || OrbitComponents.Desktop != (expected != "transport") ||
                 OrbitComponents.Transport != (expected != "orbit") || TransportWindow.Available != OrbitComponents.Transport)
                 throw new Exception("Unexpected components");
+            string expectedEdition = expected switch { "all" => "Orbit Complete", "transport" => "Orbit Messenger", _ => "Orbit Launcher" };
+            if (OrbitComponents.Edition != expectedEdition ||
+                OrbitComponents.CanLaunch("--messenger") != OrbitComponents.Transport ||
+                OrbitComponents.CanLaunch("--launcher") != OrbitComponents.Desktop ||
+                OrbitComponents.CanLaunch("--unknown")) throw new Exception("Unexpected entry point");
             typeof(Catalog).GetProperty("Data", System.Reflection.BindingFlags.NonPublic |
                 System.Reflection.BindingFlags.Static)!.SetValue(null, Path.GetFullPath("fixture-" + mode));
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -77,6 +82,11 @@ sealed partial class OrbitSession
         if (!network)
         {
             settings.MobileEnabled = true;
+            Check(!PhoneRemoteEnabled, "Launcher must not restore phone access inherited from another edition");
+            PhoneRemoteEnabled = true;
+            Check(settings.LauncherPhoneEnabled, "Phone remote consent must be per edition");
+            PhoneRemoteEnabled = false;
+            Check(settings.MobileEnabled, "Switching off the remote must not rewrite the Messenger preference");
             ResumeLocalChat();
             RestoreMobileNetwork();
             RestoreGroupNetwork();

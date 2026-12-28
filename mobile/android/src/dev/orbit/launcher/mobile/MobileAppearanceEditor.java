@@ -376,14 +376,15 @@ final class MobileAppearanceEditor {
         panel.setGravity(Gravity.CENTER_VERTICAL);
         panel.setPadding(dp(15), dp(9), dp(15), dp(9));
         root.addView(panel, new FrameLayout.LayoutParams(-1, -1));
-        var heading = sample("Orbit Mobile", 20, look.headerText(), look.scale);
+        var heading = sample(activity.getApplicationInfo().loadLabel(activity.getPackageManager()).toString(),
+                20, look.headerText(), look.scale);
         if (bitmap != null) heading.setShadowLayer(dp(4), 0, dp(1),
                 look.headerText() == MainActivity.PAPER || look.headerText() == Color.WHITE ? Color.BLACK : Color.WHITE);
         panel.addView(heading);
         var row = new LinearLayout(activity);
         row.setPadding(0, dp(8), 0, 0);
         panel.addView(row);
-        tile(row, "Медиаплеер", look.panelText(), look.material(0xFF172B34), look);
+        tile(row, MobileEdition.PANEL ? "Медиаплеер" : "Чаты", look.panelText(), look.material(0xFF172B34), look);
         tile(row, "Готово", look.accentText(), look.accent, look);
         preview.removeAllViews();
         preview.addView(root, new FrameLayout.LayoutParams(-1, -1));

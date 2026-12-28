@@ -52,12 +52,19 @@ static class Program
             networkPreview ? @"Local\OrbitLauncher.NetworkPreview" : @"Local\OrbitLauncher";
         // Create the activation event before taking the mutex. A second launch
         // during sign-in can signal it while the first instance loads its profile.
-        using var activate = OrbitComponents.TransportOnly && !preview && !mobilePreview && !networkPreview && !gamePreview
+        bool regular = !preview && !mobilePreview && !networkPreview && !gamePreview;
+        bool messenger = args is ["--messenger"] || OrbitComponents.TransportOnly && args.Length == 0;
+        bool launcher = args is ["--launcher"];
+        if (regular && (messenger || launcher) && !OrbitComponents.CanLaunch(messenger ? "--messenger" : "--launcher")) return;
+        using var activate = regular && OrbitComponents.Transport
             ? new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OrbitLauncher.ShowTransport") : null;
+        using var openLauncher = regular && OrbitComponents.Desktop
+            ? new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OrbitLauncher.ShowLauncher") : null;
         using var instance = new Mutex(true, mutex, out var first);
         if (!first && !preview)
         {
-            if (args.Length == 0) activate?.Set();
+            if (messenger) activate?.Set();
+            else if (launcher) openLauncher?.Set();
             return;
         }
         try
@@ -76,6 +83,8 @@ static class Program
             bool login = args is [LoginStartup.LoginArgument];
             var activation = activate == null ? null : ThreadPool.RegisterWaitForSingleObject(activate,
                 (_, _) => app.Dispatcher.BeginInvoke(orbit.PresentTransport), null, Timeout.Infinite, false);
+            var home = openLauncher == null ? null : ThreadPool.RegisterWaitForSingleObject(openLauncher,
+                (_, _) => app.Dispatcher.BeginInvoke(orbit.PresentLauncher), null, Timeout.Infinite, false);
             app.Startup += (_, _) =>
             {
                 if ((!OrbitComponents.Transport && (mobilePreview || networkPreview)) || (!OrbitComponents.Desktop && gamePreview))
@@ -83,10 +92,18 @@ static class Program
                 else if (mobilePreview) orbit.StartMobilePreview();
                 else if (gamePreview) orbit.StartGamePreview();
                 else if (networkPreview) orbit.StartNetworkPreview();
-                else orbit.Start(preview ? args[1] : null, preview && args.Length > 2 ? args[2] : null, login);
+                else
+                {
+                    orbit.Start(preview ? args[1] : null, preview && args.Length > 2 ? args[2] : null, login);
+                    if (regular && !OrbitComponents.TransportOnly)
+                    {
+                        if (messenger) orbit.PresentTransport();
+                        else if (launcher) orbit.PresentLauncher();
+                    }
+                }
             };
             try { app.Run(); }
-            finally { wait?.Unregister(null); activation?.Unregister(null); }
+            finally { wait?.Unregister(null); activation?.Unregister(null); home?.Unregister(null); }
         }
         finally
         {
@@ -282,9 +299,9 @@ sealed partial class OrbitSession : IDisposable
             if (OrbitComponents.Transport)
             {
                 ResumeLocalChat();
-                RestoreMobileNetwork();
                 RestoreGroupNetwork();
             }
+            RestoreMobileNetwork();
             monitor.Start();
             ScheduleWidgetTimer(paused: false);
             if (!desktopPreview) updateTimer.Start();
@@ -442,12 +459,19 @@ sealed partial class OrbitSession : IDisposable
         else catalogDirty = true;
     }
 
+    internal void PresentLauncher()
+    {
+        if (!exiting && OrbitComponents.Desktop) Open();
+    }
+
     void SetupTray()
     {
-        tray.Icon = System.Drawing.SystemIcons.Application;
-        tray.Text = desktopPreview ? "Orbit 3.0 · " + HotkeyLabel() : "Orbit";
+        tray.Icon = OrbitComponents.TrayIcon;
+        tray.Text = desktopPreview ? "Orbit 3.0 · " + HotkeyLabel() : OrbitComponents.Edition;
         var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add(desktopPreview ? "Открыть Orbit 3.0" : "Открыть Orbit", null, (_, _) => Open());
+        menu.Items.Add(desktopPreview ? "Открыть Orbit 3.0" : "Orbit Launcher", null, (_, _) => Open());
+        if (!desktopPreview && OrbitComponents.Transport)
+            menu.Items.Add("Orbit Messenger", null, (_, _) => PresentTransport());
         menu.Items.Add("Настройки Orbit", null, (_, _) => Open("Настройки"));
         menu.Items.Add("Игровой режим · Бета" + (desktopGameShortcut is null ? "" : "    " + desktopGameShortcut), null, (_, _) => OpenGameConsole());
         var islandItem = menu.Items.Add("Показать остров", null, (_, _) => ToggleIsland());

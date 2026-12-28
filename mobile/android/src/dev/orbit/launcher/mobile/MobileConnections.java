@@ -235,14 +235,61 @@ final class MobileConnections {
         return box;
     }
 
+    static View pairingIntro(MainActivity host) {
+        var card = new LinearLayout(host);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        var copy = host.column();
+        host.add(copy,host.label("Пульт для ПК",20,MainActivity.PAPER,true),0);
+        host.add(copy,host.label("Приложения, музыка и виджеты",13,MainActivity.MUTED,false),5);
+        card.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+        if (host.getResources().getConfiguration().screenWidthDp >= 340)
+            card.addView(new OrbitMark(host,theme(host)),host.dp(115),host.dp(76));
+        return card;
+    }
+
+    static View welcome(MainActivity host, Runnable openLan) {
+        var scroll = new android.widget.ScrollView(host);
+        scroll.setFillViewport(true);
+        var content = host.column();
+        content.setGravity(Gravity.CENTER);
+        int side = host.dp(18);
+        content.setPadding(side,host.dp(8),side,host.dp(18));
+        var graphic = new OrbitMark(host,theme(host),true);
+        content.addView(graphic,new LinearLayout.LayoutParams(-1,host.dp(127)));
+        var title = host.label("Начните общение",22,MainActivity.PAPER,true);
+        title.setGravity(Gravity.CENTER);
+        host.paintHeader(title,MainActivity.PAPER);
+        host.add(content,title,8);
+        var copy = host.label(host.directAvailable ?
+                "Подключитесь через Orbit Network или обменяйтесь кодами в одной сети Wi-Fi." :
+                "Подключитесь к одной сети Wi-Fi и обменяйтесь кодами контактов.",14,MainActivity.MUTED,false);
+        copy.setMaxWidth(host.dp(310));
+        copy.setGravity(Gravity.CENTER);
+        host.paintHeader(copy,MainActivity.MUTED);
+        var info = new LinearLayout.LayoutParams(-2,-2);
+        info.topMargin = host.dp(8);
+        content.addView(copy,info);
+        if (host.directAvailable) {
+            var connect = host.button("Подключить друга",true,v -> host.openNetworks());
+            host.add(content,connect,22);
+        }
+        host.add(content,host.button("Локальная сеть",false,v -> openLan.run()),host.directAvailable ? 9 : 22);
+        scroll.addView(content);
+        return scroll;
+    }
+
     /** A single entrance animation, with no background frame callbacks. */
     private static final class OrbitMark extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int tint;
         private final android.graphics.Shader glow, planet;
 
-        OrbitMark(Activity host, MobileAppearance look) {
+        private final boolean speech;
+        OrbitMark(Activity host, MobileAppearance look) { this(host, look, false); }
+
+        OrbitMark(Activity host, MobileAppearance look, boolean speech) {
             super(host);
+            this.speech = speech;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             tint = look.accentOn(look.surface);
             glow = new android.graphics.RadialGradient(0,0,46,
@@ -287,6 +334,16 @@ final class MobileConnections {
             c.drawCircle(42,-3,4,p);
             c.drawCircle(-51,3,2.7f,p);
             c.drawCircle(28,19,1.8f,p);
+            if (speech) {
+                c.rotate(21);
+                p.setColor(0xeaffffff);
+                for(int i=-1;i<=1;i++) c.drawCircle(i*8,0,2.4f,p);
+                p.setColor(MobileAppearance.alpha(tint,75));
+                c.drawCircle(-52,-13,1.1f,p);
+                c.drawCircle(-32,-28,.65f,p);
+                c.drawCircle(41,20,1.1f,p);
+                c.drawCircle(57,-7,.65f,p);
+            }
         }
     }
 

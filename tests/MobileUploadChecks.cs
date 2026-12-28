@@ -415,6 +415,10 @@ static class MobileUploadChecks
         using var restarted = new MobileHost(Path.GetFullPath("phone"), IPAddress.Loopback,
             (_, _, _) => Task.FromResult(MobileLaunchOutcome.Forbidden), port: 0, testIdentity: Certificate());
         Check(restarted.Devices.Single().ChatGrant == current, "chat grant lost on restart");
+        Check(await PanelGrant(restarted) is null, "Launcher exposed Messenger grants");
+        using (var disabled = await Connect(new { version = 1, kind = "chat-list", device, key, chatGrant = current }, restarted))
+            Check(State(await Read(disabled, token)) == "denied", "Launcher must deny the saved Messenger grant");
+        Console.WriteLine("Launcher keeps the paired device but refuses Messenger access.");
         string oldFolder = Path.GetFullPath("old-pair");
         Directory.CreateDirectory(oldFolder);
         var oldPair = new { device = new { id = device, name = "Old fixture", pairedAt = DateTimeOffset.UtcNow,

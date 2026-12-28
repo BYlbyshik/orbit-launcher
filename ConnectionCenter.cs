@@ -203,90 +203,121 @@ sealed partial class TransportWindow
     DockPanel BuildCenter(Action local)
     {
         UseLayoutRounding = true;
-        var root = new DockPanel { Background = OrbitGlass.Sky() };
-        var top = new DockPanel { Margin = new Thickness(14, 12, 14, 9) };
-        DockPanel.SetDock(top, Dock.Top);
-        root.Children.Add(top);
-        Button Tool(string icon, string label, Action click, out TextBlock caption)
+        var root = new DockPanel { Background = Chrome(ThemeTone.Window, "#161421") };
+        var nav = Panel(Chrome(ThemeTone.Inset,"#B219192A"),0,stroke:Chrome(ThemeTone.Edge,"#274F6483"));
+        var tools = new DockPanel();
+        nav.Child=tools;
+        root.Children.Add(nav);
+        var logo = MessengerDesign.Emblem();
+        var primary = new StackPanel();
+        var utilities = new StackPanel();
+        var context = new StackPanel();
+        // Keep a single set of controls and focus targets as the window changes shape.
+        tools.Children.Add(logo);
+        tools.Children.Add(primary);
+        tools.Children.Add(utilities);
+        tools.Children.Add(context);
+        Button Tool(StackPanel owner,string icon,string label,Action click)
         {
-            var stack = new StackPanel { Orientation = Orientation.Horizontal };
-            stack.Children.Add(Glyph(icon, 15, Text));
-            caption = Label(label, 12, Text, true);
-            caption.Margin = new Thickness(7, 0, 0, 0);
-            stack.Children.Add(caption);
-            var b = Button(stack, click, Brushes.Transparent, new Thickness(9, 8, 9, 8));
-            b.ToolTip = label;
-            AutomationProperties.SetName(b, label);
-            b.VerticalAlignment = VerticalAlignment.Center;
-            DockPanel.SetDock(b, Dock.Right);
-            top.Children.Add(b);
-            return b;
+            var action = Button(Glyph(icon,18,Muted), click, Brushes.Transparent, new Thickness(0));
+            action.Width=action.Height=36;
+            action.Margin=new Thickness(2);
+            action.ToolTip=label;
+            AutomationProperties.SetName(action,label);
+            owner.Children.Add(action);
+            return action;
         }
         requestChats = local;
-        var hide = Tool("\uE70D", "Свернуть в фон", Hide, out var hideText);
-        hideText.Visibility = Visibility.Collapsed;
-        hide.ToolTip = "Скрыть окно и оставить соединения активными";
+        var help = Tool(utilities,"\uE897", "Как подключиться", ToggleGuide);
+        help.ToolTip="Как подключиться · F1";
         if (OrbitComponents.TransportOnly)
-        {
-            Tool("\uE713", "Настройки Transport", () => SettingsRequested?.Invoke(), out var settingsCaption);
-            settingsCaption.Visibility = Visibility.Collapsed;
-        }
-        var help = Tool("\uE897", "Как подключиться", ToggleGuide, out var helpText);
-        help.ToolTip = "Как подключиться · F1";
-        help.Margin = new Thickness(5,0,3,0);
+            Tool(utilities,"\uE713", "Настройки Messenger", () => SettingsRequested?.Invoke());
+        var hide = Tool(utilities,"\uE70D", "Свернуть в фон", Hide);
+        hide.ToolTip = "Скрыть окно и оставить соединения активными";
         PreviewKeyDown += (_,e) =>
         {
             if (e.Key == Key.F1) { ToggleGuide(); e.Handled = true; }
             else if (e.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control)
             { guide.Visibility=Visibility.Collapsed; ToggleDraft(); e.Handled=true; }
             else if (e.Key == Key.Escape && guide.IsVisible) { ToggleGuide(); e.Handled=true; }
+            else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.D1 or Key.D2)
+            {
+                if (!e.IsRepeat) SwitchTo(e.Key == Key.D2);
+                e.Handled = true;
+            }
         };
-        inputCode = Tool("\uE8C8", "Ввести код", () => { guide.Visibility=Visibility.Collapsed; ToggleDraft(); }, out var codeText);
-        peerSetup = Tool("\uE8FA", "Подключить друга", Present, out var peerText);
-        backToChats = Tool("\uE72B", "К беседам", ReturnToChats, out var backText);
-        var tabs = Panel(OrbitGlass.Surface(), 21, new Thickness(5), OrbitGlass.Rim());
-        tabs.HorizontalAlignment = HorizontalAlignment.Left;
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        tabs.Child = row;
-        top.Children.Add(tabs);
+        inputCode = Tool(context,"\uE8C8", "Ввести код", () => { guide.Visibility=Visibility.Collapsed; ToggleDraft(); });
+        peerSetup = Tool(context,"\uE8FA", "Подключить друга", Present);
+        backToChats = Tool(context,"\uE72B", "К беседам", ReturnToChats);
+        void SwitchTo(bool connections)
+        {
+            guide.Visibility = entryBar.Visibility = Visibility.Collapsed;
+            if (!connections) { ReturnToChats(); return; }
+            CancelPending();
+            SelectPage(true);
+        }
         Button Tab(string symbol, TextBlock caption, TextBlock badge, bool group)
         {
-            var icon = Glyph(symbol, 15, OrbitPalette.Accent);
-            icon.Margin = new Thickness(0, 0, 8, 0);
-            var strip = new StackPanel { Orientation = Orientation.Horizontal, Children = { icon, caption, badge } };
-            badge.Margin = new Thickness(6, 0, 0, 0);
-            var b = Button(strip, () =>
-            {
-                guide.Visibility = entryBar.Visibility = Visibility.Collapsed;
-                if (!group) { ReturnToChats(); return; }
-                CancelPending();
-                SelectPage(true);
-            }, padding: new Thickness(14, 8, 14, 8));
+            var strip = new StackPanel { HorizontalAlignment=HorizontalAlignment.Center,
+                Children = { Glyph(symbol,20,OrbitPalette.Accent), caption } };
+            var content = new Grid { Children = { strip } };
+            var count = Panel(OrbitPalette.Accent,9,new Thickness(4,0,4,0),Chrome(ThemeTone.Inset,"#161421"));
+            count.HorizontalAlignment=HorizontalAlignment.Right;
+            count.VerticalAlignment=VerticalAlignment.Top;
+            count.MinWidth=17;
+            count.Height=17;
+            count.Child=badge;
+            badge.Foreground=Dark;
+            badge.FontSize=10;
+            badge.HorizontalAlignment=HorizontalAlignment.Center;
+            count.SetBinding(VisibilityProperty,new System.Windows.Data.Binding("Visibility"){Source=badge});
+            content.Children.Add(count);
+            var b=Button(content, () => SwitchTo(group), Brushes.Transparent, new Thickness(0));
+            b.ToolTip=group ? "Сети · Ctrl+2" : "Чаты · Ctrl+1";
             AutomationProperties.SetName(b, group ? "Сети" : "Чаты");
-            b.ToolTip = group ? "Подключить друга, создать сеть или включить VPN" :
-                "Все беседы, звонки и демонстрации экрана";
-            row.Children.Add(b);
+            primary.Children.Add(b);
             return b;
         }
         chatsTab = Tab("\uE8BD", chatsText, chatsBadge, false);
         groupTab = Tab("\uE968", groupText, groupBadge, true);
-        top.SizeChanged += (_, e) =>
+        bool? rail = null;
+        void FitNavigation(double width,double height)
         {
-            if (!e.WidthChanged) return;
-            double width = e.NewSize.Width - (OrbitComponents.TransportOnly ? 40 : 0);
-            helpText.Visibility = width < 790 ? Visibility.Collapsed : Visibility.Visible;
-            peerText.Visibility = width < 640 ? Visibility.Collapsed : Visibility.Visible;
-            codeText.Visibility = backText.Visibility = width < 540 ? Visibility.Collapsed : Visibility.Visible;
-            foreach (var b in new[] { chatsTab, groupTab })
+            bool wide = width >= 820 && height >= 455;
+            if (rail==wide) return;
+            rail=wide;
+            DockPanel.SetDock(nav,wide ? Dock.Left : Dock.Top);
+            nav.BorderThickness=wide ? new Thickness(0,0,1,0) : new Thickness(0,0,0,1);
+            nav.Width=wide ? 74 : double.NaN;
+            nav.Height=wide ? double.NaN : 52;
+            nav.Padding=wide ? new Thickness(7,14,7,10) : new Thickness(8,4,8,4);
+            logo.Visibility=wide ? Visibility.Visible : Visibility.Collapsed;
+            DockPanel.SetDock(logo,Dock.Top);
+            DockPanel.SetDock(primary,wide ? Dock.Top : Dock.Left);
+            DockPanel.SetDock(utilities,wide ? Dock.Bottom : Dock.Right);
+            context.HorizontalAlignment=wide ? HorizontalAlignment.Center : HorizontalAlignment.Right;
+            context.VerticalAlignment=wide ? VerticalAlignment.Top : VerticalAlignment.Center;
+            utilities.HorizontalAlignment=primary.HorizontalAlignment=HorizontalAlignment.Center;
+            context.Orientation=primary.Orientation=utilities.Orientation=wide ? Orientation.Vertical : Orientation.Horizontal;
+            foreach (var b in new[] { chatsTab,groupTab })
             {
-                var cells = ((StackPanel)b.Content).Children;
-                bool iconsOnly = width < 317;
-                cells[1].Visibility = iconsOnly ? Visibility.Collapsed : Visibility.Visible;
-                ((TextBlock)cells[0]).Margin = new Thickness(0,0,iconsOnly ? 0 : 7,0);
-                b.Padding = new Thickness(width < 590 ? 7 : 12, 8, width < 590 ? 7 : 12, 8);
+                var cell=(Grid)b.Content;
+                var strip=(StackPanel)cell.Children[0];
+                var caption=(TextBlock)strip.Children[1];
+                var glyph=(TextBlock)strip.Children[0];
+                strip.Orientation=wide ? Orientation.Vertical : Orientation.Horizontal;
+                caption.FontSize=wide ? 11.5 : 12;
+                glyph.FontSize=wide ? 20 : 15;
+                caption.Margin=wide ? new Thickness(0,5,0,0) : new Thickness(5,0,0,0);
+                b.Width=wide ? 58 : 77;
+                b.Height=wide ? 58 : 38;
+                b.Margin=wide ? new Thickness(0,0,0,7) : new Thickness(0,0,2,0);
+                cell.Children[1].SetValue(MarginProperty,wide ? new Thickness(0,-6,-7,0) : new Thickness(0,-8,-7,0));
             }
-        };
-        callStrip.Margin = new Thickness(14,0,14,7);
+        }
+        FitNavigation(Width,Height);
+        root.SizeChanged+=(_,e)=>FitNavigation(e.NewSize.Width,e.NewSize.Height);
+        callStrip.Margin = new Thickness(12,7,12,6);
         collapseCall = Button(Label("Свернуть",12,Text,true),CollapseCall,Chrome(ThemeTone.Control,"#484D6080"));
         collapseCall.ToolTip = "Скрыть панель звонка и продолжить разговор";
         collapseCall.Visibility = Visibility.Collapsed;
@@ -333,9 +364,11 @@ sealed partial class TransportWindow
         if (closed) return;
         void Paint(Button b, TextBlock label, TextBlock badge, bool selected, string status)
         {
-            b.Background = selected ? Chrome(ThemeTone.Selected, "#AD314964") : Brushes.Transparent;
-            b.BorderBrush = selected ? Chrome(ThemeTone.Edge, "#474EA1AE") : Brushes.Transparent;
-            label.Foreground = selected ? Text : Muted;
+            b.Background = selected ? OrbitGlass.Surface(true) : Brushes.Transparent;
+            b.BorderBrush = selected ? Chrome(ThemeTone.Edge, "#354EA1AE") : Brushes.Transparent;
+            label.Foreground = selected ? OrbitPalette.Accent : Muted;
+            var tab=(StackPanel)((Grid)b.Content).Children[0];
+            ((TextBlock)tab.Children[0]).Foreground=label.Foreground;
             badge.Text = status;
             badge.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             AutomationProperties.SetItemStatus(b, selected ? "Открыто" : status);
@@ -346,7 +379,7 @@ sealed partial class TransportWindow
         callStrip.Visibility = localCallActive || inCall && !ActiveMediaShowing
             ? Visibility.Visible : Visibility.Collapsed;
         peerSetup.Visibility = networkVisible && !RemoteSelected && network?.ShowsConnectButton != true ? Visibility.Visible : Visibility.Collapsed;
-        ((TextBlock)((StackPanel)peerSetup.Content).Children[1]).Text = State.Verified ? "Открыть беседу" : "Подключить друга";
+        AutomationProperties.SetName(peerSetup,State.Verified ? "Открыть беседу" : "Подключить друга");
         peerSetup.ToolTip = State.Verified ? "Уже подключённый друг" : "Пригласить друга в Orbit";
         inputCode.Visibility = chats ? Visibility.Collapsed : Visibility.Visible;
         backToChats.Visibility = RemoteSelected ? Visibility.Visible : Visibility.Collapsed;
@@ -369,7 +402,7 @@ sealed partial class TransportWindow
         var list = new StackPanel();
         foreach (var (symbol,title,info) in new[] {
             ("\uE8BD","Чаты","Здесь собраны собеседники из локальной сети и все подключённые друзья. Через «+» можно добавить контакт или открыть сети."),
-            ("\uE717","Только Orbit","В «Сетях» подключите друга по коду. После сверки в беседе доступны сообщения, файлы, звонки и показ экрана без VPN."),
+            ("\uE717","Orbit Network","В «Сетях» подключите друга по коду. После сверки в беседе доступны сообщения, файлы, звонки и показ экрана без VPN."),
             ("\uE72E","Координация","В сети приглашает администратор. После сверки друг с другом включите автопривязку на обоих ПК. При обрыве Orbit восстановит связь через ваших ботов, даже если администратор офлайн."),
             ("\uE968","Полноценный VPN","Добавляет доступ к играм и сетевым службам по IP. Выберите участников и включите VPN на обоих устройствах.") })
         {

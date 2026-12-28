@@ -88,7 +88,7 @@ def check(directory):
         assert page.locator("#beginText").inner_text() == "Подготовить ответ"
         assert not page.locator("#routeButtons").is_visible()
         assert page.locator("#connectionModes").is_visible()
-        assert page.locator("#chatMode").inner_text().strip() == "Только Orbit"
+        assert page.locator("#chatMode").inner_text().strip() == "Orbit Network"
         assert page.locator("#networkMode").inner_text().strip() == "Полноценный VPN"
         assert page.locator("#chatMode").get_attribute("aria-pressed") == "true"
         for width, height in [(320, 480), (360, 574), (420, 810), (740, 300), (940, 490)]:

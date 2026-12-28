@@ -566,7 +566,7 @@ document.addEventListener?.('DOMContentLoaded',()=>{
   const fields=byId('directFields');
   fields.prepend(byId('stunBox'),byId('connectionModes'));
   fields.append(byId('legacyOption'));
-  byId('chatMode').lastChild.textContent='Только Orbit';
+  byId('chatMode').lastChild.textContent='Orbit Network';
   byId('networkMode').lastChild.textContent='Полноценный VPN';
   byId('openNetwork').lastChild.textContent='Режим VPN';
   byId('chatPanel').querySelector('details .stack').append(byId('openNetwork'));
@@ -655,10 +655,10 @@ function setup() {
   pressed('internetRoute',stun);
   if(desktopHome) {
     const legacy=!receiving&&checked('legacy');
-    put('heroTitle',shareNetwork?'Полноценный VPN':'Только Orbit');
+    put('heroTitle',shareNetwork?'Полноценный VPN':'Orbit Network');
     put('heroText',shareNetwork?'Все функции Orbit и доступ к играм и службам друг друга по IP. Оба участника отдельно подтверждают VPN.'
       :legacy?'Текстовый чат с другом, у которого установлена версия Orbit 2.3.'
-      :'Сообщения, звонки, показ экрана и файлы. Друг появится в «Чатах» сразу после сверки.');
+      :'Чат, звонки, показ экрана и файлы без VPN. После сверки друг появится в «Чатах».');
     show('directStep',!receiving);
     put('directStep','Отправьте код другу и вставьте его ответ. Затем сверьте три группы символов.');
     put('beginText',receiving?'Подготовить ответ':'Получить код');

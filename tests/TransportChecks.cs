@@ -202,6 +202,8 @@ sealed partial class TransportWindow
             var orbitText = right.QueueMessage(left.Id,"Да, буду в восемь.");
             await Until(()=>Task.FromResult(right.Profile.Messages.Any(m=>m.Id==orbitText.Id && m.Delivered)));
             Verify(left.Profile.Messages.Count(m=>m.Peer==right.Id)==2 && right.Profile.Messages.Count(m=>m.Peer==left.Id)==2);
+            Verify(left.ChatRouteKind(right.Id)==LocalMessenger.PathKind.Network);
+            await Until(()=>Task.FromResult(FindCenter<Border>(host,b=>b.Name=="ChatOrbitNetwork" && b.IsVisible)!=null));
             Step("Copy incoming, outgoing and group message text without timestamps or sender");
             foreach (var line in left.Profile.Messages.Where(m=>m.Peer==right.Id))
             {

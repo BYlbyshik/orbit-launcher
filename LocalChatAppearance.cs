@@ -13,21 +13,83 @@ namespace Orbit;
 // actual palette brushes on the elements so open chats follow theme changes.
 static class LocalChatAppearance
 {
-    // Frozen once for the whole application. The same name gets the same
-    // hue in the thread, the directory, and the members popover.
+    // Frozen once for the whole application. Keep the same hue for each
+    // person across the transcript, the directory and the members popover.
     static readonly (Brush Tile, Brush Ink)[] swatches =
     [
-        Swatch("#678EF4", "#304CA5", "#9FC7FF"), Swatch("#F09A63", "#A63852", "#FFB998"),
-        Swatch("#39BCA8", "#135C76", "#81E6D0"), Swatch("#EA769D", "#973469", "#FFABD1"),
-        Swatch("#9E87F5", "#5A399F", "#C8B2FF"), Swatch("#4CB6EA", "#31599A", "#94DEFF"),
-        Swatch("#AF87EB", "#753C98", "#DCB4FF"), Swatch("#76AB70", "#2B6052", "#BCE4A6")
+        Swatch("#628DF9", "#3635A5", "#9FC7FF"), Swatch("#F78854", "#AF2C61", "#FFB998"),
+        Swatch("#18B099", "#14557E", "#81E6D0"), Swatch("#F15A93", "#93275E", "#FFABD1"),
+        Swatch("#9672F6", "#4734A0", "#C8B2FF"), Swatch("#3DACE9", "#284095", "#94DEFF"),
+        Swatch("#C578EE", "#71329D", "#DCB4FF"), Swatch("#6FAE62", "#196446", "#BCE4A6")
     ];
 
     static (Brush, Brush) Swatch(string top, string bottom, string tint)
     {
-        var fill = new LinearGradientBrush(Brush(top).Color, Brush(bottom).Color, 62);
+        var color = Brush(top).Color;
+        var fill = new RadialGradientBrush
+        {
+            Center = new Point(.23, .05), GradientOrigin = new Point(.23, .05), RadiusX = 1.06, RadiusY = 1.1,
+            GradientStops = {
+                new(Mix(color, Colors.White, .42), 0), new(color, .32), new(Brush(bottom).Color, 1)
+            }
+        };
         fill.Freeze();
         return (fill, Chrome(ThemeTone.Data,tint));
+    }
+
+    static Color Mix(Color a, Color b, double amount)
+    {
+        byte Channel(byte x, byte y) => (byte)Math.Round(x + (y - x) * amount);
+        return Color.FromRgb(Channel(a.R, b.R), Channel(a.G, b.G), Channel(a.B, b.B));
+    }
+
+    // Share one set of paints across the whole transcript, including a live
+    // theme switch. There are no bindings or event handlers per message.
+    static readonly SolidColorBrush incoming = new(), receipt = new();
+    static readonly LinearGradientBrush outgoingFill = new(Colors.Transparent, Colors.Transparent, 30);
+    static readonly LinearGradientBrush groups = new(Colors.Transparent, Colors.Transparent, 65);
+    static readonly RadialGradientBrush planet = new()
+    {
+        Center = new Point(.24,.08), GradientOrigin = new Point(.22,.06), RadiusX = .92, RadiusY = 1.05,
+        GradientStops = { new(Colors.White,0), new(Colors.Transparent,.36), new(Colors.Transparent,.84), new(Colors.Transparent,1) }
+    };
+
+    static LocalChatAppearance()
+    {
+        Paint();
+        OrbitPalette.Changed += Paint;
+    }
+
+    static void Paint()
+    {
+        Color accent = OrbitPalette.Accent.Color;
+        Color surface = Chrome(ThemeTone.Surface, "#273451").Color;
+        bool light = OrbitPalette.IsLight;
+        Color limit = light ? Colors.White : Colors.Black;
+        Color ink = ((SolidColorBrush)Text).Color, detail = ((SolidColorBrush)Muted).Color;
+        Color Tint(Color tone)
+        {
+            for (int step=0; step<20; step++)
+            {
+                Color value = Mix(tone, limit, step*.05);
+                if (OrbitPalette.Contrast(value, ink) >= 5 && OrbitPalette.Contrast(value, detail) >= 4.5)
+                    return value;
+            }
+            return limit;
+        }
+        incoming.Color = Tint(light ? Mix(surface, Colors.White, .88) : Mix(surface, ink, .065));
+        // Preserve the hue of pastel accents as we darken them behind white text.
+        int peak = Math.Max(accent.R, Math.Max(accent.G, accent.B));
+        byte Deepen(byte c) => (byte)Math.Max(0, c - (peak - c) * .8);
+        Color tint = light ? accent : Color.FromRgb(Deepen(accent.R), Deepen(accent.G), Deepen(accent.B));
+        outgoingFill.GradientStops[0].Color = Tint(Mix(surface, tint, light ? .28 : .45));
+        outgoingFill.GradientStops[1].Color = Tint(Mix(surface, tint, light ? .19 : .31));
+        receipt.Color = OrbitPalette.ReadableDataColor(accent, outgoingFill.GradientStops[0].Color, light);
+        groups.GradientStops[0].Color = Mix(accent, Colors.White, light ? .05 : .28);
+        groups.GradientStops[1].Color = Mix(accent, Colors.Black, light ? .18 : .08);
+        planet.GradientStops[1].Color = Mix(accent, Colors.White, .24);
+        planet.GradientStops[2].Color = Mix(accent, Color.FromRgb(48, 23, 126), .66);
+        planet.GradientStops[3].Color = Mix(accent, Color.FromRgb(18, 12, 72), .76);
     }
 
     static int Hue(string name)
@@ -56,9 +118,9 @@ static class LocalChatAppearance
         var badge = new Grid { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 10, 0), IsHitTestVisible = false };
         bool contrast = SystemParameters.HighContrast;
-        var fill = contrast ? SystemColors.HighlightBrush : group ? OrbitPalette.Accent : swatches[Hue(name)].Tile;
+        var fill = contrast ? SystemColors.HighlightBrush : group ? groups : swatches[Hue(name)].Tile;
         var ink = contrast ? SystemColors.HighlightTextBrush : group ? Dark : Brushes.White;
-        var circle = Panel(fill, group ? size*.35 : size / 2, stroke:Chrome(ThemeTone.Text, "#36FFFFFF"));
+        var circle = Panel(fill, group ? size*.36 : size / 2);
         var mark = group || string.IsNullOrWhiteSpace(name)
             ? Glyph(group ? "\uE716" : "\uE77B", size * .49, ink)
             : Label(StringInfo.GetNextTextElement(name).ToUpperInvariant(), size * .425, ink, true);
@@ -68,8 +130,9 @@ static class LocalChatAppearance
         badge.Children.Add(circle);
         if (online)
         {
-            var dot = Panel(Chrome(ThemeTone.Data, "#61D8AF"), 6, default, Chrome(ThemeTone.Window, "#182137"));
-            dot.Width = dot.Height = 12;
+            double diameter = Math.Clamp(Math.Round(size*.3), 9, 14);
+            var dot = Panel(Chrome(ThemeTone.Data, "#59DEA8"), diameter / 2, default, Chrome(ThemeTone.Window, "#182137"));
+            dot.Width = dot.Height = diameter;
             dot.BorderThickness = new Thickness(2);
             dot.HorizontalAlignment = HorizontalAlignment.Right;
             dot.VerticalAlignment = VerticalAlignment.Bottom;
@@ -96,10 +159,11 @@ static class LocalChatAppearance
 
     internal static Border Bubble(bool outgoing, bool attachment = false)
     {
-        var fill = outgoing ? OrbitGlass.Surface(true) : Chrome(ThemeTone.Inset, "#BB1B2740");
-        var card = Panel(fill, 18, attachment ? new Thickness(13, 11, 13, 10) : new Thickness(14, 9, 14, 8),
-            outgoing ? Chrome(ThemeTone.Edge, "#365C7494") : Chrome(ThemeTone.Edge, "#1E4F6483"));
-        card.CornerRadius = outgoing ? new CornerRadius(18, 18, 6, 18) : new CornerRadius(18, 18, 18, 6);
+        bool contrast = SystemParameters.HighContrast;
+        Brush fill = contrast ? SystemColors.WindowBrush : outgoing ? outgoingFill : incoming;
+        var card = Panel(fill, 18, attachment ? new Thickness(14, 11, 14, 10) : new Thickness(14, 9, 14, 8),
+            contrast ? SystemColors.WindowTextBrush : null);
+        card.CornerRadius = outgoing ? new CornerRadius(18, 18, 5, 18) : new CornerRadius(18, 18, 18, 5);
         card.HorizontalAlignment = outgoing ? HorizontalAlignment.Right : HorizontalAlignment.Left;
         card.MaxWidth = attachment ? 410 : 470;
         card.Margin = outgoing ? new Thickness(24, 0, 0, 8) : new Thickness(0, 0, 24, 8);
@@ -125,8 +189,9 @@ static class LocalChatAppearance
     {
         var marks = new System.Windows.Shapes.Path
         {
-            Data = receiptShape, Width = 17, Height = 10, Stretch = Stretch.Uniform,
-            Stroke = OrbitPalette.Accent, StrokeThickness = 1.5, StrokeStartLineCap = PenLineCap.Round,
+            Data = receiptShape, Width = 16, Height = 10, Stretch = Stretch.Uniform,
+            Stroke = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : receipt,
+            StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round,
             StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6,1,1,0),
             ToolTip = "Доставлено"
@@ -142,82 +207,124 @@ static class LocalChatAppearance
         string caption = date == DateTime.Today ? "Сегодня" : date == DateTime.Today.AddDays(-1) ? "Вчера"
             : date.ToString(date.Year == DateTime.Today.Year ? "d MMMM" : "d MMMM yyyy",
                 CultureInfo.GetCultureInfo("ru-RU"));
-        var ribbon = new Grid { Margin = new Thickness(6, 6, 6, 12) };
-        ribbon.ColumnDefinitions.Add(new ColumnDefinition());
-        ribbon.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        ribbon.ColumnDefinitions.Add(new ColumnDefinition());
-        void LineAt(int column)
-        {
-            var line = new Border { Background = Chrome(ThemeTone.Edge, "#30587595"),
-                VerticalAlignment = VerticalAlignment.Center, Height = 1 };
-            Grid.SetColumn(line, column);
-            ribbon.Children.Add(line);
-        }
-        LineAt(0);
-        LineAt(2);
-        var datePill = Panel(Chrome(ThemeTone.Inset,"#8C1D263E"), 12, new Thickness(12,3,12,4));
-        datePill.Child = Label(caption, 11.5, Muted, true);
-        datePill.Margin = new Thickness(10, 0, 10, 0);
-        Grid.SetColumn(datePill, 1);
+        var ribbon = new Grid { Margin = new Thickness(6, 8, 6, 13), HorizontalAlignment = HorizontalAlignment.Center };
+        var datePill = Panel(Chrome(ThemeTone.Edge,"#19778EAF"), 13, new Thickness(13,4,13,5));
+        datePill.Child = Label(caption, 12, Muted, true);
         ribbon.Children.Add(datePill);
         return ribbon;
     }
 
     internal static StackPanel Start(Action? internet, Action enterCode, Action nearby, bool lan, bool narrow)
     {
-        var choices = new StackPanel { MaxWidth = 390, Margin = new Thickness(narrow ? 2 : 8, 4, narrow ? 2 : 8, 8) };
+        var choices = new StackPanel { MaxWidth = 346, Margin = new Thickness(narrow ? 2 : 10, 4, narrow ? 2 : 10, 12) };
         if (!narrow)
-            choices.Children.Add(Empty("\uE8BD", "Начните беседу",
-                "Добавьте друга, чтобы переписываться, звонить и показывать экран."));
-        void Route(string glyph, string title, string detail, Action choose, bool primary = false)
         {
+            choices.Children.Add(OrbitArt());
+            var title = Label("Начните общение", 25, Text, true);
+            title.TextAlignment = TextAlignment.Center;
+            title.TextWrapping = TextWrapping.Wrap;
+            title.Margin = new Thickness(0, 3, 0, 7);
+            choices.Children.Add(title);
+            var intro = Label("Переписывайтесь, звоните и делитесь экраном с друзьями.", 14, Muted);
+            intro.MaxWidth = 231;
+            intro.LineHeight = 20;
+            intro.TextAlignment = TextAlignment.Center;
+            intro.TextWrapping = TextWrapping.Wrap;
+            intro.Margin = new Thickness(8, 0, 8, 15);
+            choices.Children.Add(intro);
+        }
+        void Route(string glyph, string title, string detail, Action choose, bool primary = false, string? action = null)
+        {
+            var ink = primary ? Dark : Text;
             var line = new DockPanel();
-            var symbol = Panel(primary ? OrbitPalette.Accent : OrbitGlass.Surface(true), 13);
-            symbol.Width = symbol.Height = narrow ? 34 : 40;
+            var symbol = Glyph(glyph, 19, primary ? Dark : OrbitPalette.Accent);
+            symbol.Width = 24;
             symbol.Margin = new Thickness(0,0,12,0);
-            symbol.VerticalAlignment = VerticalAlignment.Center;
-            symbol.Child = Glyph(glyph, 17, primary ? Dark : OrbitPalette.Accent);
             line.Children.Add(symbol);
-            var next = Glyph("\uE76C", 12, Muted);
+            var next = Glyph(primary ? "\uE72A" : "\uE76C", primary ? 16 : 11, primary ? ink : Muted);
             next.Margin = new Thickness(10,0,1,0);
             DockPanel.SetDock(next, Dock.Right);
             line.Children.Add(next);
-            var caption = Label(title, 14, Text, true);
-            var hint = Label(detail, 12, Muted);
+            var caption = Label(title, 14.5, ink, true);
+            caption.TextWrapping = TextWrapping.Wrap;
+            var hint = Label(detail, 12.5, primary ? ink : Muted);
             hint.TextWrapping = TextWrapping.Wrap;
-            hint.Margin = new Thickness(0,2,0,0);
+            hint.Margin = new Thickness(0,1,0,0);
             line.Children.Add(new StackPanel { VerticalAlignment=VerticalAlignment.Center, Children={caption,hint} });
-            var item = Button(line, choose, primary ? OrbitGlass.Surface(true) : OrbitGlass.Surface(), new Thickness(12,10,14,10));
+            var item = Button(line, choose, primary ? OrbitPalette.Accent : Chrome(ThemeTone.Control,"#A4415071"),
+                new Thickness(16,narrow ? 8 : 11,16,narrow ? 8 : 11));
             item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            item.BorderBrush = OrbitGlass.Rim();
-            item.Margin = new Thickness(0,6,0,0);
-            AutomationProperties.SetName(item, title);
+            item.Margin = new Thickness(0,8,0,0);
+            AutomationProperties.SetName(item, action ?? title);
             AutomationProperties.SetHelpText(item, detail);
             choices.Children.Add(item);
         }
-        if (internet != null) Route("\uE968", "Через интернет", "Создать приглашение Orbit без VPN", internet, true);
-        Route("\uE8C8", "Ввести код", "Код друга или приглашение Orbit", enterCode, internet == null);
+        if (internet != null) Route("\uE8FA", "Пригласить друга", "Связаться через интернет без VPN", internet, true, "Через интернет");
+        Route("\uE8C8", "Ввести код", "Принять приглашение друга", enterCode, internet == null);
         Route("\uE701", "Контакты рядом",
-            lan ? "Поиск в вашей локальной сети" : "Включить LAN и открыть поиск в одной сети", nearby);
+            lan ? "Найти друзей в локальной сети" : "Включить поиск в локальной сети", nearby);
         return choices;
+    }
+
+    // A speech bubble with a planetary ring. Draw at logical coordinates and
+    // let the viewbox scale for small panels and fractional Windows DPI.
+    static Viewbox OrbitArt()
+    {
+        var sky = new Canvas { Width=280, Height=158, IsHitTestVisible=false };
+        void Shape(string path, Brush? fill, Brush? stroke=null, double width=1, double opacity=1) =>
+            sky.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data=Geometry.Parse(path), Fill=fill, Stroke=stroke, StrokeThickness=width,
+                StrokeLineJoin=PenLineJoin.Round, StrokeStartLineCap=PenLineCap.Round,
+                StrokeEndLineCap=PenLineCap.Round, Opacity=opacity
+            });
+        void Dot(double x, double y, double radius, Brush color, double opacity=1)
+        {
+            var disk=new Ellipse { Width=radius*2, Height=radius*2, Fill=color, Opacity=opacity };
+            Canvas.SetLeft(disk,x-radius);
+            Canvas.SetTop(disk,y-radius);
+            sky.Children.Add(disk);
+        }
+        var accent=OrbitPalette.Accent;
+        var ring=Chrome(ThemeTone.Glow, "#ADBCFF");
+        Shape("M15,116 A131,43 -17 1 1 265,42 A131,43 -17 1 1 15,116",null,accent,1,.13);
+        Shape("M33,112 C7,64 246,-8 247,44",null,accent,2,.56);
+        Shape("M70,12 Q71,20 78,21 Q71,22 70,30 Q69,22 62,21 Q69,20 70,12 Z",accent);
+        Shape("M218,102 Q220,114 230,116 Q220,118 218,130 Q216,118 206,116 Q216,114 218,102 Z",accent);
+        Dot(93,38,2.4,ring,.7);
+        Dot(182,13,2,accent,.65);
+        Dot(246,93,2,accent,.55);
+        Dot(47,64,3,accent,.64);
+        Dot(144,144,2.4,ring,.9);
+        Dot(60,139,1.8,ring,.55);
+        Dot(220,28,10,planet);
+        Shape("M88,72 C88,42 110,21 140,21 C170,21 192,42 192,72 C192,102 169,124 140,124 "+
+            "C130,124 124,122 117,119 Q107,125 94,125 Q90,125 92,121 Q99,111 100,105 Q88,91 88,72 Z",
+            planet, Brush("#51FFFFFF"),1.2);
+        Shape("M100,53 Q111,30 138,28", null, Brush("#94FFFFFF"), 2.4);
+        var shade = Brush("#461E1442");
+        foreach (int x in new[] {120,140,160})
+        {
+            Dot(x,73,5.3,shade);
+            Dot(x,71,5.1,Brushes.White);
+        }
+        const string front="M33,112 C44,145 248,84 247,44";
+        Shape(front,null,accent,8,.13);
+        Shape(front,null,ring,2.6);
+        Shape("M98,115 Q162,106 207,79",null,Brush("#D2FFFFFF"),1.4);
+        Dot(69,121,13,planet);
+        return new Viewbox { Child=sky, Stretch=Stretch.Uniform, MaxWidth=280, MaxHeight=158,
+            HorizontalAlignment=HorizontalAlignment.Center, IsHitTestVisible=false };
     }
 
     internal static FrameworkElement Empty(string symbol, string title, string hint)
     {
         var box = new StackPanel { MaxWidth = 325, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 10, 12, 10) };
-        var art = new Grid { Height = 100, Width = 165, IsHitTestVisible = false };
-        foreach (int angle in new[] { -22, 16 })
-            art.Children.Add(new Ellipse { Width = 159, Height = 55, Stroke = OrbitPalette.Accent,
-                Opacity = angle < 0 ? .50 : .25, RenderTransformOrigin = new Point(.5,.5),
-                RenderTransform = new RotateTransform(angle) });
-        var icon = Panel(OrbitGlass.Surface(true), 24, stroke:OrbitGlass.Rim());
-        icon.Width = icon.Height = 65;
-        icon.Child = Glyph(symbol, 28, OrbitPalette.Accent);
-        art.Children.Add(icon);
-        art.Children.Add(new Ellipse { Fill = OrbitPalette.Accent, Width=9,Height=9, Margin=new Thickness(124,0,0,57) });
-        art.Children.Add(new Ellipse { Fill = OrbitPalette.Accent, Width=5,Height=5, Margin=new Thickness(0,26,133,0) });
-        box.Children.Add(art);
+        var icon = Panel(Chrome(ThemeTone.Edge, "#1F7D9BD0"), 28);
+        icon.Width = icon.Height = 56;
+        icon.Child = Glyph(symbol, 25, OrbitPalette.Accent);
+        box.Children.Add(icon);
         var heading = Label(title, 20, Text, true);
         heading.Margin = new Thickness(0, 12, 0, 4);
         heading.TextAlignment = TextAlignment.Center;
