@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
-    android:viewportWidth="148" android:viewportHeight="148">
-    <group android:translateX="26" android:translateY="26">
-        <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
-            android:pathData="M48,21 C32,21 20,32 20,47 C20,53 22,58 26,63 L23,77 L38,71 C41,72 44,73 48,73 C64,73 76,62 76,47 C76,32 64,21 48,21 Z M33,44 a3.4,3.4 0,1 0,6.8 0 a3.4,3.4 0,1 0,-6.8 0 M44,44 a3.4,3.4 0,1 0,6.8 0 a3.4,3.4 0,1 0,-6.8 0 M55,44 a3.4,3.4 0,1 0,6.8 0 a3.4,3.4 0,1 0,-6.8 0" />
-        <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
-            android:pathData="M21,46 C1,66 14,74 52,57 C89,40 93,18 73,27" />
-        <path android:fillColor="#FFFFFF" android:pathData="M70,27 a5,5 0,1 0,10 0 a5,5 0,1 0,-10 0" />
+    android:viewportWidth="132" android:viewportHeight="132">
+    <group android:translateX="18" android:translateY="18">
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="6.8" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M76,42 C74,28 63,19 48,19 C32,19 20,31 20,46 C20,53 22.4,59.2 27.1,64.1 L24.5,74.9 Q24.1,77.4 26.6,76.4 L38.1,71.8 C44.4,74.2 50.8,74.4 56.9,72.3" />
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M32.5,56.5 C39.9,44.1 53,35.6 62.5,35.3 C66.3,35.1 66.7,40.4 63.1,41.2 C51.3,43.2 42,50.9 35.1,58.4 C33.7,60 31.3,58.4 32.5,56.5 Z" />
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M77,56 A7.5,7.5 0,1 0,62 56 A7.5,7.5 0,1 0,77 56Z" />
     </group>
 </vector>
