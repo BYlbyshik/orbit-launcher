@@ -4,9 +4,9 @@ Choose **Orbit Mobile** to control your PC, **Orbit Messenger** to talk without 
 
 | Edition | What opens first | Stable APK | Android package |
 | --- | --- | --- | --- |
-| Orbit Mobile | PC pairing and the remote dashboard | [Orbit-Assistant.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.15/Orbit-Assistant.apk) | `dev.orbit.launcher.mobile.assistant.preview` |
-| Orbit Messenger | Chats, calls and Orbit Network | [Orbit-Messenger.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.15/Orbit-Messenger.apk) | `dev.orbit.launcher.mobile.messenger.preview` |
-| Orbit Complete | The remote dashboard and Messenger | [Orbit-Complete.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.15/Orbit-Complete.apk) | `dev.orbit.launcher.mobile.preview` |
+| Orbit Mobile | PC pairing and the remote dashboard | [Orbit-Assistant.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.16/Orbit-Assistant.apk) | `dev.orbit.launcher.mobile.assistant.preview` |
+| Orbit Messenger | Chats, calls and Orbit Network | [Orbit-Messenger.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.16/Orbit-Messenger.apk) | `dev.orbit.launcher.mobile.messenger.preview` |
+| Orbit Complete | The remote dashboard and Messenger | [Orbit-Complete.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.16/Orbit-Complete.apk) | `dev.orbit.launcher.mobile.preview` |
 
 Orbit Mobile uses the camera to scan a pairing QR code. Its APK omits the native transport, voice assets, VPN and call services, microphone access and screen capture permissions. Orbit Messenger works without a PC pairing. Complete also supports PC call integration.
 
@@ -14,7 +14,7 @@ Orbit Mobile uses the camera to scan a pairing QR code. Its APK omits the native
 
 **Install the matching APK over your existing app.** Uninstalling clears that app's private data. Installing a different edition creates a separate profile.
 
-- **Existing stable Orbit Mobile 3.0.3 or 3.0.14** — install [Orbit-Classic.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.15/Orbit-Classic.apk) once. This build has all of Complete's features under the original `dev.orbit.launcher.mobile` ID. The old updater only understands combined Windows release tags. From 3.0.15 onward it checks the Android channel.
+- **Existing stable Orbit Mobile 3.0.3 or 3.0.14** — use the in-app updater to install Classic 3.0.15 from the [combined release](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.15). Reopen Orbit and check again for 3.0.16. To skip the intermediate update, install [Orbit-Classic.apk](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.16/Orbit-Classic.apk) once. This build has all of Complete's features under the original `dev.orbit.launcher.mobile` ID. The old updater only understands combined Windows release tags. From 3.0.15 onward it checks the Android channel.
 - **Android Preview** — choose the matching APK in the table or use the in-app updater. The latter first installs [3.0.14 Preview 3](https://github.com/BYlbyshik/orbit-launcher/releases/tag/android-3.0.14-preview.3), which can read the stable Android feed. Reopen Orbit and check for the stable update. If your previous file was `Orbit-Mobile-…-Preview.2.apk`, choose **Orbit Complete**.
 - **New installation** — use the table. The `.preview` package suffix is retained for Android upgrade compatibility. All three applications now use the stable channel.
 
