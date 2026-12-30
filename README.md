@@ -56,6 +56,8 @@ The screenshots use fictional shortcuts, original artwork, and synthetic perform
 
 ## Chats and networks
 
+**In development · 3.0.18** — [Optional MCP profile for Windows and Android](docs/orbit-mcp.md). Use a separate inbox on a verified Orbit Network connection. Local bot access has its own switch. Both options start off.
+
 In **Chats**, each verified Windows chat identity has a single conversation. Orbit picks an available route for each friend and keeps the conversation when a connection changes. Open a conversation to send messages, offer a file, call or share a screen. Open **Networks** to connect to a friend or create a network.
 
 - **Orbit Network** supports individual and group calls, screen sharing and file offers with the virtual adapter off. For group calls, update each Windows PC to 3.0.7 and connect each pair of participants over Orbit or LAN.

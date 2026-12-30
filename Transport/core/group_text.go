@@ -151,6 +151,7 @@ func (g *groupService) receiveText(p *groupPeer, frame string) {
 }
 
 func (g *groupService) forgetTexts(id string) {
+	g.mcp.forget(id)
 	g.messages = omitGroupTexts(g.messages, id)
 	g.sentMessages = omitGroupTexts(g.sentMessages, id)
 }

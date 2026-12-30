@@ -171,6 +171,8 @@ sealed partial class TransportWindow
             }
             host.CaptureCenter("network-admin");
             client.CaptureCenter("network-member");
+            Step("MCP: bidirectional program and native messages on the same pair with VPN off, separate history and revocation");
+            await host.network.CheckMcpPair(client.network);
             await CheckCoordination(host.network,client.network);
             Step("Network members in Chats: open the shared channel, exchange text, retain a draft and keep VPN off");
             using var primary=new OrbitSession(Application.Current,preview:false,networkPreview:true);
@@ -393,7 +395,7 @@ sealed partial class TransportWindow
         finally { left.CallSignalReceived-=Observe; }
     }
 
-    static T? FindCenter<T>(DependencyObject root, Func<T,bool> match) where T:FrameworkElement
+    internal static T? FindCenter<T>(DependencyObject root, Func<T,bool> match) where T:FrameworkElement
     {
         if (root is T part && match(part)) return part;
         for (int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
@@ -403,14 +405,16 @@ sealed partial class TransportWindow
 
     void CaptureCenter(string file) => CaptureWindow(this,file);
 
-    static void CaptureWindow(Window window,string file)
+    internal static void CaptureWindow(Window window,string file)
     {
         window.UpdateLayout();
         Verify(!window.IsActive && !window.ShowActivated && window.Opacity==0);
         var root=(FrameworkElement)window.Content;
-        var bitmap = new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);
+        var margin = root.Margin;
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth + margin.Left + margin.Right),
+            (int)Math.Ceiling(root.ActualHeight + margin.Top + margin.Bottom),96,96,PixelFormats.Pbgra32);
         var fill = new DrawingVisual();
-        using (var context = fill.RenderOpen()) context.DrawRectangle(window.Background,null,new Rect(root.RenderSize));
+        using (var context = fill.RenderOpen()) context.DrawRectangle(window.Background,null,new Rect(0,0,bitmap.PixelWidth,bitmap.PixelHeight));
         bitmap.Render(fill);
         bitmap.Render(root);
         var encoder = new PngBitmapEncoder();
@@ -1202,6 +1206,85 @@ sealed partial class LocalCall
 
 internal sealed partial class GroupNetworkWindow
 {
+    internal async Task CheckMcpPair(GroupNetworkWindow other)
+    {
+        Verify(CanOpenMcp && other.CanOpenMcp && !mesh.MCPEnabled && !other.mesh.MCPEnabled);
+        Verify(await MeshCommand("mcp-api-on")==null && mesh.MCPEndpoint=="");
+        Verify(await MeshCommand("mcp-on") is {MCPEnabled:true,MCPEndpoint:""});
+        Verify(mesh.Members.All(m=>!m.MCPReady));
+        Verify(await other.MeshCommand("mcp-on") is {MCPEnabled:true,MCPEndpoint:""});
+        for(int i=0;i<60;i++)
+        {
+            await MeshCommand("");
+            await other.MeshCommand("");
+            if(mesh.Members.Any(m=>m.MCPReady) && other.mesh.Members.Any(m=>m.MCPReady)) break;
+            await Task.Delay(60);
+        }
+        var remote=mesh.Members.Single(m=>NetworkMcpAccount.Online(m));
+        var local=other.mesh.Members.Single(m=>NetworkMcpAccount.Online(m));
+        Verify(!mesh.Active && !other.mesh.Active && remote.ID==other.mesh.Self && local.ID==mesh.Self);
+        Verify(await MeshCommand("mcp-api-on") is {MCPEnabled:true,MCPToken:""});
+        string key="";
+        Verify(await MeshCommand("mcp-api-token",receiveMcpToken:v=>key=v) is {MCPToken:"",MCPEvents:[]});
+        Verify(key.Length==64 && LocalMcpEndpoint(mesh.MCPEndpoint));
+        using var http=new HttpClient(new HttpClientHandler { UseProxy=false, AllowAutoRedirect=false, UseCookies=false });
+        http.Timeout=TimeSpan.FromSeconds(4);
+        http.DefaultRequestHeaders.Authorization=new("Bearer",key);
+        http.DefaultRequestHeaders.Add("MCP-Protocol-Version","2025-11-25");
+        http.DefaultRequestHeaders.Add("Accept","application/json, text/event-stream");
+        async Task<JsonElement> Tool(string name,object arguments)
+        {
+            string body=JsonSerializer.Serialize(new{jsonrpc="2.0",id=1,method="tools/call",@params=new{name,arguments}});
+            using var content=new StringContent(body,System.Text.Encoding.UTF8,"application/json");
+            using var response=await http.PostAsync(mesh.MCPEndpoint,content);
+            response.EnsureSuccessStatusCode();
+            using var json=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
+            return json.RootElement.GetProperty("result").GetProperty("structuredContent").Clone();
+        }
+        const string question="Слышно меня в MCP?", answer="Да, сообщение пришло по сети Orbit.";
+        var queued=await Tool("orbit_mcp_send",new {peer_id=remote.ID,text=question});
+        Verify(queued.GetProperty("queued").GetBoolean());
+        for(int i=0;i<60 && other.mcp?.Get(local.ID)?.Lines.Count!=1;i++)
+        {
+            await Task.Delay(60);
+            await other.MeshCommand("");
+        }
+        Verify(other.mcp!.Get(local.ID)!.Lines.Single() is {Mine:false,Body:question});
+        var code=JsonSerializer.Serialize(new {ID=Guid.NewGuid().ToString("N"),Text=answer});
+        Verify(await other.MeshCommand("mcp-text",code,local.ID,local.Ticket) is { Error:"" });
+        for(int i=0;i<60 && mcp?.Get(remote.ID)?.Lines.Count!=2;i++)
+        {
+            await Task.Delay(60);
+            await MeshCommand("");
+        }
+        Verify(mcp!.Get(remote.ID)!.Lines.Last() is {Mine:false,Body:answer});
+        var page=await Tool("orbit_mcp_read",new{});
+        Verify(page.GetProperty("messages")[1].GetProperty("text").GetString()==answer);
+        Verify(mesh.Messages.Length==0 && mesh.SentMessages.Length==0 && other.mesh.Messages.Length==0 &&
+               other.mesh.SentMessages.Length==0 && mesh.MCPEvents.Length==0 && !mesh.Active && !other.mesh.Active);
+        Verify(await MeshCommand("mcp-api-off") is {MCPEndpoint:"",MCPEnabled:true});
+        OpenMcp();
+        var dialog=mcpWindow!;
+        try
+        {
+            Verify(dialog!=null && !dialog.IsActive && !dialog.ShowActivated && dialog.Opacity==0);
+            TransportWindow.CaptureWindow(dialog!,"mcp-profile");
+            var enter=TransportWindow.FindCenter<Button>(dialog!,b=>b.IsVisible && (AutomationProperties.GetName(b)=="Войти в аккаунт" || TransportWindow.FindCenter<TextBlock>(b,t=>t.Text=="Войти в аккаунт")!=null));
+            Verify(enter!=null);
+            enter!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            dialog!.UpdateLayout();
+            var peer=TransportWindow.FindCenter<Button>(dialog,b=>b.IsVisible && TransportWindow.FindCenter<TextBlock>(b,t=>t.Text==remote.Name)!=null);
+            Verify(peer!=null);
+            peer!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            dialog.UpdateLayout();
+            Verify(TransportWindow.FindCenter<TextBlock>(dialog,b=>b.IsVisible && b.Text==answer)!=null);
+            TransportWindow.CaptureWindow(dialog,"mcp-thread");
+        }
+        finally { dialog?.Close(); }
+        Verify(await MeshCommand("mcp-off") is { MCPEnabled:false } && mcp==null);
+        Verify(await other.MeshCommand("mcp-off") is { MCPEnabled:false } && other.mcp==null);
+    }
+
     internal async Task PollBotFixture()
     {
         // Use the ordinary room status request, including MeshUpdated and WPF refresh.

@@ -154,7 +154,9 @@ func (m *mobileGroup) command(folder, raw string, open bool) string {
 			}
 		}
 	}
-	return string(pack(m.snapshot()))
+	state := m.snapshot()
+	g.mcpAPIToken(&state.groupView, req.Action)
+	return string(pack(state))
 }
 
 // The ticket identifies the current profile and its exact verified peer set.

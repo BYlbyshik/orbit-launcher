@@ -50,6 +50,7 @@ type groupRequest struct {
 	Share                                                  bool
 }
 type groupMemberView struct {
+	MCPReady                                  bool
 	Approved, CanRevoke                       bool
 	ID, Ticket, Name, Address, Phase, Binding string
 	Founder, Allowed, Remote, Linked, Active  bool
@@ -66,6 +67,10 @@ type groupPending struct {
 	Local, Remote, Capable                           bool
 }
 type groupView struct {
+	MCPEnabled                                       bool
+	MCPEndpoint                                      string
+	MCPToken                                         string `json:",omitempty"`
+	MCPEvents                                        []mcpEvent
 	Managed, NeedsApproval, Revoked, CanInvite       bool
 	OwnerID                                          string
 	Forgotten                                        []groupMemberView
@@ -79,6 +84,8 @@ type groupView struct {
 	Pending                                          *groupPending
 }
 type groupService struct {
+	mcp                             groupMCP
+	mcpAPI                          *orbitMCPServer
 	key                             ed25519.PrivateKey
 	messages, sentMessages          []groupText
 	mu                              sync.Mutex
@@ -95,6 +102,7 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	mcp                             peerMCP
 	recovery                        bool
 	replaces                        string
 	owner, public                   []byte
@@ -286,6 +294,7 @@ func (g *groupService) close() {
 	g.disconnect()
 }
 func (g *groupService) disconnect() {
+	g.disableMCP(false)
 	g.messages, g.sentMessages = nil, nil
 	g.bridge = bridgeDirectory{}
 	g.stopDevice()
@@ -687,6 +696,15 @@ func (g *groupService) action(r groupRequest) bool {
 		p.mine = true
 		g.consent(p)
 		return true
+	case "mcp-on":
+		return g.enableMCP()
+	case "mcp-off":
+		g.disableMCP(true)
+		return true
+	case "mcp-text":
+		return g.sendMCP(r)
+	case "mcp-api-on", "mcp-api-off", "mcp-api-token":
+		return g.mcpAPICommand(r.Action)
 	case "text":
 		return g.sendText(r)
 	case "bind":
@@ -805,6 +823,7 @@ func (g *groupService) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	state := g.view()
+	g.mcpAPIToken(&state, input.Action)
 	g.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(state)

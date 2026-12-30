@@ -25,6 +25,13 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NetworkSignalChecks.cs') -Desti
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NetworkSlotChecks.cs') -Destination $code
 $directChecks = Join-Path $PSScriptRoot 'DirectControlsChecks.cs'
 Copy-Item -LiteralPath $directChecks -Destination $code
+# Capture the synthetic MCP conversation without activating a foreground window.
+$mcpWindow = Join-Path $code 'NetworkMcpWindow.cs'
+$mcpSource = [IO.File]::ReadAllText($mcpWindow).Replace('draft.Focus();', '{ /* Synthetic input never takes focus. */ }').Replace('dialog.Show();',
+    'Native.MakeOverlayClickThrough(new System.Windows.Interop.WindowInteropHelper(dialog).EnsureHandle()); dialog.Show();')
+if (!$mcpSource.Contains('Owner = Host, Title =')) { throw 'Check the MCP window fixture.' }
+[IO.File]::WriteAllText($mcpWindow, $mcpSource.Replace('Owner = Host, Title =',
+    'Opacity = 0, ShowActivated = false, IsHitTestVisible = false, Owner = Host, Title ='))
 $actions = Join-Path $code 'SystemActions.cs'
 [IO.File]::WriteAllText($actions, [IO.File]::ReadAllText($actions).Replace('Environment.UserName','"Test user"'))
 New-Item -ItemType Directory -Path (Join-Path $code 'Transport') | Out-Null

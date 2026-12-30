@@ -71,6 +71,7 @@ func (g *groupService) bind(p *groupPeer, l *ipLink) {
 	}
 	ctx, cancel := context.WithCancel(l.ctx)
 	q := &groupPipe{ctx: ctx, stop: cancel, signals: p.engine.ext.rx, control: make(chan string, 16), data: make(chan frameIP, 32), texts: make(chan string, groupTextBurst)}
+	q.mcp = make(chan string, groupTextBurst)
 	p.pipe = q
 	p.link = l
 	l.group = q
@@ -92,6 +93,7 @@ func (g *groupService) unbind(p *groupPeer) {
 	p.pipe.stop()
 	p.link.mu.Unlock()
 	p.binding = ""
+	p.mcp = peerMCP{}
 	p.pipe = nil
 }
 func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
@@ -100,7 +102,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 	for {
 		var notice groupNotice
 		var frame frameIP
-		var textFrame string
+		var textFrame, mcpFrame string
 		var signal extensionEvent
 		var tick bool
 		select {
@@ -111,6 +113,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			}
 		case frame = <-q.data:
 		case textFrame = <-q.texts:
+		case mcpFrame = <-q.mcp:
 		case signal = <-q.signals:
 		case <-pulse.C:
 			tick = true
@@ -143,6 +146,8 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			g.receiveBridge(p, signal)
 		case textFrame != "":
 			g.receiveText(p, textFrame)
+		case mcpFrame != "":
+			g.receiveMCP(p, mcpFrame)
 		case frame.owner != nil:
 			if frame.owner == q.lease {
 				g.receiveIP(p, frame.body)
@@ -201,6 +206,8 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 		return
 	}
 	switch n.Kind {
+	case "mcp1":
+		g.mcpNotice(p, n.Binding)
 	case "epochs":
 		if n.Epochs != nil {
 			g.mergeEpochs(*n.Epochs)
@@ -269,6 +276,9 @@ func (g *groupService) consent(p *groupPeer) {
 	p.admitted = true
 	g.pending = nil
 	p.media.start(p)
+	if g.mcp.enabled {
+		g.openMCPPeer(p)
+	}
 	if len(g.profile.Auth.Epochs.Values) > 0 {
 		p.enqueue(groupNotice{Kind: "epochs", Epochs: &g.profile.Auth.Epochs})
 	}
@@ -364,6 +374,9 @@ func (g *groupService) view() groupView {
 	profile := g.profile
 	v := groupView{Messages: append([]groupText{}, g.messages...), SentMessages: append([]groupText{}, g.sentMessages...), Stun: profile.Stun, Room: profile.Room, Self: profile.Self.ID, Name: profile.Name, Alias: profile.Self.Alias, Share: profile.Self.Share, Error: g.issue,
 		Founder: profile.owner(), Joining: g.joining, Pending: pending}
+	v.MCPEnabled = g.mcp.enabled
+	g.mcpAPIStatus(&v)
+	v.MCPEvents = append([]mcpEvent{}, g.mcp.events...)
 	if profile.Room == "" {
 		return v
 	}
@@ -386,6 +399,7 @@ func (g *groupService) view() groupView {
 			row.Binding = p.binding
 			row.Phase = "linked"
 			row.Linked = true
+			row.MCPReady = g.mcpReady(p)
 			p.media.status(p, &row)
 			row.Remote = p.up
 			row.Active = p.routed

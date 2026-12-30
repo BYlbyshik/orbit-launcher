@@ -71,6 +71,7 @@ final class MobileChatScreen {
     private ChatBackend link;
     private final LanMessenger standalone;
     private final LanChatOptions localOptions;
+    private McpScreen mcp;
     private final ChatVoicePlayer voicePlayer;
     private ChatVoiceRecording recording;
     private CallCameraPicker photoCamera;
@@ -181,6 +182,7 @@ final class MobileChatScreen {
     private final HashSet<String> networkSends = new HashSet<>();
 
     void showRequestedChat() {
+        closeMcp();
         var requested = MobileConnections.takeConversation();
         if (conversation != null && requested != null && requested.key().equals(conversation.optString("id"))) {
             refreshPeers();
@@ -200,6 +202,10 @@ final class MobileChatScreen {
     }
 
     private void refreshPeers() {
+        if (mcp != null) {
+            mcp.refresh();
+            if (mcp.closed()) mcp = null;
+        }
         if (!active || closed || standalone == null || !activity.directAvailable || !inbox.update(standalone)) return;
         connectedPeers = inbox.extras(conversations);
         if (adapter == null) return;
@@ -353,7 +359,12 @@ final class MobileChatScreen {
         }
     }
 
+    private void closeMcp() {
+        if (mcp != null) { mcp.close(); mcp = null; }
+    }
+
     void close() {
+        closeMcp();
         active(false);
         closed = true;
         ui.removeCallbacksAndMessages(null);
@@ -469,7 +480,15 @@ final class MobileChatScreen {
         var reloadBounds = new LinearLayout.LayoutParams(dp(46), dp(44));
         reloadBounds.leftMargin = dp(6);
         if (standalone != null && conversation == null) {
-            var options = activity.button("•••", false, view -> {
+            if (activity.directAvailable) {
+                var networks = activity.button("Сети", false, v -> activity.openNetworks());
+                var networkBounds = new LinearLayout.LayoutParams(dp(65), dp(44));
+                networkBounds.leftMargin = dp(6);
+                header.addView(networks, networkBounds);
+                if (messengerHome && activity.rawDp(activity.getResources().getConfiguration().screenWidthDp) < dp(392))
+                    text.setText("Чаты");
+            }
+            var options = activity.button("⋯", false, view -> {
                 var menu = new OrbitSheet.Builder(activity).setTitle("Чаты");
                 if (contactActions.getVisibility() != View.VISIBLE) {
                     menu.add("Добавить контакт", OrbitSymbol.ADD, localOptions::add);
@@ -477,6 +496,13 @@ final class MobileChatScreen {
                 }
                 menu.add("Создать группу", OrbitSymbol.GROUP, localOptions::createGroup);
                 menu.add("Настройки чатов", OrbitSymbol.SETTINGS, localOptions::settings);
+                if (activity.directAvailable) menu.add("Профиль MCP", OrbitSymbol.CODE, () -> {
+                    var session = NetworkSession.current();
+                    if (session == null || !active || closed) return;
+                    closeMcp();
+                    mcp = new McpScreen(activity, session.mcp);
+                    mcp.open();
+                });
                 if (messengerHome) {
                     menu.add("Оформление", OrbitSymbol.LOOK, activity::showAppearance);
                     menu.add("Обновления", OrbitSymbol.UPDATE, activity::showUpdates);
@@ -486,8 +512,6 @@ final class MobileChatScreen {
             });
             options.setContentDescription("Группа и настройки чатов");
             header.addView(options, reloadBounds);
-            if (activity.directAvailable)
-                activity.add(root, MobileConnections.lanes(activity, true, true, null), 6);
             contactActions = new LinearLayout(activity);
             contactActions.setBaselineAligned(false);
             var add = activity.button("＋ Контакт", true, view -> localOptions.add());

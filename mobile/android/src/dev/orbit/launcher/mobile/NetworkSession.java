@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 import lab.orbit.net.Lab;
@@ -77,6 +78,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
     private JSONObject latest = new JSONObject();
     NetworkDiscovery discovery;
     MobileCoordination coordination;
+    final McpAccount mcp = new McpAccount(this);
     boolean ready, sending, failed;
 
     private NetworkSession(Context app) {
@@ -183,6 +185,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
         });
         slot = directory = null;
         latest = new JSONObject();
+        mcp.sync();
         reading = sending = failed = false;
         clearMessages();
         OrbitChatPeers.changed();
@@ -206,7 +209,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
         if (!ready || slot == null || failed || sending || reading) return;
         boolean pending = latest.optJSONObject("Pending") != null;
         boolean chatting = inboxOpen && array(latest, "Members").length() > 0;
-        if (screen != null || chatting || pending || discovery.busy() || discovery.isPublishing() || NetworkVpnService.inUse()
+        if (screen != null || chatting || pending || mcp.enabled() || discovery.busy() || discovery.isPublishing() || NetworkVpnService.inUse()
                 || coordination != null && coordination.active())
             ui.postDelayed(timer, screen != null || chatting ? pending ? 510 : 1050 : pending || NetworkVpnService.inUse() ? 1300 : 4000);
     }
@@ -250,6 +253,19 @@ final class NetworkSession implements NetworkDiscovery.Host {
     }
 
     private void run(String body, Runnable done, Line outbound, Consumer<String> sent) {
+        run(body, done, outbound, sent, null);
+    }
+
+    // Keep MCP responses out of the regular chat outbox, diagnostics and
+    // disk-backed history. Only the requesting UI can consume a one-time key.
+    boolean mcpCommand(JSONObject request, BiConsumer<String,String> reply) {
+        if (!ready || sending || !MobileCoordination.managed(latest) ||
+                !latest.optString("Room").equals(request.optString("Room"))) return false;
+        run(request.toString(), null, null, null, reply);
+        return true;
+    }
+
+    private void run(String body, Runnable done, Line outbound, Consumer<String> sent, BiConsumer<String,String> mcpReply) {
         ui.removeCallbacks(timer);
         boolean write = body != null && !body.isEmpty();
         if (write) sending = true;
@@ -279,6 +295,10 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 }
             } catch (JSONException | RuntimeException | LinkageError ignored) { }
             var value = answer;
+            Object token = value == null ? null : value.remove("MCPToken");
+            String secret = mcpReply != null && token instanceof String ? (String)token : "";
+            String mcpError = mcpReply == null || value == null ? "" : value.optString("Error");
+            if (mcpReply != null && value != null) value.remove("Error");
             boolean accepted = outbound != null && value != null && MobileCoordination.managed(value)
                     && identity.equals(NetworkChatHistory.identity(value)) && "".equals(value.optString("Error", null));
             var changes = syncHistory(profile, value, body == null, accepted ? outbound : null);
@@ -292,6 +312,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 if (value == null || !value.has("Room")) {
                     failed = true;
                     ready = false;
+                    mcp.sync();
                     if (coordination != null) coordination.close();
                     coordination = null;
                     clearMessages();
@@ -304,6 +325,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 latest = value;
                 ready = true;
                 failed = false;
+                mcp.sync();
                 String room = latest.optString("Room");
                 if (!room.isEmpty() && !latest.optBoolean("Joining") && !latest.optString("Self").isEmpty() &&
                     (!room.equals(prefs.getString("room." + slot, "")) || !latest.optString("Name").equals(prefs.getString(slot, "")))) {
@@ -315,6 +337,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
                     coordination = new MobileCoordination(this, slot, room, latest.optString("Self"));
                 applyHistory(changes);
                 NetworkVpnService.observe(latest);
+                if (mcpReply != null) mcpReply.accept(mcpError, secret);
                 if (done != null) done.run();
                 if (sent != null) {
                     String error = latest.optString("Error");

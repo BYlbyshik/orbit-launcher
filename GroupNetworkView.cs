@@ -709,6 +709,7 @@ internal sealed partial class GroupNetworkWindow
         {
             form.Children.Add(ReturnSettings());
             form.Children.Add(RoutePicker());
+            form.Children.Add(MeshRow(MeshButton("Аккаунт MCP…", Host.OpenMcpAccount)));
         }
         else
         {

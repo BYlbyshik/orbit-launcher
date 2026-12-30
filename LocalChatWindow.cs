@@ -350,6 +350,7 @@ sealed partial class OrbitSession
         }
         newChat.ToolTip = "Добавить друга по коду, найти рядом или создать группу";
         AddMenu(shortcuts, "Настройки голоса", OpenVoiceSettings);
+        if (inboxHost != null) AddMenu(shortcuts, "Аккаунт MCP…", inboxHost.OpenMcpAccount);
         var name = new MenuItem { Header = "Имя профиля…" };
         name.Click += async (_, _) =>
         {

@@ -104,33 +104,31 @@ final class MobileConnections {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(host, 10), dp(host, 4), dp(host, 10), dp(host, 4));
         var look = theme(host);
-        var home = tab(host, look, "‹  Orbit", false, back);
+        var home = navButton(host, look, "‹", back);
         home.setContentDescription("Назад");
-        home.setBackground(press(look, glass(host, look, 16, false)));
-        row.addView(home, new LinearLayout.LayoutParams(dp(host, 70), dp(host, 48)));
-        var box = strip(host, look);
-        var chats = tab(host, look, "Чаты", false, () -> {
+        home.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+        home.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        row.addView(home, new LinearLayout.LayoutParams(dp(host, 46), dp(host, 46)));
+        var title = new TextView(host);
+        title.setText(host instanceof NetworkActivity ? "Сети" : "Подключение");
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        title.setTextColor(look.headerText());
+        title.setPadding(dp(host, 12), 0, dp(host, 8), 0);
+        row.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        var chats = navButton(host, look, "Чаты", () -> {
             if (host instanceof TransportActivity) ((TransportActivity) host).showChats();
             else chats(host);
         });
-        var networks = tab(host, look, "Сети", host instanceof NetworkActivity, () -> {
-            if (host instanceof TransportActivity) ((TransportActivity) host).showNetworks();
-        });
-        box.addView(chats, new LinearLayout.LayoutParams(0, -1, 1));
-        box.addView(networks, new LinearLayout.LayoutParams(0, -1, 1));
-        var fill = new LinearLayout.LayoutParams(0, dp(host, 48), 1);
-        fill.leftMargin = dp(host, 7);
-        row.addView(box, fill);
-        return row;
-    }
-
-    private static LinearLayout strip(Activity host, MobileAppearance look) {
-        var row = new LinearLayout(host);
-        row.setBaselineAligned(false);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(glass(host, look, 18, false));
-        int gap = dp(host, 3);
-        row.setPadding(gap, gap, gap, gap);
+        row.addView(chats, new LinearLayout.LayoutParams(dp(host, 74), dp(host, 46)));
+        if (host instanceof TransportActivity) {
+            var networks = navButton(host, look, "Сети", ((TransportActivity) host)::showNetworks);
+            var bounds = new LinearLayout.LayoutParams(dp(host, 68), dp(host, 46));
+            bounds.leftMargin = dp(host, 6);
+            row.addView(networks, bounds);
+        }
         return row;
     }
 
@@ -138,7 +136,7 @@ final class MobileConnections {
         return new RippleDrawable(ColorStateList.valueOf(MobileAppearance.alpha(look.accent, 24)), shape, null);
     }
 
-    private static TextView tab(Activity host, MobileAppearance look, String text, boolean selected, Runnable click) {
+    private static TextView navButton(Activity host, MobileAppearance look, String text, Runnable click) {
         var tab = new TextView(host);
         tab.setText(text);
         tab.setContentDescription(text);
@@ -146,59 +144,40 @@ final class MobileConnections {
         tab.setGravity(Gravity.CENTER);
         tab.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tab.setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, TypedValue.COMPLEX_UNIT_SP);
-        tab.setSelected(selected);
-        tab.setTextColor(selected ? look.accentOn(look.surface) : look.panelText());
-        if (selected) tab.setBackground(glass(host, look, 15, true));
-        else {
-            var shape = new GradientDrawable();
-            shape.setCornerRadius(dp(host, 15));
-            shape.setColor(Color.TRANSPARENT);
-            tab.setBackground(press(look, shape));
-            tab.setFocusable(true);
-            tab.setOnClickListener(v -> click.run());
-        }
+        tab.setTextColor(look.panelText());
+        tab.setBackground(press(look, glass(host, look, 16, false)));
+        tab.setFocusable(true);
+        tab.setOnClickListener(v -> click.run());
         return tab;
     }
 
-    static LinearLayout lanes(MainActivity activity, boolean local, boolean enabled, Runnable chats) {
+    private static LinearLayout homeActions(MainActivity activity, boolean enabled, Runnable chats) {
         var look = theme(activity);
-        var row = strip(activity, look);
+        var row = new LinearLayout(activity);
+        row.setBaselineAligned(false);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         String[] titles = {"Чаты", "Сети"};
         Runnable[] actions = {chats, activity::openNetworks};
-        boolean simple = local;
         for (int i = 0; i < titles.length; i++) {
-            var button = tab(activity, look, titles[i], local && i == 0, actions[i]);
-            button.setEnabled(enabled);
-            if (!enabled) button.setAlpha(.55f);
-            int height = simple ? 44 : 53;
-            View item = button;
-            if (!simple) {
-                var cell = new LinearLayout(activity);
-                cell.setBaselineAligned(false);
-                cell.setGravity(Gravity.CENTER);
-                cell.setContentDescription(titles[i]);
-                cell.setBackground(press(look, glass(activity, look, 15, false)));
-                cell.setFocusable(true);
-                cell.setEnabled(enabled);
-                int page = i;
-                cell.setOnClickListener(v -> actions[page].run());
-                var icon = new Symbol(activity, i, look.accentOn(look.surface));
-                icon.setAlpha(enabled ? 1f : .55f);
-                cell.addView(icon, dp(activity, 22), dp(activity, 22));
-                button.setClickable(false);
-                button.setFocusable(false);
-                button.setBackground(null);
-                button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                var label = new LinearLayout.LayoutParams(-2, dp(activity, 34));
-                label.leftMargin = dp(activity, 8);
-                button.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
-                button.setTextSize(15);
-                cell.addView(button, label);
-                item = cell;
-            }
-            var part = new LinearLayout.LayoutParams(0, dp(activity, height), 1);
-            if (i != 0 && !simple) part.leftMargin = dp(activity, 9);
-            row.addView(item, part);
+            var cell = new LinearLayout(activity);
+            cell.setBaselineAligned(false);
+            cell.setGravity(Gravity.CENTER);
+            cell.setContentDescription(titles[i]);
+            cell.setBackground(press(look, glass(activity, look, 15, false)));
+            cell.setFocusable(true);
+            cell.setEnabled(enabled);
+            cell.setAlpha(enabled ? 1f : .55f);
+            int page = i;
+            cell.setOnClickListener(v -> actions[page].run());
+            cell.addView(new Symbol(activity, i, look.accentOn(look.surface)), dp(activity, 22), dp(activity, 22));
+            var title = activity.label(titles[i],15,MainActivity.PAPER,true);
+            title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            var label = new LinearLayout.LayoutParams(-2,-2);
+            label.leftMargin = dp(activity, 8);
+            cell.addView(title, label);
+            var part = new LinearLayout.LayoutParams(0, dp(activity, 53), 1);
+            if (i != 0) part.leftMargin = dp(activity, 9);
+            row.addView(cell, part);
         }
         return row;
     }
@@ -251,10 +230,7 @@ final class MobileConnections {
         });
         sync.run();
         box.addView(info,-1,-2);
-        var tabs = lanes(host,false,enabled,chats);
-        tabs.setBackground(null);
-        tabs.setPadding(0,0,0,0);
-        box.addView(tabs,-1,-2);
+        box.addView(homeActions(host,enabled,chats),-1,-2);
         return box;
     }
 
@@ -320,17 +296,25 @@ final class MobileConnections {
         return scroll;
     }
 
+    static View mcpMark(MainActivity host, MobileAppearance look) {
+        return new OrbitMark(host, look, false, true);
+    }
+
     /** A single entrance animation, with no background frame callbacks. */
     private static final class OrbitMark extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int tint;
         private final android.graphics.Shader glow, planet;
 
-        private final boolean speech;
+        private final boolean speech, code;
         OrbitMark(Activity host, MobileAppearance look) { this(host, look, false); }
 
         OrbitMark(Activity host, MobileAppearance look, boolean speech) {
+            this(host, look, speech, false);
+        }
+        OrbitMark(Activity host, MobileAppearance look, boolean speech, boolean code) {
             super(host);
+            this.code = code;
             this.speech = speech;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             tint = look.accentOn(look.surface);
@@ -376,7 +360,17 @@ final class MobileConnections {
             c.drawCircle(42,-3,4,p);
             c.drawCircle(-51,3,2.7f,p);
             c.drawCircle(28,19,1.8f,p);
-            if (speech) {
+            if (code) {
+                c.rotate(21);
+                p.setColor(0xfaffffff);
+                p.setStrokeWidth(2.5f);
+                p.setStrokeCap(Paint.Cap.ROUND);
+                for (int side = -1; side <= 1; side += 2) {
+                    c.drawLine(side*9, -5, side*14, 0, p);
+                    c.drawLine(side*14, 0, side*9, 5, p);
+                }
+                c.drawLine(2.5f, -8, -2.5f, 8, p);
+            } else if (speech) {
                 c.rotate(21);
                 p.setColor(0xeaffffff);
                 for(int i=-1;i<=1;i++) c.drawCircle(i*8,0,2.4f,p);

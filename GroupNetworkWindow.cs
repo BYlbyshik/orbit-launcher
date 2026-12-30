@@ -36,11 +36,26 @@ internal sealed record GroupStatus
     public GroupMember[] Members { get; init; } = [];
     public GroupText[] SentMessages { get; init; } = [];
     public GroupText[] Messages { get; init; } = [];
+    public bool MCPEnabled { get; init; }
+    public string MCPEndpoint { get; init; } = "";
+    public GroupMcpEvent[] MCPEvents { get; set; } = [];
+    public string MCPToken { get; set; } = "";
     public GroupHint[] Hints { get; init; } = [];
     public GroupBridgeOffer[] Offers { get; init; } = [];
     public GroupPending? Pending { get; init; }
     public bool Established => Room.Length != 0 && Self.Length != 0 && !Joining;
     public override string ToString() => nameof(GroupStatus);
+}
+
+internal sealed record GroupMcpEvent
+{
+    public long Seq { get; init; }
+    public string ID { get; init; } = "";
+    public string Peer { get; init; } = "";
+    public string Ticket { get; init; } = "";
+    public string Text { get; init; } = "";
+    public bool Self { get; init; }
+    public override string ToString() => nameof(GroupMcpEvent);
 }
 
 internal sealed record GroupText
@@ -66,6 +81,7 @@ internal sealed record GroupMember
     public bool Allowed { get; init; }
     public bool Remote { get; init; }
     public bool Linked { get; init; }
+    public bool MCPReady { get; init; }
     public bool MediaReady { get; init; }
     public bool IncomingCall { get; init; }
     public bool IncomingFile { get; init; }
@@ -129,7 +145,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     readonly HttpClient meshClient = new(new HttpClientHandler
     {
         AllowAutoRedirect = false, UseCookies = false, UseProxy = false
-    }) { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 1024 * 1024 };
+    }) { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 2 * 1024 * 1024 };
     GroupStatus mesh = new();
     TransportSession? meshHost;
     string? meshEndpoint;
@@ -185,6 +201,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     {
         if (meshClosed) return;
         meshClosed = true;
+        StopMcp();
         StopMeshNetworkWatch();
         Host.TrimChats(true);
         RefreshOrbitLan(null);
@@ -237,6 +254,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         meshEndpoint = null;
         StopMeshNetworkWatch();
         meshLoaded = false;
+        StopMcp();
         Host.TrimChats(true);
         RefreshOrbitLan(null);
         StopDirectory();
@@ -253,7 +271,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         if (meshGate.CurrentCount != 0) await MeshCommand("");
         if (meshClosed || meshEndpoint == null) return;
         meshPoll.Interval = TimeSpan.FromMilliseconds(mesh.Pending != null ? 520 :
-            Host.ReadingRoom ? 740 :
+            Host.ReadingRoom || mcpWindow is { IsActive: true } ? 740 :
             IsVisible && Host.WindowState != WindowState.Minimized ? 1250 : 2400);
         meshPoll.Start();
     }
@@ -261,6 +279,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     bool MayCommand(string action, string peer, string ticket)
     {
         if (mesh.Revoked) return action is "" or "leave" or "stop" or "cancel";
+        if (action.StartsWith("mcp-", StringComparison.Ordinal)) return MayCommandMcp(action, peer, ticket);
         if (action is "vpn-on" or "vpn-off" or "forget" or "disconnect")
             return mesh.Established && Array.Exists(mesh.Members,m=>m.ID==peer && m.Ticket==ticket &&
                 (action=="forget" || m.Approved) && (action!="disconnect" || m.Linked));
@@ -278,15 +297,19 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     // Commands share a single ordered queue. Preserve the room and ticket seen by
     // the originating control, even if an earlier response changes the screen.
     async Task<GroupStatus?> MeshCommand(string action, string code = "", string peer = "",
-        string ticket = "", string session = "", string alias = "", string name = "", bool share = false, string stun = "")
+        string ticket = "", string session = "", string alias = "", string name = "", bool share = false, string stun = "",
+        Action<string>? receiveMcpToken = null)
     {
         Dispatcher.VerifyAccess();
         if (meshClosed || meshEndpoint == null) return null;
-        string room = mesh.Room;
+        string room = mesh.Room, self = mesh.Self, api = mesh.MCPEndpoint;
+        GroupMcpEvent[] mcpEvents;
         await meshGate.WaitAsync();
         try
         {
             if (meshClosed || meshEndpoint == null || mesh.Room != room || !MayCommand(action, peer, ticket)) return null;
+            if (action.StartsWith("mcp-", StringComparison.Ordinal) && mesh.Self != self) return null;
+            if (action.StartsWith("mcp-api-", StringComparison.Ordinal) && mesh.MCPEndpoint != api) return null;
             // Directory and bot flows also reach this queue without the manual
             // form. Never allocate another identity in an already saved room.
             if (action=="answer" && room=="" && ReadInvite(code) is {} card &&
@@ -308,8 +331,20 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
             }
             using var response = await meshClient.SendAsync(request);
             response.EnsureSuccessStatusCode();
-            var state = JsonSerializer.Deserialize<GroupStatus>(await response.Content.ReadAsByteArrayAsync());
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            GroupStatus? state;
+            try { state = JsonSerializer.Deserialize<GroupStatus>(bytes); }
+            finally { if (action == "mcp-api-token") Array.Clear(bytes); }
             if (meshClosed || meshEndpoint == null || state == null) return null;
+            // Neither the ordinary inbox nor coordination observers retain MCP
+            // text or credentials. Only the explicit copy action gets a token.
+            mcpEvents = state.MCPEvents ?? [];
+            state.MCPEvents = [];
+            string token = state.MCPToken;
+            state.MCPToken = "";
+            if (action == "mcp-api-token" && !string.IsNullOrEmpty(token) && state is { MCPEnabled: true, Error: "" } &&
+                NetworkMcpAccount.Available(state) && state.Room == room && state.Self == self && state.MCPEndpoint == api)
+                receiveMcpToken?.Invoke(token);
             mesh = state with { Members = state.Members ?? [], Forgotten = state.Forgotten ?? [], Hints = state.Hints ?? [], Offers = state.Offers ?? [], Messages = state.Messages ?? [] };
             meshLoaded = true;
         }
@@ -321,6 +356,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         finally { meshGate.Release(); }
 
         var current = mesh;
+        UpdateMcp(current, mcpEvents);
         Host.RememberNetwork(current);
         if (IsVisible && Host.WindowState != WindowState.Minimized) DrawMesh();
         Host.NetworkLoaded(this);

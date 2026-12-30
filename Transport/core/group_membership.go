@@ -226,6 +226,7 @@ func (g *groupService) mergeEpochs(v groupEpochs) bool {
 		g.forgetTexts(id)
 	}
 	if next.revoked() {
+		g.disableMCP(false)
 		g.stopDevice()
 		g.issue = groupDenied
 	}

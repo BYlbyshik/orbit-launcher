@@ -34,8 +34,8 @@ $variant = switch ($Edition) {
 }
 # APK identity is permanent. A historical .preview suffix does not select the update channel.
 $editionPackage = $Isolated -or ($Release -and !$Classic)
-$versionCode = if ($Transition -or $Isolated) { '30142' } elseif ($Release) { '30170' } else { '30037' }
-$versionName = if ($Transition -or $Isolated) { '3.0.14-preview.3' } elseif ($Release) { '3.0.17' } else { '3.0-mobile-preview.37' }
+$versionCode = if ($Transition -or $Isolated) { '30142' } elseif ($Release) { '30180' } else { '30037' }
+$versionName = if ($Transition -or $Isolated) { '3.0.14-preview.3' } elseif ($Release) { '3.0.18' } else { '3.0-mobile-preview.37' }
 if (($Isolated -or $Release) -and !$PSBoundParameters.ContainsKey('Output')) {
     $file = if ($Transition -or $Isolated) { $variant.apk + '-' + $versionName.Replace('-preview.', '-Preview.') }
         elseif ($Classic) { 'Orbit-Classic' }

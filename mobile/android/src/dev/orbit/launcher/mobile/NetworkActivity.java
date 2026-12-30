@@ -691,7 +691,8 @@ public final class NetworkActivity extends Activity {
             }
             body.addView(hints);
         }
-        pairCard();
+        body.addView(button(OrbitChatPeers.paired() ? "Чат с другом вне сети" : "Подключить друга вне этой сети",
+                false, () -> MobileConnections.open(this, false, null)));
         body.addView(button("Отключиться",false,() -> ask("Отключиться от сети?",
                 "Текущие соединения закроются. Адрес и права участников сохранятся на телефоне.",
                 "Отключиться",() -> { session.close(); finish(); })));
