@@ -73,6 +73,12 @@ final class ChatPeerIndexChecks {
         check(index.contact(a).isEmpty(), "approval does not reinstate a revoked choice");
         index.load(saved);
         check(index.forget(a) && index.member(x).isEmpty(), "forget member");
+        String uuid = "ED73695E-5432-4821-BDEA-965043BBDA93";
+        String same = ChatPeerIndex.roomLineId(uuid, false);
+        check(same.equals("in/ed73695e54324821bdea965043bbda93"), "same GUID across transports");
+        check(!same.equals(ChatPeerIndex.roomLineId(uuid, true)), "do not collapse opposite directions");
+        check(!same.equals(ChatPeerIndex.roomLineId(uuid.substring(0,35) + "0", false)), "distinct messages");
+        check(ChatPeerIndex.roomLineId("", false).isEmpty(), "ignore missing transport IDs");
         System.out.println("Chat peer identity checks passed.");
     }
 }

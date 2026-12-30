@@ -124,7 +124,7 @@ sealed partial class LocalMessenger
         lock (networkLock)
         {
             if (!orbitRoutes.TryRemove(pipe,out _)) return;
-            if (orbitRoutes.IsEmpty && !LanListening) StopChatBudget();
+            if (!Listening) StopChatBudget();
         }
         Changed?.Invoke();
     }
@@ -153,7 +153,7 @@ sealed partial class LocalMessenger
     {
         if (RecentLan(peer) && VerifiedRoutes(peer,30000).FirstOrDefault() is { } route)
             return route.Address.StartsWith("10.215.",StringComparison.Ordinal) ? PathKind.Vpn : PathKind.Lan;
-        return HasOrbitRoute(peer) ? PathKind.Network : PathKind.Unknown;
+        return HasOrbitRoute(peer) || MobileRoute(peer)!=null ? PathKind.Network : PathKind.Unknown;
     }
 
     internal string ChatPath(string peer) => PathLabel(ChatRouteKind(peer));
@@ -234,7 +234,25 @@ sealed partial class LocalMessenger
             if (result.Reply.ListenPort == result.Route.Port) RememberRouteHints(peer,result.Reply);
             return result.Reply;
         }
-        if (OrbitRoute(peer) is not { } pipe) return await Local(token).ConfigureAwait(false);
+        if (OrbitRoute(peer) is not { } pipe)
+        {
+            if (request.Kind != "text" || request.GroupId != null || MobileRoute(peer) is not { } phone ||
+                !NetworkCoordination.ValidText(request.Text ?? "")) return await Local(token).ConfigureAwait(false);
+            // Give a known nearby route a head start. Do not start a parallel
+            // copy via LAN once an OG3 send has been admitted to the queue.
+            if (RecentLan(peer))
+            {
+                using var headStart = CancellationTokenSource.CreateLinkedTokenSource(token);
+                headStart.CancelAfter(550);
+                try
+                {
+                    if (await Local(headStart.Token).ConfigureAwait(false) is { } receipt) return receipt;
+                }
+                catch (Exception ex) when (NetworkError(ex) && !token.IsCancellationRequested) { }
+            }
+            token.ThrowIfCancellationRequested();
+            return await DeliverMobileText(phone,request,token).ConfigureAwait(false);
+        }
         async Task<Frame?> Native(CancellationToken cancel)
         {
             var bytes = await pipe.Send(JsonSerializer.SerializeToUtf8Bytes(WithOrbitName(request)),false,cancel).ConfigureAwait(false);

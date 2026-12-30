@@ -81,6 +81,13 @@ final class LanIdentity {
 
     private static boolean ec(String value) { return value != null && (value.equals("EC") || value.startsWith("EC_")); }
 
+    // Merely opening a network must never create or replace a LAN identity.
+    static KeyStore.PrivateKeyEntry existing() throws Exception {
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        return (KeyStore.PrivateKeyEntry) store.getEntry(ALIAS, null);
+    }
+
     static LanIdentity open(Predicate<String> allowed) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);

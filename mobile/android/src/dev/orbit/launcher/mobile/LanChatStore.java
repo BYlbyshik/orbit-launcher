@@ -585,7 +585,7 @@ final class LanChatStore extends SQLiteOpenHelper {
         try (var rows = getReadableDatabase().rawQuery("SELECT m.sequence,m.text,m.stamp,m.outgoing,m.delivered,m.unread, " +
                 "COALESCE(NULLIF(c.alias,''),c.title),p.state,(SELECT MIN(t.state) FROM attachment_targets t WHERE t.message=m.sequence), " +
                 "(SELECT COUNT(*) FROM attachment_targets t WHERE t.message=m.sequence AND t.state=2), " +
-                "(SELECT COUNT(*) FROM attachment_targets t WHERE t.message=m.sequence),p.voice,p.length,p.audio_name,p.file_name FROM messages m " +
+                "(SELECT COUNT(*) FROM attachment_targets t WHERE t.message=m.sequence),p.voice,p.length,p.audio_name,p.file_name,m.id FROM messages m " +
                 "LEFT JOIN contacts c ON c.id=m.peer LEFT JOIN attachments p ON p.message=m.sequence " +
                 "WHERE m.conversation=? AND m.sequence<? ORDER BY m.sequence DESC LIMIT ?",
                 new String[] { conversation, Long.toString(end), Integer.toString(MESSAGES_PER_PAGE + 1) })) {
@@ -594,6 +594,7 @@ final class LanChatStore extends SQLiteOpenHelper {
                 var item = new JSONObject().put("key", (outgoing ? "o:" : "i:") + rows.getLong(0))
                         .put("text", rows.getString(1)).put("time", rows.getLong(2)).put("outgoing", outgoing)
                         .put("unread", rows.getInt(5) != 0);
+                if (!group && rows.isNull(7)) item.put("wireId", rows.getString(15));
                 if (group && !outgoing) item.put("author", rows.isNull(6) ? "Участник" : rows.getString(6));
                 if (!rows.isNull(7)) {
                     int local = rows.getInt(7), target = rows.getInt(8);

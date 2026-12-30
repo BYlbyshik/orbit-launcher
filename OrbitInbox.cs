@@ -122,7 +122,7 @@ sealed partial class TransportWindow
         ChatListChanged?.Invoke();
     }
 
-    internal void SelectThread(string key)
+    internal void SelectThread(string key, bool media = false)
     {
         if (closed) return;
         var member = network?.LookupThread(key);
@@ -134,7 +134,7 @@ sealed partial class TransportWindow
             return;
         }
         var known = NativePeer(key) ?? (member != null ? network?.ChatIdentityFor(member) : null);
-        if (known != null && LocalService?.Invoke()?.KnowsOrbitContact(known) == true &&
+        if (!media && known != null && LocalService?.Invoke()?.KnowsOrbitContact(known) == true &&
             OpenContact != null && member?.IncomingCall != true && member?.IncomingFile != true &&
             !State.HasCall && !roomPages.Values.Any(page=>page.Key==key && page.Status.HasCall))
         {

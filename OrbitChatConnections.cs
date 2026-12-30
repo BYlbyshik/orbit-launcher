@@ -17,12 +17,12 @@ internal sealed partial class GroupNetworkWindow
     {
         if (meshClosed || coordinator is not { } control || control.TextCount(member) == 0 ||
             Host.LocalService?.Invoke() is not { } service ||
-            (Host.NativePeer(ThreadKey(member)) ?? ConfirmedContact(member)) is not { } id ||
+            (Host.NativePeer(ThreadKey(member)) ?? ActiveRoomContact(member) ?? ConfirmedContact(member)) is not { } id ||
             !importing.Add(member)) return;
         try
         {
             while (!meshClosed && control == coordinator &&
-                (Host.NativePeer(ThreadKey(member)) ?? ConfirmedContact(member)) == id)
+                (Host.NativePeer(ThreadKey(member)) ?? ActiveRoomContact(member) ?? ConfirmedContact(member)) == id)
             {
                 var lines = control.TextLines(member).ToArray();
                 var latest = lines.LastOrDefault();
@@ -42,10 +42,13 @@ internal sealed partial class GroupNetworkWindow
     {
         if (meshClosed || !meshLoaded || meshHost is not { } host ||
             !host.Ready.IsCompletedSuccessfully || host.Ready.Result is not { } origin) return;
+        ReconcileRoomChecks();
         var active = new HashSet<string>(StringComparer.Ordinal);
         foreach (var m in RemoteMembers)
         {
             if (!m.Linked || !m.MediaReady || m.Ticket.Length == 0 || origin.Peer(m.Ticket) is not { } endpoint) continue;
+            // The phone handles OG3 text and media directly. Stop probing it for a desktop RPC pipe.
+            if (roomChecks.TryGetValue(m.ID,out var match) && match.Principal?.Platform == "android") continue;
             var key = ThreadKey(m.ID);
             active.Add(key);
             Host.AttachChat(key,endpoint,mesh.Room,m.ID);
@@ -55,11 +58,15 @@ internal sealed partial class GroupNetworkWindow
 
     internal string? ChatIdentityFor(GroupMember member)
     {
-        var current = Host.NativePeer(ThreadKey(member.ID)) ?? ConfirmedContact(member.ID);
+        var current = Host.NativePeer(ThreadKey(member.ID)) ?? ActiveRoomContact(member.ID) ?? ConfirmedContact(member.ID);
         if (current != null) return current;
         // An offline roster entry is just a reference to previously verified
         // history. A saved association never grants a new connection access.
-        return Host.LocalService?.Invoke()?.SavedOrbitContact(mesh.Room,member.ID);
+        var saved = Host.LocalService?.Invoke()?.SavedOrbitContact(mesh.Room,member.ID);
+        if (member.Linked && member.ChatBinding.Length>0 && member.ChatProof.Length>0 &&
+            roomChecks.TryGetValue(member.ID,out var check) && check.Checked!=null &&
+            (check.Principal == null || saved!=null && check.Principal.Contact!=saved)) return null;
+        return saved ?? (member.Approved && !member.Linked ? DirectoryContact(member.ID) : null);
     }
 }
 

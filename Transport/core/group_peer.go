@@ -72,6 +72,7 @@ func (g *groupService) bind(p *groupPeer, l *ipLink) {
 	ctx, cancel := context.WithCancel(l.ctx)
 	q := &groupPipe{ctx: ctx, stop: cancel, signals: p.engine.ext.rx, control: make(chan string, 16), data: make(chan frameIP, 32), texts: make(chan string, groupTextBurst)}
 	q.mcp = make(chan string, groupTextBurst)
+	q.proofs = make(chan string, 2)
 	p.pipe = q
 	p.link = l
 	l.group = q
@@ -94,6 +95,7 @@ func (g *groupService) unbind(p *groupPeer) {
 	p.link.mu.Unlock()
 	p.binding = ""
 	p.mcp = peerMCP{}
+	p.chatIdentity = groupChatIdentity{}
 	p.pipe = nil
 }
 func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
@@ -102,7 +104,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 	for {
 		var notice groupNotice
 		var frame frameIP
-		var textFrame, mcpFrame string
+		var textFrame, mcpFrame, proofFrame string
 		var signal extensionEvent
 		var tick bool
 		select {
@@ -114,6 +116,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 		case frame = <-q.data:
 		case textFrame = <-q.texts:
 		case mcpFrame = <-q.mcp:
+		case proofFrame = <-q.proofs:
 		case signal = <-q.signals:
 		case <-pulse.C:
 			tick = true
@@ -148,6 +151,8 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			g.receiveText(p, textFrame)
 		case mcpFrame != "":
 			g.receiveMCP(p, mcpFrame)
+		case proofFrame != "":
+			g.receiveChatProof(p, proofFrame)
 		case frame.owner != nil:
 			if frame.owner == q.lease {
 				g.receiveIP(p, frame.body)
@@ -206,6 +211,10 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 		return
 	}
 	switch n.Kind {
+	case "chat-id1":
+		if n.Binding == p.chatIdentity.binding && n.Binding != "" {
+			p.chatIdentity.supported = true
+		}
 	case "mcp1":
 		g.mcpNotice(p, n.Binding)
 	case "epochs":
@@ -276,6 +285,7 @@ func (g *groupService) consent(p *groupPeer) {
 	p.admitted = true
 	g.pending = nil
 	p.media.start(p)
+	g.startChatIdentity(p)
 	if g.mcp.enabled {
 		g.openMCPPeer(p)
 	}
@@ -399,6 +409,13 @@ func (g *groupService) view() groupView {
 			row.Binding = p.binding
 			row.Phase = "linked"
 			row.Linked = true
+			if row.Approved && p.checks("", true) {
+				row.TextReceipts = p.media.textReceipts()
+			}
+			if g.chatIdentityReady(p) {
+				row.ChatBinding = p.chatIdentity.binding
+				row.ChatProof = p.chatIdentity.proof
+			}
 			row.MCPReady = g.mcpReady(p)
 			p.media.status(p, &row)
 			row.Remote = p.up

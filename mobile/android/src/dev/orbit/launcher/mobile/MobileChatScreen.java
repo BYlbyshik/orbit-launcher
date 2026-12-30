@@ -235,13 +235,19 @@ final class MobileChatScreen {
     private boolean networkOnly() { return conversation != null && conversation.optBoolean("networkOnly"); }
 
     private boolean viaOrbit(OrbitChatPeers peer) {
-        return peer != null && peer.online() && peer.current()
+        return peer != null && peer.online() && peer.current() && verifiedRoute(peer)
                 && (networkOnly() || !standalone.recentlyReached(conversation.optString("id")));
+    }
+
+    private boolean verifiedRoute(OrbitChatPeers peer) {
+        if (networkOnly() && peer.lanId.isEmpty()) return true;
+        String contact = conversation.optString("id");
+        return contact.equals(peer.lanId) && ChatPeerLinks.canRoute(peer.profile, peer.peer, contact);
     }
 
     private void showMedia() {
         var peer = inbox.peer(conversation);
-        if (peer == null || !peer.current() || ChatPeerLinks.blocked(standalone, peer.profile, peer.peer)) {
+        if (peer == null || !peer.current() || !verifiedRoute(peer) || ChatPeerLinks.blocked(standalone, peer.profile, peer.peer)) {
             setNotice("Контакт недоступен.");
             return;
         }
@@ -1442,7 +1448,7 @@ final class MobileChatScreen {
             setNotice("Контакт заблокирован."); return;
         }
         if (viaOrbit(peer) || networkOnly()) {
-            if (peer == null || !peer.online() || !peer.current()) {
+            if (peer == null || !peer.online() || !peer.current() || !verifiedRoute(peer)) {
                 setNotice("Нет соединения. Черновик сохранён."); return;
             }
             if (draft.hasAttachment()) {
@@ -1681,7 +1687,8 @@ final class MobileChatScreen {
         if (peer != null && peer.unread > 0 && peer.current()) {
             for (int i = adapter.displayed.size() - 1; i >= 0; --i) {
                 var item = adapter.displayed.get(i);
-                if (!item.has("networkLine") || item.optBoolean("outgoing")) continue;
+                if (item.optBoolean("outgoing") || !item.has("networkLine") &&
+                        !peer.key().equals(item.optString("mirrorPeer"))) continue;
                 int index = i + adapter.historyOffset();
                 if (index >= list.getFirstVisiblePosition() && index <= list.getLastVisiblePosition())
                     NetworkSession.current().markRead(peer.profile, peer.peer, peer.session);
@@ -2256,8 +2263,20 @@ final class MobileChatScreen {
                 .setNegativeButton("Отмена", null)
                 .destructive(OrbitSheet.BUTTON_POSITIVE, "Удалить", (dialog, button) -> {
                     if (selected != conversation || !active) return;
-                    if (!row.has("networkLine")) { deleteMessage(selected.optString("id"), row.optString("key")); return; }
                     var peer = inbox.peer(conversation);
+                    if (row.has("mirrorLine")) {
+                        if (peer == null || !peer.current() || !peer.key().equals(row.optString("mirrorPeer"))) {
+                            setNotice("Подключение изменилось. Откройте чат заново.");
+                            return;
+                        }
+                        NetworkSession.current().delete(peer.profile, peer.peer, peer.session, row.optString("mirrorLine"), error -> {
+                            if (selected != conversation || !active) return;
+                            if (!error.isEmpty()) { setNotice(error); return; }
+                            deleteMessage(selected.optString("id"), row.optString("key"));
+                        });
+                        return;
+                    }
+                    if (!row.has("networkLine")) { deleteMessage(selected.optString("id"), row.optString("key")); return; }
                     String line = row.optString("networkLine");
                     if (peer == null || !peer.current() || !row.optString("key").equals(peer.key() + "/" + line)) return;
                     NetworkSession.current().delete(peer.profile, peer.peer, peer.session, line, error -> {
@@ -2287,6 +2306,7 @@ final class MobileChatScreen {
                 history.clear();
                 moreHistory = false;
             } else history.removeIf(row -> key.equals(row.optString("key")));
+            inbox.invalidate();
             historyRevision = revision;
             latestPage = "";
             acknowledged.remove(key);

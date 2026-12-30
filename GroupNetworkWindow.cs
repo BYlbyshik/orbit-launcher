@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.NetworkInformation;
@@ -82,6 +83,9 @@ internal sealed record GroupMember
     public bool Remote { get; init; }
     public bool Linked { get; init; }
     public bool MCPReady { get; init; }
+    public string ChatBinding { get; init; } = "";
+    public string ChatProof { get; init; } = "";
+    public string[] TextReceipts { get; init; } = [];
     public bool MediaReady { get; init; }
     public bool IncomingCall { get; init; }
     public bool IncomingFile { get; init; }
@@ -201,6 +205,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     {
         if (meshClosed) return;
         meshClosed = true;
+        ClearRoomChecks();
         StopMcp();
         StopMeshNetworkWatch();
         Host.TrimChats(true);
@@ -254,6 +259,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         meshEndpoint = null;
         StopMeshNetworkWatch();
         meshLoaded = false;
+        ClearRoomChecks();
         StopMcp();
         Host.TrimChats(true);
         RefreshOrbitLan(null);
@@ -279,6 +285,8 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     bool MayCommand(string action, string peer, string ticket)
     {
         if (mesh.Revoked) return action is "" or "leave" or "stop" or "cancel";
+        if (action == "chat-proof") return mesh.Managed && mesh.Established && !mesh.NeedsApproval &&
+            mesh.Members.Any(m=>m.ID==peer && m.Approved && m.Linked && m.Ticket==ticket && m.ChatBinding.Length==64);
         if (action.StartsWith("mcp-", StringComparison.Ordinal)) return MayCommandMcp(action, peer, ticket);
         if (action is "vpn-on" or "vpn-off" or "forget" or "disconnect")
             return mesh.Established && Array.Exists(mesh.Members,m=>m.ID==peer && m.Ticket==ticket &&
@@ -308,6 +316,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         try
         {
             if (meshClosed || meshEndpoint == null || mesh.Room != room || !MayCommand(action, peer, ticket)) return null;
+            if (action == "chat-proof" && (mesh.Self!=self || !mesh.Members.Any(m=>m.ID==peer && m.ChatBinding==session))) return null;
             if (action.StartsWith("mcp-", StringComparison.Ordinal) && mesh.Self != self) return null;
             if (action.StartsWith("mcp-api-", StringComparison.Ordinal) && mesh.MCPEndpoint != api) return null;
             // Directory and bot flows also reach this queue without the manual

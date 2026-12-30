@@ -17,8 +17,11 @@ final class OrbitInbox {
 
     boolean update(LanMessenger lan) {
         var next = OrbitChatPeers.snapshot();
-        for (var peer : next) if (!peer.profile.isEmpty())
+        for (var peer : next) if (!peer.profile.isEmpty()) {
             peer.lanId = ChatPeerLinks.lanId(lan, peer.profile, peer.peer);
+            peer.awaitingProof = peer.online() && !peer.lanId.isEmpty() &&
+                    !ChatPeerLinks.canRoute(peer.profile, peer.peer, peer.lanId);
+        }
         var session = NetworkSession.current();
         int version = session == null ? -1 : session.messageVersion;
         if (version == revision && OrbitChatPeers.same(peers, next)) return false;
@@ -28,7 +31,9 @@ final class OrbitInbox {
         for (var peer : peers) {
             if (peer.profile.isEmpty()) continue;
             routes.put(peer.key(), peer);
-            if (!peer.lanId.isEmpty()) routes.put(peer.lanId, peer);
+            // An offline pin can display history. Never lend a LAN draft,
+            // receipt or file to a replacement edge before its proof arrives.
+            if (!peer.lanId.isEmpty() && !peer.awaitingProof) routes.put(peer.lanId, peer);
         }
         invalidate();
         return true;
@@ -77,8 +82,25 @@ final class OrbitInbox {
         if (timeline != null && timelineKey.equals(peer.key())) return timeline;
         var merged = new ArrayList<>(local);
         if (peer.current()) {
-            for (var line : NetworkSession.current().snapshot(peer.profile, peer.peer, peer.session)) {
+            var lines = NetworkSession.current().snapshot(peer.profile, peer.peer, peer.session);
+            var positions = new HashMap<String,Integer>();
+            if (!lines.isEmpty() && !peer.lanId.isEmpty() && peer.lanId.equals(row.optString("id"))) {
+                for (int i = 0; i < local.size(); i++) {
+                    var item = local.get(i);
+                    String key = ChatPeerIndex.roomLineId(item.optString("wireId"), item.optBoolean("outgoing"));
+                    if (!key.isEmpty()) positions.put(key, i);
+                }
+            }
+            for (var line : lines) {
                 try {
+                    // A LAN ACK may have been lost before the sender retried via OG3.
+                    // Keep the LAN cursor for paging and the second key for read/delete.
+                    Integer pos = positions.get(line.id);
+                    if (pos != null && line.text.equals(local.get(pos).optString("text"))) {
+                        merged.set(pos, new JSONObject(local.get(pos).toString())
+                                .put("mirrorLine", line.id).put("mirrorPeer", peer.key()));
+                        continue;
+                    }
                     merged.add(new JSONObject().put("key", peer.key() + "/" + line.id).put("networkLine", line.id)
                             .put("text", line.text).put("time", line.time).put("outgoing", line.self));
                 } catch (JSONException impossible) { throw new IllegalStateException(impossible); }

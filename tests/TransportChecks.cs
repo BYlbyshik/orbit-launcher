@@ -36,6 +36,7 @@ static class TransportChecks
         Interlocked.Increment(ref children);
     }
 
+    internal static bool PhoneRoom => Environment.GetCommandLineArgs().Contains("--mobile-room-check");
     internal static void Verify(bool value, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
         if (!value) throw new InvalidOperationException { Data = { ["assertLine"] = line } };
@@ -53,7 +54,7 @@ static class TransportChecks
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ["--transport-check"] ||
+        if (args is not (["--transport-check"] or ["--transport-check","--mobile-room-check"]) ||
             !Path.GetFileName(Environment.CurrentDirectory).StartsWith("orbit-link-check-", StringComparison.Ordinal)) return 2;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
@@ -64,10 +65,13 @@ static class TransportChecks
                 typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                     .SetValue(null, Path.Combine(Environment.CurrentDirectory, "synthetic-profile"));
                 MenuTheme.Install(app);
-                await NetworkSignalChecks.Run();
-                await NetworkBotChecks.Run();
-                await TransportWindow.RunChecks();
-                await TransportWindow.CheckCenter();
+                if (!PhoneRoom)
+                {
+                    await NetworkSignalChecks.Run();
+                    await NetworkBotChecks.Run();
+                    await TransportWindow.RunChecks();
+                    await TransportWindow.CheckCenter();
+                }
                 await TransportWindow.CheckSharedRoom();
                 Step("PASS");
                 result = 0;
@@ -188,6 +192,57 @@ sealed partial class TransportWindow
             var rightKey=client.network.ThreadKey(rightMember.ID);
             host.UpdateLayout();
             client.UpdateLayout();
+            if (TransportChecks.PhoneRoom)
+            {
+                Step("One conversation across LAN and a signed mobile OG3 peer without a Windows chat pipe");
+                await Until(()=>Task.FromResult(host.network.ActiveRoomContact(leftMember.ID)==right.Id &&
+                    client.network.ActiveRoomContact(rightMember.ID)==left.Id));
+                var live=host.network.RemoteMembers.Single(m=>m.ID==leftMember.ID);
+                var room=host.network.RoomId;
+                var self=rightMember.ID;
+                Verify(live.ChatBinding.Length==64 && live.ChatProof.Length>0);
+                Verify(left.CheckRoomProof(live.ChatProof,live.ChatBinding,room,self,live.ID)?.Contact==right.Id);
+                Verify(left.CheckRoomProof(live.ChatProof,new string('0',64),room,self,live.ID)==null);
+                Verify(left.CheckRoomProof(live.ChatProof,live.ChatBinding,room,live.ID,self)==null);
+                Verify(left.CheckRoomProof(live.ChatProof,live.ChatBinding,new string('0',24),self,live.ID)==null);
+                Verify(left.CheckRoomProof(live.ChatProof.Replace("android","windows"),live.ChatBinding,room,self,live.ID)==null);
+                Verify(!left.HasOrbitRoute(right.Id) && !right.HasOrbitRoute(left.Id));
+                Verify(left.SavedOrbitContact(host.network.RoomId,leftMember.ID)==right.Id);
+                Verify(host.network.RoomThreads().Single().LocalContact==right.Id);
+                host.SelectThread(leftKey);
+                Verify(host.SelectedThread==null && host.localVisible);
+                await Until(()=>Task.FromResult(FindCenter<Button>(host,b=>b.Tag as string==right.Id)!=null &&
+                    FindCenter<Button>(host,b=>b.Tag as string==leftKey)==null));
+                var before=left.QueueMessage(right.Id,"Привет! Ты ещё дома?");
+                await Until(()=>Task.FromResult(left.Profile.Messages.Any(m=>m.Id==before.Id && m.Delivered)));
+                Verify(left.ChatRouteKind(right.Id)==LocalMessenger.PathKind.Lan);
+                left.Enable(false);
+                right.Enable(false);
+                Verify(!left.LanListening && !right.LanListening && !host.network.SampleVpnOn && !client.network.SampleVpnOn);
+                Verify(left.ChatRouteKind(right.Id)==LocalMessenger.PathKind.Network && left.UseRoomMedia(right.Id));
+                var reply=right.QueueMessage(left.Id,"Уже в пути. Пишу через Orbit ✨");
+                await Until(()=>Task.FromResult(right.Profile.Messages.Any(m=>m.Id==reply.Id && m.Delivered) &&
+                    left.Profile.Messages.Any(m=>m.Id==reply.Id && !m.Outgoing)));
+                var after=left.QueueMessage(right.Id,"Вижу оба сообщения в одном чате.");
+                await Until(()=>Task.FromResult(left.Profile.Messages.Any(m=>m.Id==after.Id && m.Delivered) &&
+                    right.Profile.Messages.Any(m=>m.Id==after.Id && !m.Outgoing)));
+                await Until(()=>Task.FromResult(FindCenter<Border>(host,b=>b.Name=="ChatOrbitNetwork" && b.IsVisible)!=null &&
+                    FindCenter<Border>(host,b=>b.Tag is ValueTuple<bool,Guid> mark && mark.Item2==reply.Id)!=null));
+                Verify(left.Profile.Messages.Count(m=>m.Peer==right.Id)==3 && right.Profile.Messages.Count(m=>m.Peer==left.Id)==3);
+                host.CaptureCenter("mobile-unified");
+                Step("Switch back to LAN without duplicating mobile OG3 history");
+                left.Enable(true);
+                right.Enable(true);
+                left.AddContact(right.ContactCode());
+                right.AddContact(left.ContactCode());
+                Verify(await left.Ping(right.Id,CancellationToken.None));
+                var restored=right.QueueMessage(left.Id,"Я снова в Wi-Fi.");
+                await Until(()=>Task.FromResult(right.Profile.Messages.Any(m=>m.Id==restored.Id && m.Delivered) &&
+                    left.Profile.Messages.Any(m=>m.Id==restored.Id && !m.Outgoing)));
+                Verify(left.ChatRouteKind(right.Id)==LocalMessenger.PathKind.Lan && left.Profile.Messages.Count(m=>m.Peer==right.Id)==4);
+                host.CaptureCenter("mobile-back-on-lan");
+                return;
+            }
             Step("One permanent contact after Orbit authentication, shared transcript and calls with both adapters off");
             await Until(()=>Task.FromResult(left.HasOrbitRoute(right.Id) && right.HasOrbitRoute(left.Id)));
             Verify(host.NativePeer(leftKey)==right.Id && client.NativePeer(rightKey)==left.Id);

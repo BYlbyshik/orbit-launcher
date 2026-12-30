@@ -50,6 +50,8 @@ type groupRequest struct {
 	Share                                                  bool
 }
 type groupMemberView struct {
+	TextReceipts                              []string `json:",omitempty"`
+	ChatBinding, ChatProof                    string   `json:",omitempty"`
 	MCPReady                                  bool
 	Approved, CanRevoke                       bool
 	ID, Ticket, Name, Address, Phase, Binding string
@@ -102,6 +104,7 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	chatIdentity                    groupChatIdentity
 	mcp                             peerMCP
 	recovery                        bool
 	replaces                        string
@@ -113,7 +116,7 @@ type groupPeer struct {
 	bridgeCapable                   bool
 	bridge                          *bridgeProgress
 	access                          string
-	sentText, receivedText          groupTextWindow
+	sentText, receivedText          groupChatWindow
 	media                           peerMedia
 	binding                         string
 	id, expected                    string
@@ -696,6 +699,8 @@ func (g *groupService) action(r groupRequest) bool {
 		p.mine = true
 		g.consent(p)
 		return true
+	case "chat-proof":
+		return g.sendChatProof(r)
 	case "mcp-on":
 		return g.enableMCP()
 	case "mcp-off":

@@ -48,6 +48,16 @@ final class ChatPeerLinks {
         if (index.confirmed(member, contact)) save();
     }
 
+    boolean unassigned(String member, String contact) {
+        return index.contact(member).isEmpty() && index.member(contact).isEmpty();
+    }
+
+    static boolean canRoute(String profile, String member, String contact) {
+        var links = current(profile);
+        return links != null && !contact.isEmpty() && contact.equals(links.index.contact(member)) &&
+                links.owner.chatRoute(member, contact);
+    }
+
     static String lanId(String profile, String member) { return lanId(null, profile, member); }
 
     private static LanContact saved(LanMessenger lan, String profile, String member) {

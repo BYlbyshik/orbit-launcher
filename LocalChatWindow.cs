@@ -1048,6 +1048,7 @@ sealed partial class OrbitSession
         attach.Click += async (_, _) =>
         {
             if (active is not { } id || !CanAttach(id)) return;
+            if (service.UseRoomMedia(id) && inboxHost?.OpenContactMedia(id)==true) return;
             var picker = new OpenFileDialog { Title = "Прикрепить файл", CheckFileExists = true };
             if (picker.ShowDialog(window) == true)
                 await PrepareAttachment(id, () => ChatAttachmentDraft.FromFile(picker.FileName));
@@ -1323,6 +1324,11 @@ sealed partial class OrbitSession
                 }
                 if (string.IsNullOrWhiteSpace(draft)) return;
             }
+            if (retry==null && service.UseRoomMedia(id) && !NetworkCoordination.ValidText(draft.Trim()))
+            {
+                status.Text = "Для отправки на телефон через Orbit введите текст до 1000 знаков.";
+                return;
+            }
             sendingTexts.Add(id);
             UpdateSend();
             try
@@ -1414,6 +1420,7 @@ sealed partial class OrbitSession
         async Task OpenCall(bool join)
         {
             if (active is not { } conversationId || joiningConversation!=null) return;
+            if (!join && service.UseRoomMedia(conversationId) && inboxHost?.OpenContactMedia(conversationId)==true) return;
             bool Current()=>!token.IsCancellationRequested && active==conversationId && conversation.IsVisible;
             void Problem(string reason)
             {
@@ -1461,6 +1468,8 @@ sealed partial class OrbitSession
         {
             bool friendBlocked = service.IsBlocked(friend.Id);
             var options = new ContextMenu();
+            if (!friendBlocked && inboxHost != null && service.UseRoomMedia(friend.Id))
+                AddMenu(options, "Звонки и файлы через Orbit", () => inboxHost.OpenContactMedia(friend.Id));
             AddMenu(options, "Имя у меня…", async () =>
             {
                 if (EditText("Имя контакта у меня", "Локальный псевдоним", friend.DisplayName, 48) is { } alias)

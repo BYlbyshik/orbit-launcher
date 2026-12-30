@@ -24,11 +24,21 @@ type groupPipe struct {
 	data    chan frameIP
 	texts   chan string
 	mcp     chan string
+	proofs  chan string
 	media   *peerInbox
 	signals <-chan extensionEvent
 }
 
 func (p *groupPipe) receive(s string) {
+	if len(s) >= 4 && s[:4] == "g1:i" {
+		if len(s) <= groupProofWireMax {
+			select {
+			case p.proofs <- s[4:]:
+			default:
+			}
+		}
+		return
+	}
 	if len(s) >= 4 && s[:4] == "g1:m" {
 		if len(s) <= groupMCPWireMax {
 			select {

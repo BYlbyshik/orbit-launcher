@@ -179,45 +179,117 @@ html[data-motion="0"] *,html[data-motion="0"] *::before,html[data-motion="0"] *:
 }
 
 /* A confirmed session lives in the same conversation pane as a LAN chat.
-   Leave the consent, transfer and capture controls in their original DOM. */
+   Android takes only the stylesheet before this marker. */
 html[data-orbit] main:has(#live.active #chatPanel:not(.hide)) {
-  width:100%; max-width:none; padding:10px 12px 12px 1px;
+  width:100%; max-width:none; padding:0; background:var(--bg);
 }
 main:has(#live.active #chatPanel:not(.hide)) > :is(header,#pathHint,#licenses,#diagnostics) { display:none }
 #live.active:has(#chatPanel:not(.hide)) {
-  display:flex; flex-direction:column; align-items:stretch; gap:9px;
-  min-height:calc(100dvh - 22px); height:calc(100dvh - 22px);
-  padding:clamp(10px,2.1vw,20px); margin:0; border-radius:21px;
-  border:1px solid var(--line); background:linear-gradient(140deg,#ffffff06,transparent 58%),var(--surface);
+  --received:color-mix(in srgb,var(--surface),var(--text) 6.5%);
+  --sent:color-mix(in srgb,var(--surface),var(--accent) 23%);
+  display:flex; flex-direction:column; align-items:stretch; gap:0;
+  position:relative; isolation:isolate; height:100dvh; margin:0; padding:0 0 13px;
+  background:var(--bg); font-family:"Segoe UI",sans-serif;
+}
+html[data-orbit=light] #live.active:has(#chatPanel:not(.hide)) {
+  --received:color-mix(in srgb,var(--surface),white 88%);
+}
+/* MessengerDesign.MakeSky, tiled at the native scale and tinted by the live palette. */
+#live.active:has(#chatPanel:not(.hide))::before {
+  content:""; position:absolute; inset:67px 0 78px; z-index:-1; pointer-events:none;
+  background:var(--accent); opacity:.085;
+  mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='340' fill='none' stroke='black' stroke-width='1.35' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M36,70a16,16 0 1 1 32,0a16,16 0 1 1-32,0M36,69C5,96 78,66 78,56Q78,52 66,56M212,108l33,-13-11,31-8,-12Z M226,114L245,95M216,122l-12,9M207,121l-15,7M108,246Q96,250 95,264L87,270 97,274 101,282 107,274Q120,272 126,241Q114,241 108,246Z M87,284l7,-6M114,257a3.5,3.5 0 1 0 0,-7a3.5,3.5 0 1 0 0,7 M314,240C315,221 333,213 347,222C364,233 356,251 340,252L329,252 318,259 320,249Q315,246 314,240Z M327,234L345,234M327,240L338,240M330,22A17,17 0 1 0 350,44Q327,46 330,22Z M124,147L138,133 164,147 149,161 M144 22q0 6 5 6q-5 0-5 6q0-6-5-6q5 0 5-6zM245 236q0 6 5 6q-5 0-5 6q0-6-5-6q5 0 5-6zM397 145q0 6 5 6q-5 0-5 6q0-6-5-6q5 0 5-6zM41 189q0 6 5 6q-5 0-5 6q0-6-5-6q5 0 5-6zM185 315q0 6 5 6q-5 0-5 6q0-6-5-6q5 0 5-6zM314 188q0 6 5 6q-5 0-5 6q0-6-5-6q5 0 5-6zM349 92q0 6 5 6q-5 0-5 6q0-6-5-6q5 0 5-6zM202 175q0 6 5 6q-5 0-5 6q0-6-5-6q5 0 5-6zM24 310q0 6 5 6q-5 0-5 6q0-6-5-6q5 0 5-6z'/%3E%3Cpath stroke-width='3' d='M155,325h.1M140,115h.1M145,114h.1M236,59h.1M76,277h.1M40,62h.1M101,64h.1M397,192h.1M255,198h.1M134,269h.1M390,117h.1M274,87h.1M346,36h.1M261,44h.1M134,130h.1M383,238h.1M91,255h.1M324,135h.1M95,143h.1M402,42h.1M254,64h.1M63,308h.1M255,158h.1M261,68h.1M68,23h.1M154,174h.1M56,35h.1M124,14h.1M136,32h.1M206,86h.1M289,152h.1M348,261h.1M370,125h.1M395,157h.1M163,191h.1M148,67h.1'/%3E%3C/svg%3E");
 }
 #live.active #chatPanel:not(.hide) {display:contents}
 #live.active #chatPanel>div:first-child, #live.active #chatPanel>details:not([open]) {display:none}
-#live.active #chatPanel>details[open] {order:-1; max-height:40vh; overflow:auto; background:var(--inset);padding:11px 14px;border-radius:14px}
-#live.active #orbitTools:not(.hide) { flex:none; gap:8px; max-height:52vh; overflow:auto; min-width:0; scrollbar-width:thin }
-#live.active #orbitCall { background:none; box-shadow:none; padding:0 0 11px; border:none; border-radius:0; border-bottom:1px solid var(--line) }
+#live.active #chatPanel>details[open] {
+  flex:none; order:-1; max-height:34vh; overflow:auto; background:var(--inset); padding:11px 16px;
+}
+#live.active #orbitTools:not(.hide) {
+  flex:none; order:-2; border-radius:0; gap:8px; max-height:52vh; overflow:auto; min-width:0; scrollbar-width:thin;
+  background:var(--bg); border-bottom:1px solid var(--line);
+}
+#live.active #orbitCall {
+  background:none; box-shadow:none; margin:0; padding:13px 13px 13px 17px;
+  border:none; border-radius:0; color:var(--text);
+}
 #live.active #orbitCall[data-state=idle] {gap:0}
 #orbitCall[data-state=idle] #callStatus:not([data-alert]),#orbitCall[data-state=idle] .ocTitle {display:none}
 #orbitCall #callStatus[data-alert] { color:var(--amber); font-size:12px; margin-top:6px; white-space:normal; overflow-wrap:anywhere }
 #orbitCall .ocHead { gap:8px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap }
-#orbitCall .ocHead .ocButtons {gap:5px;margin-left:auto}
-#orbitCall .ocHead .ocButtons button,#threadOptions { padding:7px; width:36px; min-height:36px; height:36px; border:1px solid var(--line); background:var(--control); border-radius:13px; color:var(--text); flex:none }
-#orbitCall .ocHead .ocButtons button:hover,#threadOptions:hover { color:var(--accent); background:var(--tint) }
+#orbitCall .ocHead .ocButtons {gap:0; margin-left:auto}
+#orbitCall .ocHead .ocButtons button,#threadFind button,#threadEmoji button,#threadFace {
+  padding:0; width:36px; min-height:36px; height:36px; border:none;
+  background:transparent; border-radius:13px; color:var(--muted); flex:none;
+}
+#orbitCall .ocHead .ocButtons button:hover,#threadFind button:hover,#threadEmoji button:hover,#threadFace:hover {
+  color:var(--accent); background:var(--tint);
+}
+#orbitCall .ocHead .ocButtons #callAudio {
+  background:var(--surface); color:var(--accent); gap:7px; margin-right:3px;
+  padding:0 10px; width:auto; font-size:12.5px; font-weight:600;
+}
+#orbitCall .ocHead .ocButtons #callAudio:hover {background:var(--tint)}
+#orbitCall .ocHead .ocButtons svg,#threadFind svg,#live.active #compose svg {width:17px; height:17px}
 #threadOptions { font-size:16px; font-weight:700; letter-spacing:1px }
 #threadPeer {flex:1; display:flex; align-items:center; min-width:95px; gap:10px}
-#threadPeer>i {display:grid;place-items:center; width:40px;height:40px;flex:none; border-radius:15px; background:var(--tint); color:var(--accent);font-style:normal;font-size:17px;font-weight:650}
+#threadPeer>i {
+  display:grid;place-items:center; position:relative; width:40px;height:40px;flex:none; border-radius:50%;
+  background:radial-gradient(106% 110% at 23% 5%,color-mix(in srgb,var(--top),white 42%),var(--top) 32%,var(--bottom));
+  color:white; font-style:normal; font-size:17px; font-weight:600;
+}
+#live:not(:has(#pause:not(.hide))) #threadPeer>i::after {
+  content:"";position:absolute; bottom:0;right:0;width:8px;height:8px;
+  background:#59dea8; border:2px solid var(--bg); border-radius:50%;
+}
 #threadPeer span {display:flex;flex-direction:column;min-width:0;gap:2px}
-#threadPeer b {color:var(--text);font-size:16px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;line-height:1.28}
-#threadPeer small {font-size:12px;color:var(--a);line-height:1.25}
+#threadPeer b,#threadPeer small {text-overflow:ellipsis;overflow:hidden;white-space:nowrap;line-height:1.26}
+#threadPeer b {color:var(--text);font-size:18px;font-weight:600}
+#threadPeer small {font-size:12.5px;color:var(--muted)}
 #orbitCall:not([data-state=idle]) #threadPeer {display:none}
-#live.active #messages:not(:empty), #live.active #messages:empty + #empty {flex:1; min-height:98px; height:auto}
-#live.active #messages:not(:empty):before {content:'';margin-top:auto}
-#live.active .message {border-radius:17px 17px 17px 6px; max-width:80%; font-size:14px}
-#live.active .message.mine {border-radius:17px 17px 6px 17px}
-#live.active #empty {align-content:center; padding:6px; color:var(--muted)}
+@media(min-width:535px) {
+  #orbitCall .ocHead .ocButtons #callAudio::after {content:"Позвонить"}
+}
+#threadFind {
+  display:flex; gap:4px; align-items:center; padding:6px 12px; background:var(--bg);
+  border-bottom:1px solid var(--line); font-size:12px; color:var(--muted);
+}
+#threadFind input {flex:1; min-height:36px; padding:6px 10px; font:14px "Segoe UI",sans-serif}
+#threadFind span {flex:none}
+#live.active #messages:not(:empty), #live.active #messages:empty + #empty {
+  flex:1; min-height:74px; height:auto; padding:15px 16px 8px; gap:8px;
+}
+#live.active .message {
+  display:flex; flex-wrap:wrap; flex:none; align-items:flex-end; gap:1px 10px;
+  max-width:min(470px,100% - 24px); padding:9px 14px 8px; font-size:15px; line-height:21px;
+  background:var(--received); border:0; border-radius:18px 18px 18px 5px;
+}
+#live.active .message.mine {
+  background:linear-gradient(120deg,var(--sent),color-mix(in srgb,var(--surface),var(--accent) 16%));
+  border-radius:18px 18px 5px 18px;
+}
+#live.active .message[data-found] {outline:2px solid var(--accent);outline-offset:2px}
+#live.active .message small {margin:0 0 0 auto; font-size:11.5px; line-height:16px; color:var(--muted)}
+#live.active #empty {align-content:center; color:var(--muted)}
 #live.active #empty svg {height:29px;width:29px}
-#live.active #compose {flex:none;align-items:center}
-#live.active #chatFoot {font-size:11px; color:var(--muted)}
-#live.active #msg {min-height:38px; max-height:115px; padding-block:8px; font-size:14px}
+#live.active #compose {
+  flex:none; position:relative; align-items:center; gap:0; border-radius:22px; padding:6px;
+  min-height:54px; margin:6px 14px 0; border-color:color-mix(in srgb,var(--edge) 62%,transparent);
+}
+#live.active #compose:focus-within {border-color:var(--accent)}
+#live.active #compose :is(#directAttach,#voiceNote,#send) {height:36px; min-height:36px; width:36px; padding:0}
+#live.active #compose #send {margin-left:4px; border-radius:14px; box-shadow:none}
+#live.active #msg {min-height:36px; max-height:115px; padding:7px 6px; font:15px/21px "Segoe UI",sans-serif}
+#live.active #chatFoot {font-size:11px; color:var(--muted); margin:4px 14px 0}
+#live.active #compose:has(#msg:placeholder-shown) ~ #chatFoot:not([data-notice]) {display:none}
+#threadEmoji {
+  display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); position:absolute; z-index:2;
+  bottom:calc(100% + 8px); right:0; width:min(278px,100%); background:var(--surface);
+  max-height:52vh; overflow:auto; border:1px solid var(--line); border-radius:18px; padding:10px;
+  box-shadow:0 8px 24px #0003;
+}
+#threadEmoji button {width:100%; font:19px "Segoe UI Emoji",sans-serif}
+#live.active :is(#voiceDraft,#acceptedMedia,#directHint) {margin:5px 14px; max-height:38vh; overflow:auto}
 #live.active #orbitFiles:has(#ofChoose:not([hidden])),#live.active #bulkPanel:is([data-phase=idle],[data-phase=""],:not([data-phase])):has(#bulkError.hide) {display:none!important}
 #live.active #orbitFiles,#live.active #bulkPanel {padding:10px 12px;border-radius:14px;box-shadow:none;background:var(--inset)}
 #live.active #bulkPanel .bulkHead h3 {font-size:13px}
@@ -226,12 +298,14 @@ main:has(#live.active #chatPanel:not(.hide)) > :is(header,#pathHint,#licenses,#d
 #live.active #chatPanel>details summary {font-size:13px}
 #live.active #chatPanel>details .stack {font-size:13px}
 #live.active #threadExit {color:var(--danger); justify-self:start}
-@media (max-width:440px) {
-  html[data-orbit] main:has(#live.active #chatPanel:not(.hide)){padding:5px}
-  #live.active:has(#chatPanel:not(.hide)){padding:10px; height:calc(100dvh - 10px); min-height:calc(100dvh - 10px)}
+@media (max-width:400px) {
   #threadPeer>i {display:none}
-  #orbitCall .ocHead .ocButtons button,#threadOptions {width:32px;min-height:32px;height:32px;padding:5px;border-radius:11px}
-  #orbitCall .ocHead .ocButtons {gap:3px}
-  #live.active #delivery {display:none}
-  #live.active #chatFoot {justify-content:flex-end}
+  #threadPeer b {font-size:15px}
+  #live.active #orbitCall {padding:9px}
+  #orbitCall .ocHead .ocButtons button,#threadFind button {width:31px; min-height:32px; height:32px}
+  #live.active #compose {margin-inline:8px}
+}
+@media(forced-colors:active) {
+  #live.active::before {display:none}
+  #live.active .message {border:1px solid CanvasText}
 }

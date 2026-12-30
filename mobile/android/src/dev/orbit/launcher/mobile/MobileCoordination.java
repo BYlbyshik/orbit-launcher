@@ -35,6 +35,7 @@ final class MobileCoordination extends MobileResume.Host {
     private final String slot;
     private final MobileResume resume;
     private final ChatPeerLinks links;
+    private final RoomChatExchange identities;
     private final Map<String,Peer> peers = new LinkedHashMap<>();
     private final Map<String,Pending> waiting = new HashMap<>();
     private final Map<String,String> offered = new HashMap<>();
@@ -54,7 +55,7 @@ final class MobileCoordination extends MobileResume.Host {
     private int generation;
 
     private static final class Peer {
-        String contact="";
+        String contact="", signedChat="";
         Binding local, remote;
         boolean paused, manual;
         long sent, received;
@@ -78,6 +79,7 @@ final class MobileCoordination extends MobileResume.Host {
         this.slot=slot;
         store=new MobileBotStore(host.context());
         links=new ChatPeerLinks(this,slot);
+        identities=new RoomChatExchange(this);
         resume=new MobileResume(this);
         disk.execute(()->{
             byte[] data=null;
@@ -170,12 +172,12 @@ final class MobileCoordination extends MobileResume.Host {
     ChatPeerLinks chatLinks() { return loaded && !corrupt && valid() ? links : null; }
     String directoryContact(String id) {
         var p=peers.get(id);
-        return p==null ? "" : p.contact;
+        return p==null ? "" : p.contact.isEmpty() ? p.signedChat : p.contact;
     }
     String directoryMember(String contact) {
         if (!ChatPeerIndex.contactId(contact)) return "";
         for (var entry:peers.entrySet())
-            if (contact.equals(entry.getValue().contact)) return entry.getKey();
+            if (contact.equals(directoryContact(entry.getKey()))) return entry.getKey();
         return "";
     }
     @Override boolean savedContact(String id) { return peers.containsKey(id) && !peers.get(id).contact.isEmpty(); }
@@ -247,6 +249,9 @@ final class MobileCoordination extends MobileResume.Host {
                     var obj=list.getJSONObject(m);
                     var p=peer(m);
                     p.contact=obj.optString("contact");
+                    p.signedChat=obj.optString("signedChat");
+                    if (!p.signedChat.isEmpty() && (!ChatPeerIndex.contactId(p.signedChat) ||
+                            !p.contact.isEmpty() && !p.contact.equals(p.signedChat))) throw new IllegalArgumentException();
                     p.paused=obj.getBoolean("paused");
                     p.manual=obj.getBoolean("manual");
                     if (obj.has("remote")) {
@@ -287,6 +292,7 @@ final class MobileCoordination extends MobileResume.Host {
             for (var entry:peers.entrySet()) {
                 var p=entry.getValue();
                 var obj=new JSONObject().put("contact",p.contact).put("paused",p.paused).put("manual",p.manual);
+                if (!p.signedChat.isEmpty()) obj.put("signedChat",p.signedChat);
                 if (p.remote!=null) obj.put("local",p.local.encode("")).put("remote",p.remote.encode(""))
                         .put("sent",p.sent).put("received",p.received);
                 list.put(entry.getKey(),obj);
@@ -628,6 +634,26 @@ final class MobileCoordination extends MobileResume.Host {
         peers.remove(id);
     }
 
+    // This pin groups existing chats only. Keeping it separate from contact
+    // prevents a signature from granting LAN discovery, resume or bot access.
+    void pinChat(String id,String contact) {
+        if (!valid() || corrupt || !loaded || !identities.confirmed(id,contact) ||
+                NetworkDiscovery.savedContact(null,contact)==null || !links.unassigned(id,contact)) return;
+        peer(id).signedChat=contact;
+        save(null);
+    }
+
+    boolean chatRoute(String id,String contact) {
+        var row=member(id);
+        if (!valid() || row==null || !row.optBoolean("Linked")) return false;
+        // A saved signed association is for history. Each replacement edge
+        // must independently prove possession before carrying a private chat.
+        var p=peers.get(id);
+        if (p!=null && !p.signedChat.isEmpty() || !row.optString("ChatProof").isEmpty())
+            return identities.confirmed(id,contact);
+        return true;
+    }
+
     // Only the mTLS directory flow can supply a contact. A matching name,
     // a LAN address or an arbitrary chat message can never create this link.
     private final Map<String,String[]> deferredContacts=new HashMap<>();
@@ -637,9 +663,9 @@ final class MobileCoordination extends MobileResume.Host {
                 !row.optBoolean("Linked") || !id(ticket) || !ticket.equals(row.optString("Ticket"))) return;
         if (!loaded) { deferredContacts.put(id,new String[]{contact,ticket}); return; }
         for (var entry:peers.entrySet())
-            if (!id.equals(entry.getKey()) && contact.equals(entry.getValue().contact)) return;
+            if (!id.equals(entry.getKey()) && contact.equals(directoryContact(entry.getKey()))) return;
         var p=peer(id);
-        if (!p.contact.isEmpty() && !p.contact.equals(contact)) return;
+        if (!directoryContact(id).isEmpty() && !directoryContact(id).equals(contact)) return;
         boolean changed=!contact.equals(p.contact);
         p.contact=contact;
         links.confirmed(id,contact);
@@ -659,7 +685,7 @@ final class MobileCoordination extends MobileResume.Host {
     }
     boolean active() {
         if (closed) return false;
-        if (resume.active() || !waiting.isEmpty()) return true;
+        if (resume.active() || !waiting.isEmpty() || !corrupt && identities.pending()) return true;
         if (!loaded || corrupt || !automatic()) return false;
         for (var p:peers.values())
             if (!p.paused && (!p.contact.isEmpty() || connected() && p.remote!=null)) return true;
@@ -683,6 +709,7 @@ final class MobileCoordination extends MobileResume.Host {
             }
             if (changed) save(null);
             bindings();
+            identities.update();
             poll();
         }
         resume.update();

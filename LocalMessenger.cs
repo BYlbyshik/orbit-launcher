@@ -60,7 +60,7 @@ sealed partial class LocalMessenger : IDisposable
     internal string Id { get; }
     internal ChatProfile Profile => Volatile.Read(ref profile);
     internal bool LanListening => Volatile.Read(ref routes).Length != 0;
-    internal bool Listening => LanListening || !orbitRoutes.IsEmpty;
+    internal bool Listening => LanListening || !orbitRoutes.IsEmpty || !roomDeliveries.IsEmpty;
     internal event Action? Changed;
 
     internal static LocalMessenger Open(string folder, int port = Port)
@@ -134,7 +134,7 @@ sealed partial class LocalMessenger : IDisposable
     }
 
     internal bool Online(string id) =>
-        !IsBlocked(id) && (HasOrbitRoute(id) ||
+        !IsBlocked(id) && (HasOrbitRoute(id) || MobileRoute(id)!=null ||
             LanListening && seen.TryGetValue(id, out long stamp) && Environment.TickCount64 - stamp < 30000);
 
     internal void MarkRead(string conversation, IReadOnlySet<(Guid Id, string Peer)> displayed)
@@ -269,7 +269,7 @@ sealed partial class LocalMessenger : IDisposable
         deliveryDelays.Clear();
         announcedNames.Clear();
         StopDiscovery();
-        if (disposed || orbitRoutes.IsEmpty) StopChatBudget();
+        if (disposed || orbitRoutes.IsEmpty && roomDeliveries.IsEmpty) StopChatBudget();
         foreach (var binding in listeners.Values) binding.Dispose();
         listeners.Clear();
         seen.Clear();
@@ -653,6 +653,7 @@ sealed partial class LocalMessenger : IDisposable
             disposed = true;
             foreach (var route in orbitRoutes.Keys) route.Stop();
             orbitRoutes.Clear();
+            roomDeliveries.Clear();
             if (networkRefresh is not null)
             {
                 NetworkChange.NetworkAddressChanged -= OnAddressesChanged;

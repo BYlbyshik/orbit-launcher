@@ -14,10 +14,12 @@ import (
 // the packet device. The recipient derives the author and local ticket here,
 // never from a caller-supplied member name or a forwarded address.
 const (
-	groupTextMax     = 1000 // UTF-16 code units, as in the Windows editor
-	groupTextHistory = 32
-	groupTextBurst   = 6
-	groupTextWireMax = 4 + 24 + 1 + 24 + 1 + 32 + 1 + groupTextMax*4 // base64 of up to 3 UTF-8 bytes per unit
+	groupTextMax        = 1000 // UTF-16 code units, as in the Windows editor
+	groupTextHistory    = 32
+	groupTextBurst      = 6
+	groupTextRetryDelay = 3 * time.Second
+	groupTextRetryMax   = 2
+	groupTextWireMax    = 4 + 24 + 1 + 24 + 1 + 32 + 1 + groupTextMax*4 // base64 of up to 3 UTF-8 bytes per unit
 )
 
 type groupText struct{ ID, Peer, Ticket, Text string }
@@ -29,24 +31,62 @@ type groupTextWindow struct {
 
 // A short burst is allowed, then one message per second. A duplicate consumes
 // neither a delivery slot nor a new token. The throttle is local to this pair.
-func (w *groupTextWindow) accepts(id string, now time.Time) bool {
+func (w *groupTextWindow) lookup(id string, now time.Time) (int, bool) {
 	if w.deadline.After(now.Add((groupTextBurst - 1) * time.Second)) {
-		return false
+		return -1, false
 	}
-	for _, old := range w.ids {
+	for i, old := range w.ids {
 		if strings.EqualFold(old, id) {
-			return false
+			return i, true
 		}
 	}
-	return true
+	return -1, true
 }
-func (w *groupTextWindow) record(id string, now time.Time) {
+func (w *groupTextWindow) accepts(id string, now time.Time) bool {
+	i, ok := w.lookup(id, now)
+	return ok && i < 0
+}
+func (w *groupTextWindow) consume(now time.Time) {
 	if w.deadline.Before(now) {
 		w.deadline = now
 	}
 	w.deadline = w.deadline.Add(time.Second)
+}
+func (w *groupTextWindow) record(id string, now time.Time) {
+	w.consume(now)
 	w.ids[w.next] = id
 	w.next = (w.next + 1) % len(w.ids)
+}
+
+// Only ordinary chat can repeat a pending send or ACK. Retries consume the
+// same burst budget but do not evict other IDs or append a new message.
+type groupChatWindow struct {
+	groupTextWindow
+	retries [groupTextHistory]struct {
+		after time.Time
+		count int
+	}
+}
+
+func (w *groupChatWindow) attempt(id string, now time.Time) (int, bool) {
+	i, ok := w.lookup(id, now)
+	if !ok || i < 0 {
+		return i, ok
+	}
+	r := w.retries[i]
+	return i, w.ids[i] == id && r.count < groupTextRetryMax && !now.Before(r.after)
+}
+
+func (w *groupChatWindow) commit(i int, id string, now time.Time) {
+	if i < 0 {
+		i = w.next
+		w.record(id, now)
+		w.retries[i].count = 0
+	} else {
+		w.consume(now)
+		w.retries[i].count++
+	}
+	w.retries[i].after = now.Add(groupTextRetryDelay)
 }
 
 func readableGroupText(id, text string) bool {
@@ -92,7 +132,8 @@ func (g *groupService) sendText(r groupRequest) bool {
 		return false
 	}
 	now := time.Now()
-	if !p.sentText.accepts(message.ID, now) {
+	slot, ok := p.sentText.attempt(message.ID, now)
+	if !ok || slot >= 0 && !p.media.pendingText(message.ID, message.Text) {
 		g.issue = "Сообщение повторяется или отправлено слишком быстро."
 		return false
 	}
@@ -105,8 +146,10 @@ func (g *groupService) sendText(r groupRequest) bool {
 	if l.group == p.pipe && p.pipe.ctx.Err() == nil && len(l.commands) < cap(l.commands)-4 {
 		select {
 		case l.commands <- body:
-			p.sentText.record(message.ID, now)
-			p.media.record(message.ID, message.Text, true)
+			p.sentText.commit(slot, message.ID, now)
+			if slot < 0 {
+				p.media.record(message.ID, message.Text, true)
+			}
 			return true
 		default:
 		}
@@ -125,29 +168,43 @@ func (g *groupService) receiveText(p *groupPeer, frame string) {
 	}
 	id := payload[:32]
 	now := time.Now()
-	if !p.receivedText.accepts(id, now) || !p.checks("", true) {
+	slot, ok := p.receivedText.attempt(id, now)
+	if !ok || !p.checks("", true) || strings.ContainsAny(payload[33:], "\r\n") {
 		return
-	}
-	for _, old := range g.messages {
-		if old.Peer == p.remote.ID && strings.EqualFold(old.ID, id) {
-			return
-		}
 	}
 	data, err := base64.RawStdEncoding.Strict().DecodeString(payload[33:])
 	text := string(data)
 	if err != nil || !readableGroupText(id, text) {
 		return
 	}
-	p.receivedText.record(id, now)
-	p.media.record(id, text, false)
-	if len(p.link.commands) < cap(p.link.commands)-4 {
-		p.enqueue(groupNotice{Kind: "text-ack", Binding: id})
+	// A receipt may have been lost on the previous ticket. Confirm only
+	// the exact original for this authenticated peer, on the current edge.
+	for _, old := range g.messages {
+		if old.Peer == p.remote.ID && strings.EqualFold(old.ID, id) {
+			if old.ID == id && old.Text == text {
+				p.receivedText.commit(slot, id, now)
+				p.ackText(id)
+			}
+			return
+		}
 	}
+	if slot >= 0 {
+		return // original no longer available for an exact comparison
+	}
+	p.receivedText.commit(slot, id, now)
+	p.media.record(id, text, false)
+	p.ackText(id)
 	if len(g.messages) == groupTextHistory {
 		copy(g.messages, g.messages[1:])
 		g.messages = g.messages[:groupTextHistory-1]
 	}
 	g.messages = append(g.messages, groupText{ID: id, Peer: p.remote.ID, Ticket: p.id, Text: text})
+}
+
+func (p *groupPeer) ackText(id string) {
+	if len(p.link.commands) < cap(p.link.commands)-4 {
+		p.enqueue(groupNotice{Kind: "text-ack", Binding: id})
+	}
 }
 
 func (g *groupService) forgetTexts(id string) {

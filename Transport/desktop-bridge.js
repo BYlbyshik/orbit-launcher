@@ -42,6 +42,137 @@
     reply('ok');
   }
 
+  // Match LocalChatAppearance.Hue, including UTF-16 names and the final fold.
+  function avatar(initial, name) {
+    const swatches = [['#628DF9','#3635A5'],['#F78854','#AF2C61'],['#18B099','#14557E'],['#F15A93','#93275E'],
+      ['#9672F6','#4734A0'],['#3DACE9','#284095'],['#C578EE','#71329D'],['#6FAE62','#196446']];
+    let hash = 2166136261;
+    for (let i=0; i<name.length; ++i) hash = Math.imul(hash ^ name.charCodeAt(i), 16777619);
+    const shade = Math.imul(hash ^ (hash >>> 16), 16777619) >>> 29;
+    initial.style.setProperty('--top',swatches[shade][0]);
+    initial.style.setProperty('--bottom',swatches[shade][1]);
+    initial.textContent = Array.from(name.trim())[0]?.toUpperCase() || 'О';
+  }
+
+  // Local UI only. Keep the original text nodes and their order: the transport
+  // updates each row in place, and the copy command reads its unmodified bdi.
+  function threadTools(chat, menu) {
+    const get = id => document.getElementById(id);
+    const messages = get('messages'), input = get('msg'), compose = get('compose');
+    if (!messages || !input || !compose || !menu.parentNode) return;
+    function control(id, label, icon) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.id = id;
+      button.title = label;
+      button.setAttribute('aria-label',label);
+      button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor">' + icon + '</svg>';
+      return button;
+    }
+    const search = control('threadSearch','Поиск в беседе · Ctrl+Shift+F',
+      '<circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/>');
+    menu.before(search);
+    const bar = document.createElement('div');
+    bar.id = 'threadFind';
+    search.setAttribute('aria-controls',bar.id);
+    search.setAttribute('aria-expanded','false');
+    bar.hidden = true;
+    bar.setAttribute('role','search');
+    bar.innerHTML = '<input type="search" placeholder="Поиск в беседе" aria-label="Поиск в беседе" autocomplete="off">' +
+      '<span role="status"></span>';
+    const query = bar.querySelector('input'), count = bar.querySelector('span');
+    const prev = control('threadPrev','Предыдущее','<path d="M5 15l7-7 7 7"/>');
+    const next = control('threadNext','Следующее','<path d="M5 9l7 7 7-7"/>');
+    const close = control('threadClose','Закрыть поиск','<path d="M6 6l12 12M6 18L18 6"/>');
+    bar.append(prev,next,close);
+    messages.before(bar);
+    let match;
+    function find(step=0, follow=true) {
+      const term = query.value.trim().toLowerCase();
+      const hits = term ? Array.from(messages.children).filter(row =>
+        row.querySelector('bdi')?.textContent.toLowerCase().includes(term)) : [];
+      const index = hits.indexOf(match);
+      match?.removeAttribute('data-found');
+      const current = index < 0 ? hits.length-1 : (index + step + hits.length) % hits.length;
+      match = hits[current];
+      count.textContent = term ? (current+1) + ' / ' + hits.length : '';
+      prev.disabled = next.disabled = hits.length < 2;
+      if (match) {
+        match.setAttribute('data-found','');
+        if (follow) match.scrollIntoView({block:'center'});
+      }
+    }
+    function searching(open) {
+      bar.hidden = !open;
+      search.setAttribute('aria-expanded',String(open));
+      if (!open) query.value = '';
+      find();
+      if (open) { query.focus(); query.select(); }
+    }
+    search.onclick = () => searching(bar.hidden);
+    next.onclick = () => find(1);
+    prev.onclick = () => find(-1);
+    query.oninput = () => find();
+    close.onclick = () => { searching(false); input.focus(); };
+    query.onkeydown = e => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); find(e.shiftKey ? -1 : 1); }
+    };
+
+    const face = control('threadFace','Эмодзи',
+      '<circle cx="12" cy="12" r="9.5"/><path d="M8 9v1M16 9v1M7 14q5 7 10 0"/>');
+    (get('voiceNote') || get('send')).before(face);
+    const picker = document.createElement('div');
+    picker.id = 'threadEmoji';
+    face.setAttribute('aria-controls',picker.id);
+    face.setAttribute('aria-expanded','false');
+    picker.setAttribute('aria-label','Эмодзи');
+    picker.setAttribute('role','group');
+    picker.hidden = true;
+    compose.append(picker);
+    function emojis(open) {
+      picker.hidden = !open;
+      face.setAttribute('aria-expanded',String(open));
+      if (open) picker.firstChild.focus({preventScroll:true});
+    }
+    for (const value of '😀 😁 😂 🥲 😊 😍 😎 🥳 🤩 🤔 😅 😭 😮 🤯 😴 😤 😌 😐 🤝 👍 👎 👏 🙌 👋 💪 🙏 ❤️ 💜 🔥 ✨ 🎉 🚀 🎮 🎧 💬'.split(' ')) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = value;
+      button.onclick = () => {
+        if (!input.disabled && !input.readOnly) {
+          input.setRangeText(value,input.selectionStart,input.selectionEnd,'end');
+          input.dispatchEvent(new Event('input',{bubbles:true}));
+        }
+        emojis(false);
+        input.focus();
+      };
+      picker.append(button);
+    }
+    face.onclick = () => emojis(picker.hidden);
+    document.addEventListener('pointerdown', e => {
+      if (!picker.hidden && !picker.contains(e.target) && !face.contains(e.target)) emojis(false);
+    },true);
+    document.addEventListener('keydown', e => {
+      if (chat.classList.contains('hide') || e.isComposing) return;
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === 'KeyF') {
+        e.preventDefault(); searching(true);
+      } else if (e.key === 'Escape' && (!picker.hidden || !bar.hidden)) {
+        e.preventDefault();
+        if (!picker.hidden) emojis(false); else searching(false);
+        input.focus();
+      }
+    });
+    new MutationObserver(() => {
+      if (chat.classList.contains('hide')) { searching(false); emojis(false); }
+    }).observe(chat,{attributes:true,attributeFilter:['class']});
+    const delivery = get('delivery');
+    function foot() { get('chatFoot').toggleAttribute('data-notice',delivery.textContent !== 'Доставка по подтверждению'); }
+    new MutationObserver(foot).observe(delivery,{childList:true});
+    foot();
+    new MutationObserver(() => { if (!bar.hidden) find(0,false); }).observe(messages,{childList:true,subtree:true});
+    return () => { searching(false); emojis(false); };
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     const sheet = document.createElement('style');
     sheet.textContent = /*orbit-theme*/"";
@@ -69,8 +200,9 @@
     title.innerHTML = '<i aria-hidden="true"></i><span><b></b><small>На связи</small></span>';
     function peerName(name) {
       title.querySelector('b').textContent = name;
-      title.querySelector('i').textContent = Array.from(name.trim())[0]?.toUpperCase() || 'О';
+      avatar(title.querySelector('i'),name);
     }
+    let clearThreadTools;
     peerName('Друг в Orbit');
     if (header && info) {
       header.prepend(title);
@@ -103,6 +235,7 @@
         key.setAttribute('aria-label',label);
         key.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>';
       }
+      if (document.documentElement.dataset.orbit) clearThreadTools = threadTools(chat, menu);
       const status = document.getElementById('callStatus');
       const update = () => status.toggleAttribute('data-alert',!!status.textContent && !status.textContent.startsWith('Аудио использует'));
       if (status) { new MutationObserver(update).observe(status,{childList:true,subtree:true,characterData:true}); update(); }
@@ -196,6 +329,7 @@
       const next = v?.Online && ext?.Session && ext.Verify && ext.Verify === v.Verify ? ext.Session : '';
       const changed = next !== pair;
       if (changed) {
+        clearThreadTools?.();
         pair = next; link++; generation++; current = false;
         received = 0; ids.clear(); previousRevision = undefined;
       }

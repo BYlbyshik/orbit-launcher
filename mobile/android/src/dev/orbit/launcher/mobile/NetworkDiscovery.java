@@ -42,6 +42,13 @@ final class NetworkDiscovery {
     private static final Handler ui = new Handler(Looper.getMainLooper());
     private static volatile NetworkDiscovery current;
     private static volatile LanMessenger messenger;
+    // The address book is available for identity matching even with LAN off.
+    // Only the active listener below may deliver discovery or resume signals.
+    private static WeakReference<LanMessenger> directory = new WeakReference<>(null);
+    static void opened(LanMessenger source) { directory = new WeakReference<>(source); }
+    static void closed(LanMessenger source) {
+        if (directory.get() == source) directory.clear();
+    }
     private static Runnable onVisibility;
     private static boolean visible;
     private static WeakReference<Object> owner = new WeakReference<>(null);
@@ -154,7 +161,7 @@ final class NetworkDiscovery {
     // Keep blocked contacts visible in the merged chat even with LAN off.
     // Only the permitted contact can be used to bind or communicate.
     static LanContact savedContact(LanMessenger source,String peer) {
-        var lan=source==null ? messenger : source;
+        var lan=source==null ? directory.get() : source;
         return ChatPeerIndex.contactId(peer) && lan!=null && !peer.equals(lan.id()) ? lan.savedContact(peer) : null;
     }
 

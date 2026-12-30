@@ -54,9 +54,10 @@ final class OrbitChatPeers {
     final boolean media, mediaReady;
     final String room;
     String lanId = "";
+    boolean awaitingProof;
 
     String key() { return "network/" + profile + "/" + room + "/" + peer; }
-    boolean online() { return !session.isEmpty(); }
+    boolean online() { return !session.isEmpty() && !awaitingProof; }
     boolean current() {
         var group = NetworkSession.current();
         return group != null && room.equals(group.state().optString("Room"))
@@ -110,7 +111,7 @@ final class OrbitChatPeers {
             var x = a.get(i);
             var y = b.get(i);
             if (!x.session.equals(y.session) || !x.profile.equals(y.profile) || !x.peer.equals(y.peer) ||
-                    !x.lanId.equals(y.lanId) || !x.room.equals(y.room) || x.mediaReady != y.mediaReady ||
+                    x.awaitingProof != y.awaitingProof || !x.lanId.equals(y.lanId) || !x.room.equals(y.room) || x.mediaReady != y.mediaReady ||
                     !x.name.equals(y.name) || !x.detail.equals(y.detail) || x.unread != y.unread || x.media != y.media)
                 return false;
         }

@@ -26,6 +26,16 @@ final class ChatPeerIndex {
         this.directoryMember = directoryMember;
     }
 
+    // Only compare messages in the same authenticated one-to-one history.
+    // LAN UUIDs use hyphens, while the room engine prefixes the direction.
+    static String roomLineId(String uuid, boolean outgoing) {
+        if (uuid == null || uuid.length() != 36) return "";
+        String id = uuid.replace("-", "").toLowerCase(java.util.Locale.ROOT);
+        if (id.length() != 32) return "";
+        for (int i = 0; i < id.length(); i++) if (Character.digit(id.charAt(i), 16) < 0) return "";
+        return (outgoing ? "out/" : "in/") + id;
+    }
+
     static boolean contactId(String peer) { return peer != null && CONTACT.matcher(peer).matches(); }
 
     private boolean eligible(String member) {

@@ -233,7 +233,10 @@ public final class MainActivity extends Activity {
         if (assistantChat != null) assistantChat.close();
         if (localChatScreen != null) localChatScreen.close();
         if (localCalls != null) localCalls.close();
-        if (localMessenger != null) localMessenger.close();
+        if (localMessenger != null) {
+            NetworkDiscovery.closed(localMessenger);
+            localMessenger.close();
+        }
         if (assistantIncoming != null) assistantIncoming.close();
         if (assistantCalls != null) assistantCalls.close();
         if (musicRemote != null) musicRemote.close();
@@ -1557,6 +1560,7 @@ public final class MainActivity extends Activity {
                     loadingLocalProfile = false;
                     if (!localOpening && !NetworkDiscovery.lanVisible()) { prepared.close(); return; }
                     localMessenger = prepared;
+                    NetworkDiscovery.opened(prepared);
                     localCalls = new LanCalls(this, localMessenger);
                     if (localOpening) {
                         localOpening = false;

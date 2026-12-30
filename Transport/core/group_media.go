@@ -105,6 +105,16 @@ func (m *peerMedia) record(id, body string, mine bool) {
 	m.revision++
 }
 
+func (m *peerMedia) pendingText(id, body string) bool {
+	for i := len(m.chat) - 1; i >= 0; i-- {
+		line := &m.chat[i]
+		if line.ID == id && line.From == m.self && line.State == "без ACK" {
+			return line.Body == body
+		}
+	}
+	return false
+}
+
 func (m *peerMedia) ack(id string) {
 	if len(id) != 32 {
 		return
@@ -117,6 +127,21 @@ func (m *peerMedia) ack(id string) {
 			return
 		}
 	}
+}
+
+// A snapshot is scoped to one live, approved edge. A queued send, an inbound
+// message or an acknowledgment for an unknown ID cannot produce a receipt.
+func (m *peerMedia) textReceipts() []string {
+	var ids []string
+	for _, line := range m.chat {
+		if line.From == m.self && line.State == "✓" {
+			ids = append(ids, line.ID)
+		}
+	}
+	if len(ids) > groupTextHistory {
+		ids = ids[len(ids)-groupTextHistory:]
+	}
+	return ids
 }
 
 func (g *groupService) panelSend(p *groupPeer, body []byte) bool {

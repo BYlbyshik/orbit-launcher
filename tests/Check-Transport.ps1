@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$RuntimeVersion = '8.0.34',[string]$TransportImage)
+param([string]$RuntimeVersion = '8.0.34',[string]$TransportImage,[switch]$PhoneRoom)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $hostImage = Join-Path $root 'artifacts/transport/OrbitTransport.exe'
@@ -32,6 +32,17 @@ $mcpSource = [IO.File]::ReadAllText($mcpWindow).Replace('draft.Focus();', '{ /* 
 if (!$mcpSource.Contains('Owner = Host, Title =')) { throw 'Check the MCP window fixture.' }
 [IO.File]::WriteAllText($mcpWindow, $mcpSource.Replace('Owner = Host, Title =',
     'Opacity = 0, ShowActivated = false, IsHitTestVisible = false, Owner = Host, Title ='))
+# The isolated fixtures present the same P-256 proof as Android, with
+# the desktop-only native pipe absent. Use the actual OG3 transport.
+if ($PhoneRoom) {
+    $identity=Join-Path $code 'RoomChatIdentity.cs'
+    $source=[IO.File]::ReadAllText($identity)
+    $source=$source.Replace('Id, "windows");','Id, "android");').Replace('signature, "windows"));','signature, "android"));')
+    [IO.File]::WriteAllText($identity,$source)
+    $connections=Join-Path $code 'OrbitChatConnections.cs'
+    [IO.File]::WriteAllText($connections,[IO.File]::ReadAllText($connections).Replace(
+        'Host.AttachChat(key,endpoint,mesh.Room,m.ID);','// No native pipe on Android.'))
+}
 $actions = Join-Path $code 'SystemActions.cs'
 [IO.File]::WriteAllText($actions, [IO.File]::ReadAllText($actions).Replace('Environment.UserName','"Test user"'))
 New-Item -ItemType Directory -Path (Join-Path $code 'Transport') | Out-Null
@@ -91,7 +102,8 @@ dotnet restore $project @properties --packages $packages --source $packages
 if ($LASTEXITCODE) { throw 'Local .NET packages for the desktop preview are required.' }
 dotnet build $project @properties --output $out --no-restore --nologo -v:q
 if ($LASTEXITCODE) { throw 'Transport harness build failed.' }
-$proc = Start-Process -FilePath (Join-Path $out 'Orbit.exe') -ArgumentList '--transport-check' -WorkingDirectory $work -PassThru -WindowStyle Hidden
+$arguments = if ($PhoneRoom) { @('--transport-check','--mobile-room-check') } else { @('--transport-check') }
+$proc = Start-Process -FilePath (Join-Path $out 'Orbit.exe') -ArgumentList $arguments -WorkingDirectory $work -PassThru -WindowStyle Hidden
 if (!$proc.WaitForExit(145000)) {
     if (!$proc.HasExited) { $proc.Kill() }
     throw "Transport checks timed out in $work"
