@@ -72,6 +72,15 @@
 
     <div class="call-content">
       <section id="callStage" class="stage" data-layout="voice" aria-label="Участники и видео">
+        <div id="screenMixer" role="group" aria-label="Звук демонстрации" hidden>
+          <span class="icon" aria-hidden="true">&#xE767;</span>
+          <input id="quickScreenVolume" type="range" min="0" max="100" value="32" aria-label="Громкость демонстрации">
+          <span id="quickScreenValue">32%</span>
+          <button type="button" class="quiet" id="quickScreenBackground" aria-pressed="false"
+              aria-label="Слушать демонстрацию в фоне" title="Слушать даже без открытого видео">
+            <span class="icon" aria-hidden="true">&#xE7F6;</span>В фоне
+          </button>
+        </div>
         <div id="sharedScreens" class="share-picker" role="group" aria-label="Выбрать демонстрацию" hidden></div>
         <div id="remoteVideos" class="remote-videos" hidden></div>
         <div id="localPreviews" class="local-previews" hidden>
@@ -122,6 +131,7 @@
           <button id="callTabToolbar" type="button" role="tab" aria-selected="true" aria-controls="callSettingsToolbar">Панель</button>
           <button id="callTabDevices" type="button" role="tab" aria-selected="false" aria-controls="callSettingsDevices" tabindex="-1">Устройства</button>
           <button id="callTabVoice" type="button" role="tab" aria-selected="false" aria-controls="callSettingsVoice" tabindex="-1">Голос</button>
+          <button id="callTabScreen" type="button" role="tab" aria-selected="false" aria-controls="callSettingsScreen" tabindex="-1">Демонстрация</button>
           <button id="callTabOverlay" type="button" role="tab" aria-selected="false" aria-controls="callSettingsOverlay" tabindex="-1">Оверлей</button>
           <button id="callTabKeys" type="button" role="tab" aria-selected="false" aria-controls="callSettingsKeys" tabindex="-1">Клавиши</button>
         </div>
@@ -147,11 +157,23 @@
           </fieldset>
         </section>
         <section id="callSettingsDevices" class="details-panel" role="tabpanel" aria-labelledby="callTabDevices" hidden>
-          <h2 id="devicesTitle">Устройства и видео</h2>
+          <h2 id="devicesTitle">Устройства</h2>
           <div class="settings-grid">
             <label>Микрофон<select id="input"></select></label>
             <label>Динамики<select id="output"></select></label>
             <label>Камера<select id="videoInput"></select></label>
+          </div>
+        </section>
+        <section id="callSettingsScreen" class="details-panel" role="tabpanel" aria-labelledby="callTabScreen" hidden>
+          <h2>Звук демонстрации</h2>
+          <div class="screen-listening">
+            <label for="screenVolume" class="setting-label">Громкость у меня <span id="screenVolumeValue">32%</span></label>
+            <input id="screenVolume" type="range" min="0" max="100" value="32" aria-label="Громкость демонстрации">
+            <label class="screen-background"><input id="screenBackground" type="checkbox" aria-describedby="screenBackgroundHint"> Слушать в фоне</label>
+            <p id="screenBackgroundHint">Если участник делится звуком, вы услышите его даже без открытия видео и при свёрнутом звонке. «Скрыть показ» отключает и видео, и звук.</p>
+          </div>
+          <h2>Мой экран</h2>
+          <div class="settings-grid">
             <label>Качество показа экрана
               <select id="quality">
                 <option value="720">720p · 30 кадр/с</option>

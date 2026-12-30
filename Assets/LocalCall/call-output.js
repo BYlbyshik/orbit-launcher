@@ -47,18 +47,42 @@ const screenAudioLevel = .32;
 const screenFadeMs = 250;
 const screenAudioFade = new WeakMap();
 
-function playCallScreenAudio(player, failed = () => {}) {
-  if (!player.paused || screenAudioFade.has(player)) return;
-  const fade = {};
+function playCallScreenAudio(player, failed = () => {}, level = screenAudioLevel, hidden = false) {
+  level = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : screenAudioLevel;
+  const active = screenAudioFade.get(player);
+  if (active) {
+    active.level = level;
+    // A hidden WebView can suspend animation frames, even halfway through a fade.
+    if (hidden) {
+      active.instant = true;
+      player.volume = level;
+      if (active.frame != null) {
+        cancelAnimationFrame(active.frame);
+        screenAudioFade.delete(player);
+      }
+    }
+    return;
+  }
+  if (!player.paused) {
+    if (player.volume !== level) player.volume = level;
+    return;
+  }
+  const fade = { level, instant: hidden };
   screenAudioFade.set(player, fade);
-  player.volume = 0;
+  player.volume = hidden ? level : 0;
   void player.play().then(() => {
+    if (screenAudioFade.get(player) !== fade) return;
+    if (fade.instant) {
+      player.volume = fade.level;
+      screenAudioFade.delete(player);
+      return;
+    }
     const start = performance.now();
     const update = now => {
       if (screenAudioFade.get(player) !== fade) return;
       if (player.paused) { screenAudioFade.delete(player); return; }
       const progress = Math.max(0, Math.min(1, (now - start) / screenFadeMs));
-      player.volume = screenAudioLevel * progress * progress * (3 - 2 * progress);
+      player.volume = fade.level * progress * progress * (3 - 2 * progress);
       if (progress === 1) screenAudioFade.delete(player);
       else fade.frame = requestAnimationFrame(update);
     };

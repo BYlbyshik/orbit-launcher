@@ -7,7 +7,7 @@ const defaults = {
   input: '', output: '', videoInput: '', noise: '1', noiseThreshold: -38, gain: 100, pitch: 0, wet: 65,
   talkKey: 0, muteKey: 0, quality: '720', screenPriority: 'auto', screenPreview: true, echo: true,
   overlay: true, overlayMonitor: 'active', overlayCorner: 'top-right', overlayMode: 'all', overlayScale: 100, overlayOpacity: 95,
-  voiceVolumes: {},
+  screenVolume: 32, screenBackground: false, voiceVolumes: {},
   ...callLayoutDefaults
 };
 let prefs = { ...defaults };
@@ -39,7 +39,7 @@ const layoutControls = Object.keys(callLayoutDefaults);
 const overlayControls = ['overlay', 'overlayMonitor', 'overlayCorner', 'overlayMode', 'overlayScale', 'overlayOpacity'];
 const voiceRanges = ['gain', 'pitch', 'wet', 'noiseThreshold'];
 const controls = ['input', 'output', 'videoInput', 'noise', ...voiceRanges, 'quality', 'screenPriority', 'screenPreview', 'echo',
-  ...overlayControls, ...layoutControls];
+  'screenVolume', 'screenBackground', ...overlayControls, ...layoutControls];
 const callActions = new CallActions(byId, document, tab => {
   if (tab !== 'callTabVoice') voiceTest?.stop();
 });
@@ -137,6 +137,7 @@ function readPrefs(stored) {
     noise: match('noise', ['0', '1', '2', '3']), noiseThreshold: bounded('noiseThreshold', -60, -24),
     quality: match('quality', ['720', '1080']),
     screenPriority: match('screenPriority', ['auto', 'motion', 'detail']), screenPreview: flag('screenPreview'),
+    screenVolume: bounded('screenVolume', 0, 100), screenBackground: flag('screenBackground'),
     gain: bounded('gain', 0, 200), pitch: bounded('pitch', -8, 8), wet: bounded('wet', 0, 100),
     talkKey: shortcutValue(stored?.talkKey),
     muteKey: shortcutValue(stored?.muteKey),
@@ -182,6 +183,7 @@ function configurePreferences(message) {
     if (control.type === 'range') updateRange(control);
   }
   updateOverlayControls();
+  updateScreenMixer();
   byId('noiseThresholdSetting').hidden = prefs.noise !== '2';
 }
 
@@ -570,7 +572,7 @@ document.addEventListener('keydown', event => {
   const button = expandedScreen.querySelector('.screen-expand');
   if (event.key === 'Escape') button.click();
   else {
-    const controls = Array.from(expandedScreen.querySelectorAll('button:not([hidden]):not(:disabled)'));
+    const controls = Array.from(expandedScreen.querySelectorAll('button:not(:disabled), input:not(:disabled)')).filter(field => field.getClientRects().length);
     let index = controls.indexOf(document.activeElement);
     if (index < 0) index = event.shiftKey ? 0 : -1;
     controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus({ preventScroll: true });
@@ -811,17 +813,25 @@ class CallPeer {
       this.remote.screen && this.connected && !this.recovering;
   }
 
+  wantsScreenSound() {
+    return !disposed && !phoneMic && this.receivingScreen && presentingPeer === this.id &&
+      this.remote.screen && this.connected && !this.recovering && prefs.screenVolume > 0 &&
+      (prefs.screenBackground || this.screenOpen());
+  }
+
   playScreenAudio() {
-    if (!phoneMic && this.screenOpen() && this.screenAudio.srcObject && !this.screenAudio.muted) {
-      playCallScreenAudio(this.screenAudio, () => { if (!disposed && this.screenOpen()) showAudioEnable(true); });
+    if (this.wantsScreenSound() && this.screenAudio.srcObject && !this.screenAudio.muted) {
+      playCallScreenAudio(this.screenAudio, () => {
+        if (this.wantsScreenSound()) showAudioEnable(true);
+      }, prefs.screenVolume / 100, !callVisible());
     } else stopCallScreenAudio(this.screenAudio);
   }
 
   syncScreenAudio() {
     if (!this.screenAudioSender) return;
     this.screenAudioChanges = this.screenAudioChanges.then(async () => {
-      const track = this.remote.receivingScreen && this.remote.watchingScreen && this.connected &&
-          !this.recovering && this.screenSender?.track
+      const subscribed = this.remote.receivingScreen ? this.screenSender?.track : this.remote.listen && outgoingScreen();
+      const track = subscribed && this.remote.watchingScreen && this.connected && !this.recovering
         ? outgoingScreenAudio() : null;
       if (this.screenAudioSender.track !== track) await this.screenAudioSender.replaceTrack(track);
     }).catch(() => {});
@@ -841,7 +851,9 @@ class CallPeer {
         const previous = this.remote.receivingScreen;
         const cameraRequested = this.remote.receivingCamera !== false;
         this.remote = { ...state, receivingScreen: state.receivingScreen !== false, watchingScreen: state.watchingScreen === true,
-          supportsSubscription: typeof state.receivingScreen === 'boolean' };
+          supportsSubscription: typeof state.receivingScreen === 'boolean',
+          supportsListen: typeof state.listen === 'boolean',
+          listen: state.listen === true && state.receivingScreen === false && state.watchingScreen === true };
         if (cameraRequested !== (this.remote.receivingCamera !== false))
           void queueVideoCommit('camera', () => this.attachVideo('camera', outgoingCamera())).catch(() => {});
         if (previous !== this.remote.receivingScreen)
@@ -866,15 +878,19 @@ class CallPeer {
     const grid = callVisible() && !expandedScreen;
     const selected = this.receivingScreen && presentingPeer === this.id;
     const phoneWatching = phoneVoice.screenViewer === this && this.remote.screen && this.connected && !this.recovering;
-    const desktopWatching = this.screenOpen();
+    const wantsPicture = phoneWatching || this.screenOpen() || (grid && selected && this.remote.screen);
+    const wantsSound = phoneWatching || this.wantsScreenSound();
+    // Older senders require a video subscription for audio. New peers advertise
+    // support with listen:false and request just the audio track with listen:true.
+    const listen = wantsSound && !wantsPicture && this.remote.supportsListen === true;
     const next = JSON.stringify({
       muted: off,
       // Advertise the feed even after a mobile viewer has detached its track.
       camera: !!camera && !!this.cameraSender,
       screen: !!screen || phoneVoice.screenRequested,
       receivingCamera: this.remote.camera && (grid || phoneVoice.cameraViewer === this),
-      receivingScreen: phoneWatching || desktopWatching || (grid && selected && this.remote.screen),
-      watchingScreen: phoneWatching || (!phoneMic && desktopWatching)
+      receivingScreen: wantsPicture || (wantsSound && !listen),
+      watchingScreen: wantsSound, listen
     });
     if (next === this.publishedMedia) return;
     this.control.send(next);
@@ -975,9 +991,13 @@ function refreshSharedScreens(members) {
 function refreshStage() {
   const members = Array.from(peers.values());
   const viewers = members.filter(peer => peer.connected && !peer.recovering &&
-    peer.control?.readyState === 'open' && peer.remote.receivingScreen);
+    peer.control?.readyState === 'open' && (peer.remote.receivingScreen || peer.remote.listen));
   phoneVoice.setScreenDemand(viewers.length > 0, viewers.some(peer => peer.remote.watchingScreen && peer.screenAudioSender));
   refreshSharedScreens(members);
+  const selected = peers.get(presentingPeer);
+  const mixerHost = selected?.screenSlot.frame ?? byId('callStage');
+  if (screenMixer.parentElement !== mixerHost) mixerHost.append(screenMixer);
+  screenMixer.hidden = !selected?.receivingScreen || !!phoneMic;
   for (const peer of members) {
     peer.refresh();
     peer.publish();
@@ -1482,11 +1502,33 @@ function sampleVoice() {
 
 document.addEventListener('visibilitychange', refreshStage);
 
+// A single mixer follows the selected presentation, including its expanded view.
+const screenMixer = byId('screenMixer');
+function updateScreenMixer() {
+  byId('quickScreenVolume').value = prefs.screenVolume;
+  byId('quickScreenValue').textContent = prefs.screenVolume + '%';
+  byId('quickScreenBackground').setAttribute('aria-pressed', String(prefs.screenBackground));
+  for (const peer of peers.values()) {
+    peer.publish();
+    peer.playScreenAudio();
+  }
+}
+
+for (const event of ['input', 'change']) {
+  byId('quickScreenVolume').addEventListener(event, e => {
+    const field = byId('screenVolume');
+    field.value = e.target.value;
+    field.dispatchEvent(new Event(event));
+  });
+}
+byId('quickScreenBackground').addEventListener('click', () => byId('screenBackground').click());
+
 for (const id of controls) {
   const field = byId(id);
   if (field.type === 'range') field.addEventListener('input', () => {
     updateRange(field);
     prefs[id] = Number(field.value);
+    if (id === 'screenVolume') updateScreenMixer();
     if (voiceRanges.includes(id)) applyFilter();
   });
   field.addEventListener('change', () => {
@@ -1494,7 +1536,10 @@ for (const id of controls) {
     prefs[id] = field.type === 'checkbox' ? field.checked
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
 
-    if (overlayControls.includes(id)) {
+    if (id === 'screenVolume' || id === 'screenBackground') {
+      if (id === 'screenVolume') updateRange(field);
+      updateScreenMixer();
+    } else if (overlayControls.includes(id)) {
       syncOverlay();
     } else applyFilter();
     if (layoutControls.includes(id)) callActions.apply(prefs, settingsOnly);

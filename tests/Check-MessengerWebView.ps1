@@ -45,6 +45,9 @@ try {
         Write-Output $line
         if($line -notlike 'PASS *'){throw "Failed WebView check on $Drive ($mode)"}
     }
+    $preview = Join-Path $root 'artifacts\messenger-previews'
+    $null = New-Item -ItemType Directory -Force $preview
+    Copy-Item -LiteralPath "$work\screen-settings.png" -Destination $preview
 } finally {
     $env:ORBIT_WEBVIEW_PROBE=$prior
     foreach($parent in "$Drive\",[IO.Path]::GetTempPath()) {

@@ -29,12 +29,12 @@ static class WebViewProbe
                 if (mode == "collision") File.WriteAllText(browser, "do not replace");
                 if (mode == "missing") Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", Path.Combine(profile, "missing"));
                 var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-                using var media = new LocalCallBrowser("Local", "Test", _ => { },
+                using var media = new LocalCallBrowser("Local", "Настройки голоса", _ => { },
                     (msg, runtime) => completion.TrySetResult(runtime ? "WebView " + msg : "failure " + msg), settingsOnly: true);
                 media.Ready += () => completion.TrySetResult("ready");
                 var window = new Window
                 {
-                    Width = 600, Height = 430, Opacity = 0, ShowActivated = false,
+                    Width = 680, Height = 650, Opacity = 0, ShowActivated = false,
                     ShowInTaskbar = false, Content = media.View
                 };
                 window.Show();
@@ -56,8 +56,16 @@ static class WebViewProbe
                         throw new InvalidOperationException("Overlay setting did not synchronize");
                     }
                     await CheckSetting(mode == "fresh");
+                    var page = media.View.CoreWebView2;
+                    await page.ExecuteScriptAsync("byId('callTabScreen').click()");
                     if (mode == "fresh")
                     {
+                        await page.ExecuteScriptAsync("""
+                            byId('screenVolume').value = '47';
+                            byId('screenVolume').dispatchEvent(new Event('input'));
+                            byId('screenVolume').dispatchEvent(new Event('change'));
+                            byId('screenBackground').click()
+                            """);
                         LocalCallBrowser.ToggleOverlay();
                         await CheckSetting(false);
                         await media.View.CoreWebView2.ExecuteScriptAsync("byId('toggleOverlay').click()");
@@ -70,6 +78,18 @@ static class WebViewProbe
                             if (File.Exists(file) && File.ReadAllText(file).Contains("\"overlay\":false")) break;
                             await Task.Delay(50);
                         }
+                    }
+                    var mix = await page.ExecuteScriptAsync("""
+                        !byId('callSettingsScreen').hidden && byId('screenVolume').value === '47' &&
+                        byId('screenBackground').checked && byId('quickScreenValue').textContent === '47%' &&
+                        byId('quickScreenBackground').getAttribute('aria-pressed') === 'true'
+                        """);
+                    if (mix != "true") throw new InvalidOperationException("Screen audio preference mismatch");
+                    if (mode == "restored")
+                    {
+                        await Task.Delay(350);
+                        using var preview = File.Create("screen-settings.png");
+                        await page.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, preview);
                     }
                 }
                 window.Close();

@@ -112,6 +112,8 @@ Press **Ctrl+Alt+F9** or choose **Games** in the footer. Launch a Steam game, an
 
 To hide or restore the floating speaker list, use **⋯** beside your profile or the in-call actions menu. This preference also appears in **Voice settings → Overlay** and persists across calls.
 
+In **Call settings → Screen sharing**, adjust the volume of the selected presentation separately from voices. The default is 32%. Turn on **Listen in background** to hear a preview or keep listening while the call is minimized. With updated Windows peers, a hidden viewer requests audio alone. Older senders may still need video. **Hide presentation** stops both tracks for the desktop viewer. These controls are also available directly on the video.
+
 Calls in Messenger and Complete use the [Microsoft Edge WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution). Setup includes the Microsoft bootstrapper and offers to download the runtime if it is missing. For offline PCs, install Microsoft's Evergreen Standalone Installer first. If the runtime is already installed and calls still fail, open **How to fix → Copy diagnostics** in Orbit. The call browser stores its profile under the current Windows user, independently of the installation drive.
 
 ## Build from source

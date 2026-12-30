@@ -103,6 +103,42 @@ sealed partial class LocalCall
         await Expect("close viewer restores visible camera", selected + $" && !expandedScreen && !peers.get({nikita}).camera.hidden",
             "off", "screen+camera");
 
+        // Change the mix from the player, with neither video expanded. Check
+        // actual sender tracks on both PCs, not just the local player volume.
+        await Probe("""
+            byId('quickScreenVolume').value='47';
+            byId('quickScreenVolume').dispatchEvent(new Event('input'));
+            byId('quickScreenVolume').dispatchEvent(new Event('change'));
+            byId('quickScreenBackground').click()
+            """);
+        string listening = $"!peers.get({nikita}).screenAudio.paused && Math.abs(peers.get({nikita}).screenAudio.volume - .47)<.01" +
+            $" && peers.get({mira}).screenAudio.paused && byId('screenBackground').checked && byId('screenVolume').value==='47'";
+        await Expect("background listening in preview", selected + " && " + listening, "off", "screen+camera+sound");
+        ShowFixtureWithoutFocus(handle, showMinNoActive);
+        await Expect("audio alone while minimized", hidden + " && " + listening, "off", "sound");
+        await CheckFixtureSpeech(calls, cancellation);
+        await Probe("byId('screenBackground').click()");
+        await Expect("stop while minimized", hidden + $" && peers.get({nikita}).screenAudio.paused", "off", "off");
+        await Probe("byId('screenBackground').click()");
+        await Expect("start while minimized", hidden + " && " + listening, "off", "sound");
+        ShowFixtureWithoutFocus(handle, showNoActivate);
+        await Expect("restore with background listening", selected + " && " + listening, "off", "screen+camera+sound");
+        await Probe($"peers.get({nikita}).screenSlot.subscription.click()");
+        await Expect("explicit opt-out stops both tracks", visible + $" && peers.get({nikita}).screenAudio.paused", "off", "camera");
+        await Probe($"screenChoices.get({mira}).click()");
+        await Expect("switch presentation", visible + $" && !peers.get({mira}).screen.hidden && " +
+            $"screenMixer.parentElement === peers.get({mira}).screenSlot.frame && !screenMixer.hidden", "screen+sound", "camera");
+        await Probe($"peers.get({mira}).screen.click(); byId('quickScreenVolume').focus({{preventScroll:true}})");
+        await Expect("mixer in the large viewer", visible + " && expandedScreen === screenMixer.parentElement && " +
+            "byId('quickScreenVolume').getBoundingClientRect().width > 20", "screen+sound", "off");
+        await Task.Delay(320, cancellation);
+        using (var preview = System.IO.File.Create("screen-mixer.png"))
+            await browser!.View.CoreWebView2.CapturePreviewAsync(
+                Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, preview);
+        await Probe($"peers.get({mira}).screen.click(); byId('screenBackground').click()");
+        await Expect("disable listening from preview", visible + $" && peers.get({mira}).screenAudio.paused", "screen", "camera");
+        Console.WriteLine("Screen mix: live volume, background audio-only, hidden restart, explicit stop and uninterrupted voice passed.");
+
         await Task.WhenAll(first.Probe("window.checkViewerSource(true,false)"),
             second.Probe("window.checkViewerSource(true,false); window.checkViewerSource(false,false)"));
         await Expect("end synthetic feeds", $"{visible} && [...peers.values()].every(p=>!p.remote.camera&&!p.remote.screen)",

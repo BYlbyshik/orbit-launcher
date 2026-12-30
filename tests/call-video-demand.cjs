@@ -150,6 +150,57 @@ test('the grid requests every camera but only the selected share, and keeps expl
   assert.equal(a.control.packets.length, sent);
 });
 
+test('background sound follows only the selected share, keeps legacy fallback and honors explicit stop', () => {
+  const call = fixture(), a = call.add('a'), b = call.add('b');
+  a.receive({ listen: false });
+  call.run('prefs.screenBackground = true; updateScreenMixer()');
+  assert.deepEqual([demand(a), demand(b)], ['CSA', 'C--']);
+  call.visible(false);
+  assert.deepEqual([demand(a), demand(b)], ['--A', '---']);
+  assert.equal(JSON.parse(a.publishedMedia).listen, true);
+  assert.equal(a.screenAudio.paused, false);
+  assert.equal(b.screenAudio.paused, true);
+  call.screenChoices.get('b').click();
+  assert.deepEqual([demand(a), demand(b)], ['---', '-SA']);
+  assert.ok(a.screenAudio.paused && !b.screenAudio.paused);
+  b.receive({ listen: false });
+  assert.equal(demand(b), '--A');
+  call.run('prefs.screenVolume = 0; updateScreenMixer()');
+  assert.equal(demand(b), '---');
+  assert.ok(b.screenAudio.paused);
+  call.run('prefs.screenVolume = 53; updateScreenMixer()');
+  assert.equal(demand(b), '--A');
+  call.run('phoneMic = peers.get("a").screenAudio.srcObject');
+  call.refreshStage();
+  assert.equal(demand(b), '---');
+  call.run('phoneMic = null');
+  call.visible(true);
+  b.screenSlot.subscription.click();
+  call.hidden(true);
+  assert.deepEqual([demand(a), demand(b)], ['---', '---']);
+  assert.ok(a.screenAudio.paused && b.screenAudio.paused);
+});
+
+test('audio-only subscribers receive no screen frames and cannot resume after stop', async () => {
+  const call = fixture(), peer = call.add('a', false, false);
+  call.run('localDisplay = peers.get("a").screen.srcObject; localDisplay.getTracks().push(peers.get("a").screenAudio.srcObject.getAudioTracks()[0])');
+  const sound = { receivingScreen: false, watchingScreen: true };
+  peer.receive(sound);
+  await call.settle();
+  assert.equal(peer.screenAudioSender.track, null);
+  peer.receive({ ...sound, listen: true });
+  await call.settle();
+  assert.equal(peer.screenAudioSender.track.id, 'a-screen-audio');
+  assert.equal(peer.screenSender.track, null);
+  peer.receive({ ...sound, listen: true, watchingScreen: false });
+  await call.settle();
+  assert.equal(peer.screenAudioSender.track, null);
+  call.run('localDisplay = null');
+  peer.receive({ ...sound, listen: true });
+  await call.settle();
+  assert.equal(peer.screenAudioSender.track, null);
+});
+
 test('hidden PC requests only the phone viewer choice, even before a track has arrived', () => {
   const call = fixture(), a = call.add('a'), b = call.add('b');
   a.screenSlot.subscription.click();

@@ -165,6 +165,34 @@ test('screen audio fades in and hiding stops it immediately', async () => {
   assert.equal(events.has(2), false);
 });
 
+test('screen volume follows the slider through a fade and background audio needs no animation frames', async () => {
+  const frames = new Map();
+  const scope = vm.createContext({
+    performance: { now: () => 10 },
+    requestAnimationFrame: callback => { frames.set(1, callback); return 1; },
+    cancelAnimationFrame: id => frames.delete(id)
+  });
+  const control = vm.runInContext(source + '\n({ playCallScreenAudio, stopCallScreenAudio })', scope);
+  const player = { paused: true, volume: 1, plays: 0,
+    async play() { this.paused = false; this.plays++; }, pause() { this.paused = true; } };
+  control.playCallScreenAudio(player, undefined, .76);
+  await Promise.resolve();
+  control.playCallScreenAudio(player, undefined, .24);
+  frames.get(1)(135);
+  assert.equal(player.volume, .12);
+  control.playCallScreenAudio(player, undefined, .47, true);
+  assert.equal(player.volume, .47);
+  assert.equal(frames.size, 0);
+  control.playCallScreenAudio(player, undefined, .72);
+  assert.equal(player.volume, .72);
+  assert.equal(player.plays, 1);
+  control.stopCallScreenAudio(player);
+  control.playCallScreenAudio(player, undefined, .56, true);
+  await Promise.resolve();
+  assert.equal(player.volume, .56);
+  assert.equal(frames.size, 0);
+});
+
 test('phone bridge advertises only the requested screen media', () => {
   const bridgeSource = readFileSync(path.join(__dirname, '../Assets/LocalCall/call-phone-voice.js'), 'utf8');
   const CallPhoneVoice = vm.runInNewContext(bridgeSource + '\nCallPhoneVoice', {});

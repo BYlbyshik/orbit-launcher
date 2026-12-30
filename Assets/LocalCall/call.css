@@ -244,6 +244,54 @@ p, #status { color: var(--muted); line-height: 1.4; }
   cursor: zoom-out;
 }
 .screen-video[data-expanded] .screen-expand { right: 18px; bottom: 18px; }
+#screenMixer {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: min(247px, calc(100% - 16px));
+  padding: 4px 5px 4px 11px;
+  border: 1px solid #ffffff30;
+  border-radius: 20px;
+  color: #fff;
+  background: #10141fea;
+  box-shadow: 0 2px 12px #0002;
+  transition: opacity .16s ease;
+}
+#screenMixer input { flex: 1; cursor: pointer; }
+#quickScreenValue { min-width: 32px; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; }
+#quickScreenBackground {
+  flex: none;
+  min-height: 27px;
+  padding: 3px 9px;
+  gap: 5px;
+  font-size: 12px;
+  border-radius: 16px;
+  color: #fff;
+  background: #ffffff13;
+  border: 1px solid #ffffff24;
+}
+#quickScreenBackground .icon { font-size: 13px; }
+#quickScreenBackground:hover { border-color: #ffffff88; }
+#quickScreenBackground[aria-pressed=true] { color: var(--ink); background: var(--accent); }
+@media (hover: hover) {
+  .screen-video:not(:hover):not(:focus-within) #screenMixer { opacity: 0; pointer-events: none; }
+}
+.screen-listening {
+  padding: 12px 14px;
+  margin-bottom: 15px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.screen-listening .setting-label { color: var(--text); font-weight: 600; }
+.screen-listening input[type=range] { margin: 8px 0 12px; }
+.screen-background { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.screen-background input { margin: 0; }
+#screenBackgroundHint { margin: 5px 0 0 21px; font-size: 12px; line-height: 1.45; color: var(--muted); }
 
 .voice {
   align-self: center;
