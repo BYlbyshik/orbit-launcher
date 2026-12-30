@@ -34,6 +34,7 @@ final class MobileCoordination extends MobileResume.Host {
     final NetworkSession host;
     private final String slot;
     private final MobileResume resume;
+    private final ChatPeerLinks links;
     private final Map<String,Peer> peers = new LinkedHashMap<>();
     private final Map<String,Pending> waiting = new HashMap<>();
     private final Map<String,String> offered = new HashMap<>();
@@ -76,6 +77,7 @@ final class MobileCoordination extends MobileResume.Host {
         this.host=host;
         this.slot=slot;
         store=new MobileBotStore(host.context());
+        links=new ChatPeerLinks(this,slot);
         resume=new MobileResume(this);
         disk.execute(()->{
             byte[] data=null;
@@ -165,6 +167,17 @@ final class MobileCoordination extends MobileResume.Host {
         catch (Exception impossible) { throw new IllegalStateException(); }
     }
     boolean bound(String id) { return peers.containsKey(id) && peers.get(id).remote!=null; }
+    ChatPeerLinks chatLinks() { return loaded && !corrupt && valid() ? links : null; }
+    String directoryContact(String id) {
+        var p=peers.get(id);
+        return p==null ? "" : p.contact;
+    }
+    String directoryMember(String contact) {
+        if (!ChatPeerIndex.contactId(contact)) return "";
+        for (var entry:peers.entrySet())
+            if (contact.equals(entry.getValue().contact)) return entry.getKey();
+        return "";
+    }
     @Override boolean savedContact(String id) { return peers.containsKey(id) && !peers.get(id).contact.isEmpty(); }
     boolean paused(String id) { return peers.containsKey(id) && peers.get(id).paused; }
     boolean waiting(String id) { return waiting.containsKey(id); }
@@ -250,6 +263,10 @@ final class MobileCoordination extends MobileResume.Host {
             for (var entry:deferredContacts.entrySet())
                 linked(entry.getValue()[0],entry.getKey(),entry.getValue()[1]);
             deferredContacts.clear();
+            links.load();
+            // The local contact page may already be visible when the secure
+            // directory finishes loading. Don't wait for the next network poll.
+            ui.post(OrbitChatPeers::changed);
             if (!pauseOnLoad.isEmpty()) {
                 for (String id:pauseOnLoad) if (member(id)!=null) peer(id).paused=true;
                 pauseOnLoad.clear();
@@ -291,11 +308,16 @@ final class MobileCoordination extends MobileResume.Host {
     private void storageFailure() {
         if (closed) return;
         corrupt=true;
+        ui.post(OrbitChatPeers::changed);
         enabled=false;
         stop();
         show("Не удалось открыть или сохранить защищённый профиль. Сбросьте координацию и привяжите бота заново.");
     }
     void erase() {
+        links.clear();
+        eraseSettings();
+    }
+    private void eraseSettings() {
         disk.execute(()->{
             try { store.remove(slot); }
             catch (Exception failed) { ui.post(this::storageFailure); }
@@ -443,7 +465,7 @@ final class MobileCoordination extends MobileResume.Host {
             for (var id:peers.keySet()) resume.forget(id);
             // Removing the Telegram account does not discard the separate
             // directory identity or a user's explicit pause for a LAN peer.
-            if (peers.isEmpty()) erase();
+            if (peers.isEmpty()) eraseSettings();
             else save(null);
         } else save(null);
         show("Координация выключена");
@@ -595,6 +617,7 @@ final class MobileCoordination extends MobileResume.Host {
         }
     }
     private void remove(String id) {
+        links.forget(id);
         resume.interrupt(id);
         resume.forget(id);
         pauseOnLoad.remove(id);
@@ -617,7 +640,10 @@ final class MobileCoordination extends MobileResume.Host {
             if (!id.equals(entry.getKey()) && contact.equals(entry.getValue().contact)) return;
         var p=peer(id);
         if (!p.contact.isEmpty() && !p.contact.equals(contact)) return;
+        boolean changed=!contact.equals(p.contact);
         p.contact=contact;
+        links.confirmed(id,contact);
+        if (changed) ui.post(OrbitChatPeers::changed);
         p.paused=false;
         save(null);
     }
@@ -648,6 +674,7 @@ final class MobileCoordination extends MobileResume.Host {
             return;
         }
         if (loaded && !corrupt) {
+            links.prune();
             boolean changed=false;
             for (String id:new ArrayList<>(peers.keySet())) {
                 if (member(id)!=null) continue;

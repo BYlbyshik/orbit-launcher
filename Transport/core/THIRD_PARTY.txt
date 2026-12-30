@@ -2,6 +2,13 @@ Orbit Network Lab / Third-party notices
 
 Android builds use a local copy of github.com/wlynxg/anet without access to the private IPv6 zone caches. See Build.ps1.
 
+Android TCP port forwarding
+github.com/noisysockets/netstack v0.9.0 (gVisor userspace network stack)
+Copyright The gVisor Authors and Noisy Sockets contributors.
+github.com/google/btree v1.1.2
+Copyright 2014 Google Inc.
+Both are licensed under the Apache License, Version 2.0, reproduced below.
+
 Go runtime
 Copyright 2009 The Go Authors.
 

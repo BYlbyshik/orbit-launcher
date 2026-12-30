@@ -11,14 +11,18 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 import lab.orbit.net.Lab;
 
@@ -37,13 +41,15 @@ final class NetworkSession implements NetworkDiscovery.Host {
     }
 
     boolean hasPeer(String profile, String id, String ticket, boolean media) {
-        if (!ready || slot == null || !slot.equals(profile) || id == null || id.isEmpty() || ticket == null) return false;
+        if (!ready || slot == null || !slot.equals(profile) || ticket == null || !MobileCoordination.managed(latest)
+                || !MobileCoordinationWire.id(id) || id.equals(latest.optString("Self"))) return false;
         var members = array(latest, "Members");
         for (int i = 0; i < members.length(); i++) {
             var row = members.optJSONObject(i);
             if (row == null || !id.equals(row.optString("ID")) || !ticket.equals(row.optString("Ticket"))) continue;
-            if (media) return row.optBoolean("Linked") && row.optBoolean("MediaReady") && ticket.matches("[0-9a-f]{24}");
-            return row.optBoolean("Linked") || messages.containsKey(id);
+            if (!row.optBoolean("Approved")) return false;
+            if (row.optBoolean("Linked")) return MobileCoordinationWire.id(ticket) && (!media || row.optBoolean("MediaReady"));
+            return !media && ticket.isEmpty() && messages.containsKey(id);
         }
         return false;
     }
@@ -62,6 +68,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
     private final Context app;
     private final SharedPreferences prefs;
     private final File profiles;
+    private final NetworkChatHistory history;
     private final Runnable timer = this::poll;
     private int revision;
     private boolean reading;
@@ -76,6 +83,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
         this.app = app;
         profiles = app.getDir("orbit-networks", Context.MODE_PRIVATE);
         prefs = app.getSharedPreferences("orbit-networks-v1", Context.MODE_PRIVATE);
+        history = new NetworkChatHistory(app);
     }
 
     @Override public Context context() { return app; }
@@ -176,9 +184,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
         slot = directory = null;
         latest = new JSONObject();
         reading = sending = failed = false;
-        messages.clear();
-        received.clear();
-        unread.clear();
+        clearMessages();
         OrbitChatPeers.changed();
     }
 
@@ -240,13 +246,31 @@ final class NetworkSession implements NetworkDiscovery.Host {
     boolean idle() { return ready && !sending && !reading && discovery != null && !discovery.busy(); }
 
     private void run(String body, Runnable done) {
+        run(body, done, null, null);
+    }
+
+    private void run(String body, Runnable done, Line outbound, Consumer<String> sent) {
         ui.removeCallbacks(timer);
         boolean write = body != null && !body.isEmpty();
         if (write) sending = true;
         else reading = true;
         int previous = revision;
-        String path = directory;
+        String path = directory, profile = slot, identity = NetworkChatHistory.identity(latest);
         worker.execute(() -> {
+            if (outbound != null) {
+                String retry;
+                try { retry = history.previousSend(profile, identity, outbound); }
+                catch (RuntimeException error) { retry = STORAGE_ERROR; }
+                if (retry != null) {
+                    String result = retry;
+                    ui.post(() -> {
+                        if (previous == revision) sending = false;
+                        sent.accept(result);
+                        if (previous == revision) schedule();
+                    });
+                    return;
+                }
+            }
             JSONObject answer = null;
             try {
                 if (body != null || new File(path).mkdirs() || new File(path).isDirectory()) {
@@ -255,8 +279,14 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 }
             } catch (JSONException | RuntimeException | LinkageError ignored) { }
             var value = answer;
+            boolean accepted = outbound != null && value != null && MobileCoordination.managed(value)
+                    && identity.equals(NetworkChatHistory.identity(value)) && "".equals(value.optString("Error", null));
+            var changes = syncHistory(profile, value, body == null, accepted ? outbound : null);
             ui.post(() -> {
-                if (previous != revision) return;
+                if (previous != revision) {
+                    if (sent != null) sent.accept(accepted ? "" : DISCONNECTED);
+                    return;
+                }
                 if (write) sending = false;
                 else reading = false;
                 if (value == null || !value.has("Room")) {
@@ -264,9 +294,11 @@ final class NetworkSession implements NetworkDiscovery.Host {
                     ready = false;
                     if (coordination != null) coordination.close();
                     coordination = null;
+                    clearMessages();
                     OrbitChatPeers.changed();
                     NetworkVpnService.end(app);
                     refresh();
+                    if (sent != null) sent.accept(DISCONNECTED);
                     return;
                 }
                 latest = value;
@@ -281,9 +313,13 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 if (discovery == null) discovery = new NetworkDiscovery(this);
                 if (coordination == null && MobileCoordination.managed(latest))
                     coordination = new MobileCoordination(this, slot, room, latest.optString("Self"));
-                collect();
+                applyHistory(changes);
                 NetworkVpnService.observe(latest);
                 if (done != null) done.run();
+                if (sent != null) {
+                    String error = latest.optString("Error");
+                    sent.accept(accepted ? "" : error.isEmpty() ? DISCONNECTED : error);
+                }
                 if (previous != revision) return;
                 if (coordination != null) coordination.update();
                 discovery.update();
@@ -296,6 +332,11 @@ final class NetworkSession implements NetworkDiscovery.Host {
 
     void left() {
         if (coordination != null) coordination.erase();
+        String profile = slot;
+        worker.execute(() -> {
+            try { history.erase(profile); }
+            catch (RuntimeException error) { ui.post(() -> notice("Не удалось удалить переписку сети.")); }
+        });
         prefs.edit().remove(slot).remove("room." + slot).remove("restore." + slot).remove("offline." + slot).apply();
         open(fresh());
     }
@@ -306,38 +347,151 @@ final class NetworkSession implements NetworkDiscovery.Host {
     }
 
     static final class Line {
-        final String text;
+        final String peer, id, text;
+        final long time, sequence;
         final boolean self;
-        Line(String text, boolean self) { this.text = text; this.self = self; }
+        Line(String peer, String id, String text, long time, long sequence) {
+            this.peer = peer;
+            this.id = id;
+            this.text = text;
+            this.time = time;
+            this.sequence = sequence;
+            self = id.startsWith("out/");
+        }
     }
+    private static final String DISCONNECTED = "Соединение с собеседником изменилось. Проверьте подключение.";
+    private static final String STORAGE_ERROR = "Не удалось обновить историю чата на телефоне.";
     final Map<String, List<Line>> messages = new HashMap<>();
     final Map<String, Integer> unread = new HashMap<>();
-    private final Map<String, Boolean> received = new LinkedHashMap<>();
+    private final Set<String> more = new HashSet<>();
+    private boolean historyFailed;
     int messageVersion;
 
-    void forget(String id) { messages.remove(id); unread.remove(id); }
-    void append(String id, String text, boolean self) {
-        var lines = messages.computeIfAbsent(id, k -> new ArrayList<>());
-        if (lines.size() >= 64) lines.remove(0);
-        lines.add(new Line(text, self));
-        if (!self) unread.put(id, unread.getOrDefault(id, 0) + 1);
+    private void clearMessages() {
+        messages.clear();
+        unread.clear();
+        more.clear();
         messageVersion++;
     }
 
-    private void collect() {
-        collect("Messages", false);
-        collect("SentMessages", true);
+    // Native forget/revoke removes the member. sync() has already erased its
+    // stored rows before the successful action reaches the activity.
+    void forget(String id) {
+        if (messages.remove(id) != null) messageVersion++;
+        unread.remove(id);
+        more.remove(id);
     }
 
-    private void collect(String field, boolean self) {
-        var incoming = array(latest, field);
-        for (int i = 0; i < incoming.length(); i++) {
-            var line = incoming.optJSONObject(i);
-            if (line == null) continue;
-            String id = line.optString("Peer"), key = field + "/" + id + "/" + line.optString("ID");
-            if (received.put(key, true) != null) continue;
-            if (received.size() > 256) received.remove(received.keySet().iterator().next());
-            append(id, line.optString("Text"), self);
+    private NetworkChatHistory.Changes syncHistory(String profile, JSONObject value, boolean opening, Line sent) {
+        if (value == null || !value.has("Room")) return null;
+        try { return history.sync(profile, value, opening, sent); }
+        catch (RuntimeException error) {
+            history.reset();
+            return null;
         }
+    }
+
+    private void applyHistory(NetworkChatHistory.Changes changes) {
+        if (changes == null) {
+            clearMessages();
+            if (!historyFailed) notice(STORAGE_ERROR);
+            historyFailed = true;
+            return;
+        }
+        historyFailed = false;
+        if (changes.reset && !messages.isEmpty()) clearMessages();
+        for (String id : changes.removed) forget(id);
+        for (String id : changes.messages.keySet()) {
+            messages.put(id, changes.messages.get(id));
+            int count = changes.unread.get(id);
+            if (count == 0) unread.remove(id);
+            else unread.put(id, count);
+            if (changes.more.contains(id)) more.add(id);
+            else more.remove(id);
+            messageVersion++;
+        }
+    }
+
+    // Lists and lines are immutable. Never return another profile's cache or
+    // let a stale ticket address a new connection to the same member.
+    List<Line> snapshot(String profile, String id, String ticket) {
+        return hasPeer(profile, id, ticket, false) ? messages.getOrDefault(id, Collections.emptyList())
+                : Collections.emptyList();
+    }
+
+    boolean hasOlder(String profile, String id, String ticket) {
+        return hasPeer(profile, id, ticket, false) && more.contains(id);
+    }
+
+    void loadOlder(String profile, String id, String ticket, Runnable done) {
+        if (!hasOlder(profile, id, ticket)) { done.run(); return; }
+        editHistory(id, 0, null, error -> {
+            if (!error.isEmpty()) notice(error);
+            done.run();
+        });
+    }
+
+    void markRead(String profile, String id, String ticket) {
+        if (hasPeer(profile, id, ticket, false)) markRead(id);
+    }
+
+    private void markRead(String id) {
+        var lines = messages.get(id);
+        if (lines == null || lines.isEmpty() || unread.remove(id) == null) return;
+        // A poll may be ahead of this write on the worker. Only mark through
+        // the last line actually visible at the time of this call.
+        editHistory(id, lines.get(lines.size() - 1).sequence, null, error -> {
+            if (!error.isEmpty()) notice(error);
+        });
+    }
+
+    void delete(String profile, String id, String ticket, String lineId, Consumer<String> done) {
+        for (var line : snapshot(profile, id, ticket)) if (line.id.equals(lineId)) {
+            editHistory(id, 0, lineId, done);
+            return;
+        }
+        done.accept("Сообщение уже недоступно.");
+    }
+
+    private void editHistory(String id, long through, String delete, Consumer<String> done) {
+        int previous = revision;
+        String profile = slot, scope = NetworkChatHistory.identity(latest);
+        worker.execute(() -> {
+            NetworkChatHistory.Changes changes;
+            try { changes = history.edit(profile, scope, id, through, delete); }
+            catch (RuntimeException error) {
+                history.reset();
+                ui.post(() -> done.accept(STORAGE_ERROR));
+                return;
+            }
+            ui.post(() -> {
+                if (changes == null || previous != revision || !ready || !scope.equals(NetworkChatHistory.identity(latest))) {
+                    done.accept(DISCONNECTED);
+                    return;
+                }
+                applyHistory(changes);
+                done.accept("");
+                if (screen != null) screen.update(false);
+                OrbitChatPeers.changed();
+            });
+        });
+    }
+
+    void sendText(String profile, String id, String ticket, String text, String requestId, Consumer<String> done) {
+        if (!hasPeer(profile, id, ticket, false) || ticket.isEmpty()) { done.accept(DISCONNECTED); return; }
+        if (sending) { done.accept("Канал занят. Повторите отправку чуть позже."); return; }
+        if (text == null || text.trim().isEmpty() || text.length() > 1000) {
+            done.accept("Введите текст до 1000 символов.");
+            return;
+        }
+        String key = requestId == null ? "" : requestId.replace("-", "").toLowerCase(Locale.ROOT);
+        if (!MobileCoordinationWire.nonce(key)) { done.accept("Некорректный номер сообщения."); return; }
+        var line = new Line(id, "out/" + key, text, System.currentTimeMillis(), 0);
+        try {
+            String payload = new JSONObject().put("ID", key).put("Text", text).toString();
+            var request = command("text", "Ticket", ticket, "Peer", id, "Code", payload);
+            if (coordination != null && !coordination.manual(request)) { done.accept(DISCONNECTED); return; }
+            run(request.toString(), null, line, done);
+        } catch (JSONException e) { done.accept("Не удалось отправить сообщение."); }
     }
 }

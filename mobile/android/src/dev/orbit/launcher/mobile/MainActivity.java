@@ -359,7 +359,7 @@ public final class MainActivity extends Activity {
         super.onPostResume();
         if (!MobileEdition.CHAT) return;
         if (!busy && MobileConnections.takeChatsRequest()) {
-            if (localVisible && localChatScreen != null) localChatScreen.showInbox();
+            if (localVisible && localChatScreen != null) localChatScreen.showRequestedChat();
             else openLocalChats();
         }
         var action = incomingCallAction;
@@ -1590,6 +1590,7 @@ public final class MainActivity extends Activity {
         syncLocalAvailability();
         localChatScreen.active(foreground);
         draw();
+        if (foreground) localChatScreen.showRequestedChat();
     }
 
     private void leaveLocalChats() {

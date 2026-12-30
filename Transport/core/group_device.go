@@ -14,6 +14,9 @@ type groupDevice struct {
 	// Android establishes a fixed list of /32 routes in VpnService. The
 	// Windows adapter instead receives incremental route updates in output.
 	fixed map[string]string // member ID -> verified edge ticket
+	// A mobile HTTP gateway borrows one verified route. Its IP packets
+	// terminate in an isolated userspace stack, never an OS interface.
+	port *mobilePort
 }
 
 // Route commands always go through, but packets expire with this particular
@@ -46,6 +49,9 @@ func (p *groupPeer) setRoute(on bool) {
 // Propagate only this computer's permission. A remote "up" can never grant
 // a local route or open an adapter. Both sides must be online and opt in.
 func (g *groupService) publishVPN(p *groupPeer) {
+	if d := g.device; d != nil && d.port != nil && d.fixed[p.remote.ID] != p.id {
+		return // Do not publish even an "up" to non-selected members.
+	}
 	if d := g.device; d != nil && d.fixed != nil && (d.fixed[p.remote.ID] == p.id) != g.profile.vpnAllowed(p.remote.ID) {
 		// Consent changed while Android was showing or using this interface.
 		// Require a fresh VpnService descriptor before publishing new routes.
@@ -78,7 +84,15 @@ func (g *groupService) route(p *groupPeer, on bool) {
 		!p.up || !g.profile.vpnAllowed(p.remote.ID) || !p.checks("", true)) {
 		return
 	}
+	if d := g.device; d != nil && d.port != nil && !on {
+		// Revocation ends this gateway, including all pending HTTP requests.
+		g.stopDevice()
+		return
+	}
 	p.setRoute(on)
+	if d := g.device; d != nil && d.port != nil {
+		d.port.connected.Store(true)
+	}
 	if d := g.device; d != nil && d.dev != nil && d.fixed == nil {
 		command := make([]byte, 20)
 		if on {
@@ -123,10 +137,16 @@ func (g *groupService) stopDevice() {
 	if d := g.device; d != nil {
 		g.device = nil
 		d.stop()
+		if d.port != nil {
+			d.port.stopListening()
+		}
 		if d.dev != nil {
 			go d.dev.Close()
 		}
 		for _, p := range g.peers {
+			if d.port != nil && d.fixed[p.remote.ID] != p.id {
+				continue
+			}
 			p.setRoute(false)
 			if p.connected() && !p.send("down", nil) {
 				p.pipe.stop()

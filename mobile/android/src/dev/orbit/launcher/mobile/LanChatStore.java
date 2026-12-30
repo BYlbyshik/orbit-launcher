@@ -555,7 +555,7 @@ final class LanChatStore extends SQLiteOpenHelper {
         boolean more;
         try (var rows = getReadableDatabase().rawQuery("SELECT list.id,list.title,list.kind,list.state, " +
                 "COALESCE(MAX(m.stamp),0) AS updated, COALESCE(SUM(m.unread),0) AS unread FROM " +
-                "(SELECT id,COALESCE(alias,title) AS title,0 AS kind,blocked AS state FROM contacts UNION ALL " +
+                "(SELECT id,COALESCE(NULLIF(alias,''),title) AS title,0 AS kind,blocked AS state FROM contacts UNION ALL " +
                 "SELECT conversation,title,1,state FROM rooms WHERE state<>2) list " +
                 "LEFT JOIN messages m ON m.conversation=list.id GROUP BY list.id ORDER BY " +
                 "CASE WHEN list.kind=1 AND list.state=0 THEN 0 ELSE 1 END,updated DESC,list.title COLLATE NOCASE,list.id LIMIT ? OFFSET ?",
@@ -583,7 +583,7 @@ final class LanChatStore extends SQLiteOpenHelper {
         boolean group = conversation.startsWith(LanGroup.PREFIX);
         boolean more;
         try (var rows = getReadableDatabase().rawQuery("SELECT m.sequence,m.text,m.stamp,m.outgoing,m.delivered,m.unread, " +
-                "COALESCE(c.alias,c.title),p.state,(SELECT MIN(t.state) FROM attachment_targets t WHERE t.message=m.sequence), " +
+                "COALESCE(NULLIF(c.alias,''),c.title),p.state,(SELECT MIN(t.state) FROM attachment_targets t WHERE t.message=m.sequence), " +
                 "(SELECT COUNT(*) FROM attachment_targets t WHERE t.message=m.sequence AND t.state=2), " +
                 "(SELECT COUNT(*) FROM attachment_targets t WHERE t.message=m.sequence),p.voice,p.length,p.audio_name,p.file_name FROM messages m " +
                 "LEFT JOIN contacts c ON c.id=m.peer LEFT JOIN attachments p ON p.message=m.sequence " +

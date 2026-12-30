@@ -100,7 +100,8 @@
   const conversation = () => {
     const active = live.classList.contains('active');
     document.documentElement.classList.toggle('mobileConversation', active);
-    document.title = active ? 'Чат · Orbit' : 'Сети · Orbit';
+    if (grouped && active && !live.classList.contains('showAttachments')) live.classList.add('showAttachments');
+    document.title = active ? (grouped ? 'Звонки и файлы · Orbit' : 'Чат · Orbit') : 'Сети · Orbit';
     if (!active && live.classList.contains('showAttachments')) {
       live.classList.remove('showAttachments');
       attach.setAttribute('aria-expanded', 'false');

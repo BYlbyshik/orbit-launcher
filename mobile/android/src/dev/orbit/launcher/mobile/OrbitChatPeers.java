@@ -1,6 +1,5 @@
 package dev.orbit.launcher.mobile;
 
-import android.content.Intent;
 import android.widget.Toast;
 
 import java.util.ArrayList;
@@ -52,9 +51,21 @@ final class OrbitChatPeers {
 
     final String name, detail, session, profile, peer;
     final int unread;
-    final boolean media;
+    final boolean media, mediaReady;
+    final String room;
+    String lanId = "";
+
+    String key() { return "network/" + profile + "/" + room + "/" + peer; }
+    boolean online() { return !session.isEmpty(); }
+    boolean current() {
+        var group = NetworkSession.current();
+        return group != null && room.equals(group.state().optString("Room"))
+                && group.hasPeer(profile, peer, session, false);
+    }
     private OrbitChatPeers(String name, String detail, int unread, String session,
-                           String profile, String peer, boolean media) {
+                           String profile, String room, String peer, boolean mediaReady, boolean media) {
+        this.room = room;
+        this.mediaReady = mediaReady;
         this.name = name;
         this.detail = detail;
         this.unread = unread;
@@ -67,9 +78,10 @@ final class OrbitChatPeers {
     static List<OrbitChatPeers> snapshot() {
         var list = new ArrayList<OrbitChatPeers>();
         if (paired()) list.add(new OrbitChatPeers("Собеседник Orbit", "В сети  ·  Чат, звонки и файлы",
-                directUnread, direct, "", "", false));
+                directUnread, direct, "", "", "", false, false));
         var group = NetworkSession.current();
-        if (group == null || !group.ready) return list;
+        if (group == null || !group.ready || !MobileCoordination.managed(group.state()) ||
+                group.coordination != null && group.coordination.loading()) return list;
         var state = group.state();
         var members = NetworkSession.array(state, "Members");
         for (int i = 0; i < members.length(); i++) {
@@ -78,14 +90,15 @@ final class OrbitChatPeers {
             String id = member.optString("ID"), ticket = member.optString("Ticket");
             if (id.isEmpty() || id.equals(state.optString("Self"))) continue;
             boolean linked = member.optBoolean("Linked");
-            if (!linked && !group.messages.containsKey(id)) continue;
+            if (!member.optBoolean("Approved") || !MobileCoordinationWire.id(id)) continue;
+            if (linked ? !MobileCoordinationWire.id(ticket) : !ticket.isEmpty() || !group.messages.containsKey(id)) continue;
             boolean media = linked && member.optBoolean("MediaReady");
             String status = !linked ? "Нет соединения" :
                     media && member.optBoolean("IncomingCall") ? "Входящий звонок" :
                     media && member.optBoolean("IncomingFile") ? "Входящий файл" :
                     member.optBoolean("Active") ? "В сети  ·  VPN" : "В сети  ·  Orbit Network";
             list.add(new OrbitChatPeers(member.optString("Name"), status + "  ·  " + state.optString("Name"),
-                    group.unread.getOrDefault(id, 0), ticket, group.profileId(), id,
+                    group.unread.getOrDefault(id, 0), ticket, group.profileId(), state.optString("Room"), id, media,
                     media && (member.optBoolean("IncomingCall") || member.optBoolean("IncomingFile"))));
         }
         return list;
@@ -97,28 +110,21 @@ final class OrbitChatPeers {
             var x = a.get(i);
             var y = b.get(i);
             if (!x.session.equals(y.session) || !x.profile.equals(y.profile) || !x.peer.equals(y.peer) ||
+                    !x.lanId.equals(y.lanId) || !x.room.equals(y.room) || x.mediaReady != y.mediaReady ||
                     !x.name.equals(y.name) || !x.detail.equals(y.detail) || x.unread != y.unread || x.media != y.media)
                 return false;
         }
         return true;
     }
 
+    void openMedia(MainActivity host) {
+        if (mediaReady && current()) GroupConversationActivity.open(host, profile, peer, session);
+        else Toast.makeText(host, "Канал звонков и файлов пока недоступен.", Toast.LENGTH_SHORT).show();
+    }
+
     void open(MainActivity host) {
-        if (profile.isEmpty()) {
-            if (paired() && direct.equals(session)) { host.openDirect(); return; }
-        } else {
-            var group = NetworkSession.current();
-            if (group != null && group.hasPeer(profile, peer, session, false)) {
-                if (media && group.hasPeer(profile, peer, session, true)) {
-                    GroupConversationActivity.open(host, profile, peer, session);
-                    return;
-                }
-                host.startActivity(new Intent(host, NetworkActivity.class)
-                        .putExtra("chatProfile", profile).putExtra("chatPeer", peer).putExtra("chatTicket", session)
-                        .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
-                return;
-            }
-        }
+        if (profile.isEmpty() && paired() && direct.equals(session)) { host.openDirect(); return; }
+        if (!profile.isEmpty() && current()) { MobileConnections.conversation(host, this); return; }
         Toast.makeText(host, "Подключение изменилось. Выберите собеседника ещё раз.", Toast.LENGTH_SHORT).show();
         changed();
     }

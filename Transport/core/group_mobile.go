@@ -30,6 +30,12 @@ type mobileGroupState struct {
 	Session string
 	Routes  []string
 	MTU     int
+	Port    *mobilePortState `json:",omitempty"`
+}
+
+type mobileRequest struct {
+	groupRequest
+	LocalPort, RemotePort int
 }
 
 func (m *mobileGroup) closePanel() {
@@ -116,7 +122,7 @@ func (m *mobileGroup) command(folder, raw string, open bool) string {
 	if !filepath.IsAbs(folder) || len(folder) > 4096 || len(raw) > 32768 {
 		return ""
 	}
-	var req groupRequest
+	var req mobileRequest
 	if raw != "" && (open || json.Unmarshal([]byte(raw), &req) != nil) {
 		return ""
 	}
@@ -134,14 +140,16 @@ func (m *mobileGroup) command(folder, raw string, open bool) string {
 	defer g.mu.Unlock()
 	g.load()
 	if raw != "" {
-		// A descriptor from Android's VPN consent flow is mandatory. The
-		// legacy implicit "allow" must not bypass the per-member choice.
+		// OS routes require a descriptor from Android's VPN consent flow.
+		// The legacy implicit "allow" must not bypass the per-member choice.
 		switch {
+		case req.Action == "port-open" || req.Action == "port-close":
+			g.portCommand(req)
 		case req.Action == "start" || req.Action == "stop" ||
 			req.Action == "allow" && (g.pending == nil || !g.pending.recovery):
 			g.issue = "Выберите доступ для участника и управляйте VPN через Android."
 		default:
-			if !g.action(req) && g.issue == "" {
+			if !g.action(req.groupRequest) && g.issue == "" {
 				g.issue = "Проверьте код, срок приглашения и состояние соединения."
 			}
 		}
@@ -154,12 +162,31 @@ func (m *mobileGroup) command(folder, raw string, open bool) string {
 // the local routes. A new connection to the same member has a different ticket.
 func (m *mobileGroup) snapshot() mobileGroupState {
 	g := m.service
+	if d := g.device; d != nil && d.port != nil {
+		port := d.port.state
+		if g.mobilePortPeer(port.Peer, port.Ticket) == nil {
+			g.stopDevice()
+		}
+	}
 	state := mobileGroupState{groupView: g.view(), Routes: []string{}, MTU: ipMTU}
 	if state.Members == nil {
 		state.Members = []groupMemberView{}
 	}
 	if state.Hints == nil {
 		state.Hints = []groupHint{}
+	}
+	if d := g.device; d != nil && d.port != nil {
+		// This adapter is private to the gateway. Invalidate any outstanding
+		// Android VpnService consent ticket and never advertise OS routes.
+		m.fixed, m.session, m.started = nil, "", false
+		state.Active, state.Starting, state.Ready = false, false, false
+		for i := range state.Members {
+			state.Members[i].Active = false
+		}
+		port := d.port.state
+		port.Connected = d.port.connected.Load()
+		state.Port = &port
+		return state
 	}
 	fixed := make(map[string]string)
 	for _, peer := range state.Members {

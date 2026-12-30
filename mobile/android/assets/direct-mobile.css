@@ -64,7 +64,11 @@ summary { user-select:none }
   *,*::before,*::after { animation:none!important; transition:none!important }
 }
 
-/* The verified group route only hosts this member's chat and media.
+/* Network text lives in the native inbox. The member WebView hosts
+   calls and file transfers only; do not expose a second composer. */
+html[data-orbit-group=true] #live #chatPanel { display:none!important }
+
+/* The verified group route only hosts this member's media.
    Identity, disconnect and VPN controls belong to the native network page. */
 html[data-orbit-group=true] :is(#home,#openNetwork,#network,#hangup,#clear,#exchange,#verifyCard) {
   display:none!important

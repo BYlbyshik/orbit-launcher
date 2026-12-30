@@ -176,6 +176,12 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     String title() { return title; }
     String id() { return identity.id; }
 
+    boolean recentlyReached(String peer) {
+        return listening() && permitted(peer) != null && !callAddresses(peer, "").isEmpty();
+    }
+
+    // Chat display and block state only. Delivery and calls require permitted().
+    LanContact savedContact(String peer) { return peer == null ? null : contacts.get(peer); }
     LanContact callContact(String peer) { return permitted(peer); }
 
     private synchronized List<String> callAddresses(String peer, String source) {

@@ -4,7 +4,7 @@
 param(
     [string] $Folder = (Join-Path $PSScriptRoot '../dist'),
     [string] $Sdk = $env:ANDROID_SDK_ROOT,
-    [string] $Version = '3.0.16',
+    [string] $Version = '3.0.17',
     [string] $PreviousStable,
     [string] $PreviousPreview
 )
@@ -27,7 +27,7 @@ function Get-OrbitApkSigner([string] $File, [switch] $Legacy) {
 $previous = if ($PreviousPreview) { Get-OrbitApkSigner (Resolve-Path -LiteralPath $PreviousPreview).Path }
 $signed = if ($PreviousStable) { Get-OrbitApkSigner (Resolve-Path -LiteralPath $PreviousStable).Path }
 $preview = $Version -like '*-Preview.*'
-$code = switch ($Version) { '3.0.14-Preview.3' { 30142 } '3.0.15' { 30150 } '3.0.16' { 30160 } }
+$code = switch ($Version) { '3.0.14-Preview.3' { 30142 } '3.0.15' { 30150 } '3.0.16' { 30160 } '3.0.17' { 30170 } }
 $products = @(
     @{ file = 'Mobile'; label = 'Orbit Complete'; id = ''; chat = $true; pcVoice = $true },
     @{ file = 'Assistant'; label = 'Orbit Mobile'; id = '.assistant'; chat = $false; pcVoice = $false },

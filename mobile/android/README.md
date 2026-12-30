@@ -20,6 +20,24 @@ Orbit Mobile uses the camera to scan a pairing QR code. Its APK omits the native
 
 Orbit checks GitHub when opened, at most once per day per version unless you check manually. It downloads an update only when you request it. Orbit checks the release URL, size, SHA-256 digest, package ID, version name, increasing Android version code and signing history before Android asks for permission to install.
 
+## One inbox and browser access in 3.0.17
+
+Complete, Messenger and Classic use the phone's conversation screen for both local contacts and approved Orbit Network members. Open **Chats** or select **Chat** beside a member in **Networks**. Both routes lead to the same conversation when Orbit has a verified contact mapping. A display name, an IP address and a paired Telegram bot cannot prove that two accounts belong to the same person.
+
+For an older pairing, open the network conversation, choose **⋯ → Merge with contact** (**Объединить с контактом**), check both identities and confirm. **Separate chats** (**Разделить чаты**) undoes this local choice. This only changes your phone's view. It grants no permissions and sends no history to the contact. Group conversations, the PC assistant inbox and anonymous one-off sessions stay separate.
+
+- Text uses a recently verified LAN route when available. Otherwise, a connected Orbit Network member can receive text directly. A failed network send keeps the draft for retry.
+- The combined timeline interleaves local messages with network texts saved by this version. Old session-only messages that were already discarded cannot be recovered. The network history belongs to that network profile and member. Removing the member or leaving the network removes its local network history. Calls and file transfers use the available media controls.
+
+### Open one HTTP service from a phone
+
+1. On the remote PC, allow VPN for this phone, enable the Orbit adapter and make the service reachable at its Orbit IPv4 address. A service listening only on the PC's loopback address will not work.
+2. On the phone, go to **Networks → Member → Access** (**Сети → Доступ**), grant the member VPN permission and select **Partial VPN** (**Частичный VPN**). Turn off Orbit's full VPN on this phone first. The partial mode does not request the Android system VPN slot.
+3. Choose the phone's local port (1024–65535) and the service's port on the PC (1–65535). Tap **Open port**, then **Open** or **Copy** on the network card. For example, `http://127.0.0.1:18080/10.215.42.2:8080/` reaches port 8080 on the selected peer. `localhost` also works. Use your actual Orbit IP.
+4. Tap **Close port** when finished. Disconnecting or revoking access closes the listener. It does not reopen automatically after a reconnect.
+
+The listener binds to the phone's loopback interface. Other apps on the phone can reach it. Use a trusted service. One peer and one HTTP port are available at a time. HTTPS, WebSockets, browser credentials, cookies and external redirects are unsupported. Sites using root-relative assets may not render fully. Use full VPN for arbitrary applications or more complex web services.
+
 ## Customize the phone dashboard
 
 With Windows 3.0.15 and Android 3.0.16 or later, open **Phone → Panel → Grid, tiles and widgets** on the PC. In the Russian UI this is **Телефон → Панель → Сетка, плитки и виджеты**.

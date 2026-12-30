@@ -13,7 +13,7 @@ $null = New-Item -ItemType Directory -Path $work
 $package = 'dev.orbit.launcher.mobile'
 $suffix = if ($Edition -ne 'Complete') { '.' + $Edition.ToLowerInvariant() } else { '' }
 $target = if ($Isolated) { "$package$suffix.preview" } else { $package }
-$checks = 'LinkStoreChecks', 'ChatSendQueueChecks', 'LanTransferWatchChecks', 'LanCallRecoveryChecks',
+$checks = 'LinkStoreChecks', 'ChatSendQueueChecks', 'ChatPeerIndexChecks', 'LanTransferWatchChecks', 'LanCallRecoveryChecks',
     'LanDeliveryRetryChecks', 'LanGroupJoinRetryChecks', 'MobileCallRosterChecks', 'MobileReleaseChecks', 'MobileGridChecks', 'MobileThemeChecks'
 $files = foreach ($name in $checks) {
     $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "$name.java"))

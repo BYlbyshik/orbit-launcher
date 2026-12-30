@@ -151,11 +151,21 @@ final class NetworkDiscovery {
     }
     private void send(String peer,NetworkSignal signal) { send(peer,signal,ok->{}); }
 
-    private static final java.util.regex.Pattern CONTACT=java.util.regex.Pattern.compile("[0-9A-F]{64}");
+    // Keep blocked contacts visible in the merged chat even with LAN off.
+    // Only the permitted contact can be used to bind or communicate.
+    static LanContact savedContact(LanMessenger source,String peer) {
+        var lan=source==null ? messenger : source;
+        return ChatPeerIndex.contactId(peer) && lan!=null && !peer.equals(lan.id()) ? lan.savedContact(peer) : null;
+    }
+
+    static boolean knownContact(LanMessenger source,String peer) {
+        var saved=savedContact(source,peer);
+        return saved!=null && !saved.blocked;
+    }
+
     boolean trusted(String peer) {
         var lan=messenger;
-        return peer!=null && CONTACT.matcher(peer).matches() && current==this &&
-            lan!=null && lan.listening() && lan.callContact(peer)!=null;
+        return current==this && lan!=null && lan.listening() && knownContact(lan,peer);
     }
 
     void resume(String peer,String member,String data,Consumer<Boolean> done) {

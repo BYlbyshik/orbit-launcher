@@ -62,15 +62,11 @@ public final class NetworkActivity extends Activity {
     private LinearLayout body;
     private TextView error, time;
     private Dialog sheet;
-    private String page = "home", drawn = "", route = "", incoming = "", chatPeer = "", lastRoom = "";
-    private String requestedProfile, requestedPeer, requestedTicket;
-    private boolean fromInbox;
+    private String page = "home", drawn = "", route = "", incoming = "", lastRoom = "";
     private int directoryChanges;
-    private EditText draft, answer;
+    private EditText answer;
     private String answerTicket = "";
-    private LinearLayout transcript, composer;
     private int shownSeconds = -1;
-    private int drawnMessages = -1;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -96,17 +92,6 @@ public final class NetworkActivity extends Activity {
         });
         scroll.addView(stage, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        composer = new LinearLayout(this);
-        composer.setGravity(Gravity.CENTER_VERTICAL);
-        composer.setPadding(dp(16),dp(6),dp(16),dp(12));
-        composer.setVisibility(View.GONE);
-        var bar = new LinearLayout.LayoutParams(Math.min(dp(690), getResources().getDisplayMetrics().widthPixels), -2);
-        bar.gravity = Gravity.CENTER_HORIZONTAL;
-        root.addView(composer, bar);
-        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
-            int width = Math.min(dp(690), r-l);
-            if (width > 0 && width != bar.width) { bar.width = width; composer.setLayoutParams(bar); }
-        });
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         backdrop.addView(root, new FrameLayout.LayoutParams(-1,-1));
         setContentView(backdrop);
@@ -117,19 +102,7 @@ public final class NetworkActivity extends Activity {
 
     private void readIntent(Intent intent) {
         String code = intent == null ? null : intent.getStringExtra("code");
-        if (intent != null) {
-            requestedProfile = intent.getStringExtra("chatProfile");
-            requestedPeer = intent.getStringExtra("chatPeer");
-            requestedTicket = intent.getStringExtra("chatTicket");
-            intent.removeExtra("chatProfile");
-            intent.removeExtra("chatPeer");
-            intent.removeExtra("chatTicket");
-            intent.removeExtra("code");
-            if (requestedProfile == null && page.equals("chat")) {
-                fromInbox = false;
-                page = "home";
-            }
-        }
+        if (intent != null) intent.removeExtra("code");
         if (code != null && code.length() <= 30000) incoming = clean(code);
     }
     @Override protected void onNewIntent(Intent intent) {
@@ -165,8 +138,7 @@ public final class NetworkActivity extends Activity {
         if (sheet != null && sheet.isShowing()) sizeSheet();
     }
     @Override public void onBackPressed() {
-        if (page.equals("chat") && fromInbox) finish();
-        else if (!page.equals("home") && !page.equals("revoked")) navigate("home");
+        if (!page.equals("home") && !page.equals("revoked")) navigate("home");
         else finish();
     }
 
@@ -332,7 +304,6 @@ public final class NetworkActivity extends Activity {
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(body.getWindowToken(), 0);
         dismiss();
         page = next;
-        fromInbox = false;
         drawn = "";
         update(false);
     }
@@ -349,35 +320,23 @@ public final class NetworkActivity extends Activity {
     }
 
     private String signature(JSONObject s, JSONObject p) {
-        String key = session.profileId() + "/" + page + "/" + s.optString("Room") + (page.equals("chat") ? "/" + chatPeer : "");
-        // Directory updates and other rooms must not steal focus from the composer.
-        if (page.equals("chat")) {
-            var members = NetworkSession.array(s, "Members");
-            for (int i=0; i<members.length(); ++i) {
-                var m = members.optJSONObject(i);
-                if (m == null || !chatPeer.equals(m.optString("ID"))) continue;
-                return key + "/" + s.optString("Name") + "/" + m.optString("Name") + "/" + m.optString("Ticket")
-                        + "/" + m.optBoolean("Linked") + m.optBoolean("Active") + m.optBoolean("MediaReady")
-                        + m.optBoolean("IncomingCall") + m.optBoolean("IncomingFile");
-            }
-            return key + "/gone";
-        }
+        String key = session.profileId() + "/" + page + "/" + s.optString("Room");
         if (p != null) return key + "/" + p.optString("Ticket") + "/" + p.optString("Stage") + "/" +
                 p.optBoolean("Recovery") + "/" + p.optBoolean("Allowed") + "/" +
                 p.optBoolean("Bridged") + "/" + p.optString("ViaName") + "/" +
                 p.optBoolean("Local") + "/" + p.optBoolean("Remote") + "/" + p.optBoolean("Capable") + "/" +
                 p.optString("Verify") + "/" + p.optString("Session") + "/" + p.optString("PathHint") +
                 "/" + session.discovery.automatic(p.optString("Ticket")) + "/" + NetworkVpnService.inUse();
-        if (!page.equals("home") && !page.equals("chat") && !page.equals("coordination")) return key;
+        if (!page.equals("home") && !page.equals("coordination")) return key;
         var signature = new StringBuilder(key).append('/').append(s.optBoolean("Ready"))
-                .append(s.optBoolean("Active")).append(NetworkVpnService.inUse()).append(s.optString("Stun"))
+                .append(s.optBoolean("Active")).append(NetworkVpnService.inUse()).append(s.optString("Stun")).append(s.optJSONObject("Port"))
                 .append(s.optString("Alias")).append(s.optString("Name"))
                 .append(NetworkSession.array(s, "Hints")).append('/').append(directoryChanges);
         if (page.equals("home")) signature.append('/').append(NetworkSession.array(s, "Offers")).append(session.messageVersion)
                 .append(session.discovery.isPublishing()).append(session.discovery.busy())
                 .append(s.optBoolean("CanInvite")).append(s.optBoolean("NeedsApproval"))
                 .append(NetworkSession.array(s, "Forgotten"));
-        if (!page.equals("chat")) coordinationUi.signature(signature);
+        coordinationUi.signature(signature);
         var members = NetworkSession.array(s, "Members");
         for (int i = 0; i < members.length(); i++) {
             var m = members.optJSONObject(i);
@@ -386,7 +345,7 @@ public final class NetworkActivity extends Activity {
                     .append(m.optBoolean("Linked")).append(m.optBoolean("Allowed")).append(m.optBoolean("Remote")).append(m.optBoolean("Active"))
                     .append(m.optBoolean("MediaReady")).append(m.optBoolean("IncomingCall")).append(m.optBoolean("IncomingFile"))
                     .append(m.optBoolean("Approved")).append(m.optBoolean("CanRevoke")).append(m.optBoolean("Founder"));
-            if (!page.equals("chat")) coordinationUi.memberSignature(signature, m);
+            coordinationUi.memberSignature(signature, m);
         }
         return signature.toString();
     }
@@ -401,10 +360,6 @@ public final class NetworkActivity extends Activity {
             String key = session.failed ? "error" : "loading";
             if (drawn.equals(key)) return;
             drawn = key;
-            composer.removeAllViews();
-            composer.setVisibility(View.GONE);
-            draft = null;
-            transcript = null;
             body.removeAllViews();
             error.setVisibility(View.GONE);
             var card = card();
@@ -417,18 +372,6 @@ public final class NetworkActivity extends Activity {
             return;
         }
         if (!lastRoom.equals(s.optString("Room"))) { lastRoom = s.optString("Room"); page = "home"; dismiss(); }
-        if (requestedProfile != null) {
-            boolean valid = session.hasPeer(requestedProfile, requestedPeer, requestedTicket, false);
-            requestedProfile = null;
-            if (valid) {
-                if (!chatPeer.equals(requestedPeer)) draft = null;
-                chatPeer = requestedPeer;
-                page = "chat";
-                fromInbox = true;
-                incoming = "";
-                dismiss();
-            } else notice("Собеседник отключился. Проверьте подключение в сети.");
-        }
         if (s.optBoolean("Revoked")) {
             if (!page.equals("revoked")) { dismiss(); page = "revoked"; }
             pending = null;
@@ -436,7 +379,7 @@ public final class NetworkActivity extends Activity {
         }
         // A reconnect is owned by the session, not a second manual exchange.
         // Keep ongoing chats, configuration fields and their drafts untouched.
-        if (page.equals("chat") || coordinationUi.automaticTicket(pending)) pending = null;
+        if (coordinationUi.automaticTicket(pending)) pending = null;
         if (pending != null) page = "home";
         if (!incoming.isEmpty() && pending == null && incoming.startsWith("OG3.")) page = "join";
         String message = s.optString("Error");
@@ -452,24 +395,16 @@ public final class NetworkActivity extends Activity {
         if (!key.equals(drawn)) {
             boolean change = drawn.isEmpty() || !route.equals(pending == null ? page : pending.optString("Stage"));
             int top = change ? 0 : scroll.getScrollY();
-            String oldDraft = draft == null ? "" : draft.getText().toString();
             route = pending == null ? page : pending.optString("Stage");
             drawn = key;
-            boolean restoreFocus = draft != null && draft.hasFocus() && page.equals("chat");
-            draft = null;
-            transcript = null;
-            composer.removeAllViews();
-            composer.setVisibility(View.GONE);
             shownSeconds = -1;
             time = null;
             body.removeAllViews();
             if (page.equals("revoked")) revoked();
             else if (pending != null) pending(pending);
-            else if (page.equals("chat")) chat(oldDraft);
             else if (page.equals("coordination")) coordinationUi.show(body);
             else if (!page.equals("home")) form(page);
             else home();
-            if (restoreFocus && draft != null) draft.requestFocus();
             if (pending == null || !route.equals("offer")) { answer = null; answerTicket = ""; }
             if (change && ValueAnimator.areAnimatorsEnabled()) {
                 body.animate().cancel();
@@ -477,14 +412,13 @@ public final class NetworkActivity extends Activity {
                 body.setTranslationY(dp(7));
                 body.animate().alpha(1f).translationY(0).setDuration(155).start();
             }
-            if (!page.equals("chat")) scroll.post(() -> scroll.scrollTo(0, top));
+            scroll.post(() -> scroll.scrollTo(0, top));
         }
         if (time != null && pending != null) {
             int seconds = pending.optInt("Seconds");
             if (seconds != shownSeconds) time.setText(seconds > 0 ? String.format(Locale.ROOT, "Код действует ещё %d:%02d", seconds/60, seconds%60) : "Ждём соединения…");
             shownSeconds = seconds;
         }
-        if (transcript != null) fillTranscript();
     }
 
     private View orbit() {
@@ -627,7 +561,8 @@ public final class NetworkActivity extends Activity {
             ((LinearLayout.LayoutParams)card.getLayoutParams()).topMargin = dp(12);
             boolean vpn = NetworkVpnService.inUse(), approval = s.optBoolean("NeedsApproval");
             String route = s.optString("Stun").isEmpty() ? "Локальная сеть" : "Через интернет";
-            heading(card, (s.optBoolean("Active") ? "●  VPN включён" : vpn ? "VPN подключается…" : "VPN выключен")
+            var port = s.optJSONObject("Port");
+            heading(card, (port != null ? "Частичный VPN" : s.optBoolean("Active") ? "●  VPN включён" : vpn ? "VPN подключается…" : "VPN выключен")
                     + "   ·   " + route, s.optString("Name"));
             card.addView(hint(s.optString("Alias") + "   ·   " + (owner ? "Администратор" : approval ? "Нужна сверка" : "Участник")
                     + "   ·   ID " + tag(s.optString("Self"))));
@@ -645,7 +580,8 @@ public final class NetworkActivity extends Activity {
             var address = label(ip,16,PAPER,true);
             address.setGravity(Gravity.CENTER_VERTICAL);
             card.addView(row(address, button("Копировать IP",false,() -> copy(ip))));
-            if (vpn) card.addView(button("Выключить VPN",false,() -> NetworkVpnService.end(this)));
+            if (port != null) portStatus(card, port, s);
+            else if (vpn) card.addView(button("Выключить VPN",false,() -> NetworkVpnService.end(this)));
             else if (NetworkVpnService.Grant.read(s) != null)
                 card.addView(button("Включить VPN",true,this::requestVpn));
             if (!coordinationUi.automaticTicket(s.optJSONObject("Pending"))) {
@@ -767,9 +703,14 @@ public final class NetworkActivity extends Activity {
     }
 
     void openChat(String id) {
-        if (!id.equals(chatPeer)) draft = null;
-        chatPeer = id;
-        navigate("chat");
+        for (var peer : OrbitChatPeers.snapshot()) {
+            if (peer.profile.equals(session.profileId()) && peer.peer.equals(id)) {
+                dismiss();
+                MobileConnections.conversation(this, peer);
+                return;
+            }
+        }
+        notice("Собеседник недоступен. Проверьте подключение в сети.");
     }
 
     private void revoke(JSONObject member) {
@@ -802,17 +743,20 @@ public final class NetworkActivity extends Activity {
         person(card, member.optString("Name"), "ID " + tag(id) + (member.optBoolean("Founder") ? "  ·  Администратор" : ""),
                 member.optBoolean("Linked"));
         if (member.optBoolean("Approved")) {
-            card.addView(hint(allowed ? "VPN разрешён. Изменение доступа может остановить VPN на телефоне." :
-                    "Orbit Network без VPN. Настройки действуют на этом телефоне."));
+            card.addView(hint(allowed ? "VPN разрешён. Можно открыть один HTTP-сервис или включить VPN всей сети на главном экране." :
+                    "Orbit Network без VPN. Разрешите VPN для этого участника, чтобы выбрать частичный или полный режим."));
             if (allowed)
                 card.addView(button("Использовать Orbit Network", true, () -> {
                     dismiss();
                     send(session.command("vpn-off", "Peer", id, "Ticket", ticket), null);
                 }));
-            else card.addView(button("Разрешить полноценный VPN", false, () -> ask("Разрешить VPN?",
+            else card.addView(button("Разрешить VPN для участника", false, () -> ask("Разрешить VPN?",
                     "Когда вы оба включите VPN, участник «" + member.optString("Name") +
-                            "» получит доступ к сетевым службам телефона. Изменение доступа может остановить VPN.",
+                            "» получит доступ к сетевым службам телефона. Частичный режим открывает только выбранную службу ПК в браузере телефона.",
                     "Разрешить", () -> send(session.command("vpn-on", "Peer", id, "Ticket", ticket), null))));
+            if (allowed && member.optBoolean("Linked") && !NetworkVpnService.inUse() && state().optJSONObject("Port") == null)
+                card.addView(button("Частичный VPN  ·  Открыть порт", true, () -> portSetup(member)));
+            if (allowed && NetworkVpnService.inUse()) card.addView(hint("Для частичного режима сначала выключите полный VPN Orbit."));
             if (member.optBoolean("Active"))
                 card.addView(button("Копировать IP",false,() -> { copy(member.optString("Address")); dismiss(); }));
             card.addView(button("Восстановить по коду", false, () -> recoveryMenu(member)));
@@ -1127,6 +1071,92 @@ public final class NetworkActivity extends Activity {
                 "Peer",p.optString("Peer"),"Code",code),null);
     }
 
+    private void portSetup(JSONObject member) {
+        String peer = member.optString("ID"), ticket = member.optString("Ticket");
+        String room = state().optString("Room"), address = member.optString("Address");
+        var panel = card();
+        panel.addView(title("Частичный VPN"));
+        panel.addView(hint("Только HTTP  ·  " + member.optString("Name") + "  ·  " + address +
+                "\nНа ПК нужен включённый VPN Orbit и доступ к службе по сетевому адресу."));
+        var fields = new LinearLayout(this);
+        fields.setBaselineAligned(false);
+        var left = vertical();
+        var right = vertical();
+        var local = field(left, "Порт Orbit", "18080", "18080", 5);
+        var remote = field(right, "Порт на ПК", "8080", "", 5);
+        local.setInputType(InputType.TYPE_CLASS_NUMBER);
+        remote.setInputType(InputType.TYPE_CLASS_NUMBER);
+        local.setSingleLine(true);
+        remote.setSingleLine(true);
+        fields.addView(left, new LinearLayout.LayoutParams(0,-2,1));
+        var spacing = new LinearLayout.LayoutParams(0,-2,1);
+        spacing.leftMargin = dp(10);
+        fields.addView(right, spacing);
+        panel.addView(fields);
+        var preview = hint("");
+        panel.addView(preview);
+        var watch = new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence value, int a, int b, int c) {}
+            public void onTextChanged(CharSequence value, int start, int before, int count) {}
+            public void afterTextChanged(android.text.Editable text) {
+                preview.setText("http://127.0.0.1:" + (local.length() == 0 ? "…" : local.getText()) +
+                        "/" + address + ":" + (remote.length() == 0 ? "…" : remote.getText()) + "/");
+            }
+        };
+        local.addTextChangedListener(watch);
+        remote.addTextChangedListener(watch);
+        watch.afterTextChanged(null);
+        panel.addView(hint("Системный VPN телефона не меняется. Локальный порт доступен приложениям телефона, пока вы его не закроете. Выбирайте доверенную службу без авторизации."));
+        panel.addView(button("Открыть порт", true, () -> {
+            int from = readPort(local), to = readPort(remote);
+            if (from < 1024) { local.setError("От 1024 до 65535"); local.requestFocus(); return; }
+            if (to < 1) { remote.setError("От 1 до 65535"); remote.requestFocus(); return; }
+            if (!valid() || !room.equals(state().optString("Room")) || NetworkVpnService.inUse()
+                    || state().optJSONObject("Port") != null || !session.hasPeer(session.profileId(),peer,ticket,false)) {
+                dismiss();
+                notice("Настройки сети изменились. Выберите участника снова.");
+                return;
+            }
+            dismiss();
+            send(session.command("port-open", "Peer", peer, "Ticket", ticket, "LocalPort", from, "RemotePort", to), null);
+        }));
+        panel.addView(button("Отмена", false, this::dismiss));
+        present(panel);
+    }
+
+    private int readPort(EditText input) {
+        try {
+            int n = Integer.parseInt(input.getText().toString());
+            return n > 0 && n <= 65535 ? n : 0;
+        } catch (NumberFormatException e) { return 0; }
+    }
+
+    private void portStatus(LinearLayout card, JSONObject port, JSONObject s) {
+        var members = NetworkSession.array(s, "Members");
+        String peer = port.optString("Peer"), ticket = port.optString("Ticket");
+        for (int i = 0; i < members.length(); ++i) {
+            var member = members.optJSONObject(i);
+            if (member == null || !peer.equals(member.optString("ID")) || !ticket.equals(member.optString("Ticket"))) continue;
+            boolean ready = port.optBoolean("Connected");
+            String url = "http://127.0.0.1:" + port.optInt("LocalPort") + "/" + member.optString("Address")
+                    + ":" + port.optInt("RemotePort") + "/";
+            card.addView(label(member.optString("Name") + "  ·  " + (ready ? "Порт открыт" : "Ждём VPN на ПК"), 15, PAPER, true));
+            var endpoint = hint(url);
+            endpoint.setTextIsSelectable(true);
+            card.addView(endpoint);
+            var browser = button("Открыть", true, () -> {
+                if (!port.toString().equals(state().optString("Port"))) { notice("Соединение изменилось."); return; }
+                try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))); }
+                catch (RuntimeException e) { notice("Не найден браузер. Скопируйте ссылку."); }
+            });
+            browser.setEnabled(ready);
+            browser.setAlpha(ready ? 1f : .45f);
+            card.addView(row(browser, button("Копировать", false, () -> copy(url))));
+            break;
+        }
+        card.addView(button("Закрыть порт", false, () -> send(session.command("port-close", "Peer", peer, "Ticket", ticket), null)));
+    }
+
     private void requestVpn() {
         var grant = NetworkVpnService.Grant.read(state());
         if (grant == null || !valid()) return;
@@ -1159,110 +1189,5 @@ public final class NetworkActivity extends Activity {
         });
     }
 
-    private void chat(String text) {
-        var members = NetworkSession.array(state(),"Members");
-        JSONObject selected = null;
-        for (int i=0; i<members.length(); i++) {
-            var m = members.optJSONObject(i);
-            if (m != null && chatPeer.equals(m.optString("ID"))) selected = m;
-        }
-        if (selected == null) { page = "home"; home(); return; }
-        String id = chatPeer;
-        String ticket = selected.optString("Ticket");
-        boolean online = selected.optBoolean("Linked");
-        String profile = session.profileId();
-        var summary = card();
-        person(summary, selected.optString("Name"),
-                online ? state().optString("Name") + "  ·  История до выхода из сети" : "Нет соединения",
-                online, online ? selected.optBoolean("Active") ? "VPN активен" : "Orbit Network" : null);
-        var back = button("К сети", false, () -> navigate("home"));
-        if (online && selected.optBoolean("MediaReady")) {
-            String action = selected.optBoolean("IncomingCall") ? "Входящий звонок" :
-                    selected.optBoolean("IncomingFile") ? "Входящий файл" : "Звонки и файлы";
-            summary.addView(row(back, button(action, false,
-                    () -> GroupConversationActivity.open(this, profile, id, ticket))));
-        } else summary.addView(back);
-        body.addView(summary);
-        transcript = vertical();
-        drawnMessages = -1;
-        body.addView(transcript);
-        composer.setVisibility(View.VISIBLE);
-        draft = field(composer, null, "Сообщение…", text, 1000);
-        var input = draft;
-        input.setContentDescription("Сообщение");
-        input.setSelection(input.length());
-        input.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        input.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_SEND);
-        var send = button("↑",true,() -> {
-            String message = input.getText().toString().trim();
-            if (message.isEmpty()) return;
-            if (!session.hasPeer(profile, id, ticket, false)) {
-                notice("Собеседник отключился. Сообщение осталось в поле ввода.");
-                return;
-            }
-            try {
-                String payload = new JSONObject().put("ID",UUID.randomUUID().toString().replace("-","")).put("Text",message).toString();
-                send(session.command("text","Ticket",ticket,"Peer",id,"Code",payload), () -> {
-                    session.append(id,message,true);
-                    if (draft != null && id.equals(chatPeer) && profile.equals(session.profileId())
-                            && draft.getText().toString().trim().equals(message)) draft.setText("");
-                });
-            } catch (JSONException e) { notice("Не удалось отправить сообщение."); }
-        });
-        send.setTextSize(22);
-        send.setPadding(0,0,0,0);
-        send.setContentDescription("Отправить");
-        send.setEnabled(online);
-        if (!online) send.setAlpha(.45f);
-        var bounds = new LinearLayout.LayoutParams(dp(50),dp(50));
-        bounds.setMarginStart(dp(8));
-        composer.addView(send,bounds);
-        input.setOnEditorActionListener((view, action, event) -> {
-            if (action != EditorInfo.IME_ACTION_SEND) return false;
-            if (send.isEnabled()) send.performClick();
-            else notice("Нет соединения. Черновик остался в поле ввода.");
-            return true;
-        });
-    }
 
-    private void fillTranscript() {
-        if (drawnMessages == session.messageVersion) return;
-        boolean bottom = drawnMessages < 0 || !scroll.canScrollVertically(1);
-        drawnMessages = session.messageVersion;
-        session.unread.remove(chatPeer);
-        var lines = session.messages.get(chatPeer);
-        if (lines == null || lines.isEmpty()) {
-            if (transcript.getChildCount() == 1 && transcript.getChildAt(0).getTag() == null) return;
-            transcript.removeAllViews();
-            transcript.addView(hint("Начните разговор"));
-            return;
-        }
-        // The session keeps a rolling window. Reuse unchanged views, including
-        // repeated text, by matching the actual Line instance instead of text.
-        int removed = 0;
-        while (transcript.getChildCount() > 0 && transcript.getChildAt(0).getTag() != lines.get(0)) {
-            var first = transcript.getChildAt(0);
-            removed += first.getHeight() + ((LinearLayout.LayoutParams) first.getLayoutParams()).topMargin;
-            transcript.removeViewAt(0);
-        }
-        if (transcript.getChildCount() == lines.size()) return;
-        for (int i = transcript.getChildCount(); i < lines.size(); ++i) {
-            var line = lines.get(i);
-            var bubble = label(line.text,16,PAPER,false);
-            bubble.setTag(line);
-            bubble.setOnLongClickListener(view -> { copy(line.text); return true; });
-            bubble.setBackground(MobileConnections.glass(this, look, 17, line.self));
-            bubble.setPadding(dp(14),dp(9),dp(14),dp(9));
-            var params = new LinearLayout.LayoutParams(-2,-2);
-            params.gravity = line.self ? Gravity.END : Gravity.START;
-            params.topMargin = dp(7);
-            if (line.self) params.setMarginStart(dp(32)); else params.setMarginEnd(dp(32));
-            transcript.addView(bubble,params);
-        }
-        if (!bottom && removed > 0) scroll.scrollBy(0, -removed);
-        if (bottom) {
-            var current = transcript;
-            scroll.post(() -> { if (transcript == current) scroll.scrollTo(0,body.getHeight()); });
-        }
-    }
 }

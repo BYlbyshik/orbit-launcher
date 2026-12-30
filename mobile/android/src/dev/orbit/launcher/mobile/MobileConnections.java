@@ -75,14 +75,26 @@ final class MobileConnections {
         return open;
     }
 
-    static void chats(Activity host) {
+    private static OrbitChatPeers requestedConversation;
+
+    static OrbitChatPeers takeConversation() {
+        var peer = requestedConversation;
+        requestedConversation = null;
+        return peer;
+    }
+
+    static void chats(Activity host) { conversation(host, null); }
+
+    static void conversation(Activity host, OrbitChatPeers peer) {
         if (host.isFinishing() || host.isDestroyed()) return;
         try {
+            requestedConversation = peer;
             returningToChats = true;
             host.startActivity(new Intent(host, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         } catch (RuntimeException e) {
             returningToChats = false;
+            requestedConversation = null;
             Toast.makeText(host, "Не удалось открыть список чатов.", Toast.LENGTH_SHORT).show();
         }
     }
