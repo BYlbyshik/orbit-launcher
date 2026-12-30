@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Orbit;
 
 static partial class Setup
 {
@@ -36,6 +37,11 @@ static partial class Setup
         readonly Label percent;
         readonly CheckBox startup;
         readonly CheckBox desktop;
+        readonly CheckBox webView;
+        readonly Label webViewStatus;
+        readonly SetupButton webViewHelp;
+        readonly bool webViewMissing;
+        bool webViewChosen;
         readonly ComponentCard full;
         readonly ComponentCard orbit;
         readonly ComponentCard transport;
@@ -66,7 +72,7 @@ static partial class Setup
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(680, removing ? 375 : 540);
+            ClientSize = new Size(680, removing ? 375 : 576);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = true;
@@ -104,7 +110,7 @@ static partial class Setup
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 48 : 30));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 144));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 40));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 76));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
 
             description = Copy(removing ? "Профиль, закрепления и настройки останутся доступны для переустановки."
@@ -177,11 +183,13 @@ static partial class Setup
 
             options = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 0, 0, 8),
+                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 0, 0, 8),
                 Visible = !removing, TabIndex = 2
             };
             options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            options.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+            options.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
             startup = Check("Запускать при входе в Windows", originalStartup);
             desktop = Check("Ярлыки на рабочем столе", !removing && !string.IsNullOrEmpty(paths.DesktopFolder)
                 && (!updating || OwnDesktopShortcut(paths)));
@@ -190,6 +198,15 @@ static partial class Setup
                 card.CheckedChanged += delegate { if (card.Checked) UpdateEdition(); };
             options.Controls.Add(startup, 0, 0);
             options.Controls.Add(desktop, 1, 0);
+            string versionText = removing ? "" : WebViewRegistration.VersionText();
+            webViewMissing = !removing && versionText.Length == 0;
+            webView = Check("", false);
+            webView.Click += delegate { webViewChosen = true; };
+            webViewStatus = Copy("Microsoft Edge WebView2   ·   " + versionText + "   ·   Установлен", Mint, 9.5F);
+            webViewStatus.Dock = DockStyle.Fill;
+            Control runtimeInfo = webViewMissing ? (Control)webView : webViewStatus;
+            options.Controls.Add(runtimeInfo, 0, 1);
+            options.SetColumnSpan(runtimeInfo, 2);
             stack.Controls.Add(options, 0, 3);
 
             var feedback = new TableLayoutPanel
@@ -228,6 +245,18 @@ static partial class Setup
             secondary.Click += delegate { Close(); };
             buttons.Controls.Add(primary);
             buttons.Controls.Add(secondary);
+            webViewHelp = new SetupButton("Сайт Microsoft", false)
+            { Size = new Size(148, 46), Margin = new Padding(0, 0, 9, 0), Visible = false, TabIndex = 2 };
+            webViewHelp.Click += delegate
+            {
+                try { Process.Start(new ProcessStartInfo(WebViewDownload) { UseShellExecute = true }); }
+                catch (Exception ex)
+                {
+                    if (!(ex is Win32Exception) && !IsPathError(ex)) throw;
+                    ShowStatus("Откройте в браузере developer.microsoft.com/microsoft-edge/webview2", true);
+                }
+            };
+            buttons.Controls.Add(webViewHelp);
             footer.Controls.Add(buttons);
 
             Controls.Add(content);
@@ -260,6 +289,13 @@ static partial class Setup
 
         void UpdateEdition()
         {
+            if (webViewMissing)
+            {
+                webView.Text = orbit.Checked
+                    ? "Установить Microsoft Edge WebView2 для HTML-виджетов · нужен интернет"
+                    : "Установить Microsoft Edge WebView2 для звонков · нужен интернет";
+                if (!webViewChosen) webView.Checked = !orbit.Checked;
+            }
             desktop.Text = full.Checked ? "Два ярлыка на рабочем столе" : "Ярлык на рабочем столе";
             if (!busy && !finished) ShowStatus(SelectionHint, false);
         }
@@ -387,6 +423,8 @@ static partial class Setup
             bool launchAtSignIn = startup.Checked;
             bool startDesktopShortcut = desktop.Checked;
             string selection = SelectedComponents;
+            bool needWebView = webViewMissing && webView.Checked;
+            string webViewWarning = null;
             busy = true;
             SetBusy();
             var updates = new Progress<SetupProgress>(item =>
@@ -410,6 +448,12 @@ static partial class Setup
                             SetDesktopShortcut(paths, startDesktopShortcut);
                         }
                     });
+                    // Release the application mutex before any network work.
+                    if (needWebView)
+                    {
+                        Progress(updates, 97, "Устанавливаем WebView2 с серверов Microsoft…");
+                        webViewWarning = InstallWebView();
+                    }
                 });
             }
             catch (Exception ex) { failure = ex.Message; }
@@ -419,13 +463,14 @@ static partial class Setup
                 primary.Text = ActionTitle;
                 primary.Enabled = secondary.Enabled = folder.Enabled = browse.Enabled = startup.Enabled = true;
                 components.Enabled = true;
+                webView.Enabled = true;
                 desktop.Enabled = !string.IsNullOrEmpty(paths.DesktopFolder);
                 progress.Visible = false;
                 percent.Text = "";
                 ShowStatus(failure, true);
                 return;
             }
-            Finish(paths);
+            Finish(paths, webViewWarning);
         }
 
         void SetBusy()
@@ -433,6 +478,7 @@ static partial class Setup
             primary.Text = removing ? "Удаление…" : updating ? "Обновление…" : "Установка…";
             primary.Enabled = secondary.Enabled = folder.Enabled = browse.Enabled = startup.Enabled = desktop.Enabled = false;
             components.Enabled = false;
+            webView.Enabled = false;
             validation.SetError(folder, "");
             ReportProgress(2, updating || removing ? "Готовим Orbit к завершению работы" : "Подготавливаем установку");
             content.ScrollControlIntoView(status);
@@ -453,7 +499,7 @@ static partial class Setup
             if (error) content.ScrollControlIntoView(status);
         }
 
-        void Finish(InstallPaths paths)
+        void Finish(InstallPaths paths, string webViewWarning = null)
         {
             finished = true;
             completedPaths = paths;
@@ -483,7 +529,14 @@ static partial class Setup
             primary.Enabled = true;
             secondary.Text = "Закрыть";
             secondary.Enabled = true;
-            ReportProgress(100, removing ? "Удаление завершено." : "Установка завершена.");
+            ReportProgress(100, removing ? "Удаление завершено." : webViewWarning == "" ?
+                "Установка завершена. WebView2 готов." : "Установка завершена.");
+            if (!removing && webViewMissing && webViewWarning != "" && (!orbit.Checked || webViewWarning != null))
+            {
+                webViewHelp.Visible = true;
+                string missing = orbit.Checked ? "Для HTML-виджетов нужен WebView2." : "Для звонков нужен WebView2.";
+                ShowStatus((webViewWarning ?? "WebView2 пропущен.") + " " + missing, webViewWarning != null);
+            }
             primary.Focus();
         }
 
@@ -529,6 +582,7 @@ static partial class Setup
             string selection = Environment.GetEnvironmentVariable("ORBIT_SETUP_TEST_COMPONENTS");
             if (!removing && IsSelection(selection)) SelectComponents(selection);
             if (state == "success") Finish(original);
+            else if (state == "webview-failed") Finish(original, "Нет подключения к Microsoft.");
             else if (state == "progress") { busy = true; SetBusy(); ReportProgress(64, "Копируем файлы Orbit"); }
             string samplePath = Environment.GetEnvironmentVariable("ORBIT_SETUP_TEST_PREVIEW_PATH");
             if (!string.IsNullOrEmpty(samplePath)) folder.Text = samplePath;

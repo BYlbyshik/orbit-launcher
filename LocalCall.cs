@@ -674,7 +674,7 @@ sealed partial class LocalCall
             string? speaker = message.Show ? message.Peers.FirstOrDefault(peer => peer.Speaking && !peer.Muted &&
                 links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)?.Id : null;
             SetSpeaker(speaker is null ? null : links[speaker], message.Show && message.LocalSpeaking && !message.LocalMuted);
-            if (!message.Show || !links.Values.Any(link => link.Phase == Phase.Connected)) { overlay?.Hide(); return; }
+            if (!message.Show || !LocalCallBrowser.OverlayEnabled || !links.Values.Any(link => link.Phase == Phase.Connected)) { overlay?.Hide(); return; }
             overlay ??= new LocalCallOverlay(embedded ?? window, messenger.Profile.Name);
             var active = message.Peers.Where(peer => links.TryGetValue(peer.Id, out var link) && link.Phase == Phase.Connected)
                 .Select(peer => new CallOverlayRow(links[peer.Id].Peer.DisplayName, peer.Muted, peer.Speaking));
@@ -842,13 +842,13 @@ sealed partial class LocalCall
                 "Никто не ответил или прямой маршрут недоступен.");
     }
 
-    internal void Fail(string message)
+    internal void Fail(string message, bool runtimeFailure = false)
     {
         if (ended) return;
         FailureMessage = message;
         if (!window.IsVisible)
         {
-            embedded?.ShowCallResult(message);
+            embedded?.ShowCallResult(message, runtimeFailure);
             window.Close();
             return;
         }
@@ -861,11 +861,21 @@ sealed partial class LocalCall
         information.TextWrapping = TextWrapping.Wrap;
         information.Margin = new Thickness(0, 8, 0, 13);
         box.Children.Add(information);
-        var dismiss = Button(Label("Закрыть", 12, Dark, true), window.Close, OrbitPalette.Accent);
+        var actions = new WrapPanel();
+        if (runtimeFailure)
+        {
+            var help = WebView2Recovery.HelpButton();
+            help.Margin = new Thickness(0, 0, 8, 0);
+            actions.Children.Add(help);
+        }
+        var dismiss = Button(Label("Закрыть", 12, runtimeFailure ? Text : Dark, true), window.Close,
+            runtimeFailure ? Chrome(ThemeTone.Control, "#484D6080") : OrbitPalette.Accent);
         dismiss.HorizontalAlignment = HorizontalAlignment.Left;
-        box.Children.Add(dismiss);
+        actions.Children.Add(dismiss);
+        box.Children.Add(actions);
         content.Children.Add(box);
         window.Height = 244;
+        if (runtimeFailure) return;
         var dismissTimer = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher) { Interval = TimeSpan.FromSeconds(10) };
         dismissTimer.Tick += (_, _) => { dismissTimer.Stop(); window.Close(); };
         window.Closed += (_, _) => dismissTimer.Stop();

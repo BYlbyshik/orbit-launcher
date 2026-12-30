@@ -53,16 +53,18 @@ sealed partial class TransportWindow
         HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     readonly DockPanel callRow = new();
     readonly TextBlock callResult = Label("", 13, Text, true);
+    Button callRuntimeHelp = null!;
     readonly Border callNotice = Panel(Chrome(ThemeTone.Selected, "#AD314964"), 14, new Thickness(12,5,8,5));
     readonly System.Windows.Threading.DispatcherTimer noticeExpiry = new() { Interval = TimeSpan.FromSeconds(8) };
 
-    internal void ShowCallResult(string message)
+    internal void ShowCallResult(string message, bool runtimeFailure = false)
     {
         if (closed) return;
         noticeExpiry.Stop();
         callResult.Text = message;
+        callRuntimeHelp.Visibility = runtimeFailure ? Visibility.Visible : Visibility.Collapsed;
         callNotice.Visibility = Visibility.Visible;
-        noticeExpiry.Start();
+        if (!runtimeFailure) noticeExpiry.Start();
     }
 
     void ClearCallResult()
@@ -334,7 +336,11 @@ sealed partial class TransportWindow
         var dismiss = Button(Glyph("\uE711", 12, Text), ClearCallResult, Brushes.Transparent);
         AutomationProperties.SetName(dismiss,"Скрыть сообщение о звонке");
         DockPanel.SetDock(dismiss, Dock.Right);
-        callNotice.Child = new DockPanel { Children = { dismiss, callResult } };
+        callRuntimeHelp = WebView2Recovery.HelpButton();
+        callRuntimeHelp.Visibility = Visibility.Collapsed;
+        callRuntimeHelp.Margin = new Thickness(8, 2, 4, 2);
+        DockPanel.SetDock(callRuntimeHelp, Dock.Right);
+        callNotice.Child = new DockPanel { Children = { dismiss, callRuntimeHelp, callResult } };
         DockPanel.SetDock(callNotice, Dock.Top);
         root.Children.Add(callNotice);
         noticeExpiry.Tick += (_,_) => ClearCallResult();

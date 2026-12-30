@@ -349,6 +349,10 @@ sealed partial class OrbitSession
             newChatMenu.Items.Insert(0, networks);
         }
         newChat.ToolTip = "Добавить друга по коду, найти рядом или создать группу";
+        var voiceOverlay = new MenuItem();
+        shortcuts.Opened += (_, _) => voiceOverlay.Header = OverlayActionTitle;
+        voiceOverlay.Click += (_, _) => LocalCallBrowser.ToggleOverlay();
+        shortcuts.Items.Add(voiceOverlay);
         AddMenu(shortcuts, "Настройки голоса", OpenVoiceSettings);
         if (inboxHost != null) AddMenu(shortcuts, "Аккаунт MCP…", inboxHost.OpenMcpAccount);
         var name = new MenuItem { Header = "Имя профиля…" };

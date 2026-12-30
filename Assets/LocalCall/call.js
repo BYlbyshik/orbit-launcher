@@ -181,7 +181,7 @@ function configurePreferences(message) {
     else if (!['input', 'output', 'videoInput'].includes(id)) control.value = prefs[id];
     if (control.type === 'range') updateRange(control);
   }
-  byId('overlayOptions').disabled = !prefs.overlay;
+  updateOverlayControls();
   byId('noiseThresholdSetting').hidden = prefs.noise !== '2';
 }
 
@@ -1401,6 +1401,21 @@ function speakingUntil(level, silent, until, now) {
   return level > .025 ? now + 420 : until;
 }
 
+function updateOverlayControls() {
+  byId('overlay').checked = prefs.overlay;
+  byId('overlayOptions').disabled = !prefs.overlay;
+  byId('overlayAction').textContent = prefs.overlay ? 'Скрыть оверлей' : 'Показать оверлей';
+}
+
+function syncOverlay() {
+  updateOverlayControls();
+  if (!prefs.overlay) hideVoiceOverlay();
+  syncVoiceMeter();
+  if (voiceTimer !== undefined) sampleVoice();
+}
+
+byId('toggleOverlay').addEventListener('click', () => byId('overlay').click());
+
 function hideVoiceOverlay() {
   if (!lastOverlay) return;
   lastOverlay = '';
@@ -1480,9 +1495,7 @@ for (const id of controls) {
       : typeof defaults[id] === 'number' ? Number(field.value) : field.value;
 
     if (overlayControls.includes(id)) {
-      byId('overlayOptions').disabled = !prefs.overlay;
-      syncVoiceMeter();
-      if (voiceTimer !== undefined) sampleVoice();
+      syncOverlay();
     } else applyFilter();
     if (layoutControls.includes(id)) callActions.apply(prefs, settingsOnly);
     if (id === 'output') for (const peer of peers.values()) selectCallOutput(peer);
@@ -1600,6 +1613,10 @@ window.addEventListener('pagehide', () => {
 host.addEventListener('message', event => {
   const command = event.data;
   if (command?.type === 'init') configurePreferences(command);
+  else if (command?.type === 'set-overlay' && typeof command.enabled === 'boolean') {
+    prefs.overlay = command.enabled;
+    syncOverlay();
+  }
   else if (command?.type === 'call-visibility' && typeof command.visible === 'boolean') {
     if (windowVisible === command.visible) return;
     windowVisible = command.visible;

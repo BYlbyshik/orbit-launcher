@@ -380,6 +380,7 @@ sealed partial class TransportWindow : Window
         HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(24), MaxWidth = 350 };
     readonly TextBlock message = Label("", 15, Text, true);
     readonly Button retry;
+    readonly Button runtimeHelp;
     readonly Queue<Action> requests = new();
     TransportSession? session;
     WebView2CompositionControl? view;
@@ -576,6 +577,11 @@ sealed partial class TransportWindow : Window
         message.TextWrapping = TextWrapping.Wrap;
         message.TextAlignment = TextAlignment.Center;
         prompt.Children.Add(message);
+        runtimeHelp = WebView2Recovery.HelpButton();
+        runtimeHelp.HorizontalAlignment = HorizontalAlignment.Center;
+        runtimeHelp.Margin = new Thickness(0, 16, 0, 0);
+        runtimeHelp.Visibility = Visibility.Collapsed;
+        prompt.Children.Add(runtimeHelp);
         retry = Button(Label("Повторить", 13, Dark, true), Open, OrbitPalette.Accent);
         retry.HorizontalAlignment = HorizontalAlignment.Center;
         retry.Margin = new Thickness(0, 16, 0, 0);
@@ -653,7 +659,7 @@ sealed partial class TransportWindow : Window
         page.Dispose();
     }
 
-    void Fail(TransportSession active, string reason)
+    void Fail(TransportSession active, string reason, bool runtimeFailure = false)
     {
         if (closed || session != active) return;
         prepareKind = null;
@@ -661,6 +667,7 @@ sealed partial class TransportWindow : Window
         Stop();
         stage.Background = Background;
         message.Text = reason;
+        runtimeHelp.Visibility = runtimeFailure ? Visibility.Visible : Visibility.Collapsed;
         prompt.Visibility = retry.Visibility = Visibility.Visible;
     }
 
@@ -669,7 +676,7 @@ sealed partial class TransportWindow : Window
         if (closed || session != null) return;
         message.Text = "Открываем подключение…";
         stage.Background = Background;
-        retry.Visibility = Visibility.Collapsed;
+        retry.Visibility = runtimeHelp.Visibility = Visibility.Collapsed;
         var active = session = new TransportSession();
         try
         {
@@ -690,9 +697,10 @@ sealed partial class TransportWindow : Window
     async Task LoadPage(TransportSession active, TransportAddress endpoint, RoomPage? room)
     {
         bool Current() => room != null ? CurrentRoom(room) : !closed && session == active;
+        bool creatingView = true;
         try
         {
-            var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(Catalog.Data, "TransportRuntime"));
+            var environment = await WebViewRuntimeSupport.OpenAsync(Path.Combine(Catalog.Data, "TransportRuntime"));
             if (!Current()) return;
             var options = environment.CreateCoreWebView2ControllerOptions();
             options.IsInPrivateModeEnabled = true;
@@ -704,6 +712,7 @@ sealed partial class TransportWindow : Window
             if (room == null) { view=page; stage.Children.Insert(0, page); }
             else { room.Page=page; room.Content.Children.Insert(0, page); }
             await page.EnsureCoreWebView2Async(environment, options);
+            creatingView = false;
             if (!Current()) return;
             using var script = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Bridge")
                 ?? throw new FileNotFoundException());
@@ -722,12 +731,14 @@ sealed partial class TransportWindow : Window
         }
         catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or DllNotFoundException or
             InvalidOperationException or COMException or UnauthorizedAccessException or IOException or
-            ArgumentException or NotSupportedException or OperationCanceledException)
+            ArgumentException or NotSupportedException or OperationCanceledException or BadImageFormatException or
+            EntryPointNotFoundException or System.ComponentModel.Win32Exception)
         {
-            if (room != null) { FailRoom(room); return; }
-            Fail(active, ex is WebView2RuntimeNotFoundException
-                ? "Для прямой связи требуется Microsoft Edge WebView2 Runtime."
-                : "Не удалось открыть интерфейс прямой связи.");
+            if (!Current()) return;
+            string? runtimeIssue = creatingView || ex is WebView2RuntimeNotFoundException
+                ? WebViewRuntimeSupport.FailureMessage(ex) : null;
+            if (room != null) { FailRoom(room, runtimeIssue); return; }
+            Fail(active, runtimeIssue ?? "Не удалось открыть интерфейс прямой связи.", runtimeIssue != null);
         }
     }
 

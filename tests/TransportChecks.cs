@@ -387,7 +387,14 @@ sealed partial class TransportWindow
         await incoming.Answer();
         Verify(!incoming.Ringing && incoming.InCenter);
         await Until(async()=>await incoming.ReceivingFixture() && await outgoing.ReceivingFixture());
+        await Until(() => Task.FromResult(incoming.OverlayVisible && outgoing.OverlayVisible));
+        LocalCallBrowser.ToggleOverlay();
+        Verify(!incoming.OverlayVisible && !outgoing.OverlayVisible);
+        int before = await incoming.AudioPacketsFixture();
         await Task.Delay(1250);
+        Verify(!incoming.OverlayVisible && !outgoing.OverlayVisible && await incoming.AudioPacketsFixture() > before);
+        LocalCallBrowser.ToggleOverlay();
+        await Until(() => Task.FromResult(incoming.OverlayVisible && outgoing.OverlayVisible));
         Verify(sender.TrackedFixture==outgoing && recipient.TrackedFixture==incoming &&
             await incoming.ReceivingFixture() && await outgoing.ReceivingFixture());
         outgoing.Shutdown();
@@ -1240,6 +1247,7 @@ sealed partial class OrbitSession
 
 sealed partial class LocalCall
 {
+    internal bool OverlayVisible => overlay?.IsVisible == true;
     internal async Task<bool> ReceivingFixture() => await AudioPacketsFixture()>2;
 
     internal async Task<int> AudioPacketsFixture()

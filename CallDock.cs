@@ -16,6 +16,9 @@ sealed partial class OrbitSession
     int unreadDockRefreshQueued;
     int dockUnread;
 
+    static string OverlayActionTitle => LocalCallBrowser.OverlayEnabled
+        ? "Скрыть оверлей звонка" : "Показать оверлей звонка";
+
     void ConfigureChatEntry(Button button, TextBlock icon, TextBlock caption)
     {
         var badge = Label("", 9, Accent, true);
@@ -68,6 +71,7 @@ sealed partial class OrbitSession
             }
             if (TransportWindow.Available) AddMenu(menu, "Сети", OpenGroupNetwork);
             AddMenu(menu, TransportWindow.Available ? "Локальные чаты" : "Открыть чаты", ChatFromMenu);
+            AddMenu(menu, OverlayActionTitle, LocalCallBrowser.ToggleOverlay);
             AddMenu(menu, "Настройки голоса", OpenVoiceSettings);
         };
         RefreshChatEntry();
@@ -201,14 +205,25 @@ sealed partial class OrbitSession
         var loading = Label("Открываем настройки…", 13, Muted);
         loading.HorizontalAlignment = HorizontalAlignment.Center;
         loading.VerticalAlignment = VerticalAlignment.Center;
-        var browser = new LocalCallBrowser("", title, _ => { }, message =>
+        loading.TextWrapping = TextWrapping.Wrap;
+        loading.TextAlignment = TextAlignment.Center;
+        var status = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18) };
+        status.Children.Add(loading);
+        var browser = new LocalCallBrowser("", title, _ => { }, (message, runtimeFailure) =>
         {
             loading.Text = message;
-            if (!content.Children.Contains(loading)) content.Children.Add(loading);
+            if (runtimeFailure)
+            {
+                var help = WebView2Recovery.HelpButton();
+                help.HorizontalAlignment = HorizontalAlignment.Center;
+                help.Margin = new Thickness(0, 16, 0, 0);
+                status.Children.Add(help);
+            }
+            if (!content.Children.Contains(status)) content.Children.Add(status);
         }, settingsOnly: true);
         content.Children.Add(browser.View);
-        content.Children.Add(loading);
-        browser.Ready += () => content.Children.Remove(loading);
+        content.Children.Add(status);
+        browser.Ready += () => content.Children.Remove(status);
         window.StateChanged += (_, _) =>
         {
             if (window.WindowState == WindowState.Minimized) browser.StopVoiceTest();

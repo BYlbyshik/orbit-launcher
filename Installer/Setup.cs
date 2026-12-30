@@ -274,6 +274,8 @@ static partial class Setup
 #else
             bool update = Array.IndexOf(args, "--update") >= 0;
             bool startAtLogin = Array.IndexOf(args, "--autostart") >= 0;
+            // Keep routine, unattended updates offline unless the caller opts in.
+            bool withWebView = (quiet || update) && Array.IndexOf(args, "--with-webview2") >= 0;
             bool desktopShortcut = Array.IndexOf(args, "--desktop-shortcut") >= 0;
             int componentIndex = Array.IndexOf(args, "--components");
             string selection = null;
@@ -297,9 +299,15 @@ static partial class Setup
             {
                 if (!paths.IsInstalled) throw new InvalidOperationException("Установленная версия Orbit не найдена.");
                 Maintain(paths, install);
+                string warning = withWebView ? InstallWebView() : "";
                 LaunchOrbit(paths);
+                if (warning.Length > 0) return 2;
             }
-            else if (quiet) Maintain(paths, install);
+            else if (quiet)
+            {
+                Maintain(paths, install);
+                if (withWebView && InstallWebView().Length > 0) return 2;
+            }
             else
             {
                 using (var window = new SetupWindow(paths, false, edition)) Application.Run(window);

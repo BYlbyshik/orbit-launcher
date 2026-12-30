@@ -57,7 +57,7 @@ sealed class LocalCallBrowser : IDisposable
     static JsonElement? settingsSnapshot;
     static string SettingsFile => Path.Combine(Catalog.Data, "LocalChat", "call-settings.json");
     readonly Action<CallBrowserEvent> receive;
-    readonly Action<string> fail;
+    readonly Action<string, bool> fail;
     readonly Queue<string> pending = new();
     readonly string localName;
     readonly string remoteName;
@@ -74,11 +74,12 @@ sealed class LocalCallBrowser : IDisposable
     internal bool IsReady => ready && !disposed;
 
     internal LocalCallBrowser(string localName, string remoteName, Action<CallBrowserEvent> receive,
-        Action<string> fail, bool settingsOnly = false)
+        Action<string, bool> fail, bool settingsOnly = false)
     {
         this.localName = localName;
         this.remoteName = remoteName;
         this.settingsOnly = settingsOnly;
+        OverlayChanged += SyncOverlay;
         this.receive = receive;
         this.fail = fail;
         keys = new DispatcherTimer(DispatcherPriority.Input, View.Dispatcher) { Interval = TimeSpan.FromMilliseconds(35) };
@@ -87,12 +88,14 @@ sealed class LocalCallBrowser : IDisposable
 
     internal async Task Initialize()
     {
+        bool creatingView = true;
         try
         {
-            environment ??= CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(Catalog.Data, "CallRuntime"));
+            environment ??= WebViewRuntimeSupport.OpenAsync(Path.Combine(Catalog.Data, "CallRuntime"));
             var browserEnvironment = await environment;
             if (disposed) return;
             await View.EnsureCoreWebView2Async(browserEnvironment);
+            creatingView = false;
             if (disposed) return;
             var browser = View.CoreWebView2;
             var settings = browser.Settings;
@@ -130,11 +133,11 @@ sealed class LocalCallBrowser : IDisposable
             };
             browser.NavigationCompleted += (_, args) =>
             {
-                if (!disposed && !args.IsSuccess) fail("Не удалось открыть интерфейс звонка.");
+                if (!disposed && !args.IsSuccess) fail("Не удалось открыть интерфейс звонка.", false);
             };
             browser.ProcessFailed += (_, _) =>
             {
-                if (!disposed) _ = View.Dispatcher.InvokeAsync(() => fail("Модуль звонка закрылся."));
+                if (!disposed) _ = View.Dispatcher.InvokeAsync(() => fail("Модуль звонка закрылся.", false));
             };
 
             browser.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
@@ -171,11 +174,14 @@ sealed class LocalCallBrowser : IDisposable
             browser.Navigate(Page);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
-            COMException or WebView2RuntimeNotFoundException or DllNotFoundException)
+            COMException or WebView2RuntimeNotFoundException or DllNotFoundException or BadImageFormatException or
+            EntryPointNotFoundException or System.ComponentModel.Win32Exception or NotSupportedException or
+            ArgumentException or OperationCanceledException)
         {
-            if (environment?.IsFaulted == true) environment = null;
-            if (!disposed) fail(ex is WebView2RuntimeNotFoundException
-                ? "Для звонка нужен Microsoft Edge WebView2 Runtime." : "Не удалось открыть модуль звонка.");
+            if (environment?.IsFaulted == true || environment?.IsCanceled == true || creatingView && !disposed) environment = null;
+            if (disposed) return;
+            bool runtimeFailure = creatingView || ex is WebView2RuntimeNotFoundException;
+            fail(runtimeFailure ? WebViewRuntimeSupport.FailureMessage(ex) : "Не удалось открыть модуль звонка.", runtimeFailure);
         }
     }
 
@@ -224,7 +230,7 @@ sealed class LocalCallBrowser : IDisposable
                     ["text"] = ToCss(Text), ["muted"] = ToCss(Muted), ["accent"] = ToCss(OrbitPalette.Accent),
                     ["edge"] = ToCss(Line), ["ink"] = ToCss(Dark)
                 };
-                Post(new { type = "init", localName, remoteName, settingsOnly, light = OrbitPalette.IsLight, palette, settings = settingsSnapshot ?? LoadSettings() });
+                Post(new { type = "init", localName, remoteName, settingsOnly, light = OrbitPalette.IsLight, palette, settings = CurrentSettings });
                 Ready?.Invoke();
                 while (pending.TryDequeue(out var command)) View.CoreWebView2.PostWebMessageAsJson(command);
             }
@@ -261,18 +267,14 @@ sealed class LocalCallBrowser : IDisposable
             {
                 if (data.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Object)
                 {
-                    if (settingsOnly && (settingsSnapshot ?? LoadSettings()) is { ValueKind: JsonValueKind.Object } prior &&
+                    if (settingsOnly && CurrentSettings is { ValueKind: JsonValueKind.Object } prior &&
                         prior.TryGetProperty("voiceVolumes", out var volumes))
                     {
                         var merged = value.EnumerateObject().ToDictionary(item => item.Name, item => item.Value);
                         merged["voiceVolumes"] = volumes;
                         value = JsonSerializer.SerializeToElement(merged);
                     }
-                    if (value.GetRawText() is { Length: <= 4096 } serialized)
-                    {
-                        settingsSnapshot = value.Clone();
-                        settingsSave = settingsSave.ContinueWith(_ => SaveSettings(serialized), TaskScheduler.Default);
-                    }
+                    StoreSettings(value);
                 }
             }
             else if (ready && type is "offer" or "answer" or "repair-offer" or "repair-answer" or "connected" or "disconnected" or
@@ -355,11 +357,46 @@ sealed class LocalCallBrowser : IDisposable
         return $"#{c.R:X2}{c.G:X2}{c.B:X2}{c.A:X2}";
     }
 
+    // The WPF menus and the call page use the same setting, including when
+    // switching the overlay before the WebView has finished loading.
+    static event Action<bool>? OverlayChanged;
+    static JsonElement CurrentSettings => settingsSnapshot ??= LoadSettings() is { ValueKind: JsonValueKind.Object } saved
+        ? saved : JsonSerializer.SerializeToElement(new { });
+
+    internal static bool OverlayEnabled => !CurrentSettings.TryGetProperty("overlay", out var value)
+        || value.ValueKind != JsonValueKind.False;
+
+    internal static void ToggleOverlay()
+    {
+        var settings = new Dictionary<string, JsonElement>();
+        foreach (var item in CurrentSettings.EnumerateObject()) settings[item.Name] = item.Value;
+        settings["overlay"] = JsonSerializer.SerializeToElement(!OverlayEnabled);
+        StoreSettings(JsonSerializer.SerializeToElement(settings));
+    }
+
+    static void StoreSettings(JsonElement value)
+    {
+        var serialized = value.GetRawText();
+        if (System.Text.Encoding.UTF8.GetByteCount(serialized) > 8192) return;
+        bool before = OverlayEnabled;
+        settingsSnapshot = value.Clone();
+        settingsSave = settingsSave.ContinueWith(_ => SaveSettings(serialized), TaskScheduler.Default);
+        if (before != OverlayEnabled) OverlayChanged?.Invoke(OverlayEnabled);
+    }
+
+    void SyncOverlay(bool enabled)
+    {
+        if (disposed || !ready) return;
+        if (!enabled && !settingsOnly)
+            receive(new CallBrowserEvent("overlay", null, null, false, false, false, [], 0));
+        if (!disposed) Post(new { type = "set-overlay", enabled });
+    }
+
     static JsonElement? LoadSettings()
     {
         try
         {
-            if (!File.Exists(SettingsFile) || new FileInfo(SettingsFile).Length > 4096) return null;
+            if (!File.Exists(SettingsFile) || new FileInfo(SettingsFile).Length > 8192) return null;
             using var document = JsonDocument.Parse(File.ReadAllBytes(SettingsFile));
             return document.RootElement.Clone();
         }
@@ -395,6 +432,7 @@ sealed class LocalCallBrowser : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        OverlayChanged -= SyncOverlay;
         keys.Stop();
         pending.Clear();
         View.Dispose();
@@ -413,6 +451,8 @@ sealed class LocalCallOverlay
     readonly DispatcherTimer placement;
     readonly List<Participant> participants = new();
     CallOverlayOptions options = CallOverlayOptions.Default;
+
+    internal bool IsVisible => window.IsVisible;
 
     internal LocalCallOverlay(Window callWindow, string localName)
     {

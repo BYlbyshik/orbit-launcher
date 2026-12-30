@@ -108,6 +108,12 @@ Press **Ctrl+Alt+F9** or choose **Games** in the footer. Launch a Steam game, an
 
 ![Game Mode on an 800 × 540 display with a photo, clock and five metrics](docs/screenshots/game-widgets.png)
 
+### Windows call settings and WebView2
+
+To hide or restore the floating speaker list, use **⋯** beside your profile or the in-call actions menu. This preference also appears in **Voice settings → Overlay** and persists across calls.
+
+Calls in Messenger and Complete use the [Microsoft Edge WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution). Setup includes the Microsoft bootstrapper and offers to download the runtime if it is missing. For offline PCs, install Microsoft's Evergreen Standalone Installer first. If the runtime is already installed and calls still fail, open **How to fix → Copy diagnostics** in Orbit. The call browser stores its profile under the current Windows user, independently of the installation drive.
+
 ## Build from source
 
 The standard build includes LAN messaging, the mobile assistant and Game Mode. To build the complete network features in the official packages, see the [Transport 3.0 source](Transport/core) and [build instructions](Transport/README.md#local-build) for Windows and Android.
@@ -118,6 +124,8 @@ On Windows with the .NET 8 SDK installed:
 dotnet build -c Release
 .\Build-Installer.ps1
 ```
+
+The installer build downloads and validates the signed Evergreen bootstrapper on first use. Unattended installs leave WebView2 alone unless you pass `--with-webview2` alongside `--quiet`. Exit code 2 in this mode means Orbit installed but the runtime could not be confirmed.
 
 The installer is written to `dist/Orbit-Setup-x64.exe`. To regenerate the documentation screenshots from the repository root:
 

@@ -22,6 +22,36 @@ function Assert-GuiExecutable([string]$Path) {
     finally { $stream.Dispose() }
 }
 
+function Get-OrbitWebViewBootstrapper {
+    # Only the small Evergreen bootstrapper is bundled. Microsoft's installer
+    # downloads the matching Runtime when a user selects it in Orbit setup.
+    $name = 'MicrosoftEdgeWebview2Setup.exe'
+    $folder = Join-Path $PSScriptRoot 'artifacts\webview2-fix'
+    $null = New-Item -ItemType Directory -Force $folder
+    $cached = Join-Path $folder $name
+    $pending = $null
+    try {
+        $path = $cached
+        if (!(Test-Path -LiteralPath $cached -PathType Leaf)) {
+            $pending = Join-Path $folder ("bootstrap-" + [Guid]::NewGuid().ToString('N') + '.exe')
+            $path = $pending
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $pending -TimeoutSec 120
+        }
+        $file = Get-Item -LiteralPath $path
+        $sign = Get-AuthenticodeSignature -LiteralPath $file.FullName
+        if ($sign.Status -ne 'Valid' -or
+            $sign.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'Microsoft Corporation' -or
+            $file.VersionInfo.ProductName -cne 'Microsoft Edge Update' -or
+            $file.VersionInfo.OriginalFilename -ine 'MicrosoftEdgeUpdateSetup.exe') {
+            throw 'Invalid signature or product on the Microsoft WebView2 bootstrapper.'
+        }
+        if ($pending) { Move-Item -LiteralPath $pending -Destination $cached }
+        return $cached
+    } finally {
+        if ($pending -and (Test-Path -LiteralPath $pending)) { Remove-Item -LiteralPath $pending }
+    }
+}
+
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $payload = Join-Path $PSScriptRoot 'artifacts\setup-payload'
@@ -89,6 +119,12 @@ try {
     $uninstaller = Join-Path $payload 'OrbitUninstall.exe'
     $setup = Join-Path $dist 'Orbit-Setup-x64.exe'
     $uninstallDefine = '/define:UNINSTALL'
+    $webviewSources = @('WebViewRegistration.cs','Installer\WebViewRuntime.cs')
+    $prerequisites = @()
+    if (!$TestBuild) {
+        $webview = Get-OrbitWebViewBootstrapper
+        $prerequisites += "/resource:$webview,MicrosoftEdgeWebview2Setup.exe"
+    }
     $setupDefine = @()
     if ($TestBuild) {
         $uninstaller = Join-Path $payload 'OrbitUninstall-Test.exe'
@@ -108,9 +144,9 @@ try {
 
     $versionResource = Join-Path $payload 'installer-version.txt'
     [IO.File]::WriteAllText($versionResource, (Get-Item -LiteralPath $app).VersionInfo.ProductVersion, [Text.UTF8Encoding]::new($false))
-    & $csc @compile $uninstallDefine "/out:$uninstaller" $source $windowSource $startupSource 'Installer\EditionIcons.cs'
+    & $csc @compile $uninstallDefine "/out:$uninstaller" @webviewSources $source $windowSource $startupSource 'Installer\EditionIcons.cs'
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать деинсталлятор.' }
-    & $csc @compile @setupDefine @entryResources "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" "/resource:$versionResource,Orbit.Version.txt" $source $windowSource $startupSource 'Installer\EditionIcons.cs'
+    & $csc @compile @setupDefine @entryResources @prerequisites "/out:$setup" "/resource:$app,Orbit.exe" "/resource:$uninstaller,OrbitUninstall.exe" "/resource:$versionResource,Orbit.Version.txt" @webviewSources $source $windowSource $startupSource 'Installer\EditionIcons.cs'
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать установщик.' }
     Assert-GuiExecutable $uninstaller
     Assert-GuiExecutable $setup

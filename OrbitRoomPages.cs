@@ -157,7 +157,7 @@ sealed partial class TransportWindow
         InboxChanged();
     }
 
-    void FailRoom(RoomPage page)
+    void FailRoom(RoomPage page, string? runtimeIssue = null)
     {
         if (!CurrentRoom(page)) return;
         unavailablePages.Add(page.Ticket);
@@ -166,7 +166,8 @@ sealed partial class TransportWindow
             network.LookupThread(page.Key) is { } row)
         {
             network.PresentText(row.ID);
-            ShowCallResult("Не удалось открыть звонки. Текстовая беседа остаётся доступной.");
+            ShowCallResult(runtimeIssue ??
+                "Не удалось открыть звонки. Текстовая беседа остаётся доступной.", runtimeIssue != null);
         }
     }
 
@@ -189,11 +190,15 @@ sealed partial class TransportWindow
         pages.Children.Add(room.Content);
         roomPages.Add(key,room);
         _ = LoadPage(host,address,room);
-        return room;
+        // Creating the runtime can fail synchronously. Do not mount a released page.
+        return CurrentRoom(room) ? room : null;
     }
 
     void ShowRoomThread(GroupNetworkWindow owner, GroupMember member)
     {
+        // A background incoming call may already have failed to create this view.
+        // An explicit open may retry. The heartbeat below still skips failed tickets.
+        unavailablePages.Remove(member.Ticket);
         if (GetRoomPage(owner,member) is not { } room) { owner.PresentText(member.ID); return; }
         owner.MountRoom();
         PlaceRoom(room,true);
