@@ -4,9 +4,9 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.15** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.15/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Settings → Updates**.
+**Windows · 3.0.19** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.19/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Settings → Updates**.
 
-**Android · 3.0.17 stable** — [Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.17/Orbit-Complete.apk) · [Mobile Assistant](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.17/Orbit-Assistant.apk) · [Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.17/Orbit-Messenger.apk) · [Classic for existing stable profiles](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.17/Orbit-Classic.apk). [Which APK should I install?](#orbit-mobile)
+**Android · 3.0.19 stable** — [Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.19/Orbit-Complete.apk) · [Mobile Assistant](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.19/Orbit-Assistant.apk) · [Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.19/Orbit-Messenger.apk) · [Classic for existing stable profiles](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.19/Orbit-Classic.apk). [Which APK should I install?](#orbit-mobile)
 
 See who's in a group call before joining. When a connection drops, Orbit tries a trusted local contact first, then uses paired Telegram bots if needed. [Reconnect an existing device or check the last signal from a friend](docs/bots-ru.md).
 
@@ -56,7 +56,7 @@ The screenshots use fictional shortcuts, original artwork, and synthetic perform
 
 ## Chats and networks
 
-**In development · 3.0.19** — On Windows and Android, a known contact with a verified device identity now has one conversation across LAN and Orbit Network. Update both devices. A matching display name alone never combines histories. Text messages can travel over either route without enabling VPN.
+**One conversation · 3.0.19** — On Windows and Android, a known contact with a verified device identity now has one conversation across LAN and Orbit Network. Update both devices. A matching display name alone never combines histories. Text messages can travel over either route without enabling VPN.
 
 [Optional MCP profile for Windows and Android](docs/orbit-mcp.md). Use a separate inbox on a verified Orbit Network connection. Local bot access has its own switch. Both options start off.
 
@@ -82,18 +82,18 @@ In **Chats**, each verified Windows chat identity has a single conversation. Orb
 
 Set the grid and icon sizes for each phone orientation on your PC. Use the same theme in chats, even offline. [Customize your dashboard](mobile/android/README.md#customize-the-phone-dashboard).
 
-Android 3.0.17 brings local and Orbit Network messages into one conversation. [Merge older contacts or open a single PC web service from your phone](mobile/android/README.md#one-inbox-and-browser-access-in-3017).
+With 3.0.19 on both devices, a signed device identity links a known phone contact to the same conversation on Orbit Network. [Merge older contacts or open a single PC web service from your phone](mobile/android/README.md#one-inbox-and-browser-access-in-3017).
 
 Choose a package for Android 8 or later. Each app keeps its own identity, pairing and conversations on this device. No Orbit account is required.
 
 | Android package | Best for | Upgrade over |
 | --- | --- | --- |
-| [Orbit Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.17/Orbit-Complete.apk) | PC remote, chats, calls and Orbit Network | Complete Preview or the original all-in-one Preview |
-| [Orbit Mobile](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.17/Orbit-Assistant.apk) | A lightweight PC remote | Assistant Preview |
-| [Orbit Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.17/Orbit-Messenger.apk) | Standalone chats, calls and Orbit Network | Messenger Preview |
-| [Orbit Classic](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.17/Orbit-Classic.apk) | Complete features with the original stable app ID | The former stable Orbit Mobile, including 3.0.14 |
+| [Orbit Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.19/Orbit-Complete.apk) | PC remote, chats, calls and Orbit Network | Complete Preview or the original all-in-one Preview |
+| [Orbit Mobile](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.19/Orbit-Assistant.apk) | A lightweight PC remote | Assistant Preview |
+| [Orbit Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.19/Orbit-Messenger.apk) | Standalone chats, calls and Orbit Network | Messenger Preview |
+| [Orbit Classic](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.19/Orbit-Classic.apk) | Complete features with the original stable app ID | The former stable Orbit Mobile, including 3.0.14 |
 
-**Keep your installation.** Open the matching APK above, or update through [Bulba Launcher](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest). The original Orbit Mobile updater offers Classic 3.0.15 first. Reopen Orbit and check again for 3.0.17. Older Preview builds go through Preview 3 first. Android asks for confirmation before installing each APK. [Edition and build guide](mobile/android/README.md) · [Reconnection and SOCKS5](docs/mobile-3.0.8.md)
+**Keep your installation.** Open the matching APK above, or update through [Bulba Launcher](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest). The original Orbit Mobile updater uses the Classic APK named Orbit-Mobile.apk in the Windows release. If the old updater installs 3.0.15 first, reopen Orbit and check again for 3.0.19. Older Preview builds go through Preview 3 first. Android asks for confirmation before installing each APK. [Edition and build guide](mobile/android/README.md) · [Reconnection and SOCKS5](docs/mobile-3.0.8.md)
 
 - **Assistant** lets you launch published shortcuts, control music and view PC information. Configure portrait and landscape layouts independently. In a call, move audio to the phone and choose a shared screen or camera.
 - **Standalone** connects directly to other phones and Windows clients. Send text, voice, photos and files, join a group call or share your screen. File transfers require consent.
