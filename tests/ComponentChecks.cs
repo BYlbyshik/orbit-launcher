@@ -72,6 +72,79 @@ sealed partial class OrbitSession
         }
         bool network = OrbitComponents.Transport;
         settings.UseWindowsAccent = false;
+        if (OrbitComponents.Desktop)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(Catalog.Data, "Тест, пробелы")).FullName;
+            var path = Path.Combine(folder, "файл, 1.txt");
+            File.WriteAllText(path, "fixture");
+            var file = new Item("Local", path);
+            var web = new Item("Web", "https://example.invalid/");
+            Check(ItemMenu(file).Items.OfType<MenuItem>().Any(i => i.Header as string == "Показать в проводнике") &&
+                !ItemMenu(web).Items.OfType<MenuItem>().Any(i => i.Header as string == "Показать в проводнике"), "Explorer action visibility");
+            var reveal = RunningApps.ExplorerLocation(file);
+            Check(reveal != null && !reveal.UseShellExecute && Path.GetFileName(reveal.FileName) == "explorer.exe" &&
+                reveal.Arguments == "/select,\"" + path + "\"", "select local file, never execute it");
+            Check(RunningApps.ExplorerLocation(web) == null && RunningApps.ExplorerLocation(file with { Target = path + ".missing" }) == null &&
+                RunningApps.ExplorerLocation(new Item("Game", "steam://rungameid/999999999") { SteamInstallDirectory = folder })?.ArgumentList.Single() == folder,
+                "virtual, missing and Steam locations");
+            Check(!settings.WinOnlyLauncher && CanShowLauncher(FavoritesPage, false, false), "opt-in only");
+            bool original = settings.UseWindowsKey;
+            settings.UseWindowsKey = false;
+            bool login = settings.OpenLauncherAtLogin;
+            int prompts = 0;
+            ChangeWinOnly(true, () => { prompts++; return false; });
+            Check(prompts == 1 && !WinOnlyActive && ShowLauncherShortcut, "cancel left the old binding active");
+            settingsGroup = SettingsGroup.Window;
+            ChangeWinOnly(true, () => { prompts++; return true; });
+            Check(prompts == 2 && WinOnlyActive && !ShowLauncherShortcut, "confirmation activates Win alone");
+            Check(!CanShowLauncher(FavoritesPage, false, false) && !CanShowLauncher("Steam", false, false) &&
+                CanShowLauncher(FavoritesPage, true, false) && CanShowLauncher("Steam", false, true) &&
+                CanShowLauncher("Настройки", false, false), "launcher entry and escape hatch");
+            PresentLauncher();
+            Toggle();
+            Open(pullDistance: 30);
+            Check(!launcher.IsVisible && !settings.UseWindowsKey && login == settings.OpenLauncherAtLogin,
+                "non-Win entry or preference lost");
+            Check(SettingsIndex().Any(x => x.Title == WinOnlyTitle) &&
+                !SettingsIndex().Any(x => x.Title == "Горячая клавиша"), "Win-only search index");
+            if (mode == "all")
+            {
+                Capture(new Border { Background=Visuals.Chrome(ThemeTone.Window, "#182137"),
+                    Padding=new Thickness(18), Child=SettingsPage() }, "win-only", 950, 690);
+                // Render the actual editor from a disposable profile, without
+                // opening a native window, microphone or photo picker.
+                using var input = typeof(OrbitSession).Assembly.GetManifestResourceStream("Orbit.Gateway.png")!;
+                var sample = new ChatAvatarCrop(ChatAvatarCrop.Load(input));
+                sample.Update(1);
+                ChatAvatars.SaveOwn(ChatAvatars.Encode(sample.Render()));
+                var (editor, body) = CreateEditor("Фото профиля", 420);
+                BuildChatAvatarEditor(editor, body, Accent);
+                editor.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+                var deadline = Environment.TickCount64 + 4000;
+                while (!body.IsEnabled && Environment.TickCount64 < deadline)
+                {
+                    editor.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    System.Threading.Thread.Sleep(5);
+                }
+                var scale = body.Children.OfType<DockPanel>().Single().Children.OfType<Slider>().Single();
+                Check(body.IsEnabled && scale.IsEnabled, "profile photo read");
+                scale.Value = 1.4;
+                var content = (FrameworkElement)editor.Content;
+                editor.Content = null;
+                Capture(new Border { Background=editor.Background, Child=content }, "avatar-editor", 420, 510);
+                editor.Close();
+                ChatAvatars.SaveOwn(null);
+            }
+            ChangeWinOnly(false, () => throw new Exception("Disabling must not require confirmation"));
+            Check(!WinOnlyActive && ShowLauncherShortcut && !settings.UseWindowsKey &&
+                login == settings.OpenLauncherAtLogin, "Win-only rollback");
+            settings.UseWindowsKey = original;
+        }
+        else
+        {
+            ChangeWinOnly(true, () => throw new Exception("Messenger has no launcher"));
+            Check(!WinOnlyActive, "Win-only mode in Messenger");
+        }
         settings.FavoriteWidgets.Add(new MenuWidget {Kind=MenuWidgetKind.LocalChat});
         settings.IslandWidgets.Add(new MenuWidget {Kind=MenuWidgetKind.LocalCall});
         Check(MenuTabs().Any(tab => tab.Id == LocalChatPage) == network,"chat tab");

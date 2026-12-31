@@ -14,6 +14,8 @@ internal sealed record OrbitThread(string Key, string Name, string Route, bool O
 internal sealed partial class GroupNetworkWindow
 {
     internal string ThreadKey(string id) => "orbit/room/" + mesh.Room + "/" + id;
+    internal string? AvatarAlias(GroupMember member) =>
+        ChatIdentityFor(member) is { } id ? "lan:" + id : null;
     internal TransportSession? ThreadHost => meshLoaded && !meshClosed ? meshHost : null;
     internal IEnumerable<GroupMember> RemoteMembers => meshLoaded && mesh.Established && !meshClosed
         ? mesh.Members.Where(m => m.ID != mesh.Self && !string.IsNullOrEmpty(m.ID)) : [];
@@ -46,6 +48,7 @@ sealed partial class TransportWindow
     string? requestedThread, pairedName, pairedContact;
     string DirectThread => "orbit/pair/" + link;
     internal bool RemoteSelected => SelectedThread != null;
+    internal void RequestRoomAvatar(string key) => network?.RequestChatAvatar(key);
     internal bool ReadingRoom => RemoteSelected && networkVisible && IsVisible && WindowState != WindowState.Minimized;
     int networkUnread;
     bool inboxQueued;

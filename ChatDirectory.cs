@@ -444,7 +444,10 @@ sealed class ChatDirectory
             mark.Margin = new Thickness(-9, 0, 6, 0);
             mark.VerticalAlignment = VerticalAlignment.Center;
             line.Children.Add(mark);
-            line.Children.Add(LocalChatAppearance.Avatar(name, group, online, 44));
+            bool remote = id.StartsWith("orbit/", StringComparison.Ordinal);
+            line.Children.Add(LocalChatAppearance.Avatar(name, group, online, 44,
+                remote ? ChatAvatars.RoomKey(id) : "lan:" + id,
+                remote || group ? null : ChatAvatars.LinkedKey(snapshot, id, peers)));
             var header = new DockPanel();
             var preview = new DockPanel { Margin = new Thickness(0, 3, 0, 0), Height = 20 };
             if (latest != null)

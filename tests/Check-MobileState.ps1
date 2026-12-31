@@ -14,7 +14,8 @@ $package = 'dev.orbit.launcher.mobile'
 $suffix = if ($Edition -ne 'Complete') { '.' + $Edition.ToLowerInvariant() } else { '' }
 $target = if ($Isolated) { "$package$suffix.preview" } else { $package }
 $checks = 'LinkStoreChecks', 'ChatSendQueueChecks', 'ChatPeerIndexChecks', 'LanTransferWatchChecks', 'LanCallRecoveryChecks',
-    'LanDeliveryRetryChecks', 'LanGroupJoinRetryChecks', 'MobileCallRosterChecks', 'NetworkRosterChecks', 'MobileReleaseChecks', 'MobileGridChecks', 'MobileThemeChecks'
+    'LanDeliveryRetryChecks', 'LanGroupJoinRetryChecks', 'MobileCallRosterChecks', 'NetworkRosterChecks', 'AvatarPolicyChecks',
+    'MobileReleaseChecks', 'MobileGridChecks', 'MobileThemeChecks'
 $files = foreach ($name in $checks) {
     $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "$name.java"))
     $source = Join-Path $work "$name.java"

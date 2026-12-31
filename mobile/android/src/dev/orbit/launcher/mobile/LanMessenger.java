@@ -52,6 +52,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private static final long DELIVERY_RETRY = 13000, NAME_RETRY = 60000;
     private final LanChatStore store;
     private final LanIdentity identity;
+    private final LanAvatars avatars;
     final ContactCoordinator coordinator;
     private final SharedPreferences preferences;
     private final Map<String, LanContact> contacts = new ConcurrentHashMap<>();
@@ -161,6 +162,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         }
         coordinator = new ContactCoordinator(context, this);
         preferences = context.getSharedPreferences("standalone-chat", Context.MODE_PRIVATE);
+        avatars = new LanAvatars(context.getApplicationContext(), this);
         enabled = preferences.getBoolean("network", false);
         deliveries.setKeepAliveTime(20, TimeUnit.SECONDS);
         deliveries.setRemoveOnCancelPolicy(true);
@@ -412,7 +414,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         announceAll();
     }
 
-    private void announceAll() {
+    void announceAll() {
         for (var contact : contacts.values()) if (!contact.blocked) nameDue.put(contact.id, 0L);
     }
 
@@ -460,6 +462,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         update(new LanContact(id, peer.name, peer.routes, peer.alias, peer.revision, blocked,
                 peer.internetServer, peer.internetKey));
         if (blocked) {
+            avatars.revoke(id);
             TransportActivity.revoke(id);
             forgotRetries(id);
             nameDue.remove(id);
@@ -471,6 +474,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     synchronized void remove(String id) {
         store.remove(id);
         contacts.remove(id);
+        avatars.revoke(id);
         TransportActivity.revoke(id);
         interruptStreams(item -> id.equals(item.peer));
         forgotRetries(id);
@@ -531,6 +535,16 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private LanContact permitted(String id) {
         var contact = contacts.get(id);
         return contact == null || contact.blocked ? null : contact;
+    }
+
+    void requestChatAvatar(String id) { avatars.open(id != null && permitted(id) != null ? id : ""); }
+    void avatarChanged() { avatars.changed(); }
+
+    boolean canLoadAvatar(String peer) { return listening() && permitted(peer) != null; }
+    JSONObject fetchAvatar(String peer, String requestId, String cached) throws Exception {
+        var known = permitted(peer);
+        if (known == null || !listening()) return null;
+        return exchangeFrame(known,frame(LanAvatars.GET,requestId,cached),null,SystemClock.elapsedRealtime()+4200);
     }
 
     @Override public JSONObject chats(int start) throws Exception { return store.conversations(start); }
@@ -883,6 +897,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             for (String address : listeners.keySet()) bound.add(new LanContact.Route(address, PORT));
             boolean changed = routes.size() != bound.size() || !routes.containsAll(bound);
             routes = bound;
+            if (changed) avatars.routeChanged();
             if (changed && !bound.isEmpty()) {
                 textRetry.reachable(null);
                 announceAll();
@@ -897,6 +912,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (attachmentWork != null) { attachmentWork.cancel(false); attachmentWork = null; }
         cancelTextWake();
         routes = Collections.emptyList();
+        avatars.routeChanged();
         for (var server : listeners.values()) closeSocket(server);
         listeners.clear();
         for (var socket : sockets) closeSocket(socket);
@@ -939,7 +955,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 return;
             }
             JSONObject reply = receive(peer, connection.getInetAddress().getHostAddress(), frame);
-            if (reply != null) write(connection, reply);
+            if (reply != null && networkOn() && permitted(peer) != null) write(connection, reply);
         } catch (Exception ignored) {
             // Bad frames, expired connections, and unknown contacts do not get a reply.
         } finally {
@@ -954,6 +970,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (id == null) return null;
         String kind = frame.optString("Kind");
         if (ROOM_SIGNAL.equals(kind)) return receiveRoomSignal(peer,source,frame,id);
+        if (LanAvatars.GET.equals(kind)) return avatars.reply(peer,id,frame);
         if ("file-offer".equals(kind) || "file-cancel".equals(kind)) {
             var reply = receiveAttachmentControl(peer, frame, "file-cancel".equals(kind));
             if (reply != null) remember(peer, source, frame);
@@ -1396,7 +1413,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (reply == null) return null;
         String kind = reply.optString("Kind");
         if ("ack".equals(kind)) {
-            if (sentRevision == revision) nameDue.remove(peer.id);
+            if (sentRevision == revision && avatars.revision().equals(request.opt("AvatarHash")))
+                nameDue.remove(peer.id);
             return kind;
         }
         return "group-declined".equals(kind) || "rate-limited".equals(kind) ? kind : null;
@@ -1421,7 +1439,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         // Some Android TLS providers omit the local certificate on a resumed session.
         String target = "file-offer".equals(kind) || "file-upload".equals(kind)
                 ? request.getJSONObject("File").getString("Id") : null;
-        boolean freshHandshake = ROOM_SIGNAL.equals(kind) || kind.startsWith("file-") || "call-v2".equals(kind) || "group-call-state".equals(kind)
+        boolean freshHandshake = LanAvatars.GET.equals(kind) || ROOM_SIGNAL.equals(kind) || kind.startsWith("file-") || "call-v2".equals(kind) || "group-call-state".equals(kind)
                 || "text".equals(kind) || "group-text".equals(kind) || "group-invite".equals(kind);
         for (var route : candidates) {
             long remaining = until - SystemClock.elapsedRealtime();
@@ -1444,6 +1462,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 if (!peer.id.equals(fingerprint(socket)) || socket.getSession().getLocalCertificates() == null ||
                         !networkOn() || permitted(peer.id) == null) continue;
                 // A delete or group exit can commit while connecting. Never replay a cancelled row on another route.
+                if (LanAvatars.GET.equals(kind) && !avatars.current(peer.id, request.optString("Id"))) return null;
                 if (pending != null && !textActive(pending)) return null;
                 if (target != null) {
                     synchronized (this) {
@@ -1502,6 +1521,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     }
 
     private boolean expectedReply(JSONObject request, JSONObject reply) {
+        if (LanAvatars.GET.equals(request.optString("Kind"))) return LanAvatars.RESULT.equals(reply.optString("Kind"));
         if (request.optString("Kind").startsWith("file-")) return attachmentState(request, reply, -1) >= 0;
         String kind = reply.optString("Kind");
         if ("group-call-state".equals(request.optString("Kind")))
@@ -1512,6 +1532,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private void remember(String peer, String source, JSONObject frame) throws Exception {
         var known = permitted(peer);
         if (known == null) return;
+        avatars.observe(peer,frame);
         if (LanContact.privateAddress(source)) {
             var routes = confirmedCallRoutes.computeIfAbsent(peer, ignored -> new java.util.LinkedHashMap<>());
             routes.remove(source);
@@ -1531,6 +1552,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         var packet = new JSONObject().put("Version", 1).put("Kind", kind).put("Id", id)
                 .put("AdvertisedName", title).put("NameRevision", revision).put("ListenPort", routes.isEmpty() ? 0 : PORT);
         if (text != null) packet.put("Text", text);
+        if ("ping".equals(kind) || "ack".equals(kind)) packet.put("AvatarHash", avatars.revision());
         return packet;
     }
 
@@ -1573,6 +1595,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         stopNetwork();
         onMessages = null;
         NetworkDiscovery.lanActive(this,false);
+        avatars.close();
         roomWorkers.shutdownNow();
         deliveries.shutdownNow();
         routeWorker.shutdownNow();

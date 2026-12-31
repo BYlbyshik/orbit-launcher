@@ -26,6 +26,7 @@ type groupPipe struct {
 	texts   chan string
 	mcp     chan string
 	proofs  chan string
+	avatars chan string
 	media   *peerInbox
 	signals <-chan extensionEvent
 }
@@ -64,6 +65,9 @@ func (g *groupService) pausePeer(p *groupPeer, q *groupPipe, paused bool) {
 	}
 	if paused {
 		p.reconnecting = true
+		// A queued announcement may have been lost. Republish on resume
+		// and never combine partial transfers across interruptions.
+		p.avatar = peerAvatar{known: p.avatar.known, revision: p.avatar.revision}
 		g.directoryPause(p, true)
 		g.route(p, false)
 		return
@@ -78,6 +82,15 @@ func (g *groupService) pausePeer(p *groupPeer, q *groupPipe, paused bool) {
 }
 
 func (p *groupPipe) receive(s string) {
+	if len(s) >= 4 && s[:4] == "g1:v" {
+		if len(s) <= avatarChunk+200 {
+			select {
+			case p.avatars <- s[4:]:
+			default:
+			}
+		}
+		return
+	}
 	if len(s) >= 4 && s[:4] == "g1:i" {
 		if len(s) <= groupProofWireMax {
 			select {

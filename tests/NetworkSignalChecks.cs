@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using static Orbit.TransportChecks;
 
 namespace Orbit;
@@ -66,11 +68,89 @@ static class NetworkSignalChecks
         Verify(received.Count == 8 && left.Profile.Messages.Length == 0 && right.Profile.Messages.Length == 0);
         Verify(left.Profile.Receipts.Length == 0 && right.Profile.Receipts.Length == 0);
         Verify(!File.ReadAllText(Path.Combine(Catalog.Data, "Right", "profile.json")).Contains(payload));
+        await CheckAvatars();
+    }
+
+    static async Task CheckAvatars()
+    {
+        Step("LAN avatars: only an open peer fetches a 256px JPEG, change/delete via ping, no history");
+        Verify(Path.GetFullPath(Catalog.Data) == Path.Combine(Environment.CurrentDirectory, "synthetic-profile"));
+        using var left = Client("PicLeft");
+        using var right = Client("PicRight");
+        left.AddContact(right.ContactCode());
+        right.AddContact(left.ContactCode());
+        using var budget = new CancellationTokenSource(12500);
+        string peer = right.Id, key = "lan:" + peer;
+        var old = ChatAvatars.OwnBytes();
+        var pixels = new byte[256*256*3];
+        byte[] Picture(byte color)
+        {
+            Array.Fill(pixels,color);
+            return ChatAvatars.Encode(BitmapSource.Create(256,256,96,96,PixelFormats.Bgr24,null,pixels,256*3));
+        }
+        async Task AwaitPhoto(string hash)
+        {
+            while (ChatAvatars.CachedHash(key) != hash) await Task.Delay(45,budget.Token);
+        }
+        try
+        {
+            ChatAvatars.SaveOwn(Picture(48));
+            string first = ChatAvatars.Revision;
+            Verify(first.Length == 64 && await right.Ping(left.Id,budget.Token));
+            left.RequestChatAvatar(peer);
+            left.RequestChatAvatar("");
+            await Task.Delay(250,budget.Token);
+            Verify(ChatAvatars.CachedHash(key) == "");
+            left.RequestChatAvatar(peer);
+            await AwaitPhoto(first);
+            ChatAvatars.SaveOwn(Picture(176));
+            string second = ChatAvatars.Revision;
+            // No manual ping here. The profile-change notification must wake
+            // presence even if an earlier presence exchange is still finishing.
+            Verify(first != second);
+            await AwaitPhoto(second);
+            ChatAvatars.SaveOwn(null);
+            Verify(await right.Ping(left.Id,budget.Token));
+            await AwaitPhoto("");
+            left.RequestChatAvatar("");
+            Verify(left.Profile.Messages.Length == 0 && right.Profile.Messages.Length == 0);
+            ChatAvatars.SaveOwn(Picture(48));
+            right.CheckAvatarAccess(left.Id, first);
+        }
+        finally
+        {
+            left.RequestChatAvatar("");
+            ChatAvatars.SaveOwn(old);
+        }
     }
 }
 
 sealed partial class LocalMessenger
 {
+    internal void CheckAvatarAccess(string peer, string hash)
+    {
+        Step("LAN avatars: invalid envelopes, replay, unchanged conditional request, rate and permission");
+        incomingLimits.TryRemove(peer, out _);
+        var ask = new Frame(1, AvatarGet, Guid.NewGuid(), Text:hash);
+        Verify(ProcessChatFrame(peer,ask) == null); // not accepted by any non-LAN transport
+        Verify(!ValidAvatarHash(null) && !ValidAvatarHash(hash.ToUpperInvariant()));
+        Verify(!ValidAvatar(hash,new byte[AvatarLimit+1]));
+        Verify(!ValidAvatar(new string('f',64),ChatAvatars.OwnBytes()));
+        Verify(!RepliesTo(ask, new Frame(1,"ack",ask.Id)));
+        Verify(AnswerAvatar(peer,ask with { GroupId=Guid.NewGuid() }) == null);
+        Verify(AnswerAvatar(peer,ask with { Text=new string('A',64) }) == null);
+        Verify(AnswerAvatar(peer,ask) is { Kind:AvatarResponse, Text:null } reply && reply.AvatarHash == hash);
+        Verify(AnswerAvatar(peer,ask) == null);
+        for (int i=1; i<8; i++) Verify(AnswerAvatar(peer,ask with { Id=Guid.NewGuid() }) != null);
+        Verify(AnswerAvatar(peer,ask with { Id=Guid.NewGuid() }) == null);
+        SetContactBlocked(peer,true);
+        Verify(AnswerAvatar(peer,ask with { Id=Guid.NewGuid(), Text="" }) == null);
+        SetContactBlocked(peer,false);
+        Verify(AnswerAvatar(peer,ask with { Id=Guid.NewGuid(), Text="" }) is { Text:{ Length:>0 } });
+        RemoveContact(peer);
+        Verify(AnswerAvatar(peer,ask with { Id=Guid.NewGuid(), Text="" }) == null);
+    }
+
     internal void CheckSignalLimits(string peer)
     {
         // Reset the clock-dependent budget only in the throwaway test copy.

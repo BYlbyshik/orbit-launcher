@@ -175,6 +175,7 @@ sealed class Preferences
     public string Accent { get; set; } = DefaultAccent;
     public bool UseWindowsAccent { get; set; }
     public bool UseWindowsKey { get; set; } = true;
+    public bool WinOnlyLauncher { get; set; }
     public bool OpenLauncherAtLogin { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
     public bool AutoInstallUpdates { get; set; }

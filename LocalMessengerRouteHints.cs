@@ -42,7 +42,8 @@ sealed partial class LocalMessenger
         return frame with
         {
             ListenPort = port, Addresses = alternates,
-            AdvertisedName = current.Name, NameRevision = Math.Max(1, current.NameRevision)
+            AdvertisedName = current.Name, NameRevision = Math.Max(1, current.NameRevision),
+            AvatarHash = frame.Kind is "ping" or "ack" ? ChatAvatars.Revision : frame.AvatarHash
         };
     }
 

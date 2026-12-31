@@ -134,7 +134,7 @@ internal sealed partial class GroupNetworkWindow
         return available;
     }
 
-    static Border MeshMember(GroupMember item, string status, WrapPanel actions, bool online)
+    Border MeshMember(GroupMember item, string status, WrapPanel actions, bool online)
     {
         var name = MeshText(item.Name + (item.Founder ? "   ·   Администратор" : ""), 16, Text, true);
         name.Margin = new Thickness(0, 0, 0, 2);
@@ -148,6 +148,7 @@ internal sealed partial class GroupNetworkWindow
         var letter=Label(initial,18,item.Linked && !item.Recovering ? OrbitPalette.Accent : Muted,true);
         letter.HorizontalAlignment=HorizontalAlignment.Center;
         avatar.Child=letter;
+        if (item.Approved) ChatAvatars.Bind(avatar, "net:" + item.ID, AvatarAlias(item));
         var dot=Panel(item.Linked && !item.Recovering ? OrbitPalette.Accent : Muted,7,stroke:MeshBackground);
         dot.Width=dot.Height=13;
         dot.BorderThickness=new Thickness(2);

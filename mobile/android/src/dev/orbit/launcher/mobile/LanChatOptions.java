@@ -395,6 +395,11 @@ final class LanChatOptions {
             changed.run();
         }));
 
+        var photo = menu.add("Фото профиля", OrbitSymbol.PHOTO, () -> new ChatAvatarEditor(activity, messenger).show());
+        var thumbnail = new ChatAvatarView(activity, 14);
+        thumbnail.bind(messenger.title(), ChatAvatars.SELF);
+        photo.addView(thumbnail, activity.dp(36), activity.dp(36));
+
         var network = menu.toggle("Локальная сеть", messenger.enabled());
         var background = menu.toggle("Входящие звонки в фоне", activity.localBackgroundCallsEnabled());
         var hint = activity.label("Orbit покажет уведомление о звонке, пока включена локальная сеть.",

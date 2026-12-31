@@ -19,6 +19,8 @@ sealed partial class LocalMessenger
         internal readonly ChatRequestBudget FileOffers = new(4, 60000);
         internal readonly ChatRequestBudget NetworkSignals = new(8, 10000);
         internal readonly Queue<Guid> NetworkIds = new();
+        internal readonly ChatRequestBudget AvatarRequests = new(8, 20000);
+        internal readonly Queue<Guid> AvatarIds = new();
     }
 
     IncomingLimits LimitsFor(string peer) => incomingLimits.GetOrAdd(peer, _ => new IncomingLimits());
@@ -57,6 +59,7 @@ sealed partial class LocalMessenger
         });
         if (blocked)
         {
+            ForgetAvatarRequest(peer);
             announcedNames.TryRemove(peer, out _);
             seen.TryRemove(peer, out _);
             reachableRoutes.TryRemove(peer, out _);

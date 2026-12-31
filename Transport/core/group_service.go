@@ -52,6 +52,8 @@ type groupRequest struct {
 	Share                                                  bool
 }
 type groupMemberView struct {
+	AvatarKnown, AvatarOwnKnown, AvatarRequested, AvatarReady bool `json:",omitempty"`
+	Avatar, AvatarOwn string `json:",omitempty"`
 	vpnRequestView
 	TextReceipts                              []string `json:",omitempty"`
 	ChatBinding, ChatProof                    string   `json:",omitempty"`
@@ -73,6 +75,7 @@ type groupPending struct {
 	Local, Remote, Capable                           bool
 }
 type groupView struct {
+	AvatarData string `json:",omitempty"`
 	Directory                                        []directoryEntry
 	DirectoryReady                                   bool
 	Coordination                                     string
@@ -112,6 +115,7 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	avatar peerAvatar
 	reconnecting bool
 	vpnRequestState
 	directory                       peerDirectory
@@ -629,6 +633,10 @@ func (g *groupService) action(r groupRequest) bool {
 }
 
 func (g *groupService) applyAction(r groupRequest) bool {
+	if strings.HasPrefix(r.Action, "avatar-") {
+		g.avatarAction(r)
+		return true // stale background polls must not clear, or replace, the user's last error
+	}
 	if g.broken || g.closed || r.Room != g.profile.Room {
 		return false
 	}
@@ -841,8 +849,8 @@ func (g *groupService) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	var input groupRequest
 	if r.Method == "POST" {
-		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32768))
-		if r.Header.Get("Content-Type") != "application/json" || err != nil || json.Unmarshal(b, &input) != nil {
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 65536))
+		if r.Header.Get("Content-Type") != "application/json" || err != nil || json.Unmarshal(b, &input) != nil || len(b) > 32768 && input.Action != "avatar-send" {
 			w.WriteHeader(400)
 			return
 		}
@@ -863,6 +871,7 @@ func (g *groupService) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	state := g.view()
+	g.takeAvatar(&state, input)
 	g.mcpAPIToken(&state, input.Action)
 	g.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")

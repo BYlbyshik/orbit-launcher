@@ -55,6 +55,8 @@ sealed partial class LocalMessenger : IDisposable
         fileTimer = new Timer(state => { _ = RunFileQueue(); });
         LoadRouteHints();
         routeCacheTimer = new Timer(_ => SaveRouteHints());
+        avatarTimer = new Timer(state => { _ = FetchAvatar(); });
+        ChatAvatars.ChangedByUser += AnnounceAvatar;
     }
 
     internal string Id { get; }
@@ -143,6 +145,7 @@ sealed partial class LocalMessenger : IDisposable
                 ? row with { Unread = false }
                 : !WaitsFor(row, peer) ? row : row.GroupId.HasValue ? SettleRecipient(row, peer, declined: true) : Cancel(row)))
         });
+        ForgetAvatarRequest(peer);
         WakeOutbox();
         announcedNames.TryRemove(peer, out _);
         seen.TryRemove(peer, out _);
@@ -275,6 +278,7 @@ sealed partial class LocalMessenger : IDisposable
         listening ??= new CancellationTokenSource();
         deliveryDelays.Clear();
         Volatile.Write(ref routes, listeners.Values.Select(binding => binding.Route).ToArray());
+        RefreshAvatarRoute();
         foreach (var binding in added) _ = Accept(binding.Listener, binding.Token);
         return true;
     }
@@ -282,6 +286,7 @@ sealed partial class LocalMessenger : IDisposable
     void StopListeners()
     {
         Volatile.Write(ref routes, Array.Empty<ChatRoute>());
+        RefreshAvatarRoute();
         nameSyncTimer.Change(Timeout.Infinite, Timeout.Infinite);
         outboxTimer.Change(Timeout.Infinite, Timeout.Infinite);
         fileTimer.Change(Timeout.Infinite, Timeout.Infinite);
@@ -352,10 +357,12 @@ sealed partial class LocalMessenger : IDisposable
                     finally { inboundFiles.Release(); }
                     return;
                 }
-                Frame? reply = ProcessChatFrame(peer,frame);
+                // Avatar requests only use a mutually authenticated LAN socket.
+                Frame? reply = frame.Kind == AvatarGet ? AnswerAvatar(peer, frame) : ProcessChatFrame(peer,frame);
                 if (reply is null || Contact(peer) is null || token.IsCancellationRequested) return;
                 RememberRouteHints(peer, frame);
                 RememberName(peer, frame);
+                ObserveAvatar(peer, frame);
                 seen[peer] = Environment.TickCount64;
                 int localPort = (client.Client.LocalEndPoint as IPEndPoint)?.Port ?? 0;
                 await Write(stream, WithRouteHints(reply, localPort), budget.Token).ConfigureAwait(false);
@@ -450,14 +457,15 @@ sealed partial class LocalMessenger : IDisposable
             token.ThrowIfCancellationRequested();
             await Write(connection.Stream, WithRouteHints(request, connection.LocalListenPort), token).ConfigureAwait(false);
             var reply = await Read(connection.Stream, token).ConfigureAwait(false);
-            return reply.Version == 1 && reply.Id == request.Id && RepliesTo(request, reply)
-                ? new RouteReply(connection.Route, reply) : null;
+            if (reply.Version != 1 || reply.Id != request.Id || !RepliesTo(request,reply)) return null;
+            return new RouteReply(connection.Route, reply);
         }
         catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return null; }
     }
 
     static bool RepliesTo(Frame request, Frame reply) => request.Kind switch
     {
+        AvatarGet => reply.Kind == AvatarResponse,
         "group-call-state" or "direct-call-state" =>
             reply.Kind == request.Kind && reply.GroupId == request.GroupId && reply.CallId != Guid.Empty,
         "file-offer" or "file-cancel" => FileReplyMatches(request, reply),
@@ -639,7 +647,9 @@ sealed partial class LocalMessenger : IDisposable
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         long NameRevision = 0,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-        bool CallScreenAudio = false);
+        bool CallScreenAudio = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? AvatarHash = null);
 
     sealed class ListeningEndpoint(TcpListener listener, ChatRoute route) : IDisposable
     {
@@ -670,6 +680,8 @@ sealed partial class LocalMessenger : IDisposable
         {
             if (disposed) return;
             disposed = true;
+            ChatAvatars.ChangedByUser -= AnnounceAvatar;
+            lock (avatarLock) avatarTimer.Dispose();
             foreach (var route in orbitRoutes.Keys) route.Stop();
             orbitRoutes.Clear();
             roomDeliveries.Clear();

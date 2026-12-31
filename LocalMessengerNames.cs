@@ -81,6 +81,7 @@ sealed partial class LocalMessenger
     {
         if (Interlocked.Exchange(ref announcingName, 1) != 0) return;
         var current = Profile;
+        long photo = Volatile.Read(ref avatarAnnouncement);
         long revision = Math.Max(1, current.NameRevision);
         try
         {
@@ -94,14 +95,18 @@ sealed partial class LocalMessenger
             {
                 if (await Ping(contact.Id, token).ConfigureAwait(false) &&
                     !token.IsCancellationRequested && Contact(contact.Id) is not null)
+                {
                     announcedNames.AddOrUpdate(contact.Id, revision, (_, previous) => Math.Max(previous, revision));
+                    if (photo != Volatile.Read(ref avatarAnnouncement)) announcedNames.TryRemove(contact.Id, out _);
+                }
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
         finally
         {
             Interlocked.Exchange(ref announcingName, 0);
-            WakeNameSync(Profile.NameRevision == current.NameRevision ? 90000 : 350);
+            WakeNameSync(Profile.NameRevision == current.NameRevision &&
+                photo == Volatile.Read(ref avatarAnnouncement) ? 90000 : 350);
         }
     }
 }

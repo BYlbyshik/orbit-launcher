@@ -322,7 +322,16 @@ sealed partial class OrbitSession
         DockPanel.SetDock(toggle, Dock.Right);
         controls.Children.Add(toggle);
         var selfAvatar = new Border();
-        controls.Children.Add(selfAvatar);
+        var camera = Panel(Chrome(ThemeTone.Control, "#25364B"), 9, stroke: MessengerDesign.Rule);
+        camera.Width = camera.Height = 18;
+        camera.HorizontalAlignment = HorizontalAlignment.Right;
+        camera.VerticalAlignment = VerticalAlignment.Bottom;
+        camera.Child = Glyph("\uE722", 10, Text);
+        var photoButton = Button(new Grid { Width = 41, Height = 40, Children = { selfAvatar, camera } },
+            () => EditChatAvatar(window), Brushes.Transparent, new Thickness(0));
+        Describe(photoButton, "Фото профиля");
+        photoButton.Margin = new Thickness(0,0,6,0);
+        controls.Children.Add(photoButton);
         var myName = Label("",14,Text,true);
         myName.TextTrimming = TextTrimming.CharacterEllipsis;
         controls.Children.Add(new StackPanel { VerticalAlignment=VerticalAlignment.Center, Children={
@@ -392,6 +401,7 @@ sealed partial class OrbitSession
         shortcuts.Items.Add(voiceOverlay);
         AddMenu(shortcuts, "Настройки голоса", OpenVoiceSettings);
         if (inboxHost != null) AddMenu(shortcuts, "Аккаунт MCP…", inboxHost.OpenMcpAccount);
+        AddMenu(shortcuts, "Фото профиля…", () => EditChatAvatar(window));
         var name = new MenuItem { Header = "Имя профиля…" };
         name.Click += async (_, _) =>
         {
@@ -734,6 +744,25 @@ sealed partial class OrbitSession
             if (!token.IsCancellationRequested) Render();
         }
 
+        void WatchAvatar()
+        {
+            string lan = "", room = "";
+            if (!token.IsCancellationRequested && grid.IsVisible && window.WindowState != WindowState.Minimized)
+            {
+                if (inboxHost?.SelectedThread is { } thread)
+                    room = ChatAvatars.RoomKey(thread) ?? "";
+                else if (conversation.IsVisible && active is { Length: 64 } peer && !service.IsBlocked(peer))
+                {
+                    if (service.ChatRouteKind(peer) == LocalMessenger.PathKind.Network)
+                        room = ChatAvatars.RoomKey(inboxHost?.ThreadRows().FirstOrDefault(t =>
+                            t.Online && t.LocalContact == peer && t.Key.StartsWith("orbit/room/",StringComparison.Ordinal))?.Key) ?? "";
+                    if (room.Length == 0) lan = "lan:" + peer;
+                }
+            }
+            RequestChatAvatar(lan);
+            inboxHost?.RequestRoomAvatar(room);
+        }
+
         void LayoutChat()
         {
             bool listOnly = compact && (!showConversation || active is null);
@@ -763,6 +792,7 @@ sealed partial class OrbitSession
             }
             if (remote) inboxHost!.LayoutThread(compact ? 0 : grid.ColumnDefinitions[0].Width.Value + grid.Margin.Left);
             else if (!listOnly) QueueMarkRead();
+            WatchAvatar();
         }
 
         void ShowChats()
@@ -1639,7 +1669,9 @@ sealed partial class OrbitSession
             {
                 myName.Text = profile.Name;
                 myName.ToolTip = profile.Name;
-                selfAvatar.Child = LocalChatAppearance.Avatar(profile.Name,false,false,37);
+                var self = LocalChatAppearance.Avatar(profile.Name,false,false,37,ChatAvatars.Self);
+                self.Margin = new Thickness(0,0,3,3);
+                selfAvatar.Child = self;
             }
             stationLight.Background=service.Listening ? Chrome(ThemeTone.Data,"#61D8AF") : Muted;
             station.ToolTip=station.Text;
@@ -1667,12 +1699,14 @@ sealed partial class OrbitSession
             title.Text = contact?.DisplayName ?? group?.Name ?? "Беседы";
             bool connected = contact != null && !blocked && service.Listening && service.Online(contact.Id);
             inputSurface.Visibility = active == null ? Visibility.Collapsed : Visibility.Visible;
-            var identity = (title.Text, Group: group != null, Online: connected);
+            var identity = (title.Text, Group: group != null, Online: connected, Id: contact?.Id,
+                Linked: ChatAvatars.LinkedKey(profile, contact?.Id, inboxHost?.ThreadRows()));
             if (!Equals(headerAvatar.Tag, identity))
             {
                 headerAvatar.Tag = identity;
                 headerAvatar.Child = active == null ? null :
-                    LocalChatAppearance.Avatar(title.Text, identity.Group, identity.Online, 40);
+                    LocalChatAppearance.Avatar(title.Text, identity.Group, identity.Online, 40,
+                        "lan:" + identity.Id, identity.Linked);
             }
             top.Visibility = divider.Visibility = active == null ? Visibility.Collapsed : Visibility.Visible;
             var path = connected ? service.ChatRouteKind(contact!.Id) : LocalMessenger.PathKind.Unknown;
@@ -1724,13 +1758,15 @@ sealed partial class OrbitSession
                         talk == null ? "Войти" : ChatWidgetCallLabel(talk);
                     joinCall.IsEnabled = joiningConversation==null;
                     Describe(joinCall,joinLabel.Text + " · " + group.Name);
-                    if (attendees.Tag is not string[] last || !last.SequenceEqual(inRoom.Select(person => person.Name)))
+                    if (attendees.Tag is not (string, string)[] last || !last.SequenceEqual(inRoom.Select(person => (person.Id,person.Name))))
                     {
-                        attendees.Tag = inRoom.Select(person => person.Name).ToArray();
+                        attendees.Tag = inRoom.Select(person => (person.Id,person.Name)).ToArray();
                         attendees.Children.Clear();
                         foreach (var person in inRoom.Take(3))
                         {
-                            var avatar = LocalChatAppearance.Avatar(person.Name, false, false, 30);
+                            var avatar = LocalChatAppearance.Avatar(person.Name, false, false, 30,
+                                person.Id == service.Id ? ChatAvatars.Self : "lan:" + person.Id,
+                                ChatAvatars.LinkedKey(profile, person.Id, null));
                             avatar.Margin = new Thickness(attendees.Children.Count == 0 ? 0 : -7, 0, 0, 0);
                             attendees.Children.Add(avatar);
                         }
@@ -1770,7 +1806,9 @@ sealed partial class OrbitSession
                             divided=true;
                         }
                         var line = new DockPanel { Margin = new Thickness(6,6,5,6), ToolTip=member.Name };
-                        line.Children.Add(LocalChatAppearance.Avatar(member.Name,false,member.Online,36));
+                        line.Children.Add(LocalChatAppearance.Avatar(member.Name,false,member.Online,36,
+                            member.Id == service.Id ? ChatAvatars.Self : "lan:" + member.Id,
+                            ChatAvatars.LinkedKey(profile, member.Id, null)));
                         var nameLabel = Label(member.Name,14,Text,true);
                         nameLabel.TextTrimming = TextTrimming.CharacterEllipsis;
                         var role = member.State;
@@ -2133,7 +2171,11 @@ sealed partial class OrbitSession
         };
         service.TransferProgressChanged += Progress;
         var presence = new ChatPresenceView(current => ChatPresenceTargets(current, active), Event);
-        void WatchPresence() => WatchChatPresence(presence, grid.IsVisible && window.WindowState != WindowState.Minimized);
+        void WatchPresence()
+        {
+            WatchChatPresence(presence, grid.IsVisible && window.WindowState != WindowState.Minimized);
+            WatchAvatar();
+        }
         grid.IsVisibleChanged += (_, _) =>
         {
             if (token.IsCancellationRequested) return;
@@ -2171,6 +2213,8 @@ sealed partial class OrbitSession
             CallControlsChanged -= OnCallChange;
             callWatch.Dispose();
             lifetime.Cancel();
+            RequestChatAvatar("");
+            inboxHost?.RequestRoomAvatar("");
             recordingTimer.Stop();
             _ = FinishRecording(keep: false);
             playback.Dispose();

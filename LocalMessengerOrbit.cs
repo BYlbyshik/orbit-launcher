@@ -233,6 +233,7 @@ sealed partial class LocalMessenger
             seen[peer] = Environment.TickCount64;
             RememberRoute(peer,result.Route);
             if (result.Reply.ListenPort == result.Route.Port) RememberRouteHints(peer,result.Reply);
+            ObserveAvatar(peer,result.Reply);
             return result.Reply;
         }
         if (OrbitRoute(peer) is not { } pipe)

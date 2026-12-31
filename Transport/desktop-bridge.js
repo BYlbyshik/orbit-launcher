@@ -312,6 +312,15 @@
       if (status) { new MutationObserver(update).observe(status,{childList:true,subtree:true,characterData:true}); update(); }
     }
     host.addEventListener('message', e => {
+      if (typeof e.data === 'string' && e.data.startsWith('direct1|avatar|') && location.pathname.includes('/peer/')) {
+        const jpeg = e.data.slice('direct1|avatar|'.length);
+        if (jpeg.length > 38232 || !/^[A-Za-z0-9+/]*={0,2}$/.test(jpeg)) return;
+        const initial = title.querySelector('i');
+        initial.style.backgroundImage = jpeg ? 'url("data:image/jpeg;base64,' + jpeg + '")' : '';
+        initial.style.backgroundSize = jpeg ? 'cover' : '';
+        initial.style.color = jpeg ? 'transparent' : '';
+        return;
+      }
       if (typeof e.data === 'string' && e.data.startsWith('direct1|peer|') && e.data.length <= 110) {
         peerName(e.data.slice('direct1|peer|'.length));
         snapshot();

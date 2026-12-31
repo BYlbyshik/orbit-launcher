@@ -119,11 +119,11 @@ func (m *mobileGroup) close(folder string) {
 }
 
 func (m *mobileGroup) command(folder, raw string, open bool) string {
-	if !filepath.IsAbs(folder) || len(folder) > 4096 || len(raw) > 32768 {
+	if !filepath.IsAbs(folder) || len(folder) > 4096 || len(raw) > 65536 {
 		return ""
 	}
 	var req mobileRequest
-	if raw != "" && (open || json.Unmarshal([]byte(raw), &req) != nil) {
+	if raw != "" && (open || json.Unmarshal([]byte(raw), &req) != nil || len(raw) > 32768 && req.Action != "avatar-send") {
 		return ""
 	}
 	m.mu.Lock()
@@ -155,6 +155,7 @@ func (m *mobileGroup) command(folder, raw string, open bool) string {
 		}
 	}
 	state := m.snapshot()
+	g.takeAvatar(&state.groupView, req.groupRequest)
 	g.mcpAPIToken(&state.groupView, req.Action)
 	return string(pack(state))
 }

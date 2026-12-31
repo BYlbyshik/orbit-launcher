@@ -113,7 +113,8 @@ static class LocalChatAppearance
         return $"{count} {form}";
     }
 
-    internal static Grid Avatar(string name, bool group, bool online, double size = 38)
+    internal static Grid Avatar(string name, bool group, bool online, double size = 38,
+        string? peer = null, string? linked = null)
     {
         var badge = new Grid { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 10, 0), IsHitTestVisible = false };
@@ -127,6 +128,7 @@ static class LocalChatAppearance
         mark.HorizontalAlignment = HorizontalAlignment.Center;
         mark.TextTrimming = TextTrimming.CharacterEllipsis;
         circle.Child = mark;
+        if (!group && peer != null) ChatAvatars.Bind(circle, peer, linked);
         badge.Children.Add(circle);
         if (online)
         {

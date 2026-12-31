@@ -82,6 +82,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
     private String appliedServer = "";
     private Set<String> appliedPauses = Collections.emptySet();
     final McpAccount mcp = new McpAccount(this);
+    final NetworkAvatars avatars = new NetworkAvatars();
     boolean ready, sending, failed;
 
     private NetworkSession(Context app) {
@@ -175,6 +176,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
     private void release() {
         if (slot == null) return;
         revision++;
+        avatars.select("");
         ready = false;  // A VPN shutdown callback must not re-poll the old slot.
         ui.removeCallbacks(timer);
         NetworkVpnService.end(app);
@@ -310,6 +312,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
         else reading = true;
         int previous = revision;
         String path = directory, profile = slot, identity = NetworkChatHistory.identity(latest);
+        var avatarPoll = "".equals(body) ? avatars.poll(this) : null;
         worker.execute(() -> {
             if (outbound != null) {
                 String retry;
@@ -329,11 +332,15 @@ final class NetworkSession implements NetworkDiscovery.Host {
             var settings = body == null ? ContactCoordinator.Settings.open(app) : null;
             try {
                 if (body != null || new File(path).mkdirs() || new File(path).isDirectory()) {
-                    String result = body == null ? Lab.groupOpen(path) : Lab.groupCommand(path, body);
+                    String action = avatarPoll == null ? body : avatarPoll.request(app);
+                    String result = action == null ? Lab.groupOpen(path) : Lab.groupCommand(path, action);
                     if (result != null && !result.isEmpty()) answer = new JSONObject(result);
                 }
             } catch (JSONException | RuntimeException | LinkageError ignored) { }
             var value = answer;
+            // Image data is a request-specific reply. Never retain it in a snapshot or chat history.
+            Object avatarData = value == null ? null : value.remove("AvatarData");
+            if (avatarPoll != null) avatarPoll.consume(app, value, avatarData);
             Object token = value == null ? null : value.remove("MCPToken");
             String secret = mcpReply != null && token instanceof String ? (String)token : "";
             String mcpError = mcpReply == null || value == null ? "" : value.optString("Error");

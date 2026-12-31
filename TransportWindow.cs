@@ -922,7 +922,15 @@ sealed partial class TransportWindow : Window
                 PlaceRoom(room,SelectedThread == room.Key && networkVisible);
                 RefreshRoomControls();
                 room.Send("sync");
-                if (network?.LookupThread(room.Key) is { } member) room.Send("peer|" + member.Name);
+                if (network?.LookupThread(room.Key) is { } member)
+                {
+                    room.Send("peer|" + member.Name);
+                    if (ChatAvatars.RoomKey(room.Key) is { } avatarKey)
+                        ChatAvatars.BindWeb(room.Content, avatarKey, network.AvatarAlias(member), jpeg =>
+                        {
+                            if (CurrentRoom(room)) room.Send("avatar|" + jpeg);
+                        });
+                }
                 if (UserHere()) page.Focus();
                 return;
             }

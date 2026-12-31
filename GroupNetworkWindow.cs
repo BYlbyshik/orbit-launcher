@@ -14,6 +14,7 @@ namespace Orbit;
 
 internal sealed record GroupStatus
 {
+    public string AvatarData { get; set; } = "";
     public string Room { get; init; } = "";
     public string Self { get; init; } = "";
     public string Name { get; init; } = "";
@@ -73,6 +74,12 @@ internal sealed record GroupText
 
 internal sealed record GroupMember
 {
+    public string Avatar { get; init; } = "";
+    public string AvatarOwn { get; init; } = "";
+    public bool AvatarKnown { get; init; }
+    public bool AvatarOwnKnown { get; init; }
+    public bool AvatarRequested { get; init; }
+    public bool AvatarReady { get; init; }
     public string ID { get; init; } = "";
     public string Name { get; init; } = "";
     public string Address { get; init; } = "";
@@ -299,7 +306,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     {
         meshPoll.Stop();
         if (meshClosed || meshEndpoint == null) return;
-        if (meshGate.CurrentCount != 0) await MeshCommand("");
+        if (meshGate.CurrentCount != 0 && await MeshCommand("") != null) RefreshAvatars();
         if (meshClosed || meshEndpoint == null) return;
         meshPoll.Interval = TimeSpan.FromMilliseconds(mesh.Pending != null ? 520 :
             Host.ReadingRoom || mcpWindow is { IsActive: true } ? 740 :
@@ -310,6 +317,9 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     bool MayCommand(string action, string peer, string ticket, string session = "")
     {
         if (mesh.Revoked) return action is "" or "leave" or "stop" or "cancel";
+        if (action.StartsWith("avatar-", StringComparison.Ordinal))
+            return mesh.Members.Any(m => m.ID == peer && m.Ticket == ticket && CanExchangeAvatar(m)) &&
+                (action is "avatar-publish" or "avatar-send" || avatarMember == peer);
         if (action is "vpn-request" or "vpn-accept" or "vpn-decline" or
             "directory-request" or "directory-accept" or "directory-decline")
             return NetworkRoster.CanSend(mesh,action,peer,ticket,session);
@@ -334,7 +344,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     // the originating control, even if an earlier response changes the screen.
     async Task<GroupStatus?> MeshCommand(string action, string code = "", string peer = "",
         string ticket = "", string session = "", string alias = "", string name = "", bool share = false, string stun = "",
-        Action<string>? receiveMcpToken = null, string[]? paused = null)
+        Action<string>? receiveMcpToken = null, string[]? paused = null, Action<string>? receiveAvatar = null)
     {
         Dispatcher.VerifyAccess();
         if (meshClosed || meshEndpoint == null) return null;
@@ -364,7 +374,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
                 {
                     Action = action, Room = room, Code = code, Peer = peer, Ticket = ticket,
                     Session = session, Alias = alias, Name = name, Share = share, Stun = stun, Paused = paused
-                }));
+                }, action == "avatar-send" ? AvatarJson : null));
                 request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             }
             using var response = await meshClient.SendAsync(request);
@@ -374,6 +384,12 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
             try { state = JsonSerializer.Deserialize<GroupStatus>(bytes); }
             finally { if (action == "mcp-api-token") Array.Clear(bytes); }
             if (meshClosed || meshEndpoint == null || state == null) return null;
+            string avatar = state.AvatarData;
+            state.AvatarData = "";
+            if (action == "avatar-read" && !string.IsNullOrEmpty(avatar) && state.Room == room && state.Self == self &&
+                state.Members?.Any(m => m.ID == peer && m.Ticket == ticket && m.AvatarKnown && m.Avatar == code &&
+                    m.Linked && m.Approved && !m.Recovering) == true && !state.Revoked && !state.NeedsApproval)
+                receiveAvatar?.Invoke(avatar);
             // Neither the ordinary inbox nor coordination observers retain MCP
             // text or credentials. Only the explicit copy action gets a token.
             mcpEvents = state.MCPEvents ?? [];

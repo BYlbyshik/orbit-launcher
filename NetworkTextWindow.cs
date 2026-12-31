@@ -54,7 +54,7 @@ internal sealed partial class GroupNetworkWindow
         var back = MeshButton("‹  Беседы",Host.ReturnToChats);
         DockPanel.SetDock(back,Dock.Right);
         header.Children.Add(back);
-        var symbol = MeshEmblem("\uE8BD");
+        var symbol = LocalChatAppearance.Avatar(target.Name, false, false, 40, "net:" + member, AvatarAlias(target));
         header.Children.Add(symbol);
         var title = Label(target.Name, 20, Text, true);
         title.TextTrimming = TextTrimming.CharacterEllipsis;

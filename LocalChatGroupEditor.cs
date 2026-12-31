@@ -41,7 +41,8 @@ sealed partial class OrbitSession
         {
             var line = new DockPanel { Margin = new Thickness(9, 0, 0, 0) };
             bool online = service.Online(contact.Id);
-            line.Children.Add(LocalChatAppearance.Avatar(contact.DisplayName, group: false, online: online, size: 32));
+            line.Children.Add(LocalChatAppearance.Avatar(contact.DisplayName, false, online, 32, "lan:" + contact.Id,
+                ChatAvatars.LinkedKey(service.Profile, contact.Id, null)));
             var title = Label(contact.DisplayName, 13.5, Text, true);
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             var route = Label(online ? service.ChatPath(contact.Id) : "Не в сети",11,online ? Accent : Muted);

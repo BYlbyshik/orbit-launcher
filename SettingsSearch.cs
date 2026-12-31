@@ -23,8 +23,9 @@ sealed partial class OrbitSession
         yield return new(SettingsGroup.Window, "Ширина окна", "размер масштаб");
         yield return new(SettingsGroup.Window, "Высота окна", "размер масштаб");
         yield return new(SettingsGroup.Window, "Размер окна автоматически", "сбросить");
-        if (!desktopPreview) yield return new(SettingsGroup.Window, "Открывать по Win", "пуск клавиша windows");
-        if (!settings.UseWindowsKey || windowsKey?.Active != true && !preview)
+        if (!desktopPreview) yield return new(SettingsGroup.Window, WinOnlyTitle, "пуск клавиша windows вин тест эксперимент док мышь");
+        if (!desktopPreview && !WinOnlyActive) yield return new(SettingsGroup.Window, "Открывать по Win", "пуск клавиша windows");
+        if (ShowLauncherShortcut)
             yield return new(SettingsGroup.Window, "Горячая клавиша", "бинд сочетание вызов hotkey");
         if (desktopPreview) yield return new(SettingsGroup.Window, "Начинать с игр", "запуск");
         if (!desktopPreview) yield return new(SettingsGroup.Dock, "Компактная панель Windows", "режим трей задач");

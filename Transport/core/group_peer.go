@@ -74,6 +74,7 @@ func (g *groupService) bind(p *groupPeer, l *ipLink) {
 	q := &groupPipe{ctx: ctx, stop: cancel, signals: p.engine.ext.rx, control: make(chan string, 16), data: make(chan frameIP, 32), texts: make(chan string, groupTextBurst)}
 	q.mcp = make(chan string, groupTextBurst)
 	q.proofs = make(chan string, 2)
+	q.avatars = make(chan string, 10)
 	p.pipe = q
 	p.link = l
 	q.onPause = func(paused bool) { g.pausePeer(p, q, paused) }
@@ -98,6 +99,7 @@ func (g *groupService) unbind(p *groupPeer) {
 	p.binding = ""
 	p.mcp = peerMCP{}
 	p.chatIdentity = groupChatIdentity{}
+	p.avatar = peerAvatar{}
 	p.pipe = nil
 	g.directoryGone(p)
 }
@@ -107,7 +109,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 	for {
 		var notice groupNotice
 		var frame frameIP
-		var textFrame, mcpFrame, proofFrame string
+		var textFrame, mcpFrame, proofFrame, avatarFrame string
 		var signal extensionEvent
 		var tick bool
 		select {
@@ -120,6 +122,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 		case textFrame = <-q.texts:
 		case mcpFrame = <-q.mcp:
 		case proofFrame = <-q.proofs:
+		case avatarFrame = <-q.avatars:
 		case signal = <-q.signals:
 		case <-pulse.C:
 			tick = true
@@ -160,6 +163,8 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			g.receiveMCP(p, mcpFrame)
 		case proofFrame != "":
 			g.receiveChatProof(p, proofFrame)
+		case avatarFrame != "":
+			g.receiveAvatar(p, avatarFrame)
 		case frame.owner != nil:
 			if frame.owner == q.lease {
 				g.receiveIP(p, frame.body)
@@ -434,6 +439,9 @@ func (g *groupService) view() groupView {
 			row.vpnRequestView = p.vpnRequestsView()
 			if row.Approved && p.checks("", true) {
 				row.TextReceipts = p.media.textReceipts()
+				if !p.reconnecting {
+					p.avatar.view(&row)
+				}
 			}
 			if g.chatIdentityReady(p) {
 				row.ChatBinding = p.chatIdentity.binding

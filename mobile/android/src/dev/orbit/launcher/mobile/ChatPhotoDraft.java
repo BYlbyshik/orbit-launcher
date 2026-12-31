@@ -33,7 +33,12 @@ final class ChatPhotoDraft {
 
     private interface Source { InputStream open() throws IOException; }
 
-    private static ChatPhotoDraft read(Source source) throws IOException {
+    static Bitmap avatarSource(ContentResolver resolver, Uri uri) throws IOException {
+        if (!"content".equals(uri.getScheme())) throw new IOException("Недоступный источник фото.");
+        return decode(() -> open(resolver, uri), 1024);
+    }
+
+    private static Bitmap decode(Source source, int maxEdge) throws IOException {
         var bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         try (InputStream input = source.open()) {
@@ -44,33 +49,39 @@ final class ChatPhotoDraft {
                 (long)bounds.outWidth * bounds.outHeight > 160000000L) throw new IOException("Фото слишком большое или повреждено.");
         var options = new BitmapFactory.Options();
         options.inSampleSize = 1;
-        while (edge / (options.inSampleSize * 2) >= MAX_EDGE) options.inSampleSize *= 2;
+        while (edge / (options.inSampleSize * 2) >= maxEdge) options.inSampleSize *= 2;
         Bitmap image;
         try (InputStream input = source.open()) {
             image = BitmapFactory.decodeStream(input, null, options);
         }
         if (image == null) throw new IOException("Не удалось прочитать фото.");
+        Bitmap scaled = null;
         try {
             var transform = "image/jpeg".equals(bounds.outMimeType) ? orientation(source) : new Matrix();
             int actual = Math.max(image.getWidth(), image.getHeight());
-            if (actual > MAX_EDGE) transform.postScale((float)MAX_EDGE / actual, (float)MAX_EDGE / actual);
-            Bitmap scaled = Bitmap.createBitmap(image, 0, 0, image.getWidth(), image.getHeight(), transform, true);
-            try {
-                var bytes = new ByteArrayOutputStream();
-                for (int quality : new int[] { 87, 72, 56 }) {
-                    bytes.reset();
-                    if (scaled.compress(Bitmap.CompressFormat.JPEG, quality, bytes) &&
-                            bytes.size() >= 128 && bytes.size() <= OrbitLink.MAX_PHOTO_BYTES) {
-                        float ratio = Math.min(1f, 136f / Math.max(scaled.getWidth(), scaled.getHeight()));
-                        Bitmap small = Bitmap.createScaledBitmap(scaled, Math.max(1, Math.round(scaled.getWidth() * ratio)),
-                                Math.max(1, Math.round(scaled.getHeight() * ratio)), true);
-                        if (small == scaled) small = scaled.copy(Bitmap.Config.ARGB_8888, false);
-                        return new ChatPhotoDraft(bytes.toByteArray(), small);
-                    }
+            if (actual > maxEdge) transform.postScale((float)maxEdge / actual, (float)maxEdge / actual);
+            scaled = Bitmap.createBitmap(image, 0, 0, image.getWidth(), image.getHeight(), transform, true);
+            return scaled;
+        } finally { if (scaled != image) image.recycle(); }
+    }
+
+    private static ChatPhotoDraft read(Source source) throws IOException {
+        Bitmap scaled = decode(source, MAX_EDGE);
+        try {
+            var bytes = new ByteArrayOutputStream();
+            for (int quality : new int[] { 87, 72, 56 }) {
+                bytes.reset();
+                if (scaled.compress(Bitmap.CompressFormat.JPEG, quality, bytes) &&
+                        bytes.size() >= 128 && bytes.size() <= OrbitLink.MAX_PHOTO_BYTES) {
+                    float ratio = Math.min(1f, 136f / Math.max(scaled.getWidth(), scaled.getHeight()));
+                    Bitmap small = Bitmap.createScaledBitmap(scaled, Math.max(1, Math.round(scaled.getWidth() * ratio)),
+                            Math.max(1, Math.round(scaled.getHeight() * ratio)), true);
+                    if (small == scaled) small = scaled.copy(Bitmap.Config.ARGB_8888, false);
+                    return new ChatPhotoDraft(bytes.toByteArray(), small);
                 }
-                throw new IOException("Фото не помещается в 2 МБ.");
-            } finally { if (scaled != image) scaled.recycle(); }
-        } finally { image.recycle(); }
+            }
+            throw new IOException("Фото не помещается в 2 МБ.");
+        } finally { scaled.recycle(); }
     }
 
     static Bitmap view(byte[] jpeg) throws IOException { return view(jpeg, MAX_EDGE); }

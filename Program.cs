@@ -283,6 +283,8 @@ sealed partial class OrbitSession : IDisposable
             settings.UseWindowsAccent = true;
             ApplyAccent();
         }
+        // Resolve the Win hook and any fallback before drawing the handle.
+        if (!preview) _ = new WindowInteropHelper(dock).EnsureHandle();
         BuildDock();
         desktopReady = !preview;
         if (!preview)
@@ -290,7 +292,6 @@ sealed partial class OrbitSession : IDisposable
             dockWanted = !otherDock && !settings.AutoHideDock && !Native.IsFullscreenWindow(Native.GetForegroundWindow());
             dock.Opacity = dockWanted ? 1 : 0;
             dockSlide.Y = dockWanted ? 0 : dockHeight;
-            _ = new WindowInteropHelper(dock).EnsureHandle();
             if (dockWanted) dock.Show();
             if (!otherDock) StartMinimizeEffects();
             StartForegroundMonitor();
@@ -316,7 +317,7 @@ sealed partial class OrbitSession : IDisposable
             if (windowsKey?.Active != true && !hotkeyRegistered && notice.Length == 0)
                 notice = "Сочетание занято. Выберите другое в настройках Orbit.";
             if (desktopPreview && settings.PreviewStartInGames) OpenGameConsole();
-            else if (desktopPreview || login && settings.OpenLauncherAtLogin) Open();
+            else if (desktopPreview || login && settings.OpenLauncherAtLogin && !WinOnlyActive) Open();
         }
         if (login) await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if (!docs) await LoadApps();
@@ -469,7 +470,8 @@ sealed partial class OrbitSession : IDisposable
         tray.Icon = OrbitComponents.TrayIcon;
         tray.Text = desktopPreview ? "Orbit 3.0 · " + HotkeyLabel() : OrbitComponents.Edition;
         var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add(desktopPreview ? "Открыть Orbit 3.0" : "Orbit Launcher", null, (_, _) => Open());
+        var showLauncher = menu.Items.Add(desktopPreview ? "Открыть Orbit 3.0" : "Orbit Launcher", null, (_, _) => Open());
+        menu.Opening += (_, _) => showLauncher.Visible = !WinOnlyActive;
         if (!desktopPreview && OrbitComponents.Transport)
             menu.Items.Add("Orbit Messenger", null, (_, _) => PresentTransport());
         menu.Items.Add("Настройки Orbit", null, (_, _) => Open("Настройки"));
@@ -498,11 +500,13 @@ sealed partial class OrbitSession : IDisposable
     void ConfigureLauncherKey()
     {
         if (preview || dockSource is null) return;
+        if (!desktopPreview && (settings.UseWindowsKey || settings.WinOnlyLauncher) && windowsKey?.Active == true) return;
+        bool requestedWin = !desktopPreview && (settings.UseWindowsKey || settings.WinOnlyLauncher);
         windowsKey?.Dispose();
         windowsKey = null;
         if (hotkeyRegistered) Native.UnregisterHotKey(dockSource.Handle, 1);
         hotkeyRegistered = false;
-        if (!desktopPreview && settings.UseWindowsKey)
+        if (requestedWin)
         {
             var dispatcher = launcher.Dispatcher;
             windowsKey = new WindowsKey(() =>
@@ -514,15 +518,20 @@ sealed partial class OrbitSession : IDisposable
                     if (modal || exiting) return;
                     nint current = Native.GetForegroundWindow();
                     if (current != 0 && current != invokedFrom && !Native.IsOwnWindow(current)) return;
-                    Toggle();
+                    Toggle(fromWin: true);
                 }, DispatcherPriority.Input);
             });
             if (windowsKey.Active) { Report(""); return; }
             windowsKey.Dispose();
             windowsKey = null;
+            if (settings.WinOnlyLauncher)
+            {
+                settings.WinOnlyLauncher = false;
+                Save();
+            }
         }
         hotkeyRegistered = Register(settings.Modifiers, settings.Hotkey);
-        Report(settings.UseWindowsKey ? (hotkeyRegistered
+        Report(requestedWin ? (hotkeyRegistered
             ? "Клавиша Win недоступна. Работает запасное сочетание."
             : "Клавиша Win и запасное сочетание недоступны.")
             : hotkeyRegistered ? "" : "Это сочетание недоступно.");
@@ -744,16 +753,25 @@ sealed partial class OrbitSession : IDisposable
         grip.Height = 3;
         grip.Margin = new Thickness(0, 5, 0, 0);
         handleFace.Children.Add(grip);
-        var handle = Button(handleFace, Toggle, Chrome(ThemeTone.Control, "#303953"));
+        bool winOnly = WinOnlyActive;
+        if (winOnly)
+        {
+            handleFace.Children.Clear();
+            handleFace.Children.Add(Label("Win", 13, Accent, true));
+        }
+        var handle = Button(handleFace, () => Toggle(), Chrome(ThemeTone.Control, "#303953"));
+        handle.Focusable = handle.IsTabStop = !winOnly;
+        handle.Cursor = winOnly ? Cursors.Arrow : Cursors.Hand;
         handle.Width = 80;
         handle.Height = 43;
         var pull = new TranslateTransform();
         handleFace.RenderTransform = pull;
         handle.Margin = new Thickness(6, 0, 6, 0);
-        handle.ToolTip = "Потяните вверх · " + HotkeyLabel();
+        handle.ToolTip = winOnly ? "Меню открывается только клавишей Win" : "Потяните вверх · " + HotkeyLabel();
         Point? start = null;
         handle.PreviewMouseLeftButtonDown += (_, _) =>
         {
+            if (WinOnlyActive) return;
             var cursor = System.Windows.Forms.Cursor.Position;
             start = new Point(cursor.X, cursor.Y);
         };
@@ -802,11 +820,16 @@ sealed partial class OrbitSession : IDisposable
         dock.Content = surface;
     }
 
-    void Toggle() { if (launcher.IsVisible && !dismissing) HideLauncher(); else Open(); }
+    void Toggle(bool fromWin = false)
+    {
+        if (WinOnlyActive && !fromWin) return;
+        if (launcher.IsVisible && !dismissing) HideLauncher();
+        else Open(fromWin: fromWin);
+    }
 
     string? builtPage;
 
-    void Open(string tab = FavoritesPage, double pullDistance = 0)
+    void Open(string tab = FavoritesPage, double pullDistance = 0, bool fromWin = false)
     {
         if (OrbitComponents.TransportOnly)
         {
@@ -814,6 +837,7 @@ sealed partial class OrbitSession : IDisposable
             else PresentTransport();
             return;
         }
+        if (!CanShowLauncher(tab, fromWin, launcher.IsVisible && !dismissing)) return;
         CloseDockPicker();
         RefreshFullscreen();
         bool needsBuild = builtPage != tab || query.Length != 0;
@@ -1503,9 +1527,12 @@ sealed partial class OrbitSession : IDisposable
                     BuildDock();
                     BuildLauncher();
                 };
-                if (!desktopPreview) Section("Открывать по Win", "Одиночное нажатие открывает Orbit. Сочетания Windows сохраняются.",
+                if (!desktopPreview) Section(WinOnlyTitle,
+                    "Экспериментально. Меню открывается только одиночным нажатием Win. Настройки остаются доступны из трея и по ПКМ на доке.",
+                    WinOnlyControl());
+                if (!desktopPreview && !WinOnlyActive) Section("Открывать по Win", "Одиночное нажатие открывает Orbit. Сочетания Windows сохраняются.",
                     Switch(settings.UseWindowsKey, () => { settings.UseWindowsKey = !settings.UseWindowsKey; ConfigureLauncherKey(); BuildDock(); }));
-                if (!settings.UseWindowsKey || windowsKey?.Active != true && !preview)
+                if (ShowLauncherShortcut)
                     Section("Горячая клавиша", "Выберите сочетание для вызова Orbit.", key);
                 if (desktopPreview)
                     Section("Начинать с игр", "При открытии Orbit 3.0 сразу показывать игровую библиотеку. Выход из неё возвращает на рабочий стол.",
@@ -1932,6 +1959,12 @@ sealed partial class OrbitSession : IDisposable
     ContextMenu ItemMenu(Item item)
     {
         var menu = new ContextMenu();
+        if (RunningApps.CanShowLocation(item))
+            AddMenu(menu, "Показать в проводнике", async () =>
+            {
+                if (!await Task.Run(() => RunningApps.ShowLocation(item)))
+                    Report("Не удалось найти файл или открыть его папку.");
+            });
         if (favorites.Any(x => SameTarget(x, item)))
         {
             AddMenu(menu, "Убрать из избранного", () =>

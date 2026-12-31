@@ -175,6 +175,39 @@ final class MobileChatScreen {
     }
 
     private final OrbitInbox inbox = new OrbitInbox();
+    private ChatAvatarView headerAvatar;
+    private String requestedLanPhoto = "";
+
+    private String avatarKey(JSONObject row, OrbitChatPeers peer) {
+        if (standalone == null || row != null && row.optBoolean("group")) return "";
+        String local = row != null && !row.optBoolean("networkOnly") ? row.optString("id") :
+                peer == null ? "" : peer.lanId;
+        if (!local.isEmpty()) {
+            var contact = standalone.savedContact(local);
+            if (contact == null || contact.blocked) return "";
+            if (peer == null || peer.profile.isEmpty() || !peer.online() || standalone.recentlyReached(local))
+                return "lan:" + local;
+        }
+        if (peer == null || peer.awaitingProof || ChatPeerLinks.blocked(standalone, peer.profile, peer.peer)) return "";
+        return NetworkAvatars.cacheKey(peer.profile, peer.room, peer.peer, local);
+    }
+
+    private void updateAvatar() {
+        if (standalone == null) return;
+        var peer = inbox.peer(conversation);
+        String key = conversation == null ? "" : avatarKey(conversation, peer);
+        if (conversation != null && headerAvatar != null)
+            headerAvatar.bind(conversation.optString("name"), key);
+        boolean open = active && !closed && conversation != null && conversation.optBoolean("canSend");
+        boolean network = open && !key.isEmpty() && eligibleForMedia(peer) && viaOrbit(peer);
+        String lan = open && !network && key.startsWith("lan:") ? key.substring(4) : "";
+        if (!lan.equals(requestedLanPhoto)) {
+            requestedLanPhoto = lan;
+            standalone.requestChatAvatar(lan);
+        }
+        var session = NetworkSession.current();
+        if (session != null) session.avatars.select(network ? ChatAvatars.networkKey(peer.room, peer.peer) : "");
+    }
     private List<OrbitChatPeers> connectedPeers = new ArrayList<>();
     private final Runnable connectionUpdate = this::refreshPeers;
     private TextView routeLabel, mediaButton;
@@ -338,6 +371,7 @@ final class MobileChatScreen {
     }
 
     private void paintRoute() {
+        updateAvatar();
         var peer = inbox.peer(conversation);
         boolean network = viaOrbit(peer);
         boolean allowed = conversation.optBoolean("canSend") && (peer == null ||
@@ -436,6 +470,7 @@ final class MobileChatScreen {
 
     void active(boolean value) {
         active = value;
+        updateAvatar();
         if (standalone != null && activity.directAvailable) {
             OrbitChatPeers.watch(connectionUpdate, value);
             if (value) refreshPeers();
@@ -545,6 +580,14 @@ final class MobileChatScreen {
             mark.setContentDescription("Orbit Messenger");
             header.addView(mark, new LinearLayout.LayoutParams(dp(40), dp(40)));
         }
+        headerAvatar = null;
+        if (standalone != null && conversation != null && !conversation.optBoolean("group")) {
+            headerAvatar = new ChatAvatarView(activity, 15);
+            var position = new LinearLayout.LayoutParams(dp(35), dp(35));
+            position.leftMargin = dp(8);
+            header.addView(headerAvatar, position);
+        }
+        updateAvatar();
         var text = chatTitle = activity.label(messengerHome ? "Orbit Messenger" : conversation == null ?
                 standalone == null ? "Чаты на ПК" : "Чаты" : conversation.optString("name"),
                 messengerHome ? 18 : 20, MainActivity.PAPER, true);
@@ -2020,7 +2063,7 @@ final class MobileChatScreen {
     /** Inbox cells keep their child views, backgrounds and measurements while scrolling. */
     private final class InboxRow extends LinearLayout {
         final MobileAppearance look = activity.connectionTheme();
-        final TextView avatar = activity.label("", 17, MainActivity.PAPER, true);
+        final ChatAvatarView avatar = new ChatAvatarView(activity, 17);
         final TextView title = activity.label("", 16, MainActivity.PAPER, true);
         final TextView detail = activity.label("", 12, MainActivity.MUTED, false);
         final TextView badge = activity.label("", 12, MainActivity.MINT, true);
@@ -2068,7 +2111,9 @@ final class MobileChatScreen {
                 avatar.setBackground(MobileConnections.glass(activity, look, group ? 14 : 24, true));
             }
             title.setText(name);
-            avatar.setText(initial(name));
+            var row = target instanceof JSONObject ? (JSONObject)target : null;
+            var peer = target instanceof OrbitChatPeers ? (OrbitChatPeers)target : inbox.peer(row);
+            avatar.bind(name, avatarKey(row, peer));
             detail.setText(caption);
             badge.setVisibility(marked ? VISIBLE : GONE);
             if (marked) {
@@ -2078,11 +2123,6 @@ final class MobileChatScreen {
         }
     }
 
-    private static String initial(String name) {
-        String text = name.trim();
-        if (text.isEmpty()) return "•";
-        return new String(Character.toChars(Character.toUpperCase(text.codePointAt(0))));
-    }
 
     private void bindAttachment(LinearLayout card, JSONObject attachment, boolean outgoing, Kind kind) {
         boolean photo = kind == Kind.PHOTO, playable = attachment.optBoolean("canView");

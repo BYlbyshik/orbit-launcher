@@ -514,6 +514,46 @@ static partial class RunningApps
         return new(Path.Combine(Path.GetDirectoryName(updater)!, name), true);
     }
 
+    internal static bool CanShowLocation(Item item) =>
+        Path.IsPathFullyQualified(Environment.ExpandEnvironmentVariables(item.Target)) ||
+        Catalog.SteamFolder(item) is { Length: > 0 };
+
+    // Resolve links and check the filesystem on a worker, never when the
+    // menu opens. A broken shortcut can still be selected for inspection.
+    internal static ProcessStartInfo? ExplorerLocation(Item item)
+    {
+        string? steam = Catalog.SteamFolder(item);
+        string path = steam ?? Environment.ExpandEnvironmentVariables(item.Target);
+        if (!Path.IsPathFullyQualified(path) || path.Contains('"')) return null;
+        if (path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+        {
+            string destination = Environment.ExpandEnvironmentVariables(ResolveShortcut(path).Executable);
+            if (Path.IsPathFullyQualified(destination) && !destination.Contains('"') &&
+                (File.Exists(destination) || Directory.Exists(destination))) path = destination;
+        }
+        bool folder = Directory.Exists(path);
+        if (!folder && !File.Exists(path)) return null;
+        var explorer = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"))
+            { UseShellExecute = false };
+        // Quote the entire path, including commas and spaces. Opening the
+        // location must never execute the shortcut or its arguments.
+        if (folder && (steam != null || Path.GetPathRoot(path) == path)) explorer.ArgumentList.Add(path);
+        else explorer.Arguments = "/select,\"" + Path.TrimEndingDirectorySeparator(path) + "\"";
+        return explorer;
+    }
+
+    internal static bool ShowLocation(Item item)
+    {
+        try
+        {
+            if (ExplorerLocation(item) is not { } info) return false;
+            using var explorer = Process.Start(info);
+            return explorer != null;
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException or
+            ArgumentException or InvalidOperationException or NotSupportedException or COMException) { return false; }
+    }
+
     static ShortcutDestination ResolveShortcut(string path)
     {
         if (ShortcutPaths.TryGetValue(path, out var saved)) return saved;

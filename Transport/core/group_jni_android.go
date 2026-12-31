@@ -91,7 +91,7 @@ func Java_lab_orbit_net_Lab_groupCommand(env *C.JNIEnv, cls C.jobject, path, inp
 	if !ok {
 		return jOut(env, "")
 	}
-	request, ok := groupInput(env, input, 32768)
+	request, ok := groupInput(env, input, 65536)
 	if !ok {
 		return jOut(env, "")
 	}

@@ -14,7 +14,9 @@ sealed partial class OrbitSession
         var row = new StackPanel();
         var toggle = new CheckBox { Content = "Запускать при входе", Foreground = Text, FontSize = 13,
             VerticalContentAlignment = VerticalAlignment.Center };
-        var showMenu = Option(OrbitComponents.TransportOnly ? "Открывать чаты сразу" : "Открывать меню Orbit сразу", settings.OpenLauncherAtLogin);
+        bool winOnly = WinOnlyActive;
+        var showMenu = Option(OrbitComponents.TransportOnly ? "Открывать чаты сразу" :
+            winOnly ? "Меню открывается только по Win" : "Открывать меню Orbit сразу", !winOnly && settings.OpenLauncherAtLogin);
         var detail = Label("", 11, Muted);
         detail.TextWrapping = TextWrapping.Wrap;
         detail.MaxWidth = 250;
@@ -35,7 +37,7 @@ sealed partial class OrbitSession
             {
                 repair.Visibility = Visibility.Collapsed;
                 toggle.IsEnabled = preview || InstalledBySetup;
-                showMenu.IsEnabled = preview;
+                showMenu.IsEnabled = preview && !winOnly;
                 if (preview || !InstalledBySetup)
                 {
                     if (!preview) detail.Text = "Доступно после установки через Orbit Setup.";
@@ -44,7 +46,7 @@ sealed partial class OrbitSession
 
                 var mode = LoginStartup.Read(path);
                 toggle.IsChecked = mode is LoginStartupMode.Scheduled or LoginStartupMode.Legacy;
-                showMenu.IsEnabled = mode == LoginStartupMode.Scheduled;
+                showMenu.IsEnabled = !winOnly && mode == LoginStartupMode.Scheduled;
                 detail.Text = mode switch
                 {
                     LoginStartupMode.Scheduled => "Планировщик Windows · при входе в систему",
@@ -75,6 +77,7 @@ sealed partial class OrbitSession
 
         void SetMenu()
         {
+            if (winOnly) return;
             settings.OpenLauncherAtLogin = showMenu.IsChecked == true;
             Save();
         }
