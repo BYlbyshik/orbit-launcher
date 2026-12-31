@@ -1861,6 +1861,8 @@ public final class MainActivity extends Activity {
         menu.show();
     }
 
+    boolean canOpenContact() { return !closing && foreground && localVisible && directAvailable; }
+
     void openDirect() {
         if (closing || !foreground || !directAvailable) return;
         MobileConnections.open(this, false, null);

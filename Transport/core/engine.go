@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -395,8 +394,9 @@ e.lan = nil; e.bulk=nil
 	}
 	box := seal(secret)
 	aad := func(i int) []byte { return []byte(p.ID + "/" + p.Mode + fmt.Sprint(i)) }
-	send := func(kind, key, value string) error {
-		b := box.Seal(nil, nil, pack(Packet{id, kind, key, value}), aad(side))
+	txAAD, rxAAD := aad(side), aad(1-side)
+	sendFrame := func(data []byte) error {
+		b := box.Seal(nil, nil, data, txAAD)
 		if err := w.write(b); err != nil {
 			return err
 		}
@@ -405,6 +405,11 @@ e.lan = nil; e.bulk=nil
 		e.mu.Unlock()
 		return nil
 	}
+	send := func(kind, key, value string) error {
+		return sendFrame(pack(Packet{id, kind, key, value}))
+	}
+	var mediaFrame nativeMediaFrame
+	var plaintext []byte
 	challenge := unique(12)
 	var native *nativePort
 	var nativeRequests <-chan *nativeRequest
@@ -481,7 +486,7 @@ var bulkData,bulkControls <-chan bulkMessage
 			}
 		case frame := <-nativePackets:
 			if nativeReady() && pausedAt.IsZero() && frame.valid() && (w.buffered == nil || w.buffered() < 96*1024) {
-				if err := send("native-udp1", p.ID, base64.RawStdEncoding.EncodeToString(frame.data)); err != nil {
+				if err := sendFrame(mediaFrame.encode(id, p.ID, frame.data)); err != nil {
 					return finish(err)
 				}
 			}
@@ -562,10 +567,15 @@ var bulkData,bulkControls <-chan bulkMessage
 			e.mu.Lock()
 			r.Rx += len(b)
 			e.mu.Unlock()
-			data, err := box.Open(nil, nil, b, aad(1-side))
+			data, err := box.Open(plaintext[:0], nil, b, rxAAD)
 			if err != nil {
 				note("Отброшен кадр • проверка подлинности")
 				continue
+			}
+			// Only retain a small scratch buffer for a typical media frame.
+			// Unmarshal copies strings before the next iteration.
+			if native != nil && cap(data) <= 4096 {
+				plaintext = data
 			}
 			var v Packet
 			if json.Unmarshal(data, &v) != nil || v.From == id || v.From == "" || (expected != "" && v.From != expected) || (peer != "" && v.From != peer) {

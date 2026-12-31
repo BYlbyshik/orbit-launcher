@@ -20,6 +20,27 @@ const (
 	turnIdle          = 2 * time.Minute
 )
 
+// Owned by one engine loop, which seals each frame before encoding the next.
+// The JSON header is constant for the entire verified pair. Base64 requires
+// no JSON escaping, so append it directly instead of allocating two strings
+// and marshalling an identical header for each video or audio datagram.
+type nativeMediaFrame struct {
+	buf    []byte
+	header int
+}
+
+func (f *nativeMediaFrame) encode(from, id string, payload []byte) []byte {
+	if f.buf == nil {
+		header := pack(Packet{from, "native-udp1", id, ""})
+		f.header = len(header) - 2 // closing quote and object brace
+		f.buf = make([]byte, f.header, len(header)+base64.RawStdEncoding.EncodedLen(nativeMTU+4))
+		copy(f.buf, header)
+	}
+	f.buf = base64.RawStdEncoding.AppendEncode(f.buf[:f.header], payload)
+	f.buf = append(f.buf, '"', '}')
+	return f.buf
+}
+
 // Every allocation is an in-memory endpoint on one verified Orbit pair.
 // There is no forwarding socket, routing table or OS adapter. Addresses
 // in 198.18.0.0/15 exist only in WebRTC's ICE candidates for this pair.

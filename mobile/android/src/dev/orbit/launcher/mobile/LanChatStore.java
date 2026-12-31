@@ -36,14 +36,15 @@ final class LanChatStore extends SQLiteOpenHelper {
     }
 
     LanChatStore(Context context) {
-        super(context.getApplicationContext(), "orbit-local-chats.db", null, 7);
+        super(context.getApplicationContext(), "orbit-local-chats.db", null, 8);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE profile (slot INTEGER PRIMARY KEY CHECK(slot=1), title TEXT NOT NULL, revision INTEGER NOT NULL)");
         db.execSQL("INSERT INTO profile VALUES (1,'Orbit Mobile',1)");
         db.execSQL("CREATE TABLE contacts (id TEXT PRIMARY KEY, title TEXT NOT NULL, routes TEXT NOT NULL, alias TEXT, " +
-                "revision INTEGER NOT NULL, blocked INTEGER NOT NULL)");
+                "revision INTEGER NOT NULL, blocked INTEGER NOT NULL, internet_server TEXT NOT NULL DEFAULT '', " +
+                "internet_key TEXT NOT NULL DEFAULT '')");
         createChatTables(db);
         createAttachmentTables(db);
         createDeletionTables(db);
@@ -85,7 +86,7 @@ final class LanChatStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 7) throw new IllegalStateException("Нет миграции локальной переписки.");
+        if (oldVersion < 1 || newVersion != 8) throw new IllegalStateException("Нет миграции локальной переписки.");
         if (oldVersion < 3) {
             if (oldVersion == 1) migrateText(db);
             createAttachmentTables(db);
@@ -96,7 +97,11 @@ final class LanChatStore extends SQLiteOpenHelper {
         }
         if (oldVersion < 5) createDeletionTables(db);
         if (oldVersion >= 3 && oldVersion < 6) db.execSQL("ALTER TABLE attachments ADD COLUMN audio_name TEXT");
-        if (oldVersion >= 3) db.execSQL("ALTER TABLE attachments ADD COLUMN file_name TEXT");
+        if (oldVersion >= 3 && oldVersion < 7) db.execSQL("ALTER TABLE attachments ADD COLUMN file_name TEXT");
+        if (oldVersion < 8) {
+            db.execSQL("ALTER TABLE contacts ADD COLUMN internet_server TEXT NOT NULL DEFAULT ''");
+            db.execSQL("ALTER TABLE contacts ADD COLUMN internet_key TEXT NOT NULL DEFAULT ''");
+        }
     }
 
     private void migrateText(SQLiteDatabase db) {
@@ -127,10 +132,11 @@ final class LanChatStore extends SQLiteOpenHelper {
 
     List<LanContact> contacts() throws Exception {
         var result = new ArrayList<LanContact>();
-        try (Cursor rows = getReadableDatabase().rawQuery("SELECT id,title,routes,alias,revision,blocked FROM contacts", null)) {
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT id,title,routes,alias,revision,blocked,internet_server,internet_key FROM contacts", null)) {
             while (rows.moveToNext()) {
                 result.add(new LanContact(rows.getString(0), rows.getString(1),
-                        LanContact.readRoutes(new JSONArray(rows.getString(2))), rows.getString(3), rows.getLong(4), rows.getInt(5) != 0));
+                        LanContact.readRoutes(new JSONArray(rows.getString(2))), rows.getString(3), rows.getLong(4),
+                        rows.getInt(5) != 0, rows.getString(6), rows.getString(7)));
             }
         }
         return result;
@@ -146,6 +152,8 @@ final class LanChatStore extends SQLiteOpenHelper {
         values.put("alias", contact.alias);
         values.put("revision", contact.revision);
         values.put("blocked", contact.blocked ? 1 : 0);
+        values.put("internet_server", contact.internetServer);
+        values.put("internet_key", contact.internetKey);
         if (getWritableDatabase().insertWithOnConflict("contacts", null, values, SQLiteDatabase.CONFLICT_REPLACE) < 0)
             throw new java.io.IOException("Не удалось сохранить контакт.");
     }

@@ -100,13 +100,104 @@ final class LanChatOptions {
         } catch (Exception error) { showError(error.getMessage()); }
     }
 
+    // Choose a route only after a deliberate tap or contact confirmation. Never send a LAN draft
+    // to the Internet panel. A confirmed room route is handled by the inbox before this point.
+    boolean open(String id, Runnable local) {
+        var saved = messenger.savedContact(id);
+        if (!activity.canOpenContact() || !messenger.coordinator.approved(saved)) return false;
+        if (OrbitChatPeers.activeContact(id)) { activity.openDirect(); return true; }
+        if (messenger.recentlyReached(id)) return false;
+        if (!messenger.listening() || saved.routes.isEmpty()) {
+            TransportActivity.openContact(activity, id);
+            return true;
+        }
+        var wait = new OrbitSheet.Builder(activity).setTitle(saved.displayName())
+                .setMessage("Проверяем локальную сеть…")
+                .setNegativeButton("Отмена", null).show();
+        TransportActivity.core.execute(() -> {
+            boolean reached = messenger.listening() && !messenger.verifyCallAddresses(id, "").isEmpty();
+            activity.runOnUiThread(() -> {
+                if (!wait.isShowing()) return;
+                wait.dismiss();
+                if (!activity.canOpenContact() || !messenger.coordinator.current(saved)) return;
+                if (reached && messenger.listening()) local.run();
+                else TransportActivity.openContact(activity, id);
+            });
+        });
+        return true;
+    }
+
+    void server(Runnable after) {
+        var link = messenger.coordinator;
+        if (!activity.directAvailable || link.locked()) {
+            showError(link.locked() ? "Не удалось открыть ключ координатора. Разблокируй телефон и перезапусти Orbit."
+                    : "В этой версии нет сетевого модуля.");
+            return;
+        }
+        var content = activity.column();
+        var address = editor("https://orbit.example.org", link.server(), 321);
+        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        address.setSingleLine(true);
+        address.setTextDirection(View.TEXT_DIRECTION_LTR);
+        address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        activity.add(content, address, 0);
+        var hint = activity.label("Оба участника указывают один сервер. Обменяйтесь кодами и откройте контакт. " +
+                "Если локальная сеть недоступна, Orbit попробует прямую связь без VPN.", 14, MainActivity.PAPER, false);
+        activity.add(content, hint, 10);
+        activity.add(content, activity.label("Координатор получает зашифрованные данные подключения. " +
+                "Координатор и STUN Google видят твой IP. Чат и звонки идут напрямую.", 13, MainActivity.MUTED, false), 8);
+        var cancel = new java.util.concurrent.atomic.AtomicBoolean();
+        var menu = new OrbitSheet.Builder(activity).setTitle("Координатор").setView(content)
+                .setNegativeButton("Отмена", null).setPositiveButton("Проверить и сохранить", null)
+                .setOnDismissListener(d -> cancel.set(true));
+        var disable = activity.button("Отключить координатор", false, v -> {});
+        if (link.enabled()) activity.add(content, disable, 10);
+        var dialog = menu.show();
+        var save = dialog.getButton(OrbitSheet.BUTTON_POSITIVE);
+        Consumer<String> apply = origin -> {
+            save.setEnabled(false);
+            address.setEnabled(false);
+            disable.setEnabled(false);
+            hint.setText(origin.isEmpty() ? "Отключаем координатор…" : "Проверяем сервер…");
+            link.configure(origin, cancel, error -> {
+                if (!dialog.isShowing() || activity.isDestroyed() || activity.isFinishing()) return;
+                if (!error.isEmpty()) {
+                    hint.setText(error);
+                    address.setEnabled(true);
+                    save.setEnabled(true);
+                    disable.setEnabled(true);
+                    return;
+                }
+                dialog.dismiss();
+                changed.run();
+                android.widget.Toast.makeText(activity, origin.isEmpty() ? "Координатор отключён" : "Координатор доступен",
+                        android.widget.Toast.LENGTH_SHORT).show();
+                if (after != null) after.run();
+            });
+        };
+        save.setOnClickListener(v -> {
+            String origin;
+            try { origin = InternetContact.origin(address.getText().toString()); }
+            catch (Exception invalid) { address.setError("Нужен адрес HTTPS без пути и параметров."); return; }
+            if (link.enabled() && !link.server().equals(origin)) {
+                new OrbitSheet.Builder(activity).setTitle("Сменить координатор?")
+                        .setMessage("Текущее подключение через координатор завершится. Для нового сервера обменяйтесь кодами ещё раз.")
+                        .setNegativeButton("Отмена", null).setPositiveButton("Сменить", (d, b) -> apply.accept(origin)).show();
+            } else apply.accept(origin);
+        });
+        disable.setOnClickListener(v -> new OrbitSheet.Builder(activity).setTitle("Отключить координатор?")
+                .setMessage("Прямая связь через этот сервер завершится. Контакты и ключ устройства сохранятся.")
+                .setNegativeButton("Отмена", null).destructive(OrbitSheet.BUTTON_POSITIVE, "Отключить",
+                        (d, b) -> apply.accept("")).show());
+    }
+
     private void showError(String message) {
         new OrbitSheet.Builder(activity).setMessage(message).setPositiveButton("Закрыть", null).show();
     }
 
     private LinearLayout identity(String name, String id) {
         var card = activity.column();
-        card.setBackground(activity.shape(0xFF1B363C, 16, MainActivity.STROKE));
+        card.setBackground(MobileConnections.glass(activity, MobileConnections.theme(activity), 16, false));
         card.setPadding(activity.dp(10), activity.dp(10), activity.dp(10), activity.dp(10));
         var title = activity.label(name, 19, MainActivity.PAPER, true);
         title.setGravity(Gravity.CENTER);
@@ -121,7 +212,9 @@ final class LanChatOptions {
         return card;
     }
 
-    void add() {
+    void add() { add(""); }
+
+    private void add(String initial) {
         var box = activity.column();
         var dialog = new OrbitSheet.Builder(activity).setTitle("Добавить контакт").setView(box)
                 .setNegativeButton("Отмена", null).setPositiveButton("Добавить", null).create();
@@ -129,7 +222,7 @@ final class LanChatOptions {
         var preview = activity.column();
         preview.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         box.addView(preview);
-        var input = editor("Код контакта Orbit", "", 4096);
+        var input = editor("Код контакта Orbit", "", InternetContact.LIMIT + 1);
         input.setMaxLines(2);
         input.setTextDirection(View.TEXT_DIRECTION_LTR);
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -155,33 +248,70 @@ final class LanChatOptions {
         Runnable review = () -> {
             if (!dialog.isShowing()) return;
             String value = input.getText().toString().trim();
-            LanContact peer;
+            InternetContact card;
             try {
-                peer = LanContact.fromCode(value);
+                card = InternetContact.parse(value);
             } catch (Exception invalid) {
                 note.setText(value.isEmpty() ? "Сканируй QR-код или вставь код контакта."
                         : OrbitLink.isPairCode(value) ? "Это код подключения к ПК. Нужен код контакта."
-                        : "Проверь код. Друг может найти его в локальных чатах в разделе «Мой код».");
+                        : "Проверь код. Друг может найти его в чатах в разделе «Мой код».");
                 return;
             }
+            LanContact peer = card.peer;
             if (peer.id.equals(messenger.id())) {
                 note.setText("Это твой код. Попроси друга показать свой.");
                 return;
             }
             var known = messenger.contacts().stream().filter(item -> item.id.equals(peer.id)).findFirst().orElse(null);
             activity.add(preview, identity(peer.name, peer.id), 0);
+            var link = messenger.coordinator;
+            if (known != null && known.blocked) {
+                note.setText("Контакт заблокирован. Разблокируй его в меню чата.");
+                return;
+            }
+            if (card.universal() && card.key.equals(link.key())) {
+                note.setText("Это интернет-ключ твоего устройства.");
+                return;
+            }
+            boolean configure = card.universal() && !link.accepts(card);
+            boolean rekey = card.universal() && known != null && !known.internetKey.isEmpty() &&
+                    !known.internetKey.equals(card.key);
+            if (card.universal()) {
+                activity.add(preview, internetDetails(card.server, card.key), 6);
+                if (!peer.routes.isEmpty()) activity.add(preview, activity.button("Только локальная сеть", false, view -> {
+                    if (!value.equals(input.getText().toString().trim())) return;
+                    try {
+                        String localCode = peer.code();
+                        dialog.dismiss();
+                        add(localCode);
+                    } catch (Exception invalid) { note.setText("Не удалось получить локальный код."); }
+                }), 4);
+            }
             note.setText(known == null ? "Сверь отпечаток с другом. Для общения добавьте коды друг друга."
-                    : known.blocked ? "Контакт заблокирован. После обновления блокировка сохранится."
                     : "Этот контакт уже есть. Сверь отпечаток перед обновлением адресов.");
+            if (card.universal()) note.setText(configure
+                    ? (activity.directAvailable ? "Нужен общий координатор. Проверь адрес у друга и введи его вручную в настройках."
+                    : "Для связи через интернет нужна версия Orbit с сетевым модулем.")
+                    : rekey ? "Интернет-ключ изменился. Свяжись с другом и сверь оба отпечатка перед заменой."
+                    : "Сверьте оба отпечатка по доверенному каналу. После подтверждения Orbit проверит локальную сеть и при необходимости подключится через интернет.");
+            if (configure && !activity.directAvailable) return;
             scan.setVisibility(View.GONE);
             paste.setVisibility(View.GONE);
-            confirm.setText(known == null ? "Добавить" : "Обновить");
+            confirm.setText(configure ? "Настроить" : rekey ? "Заменить ключ" :
+                    card.universal() ? "Подтвердить" : known == null ? "Добавить" : "Обновить");
             confirm.setOnClickListener(view -> {
                 if (!value.equals(input.getText().toString().trim())) return;
+                if (configure) {
+                    dialog.dismiss();
+                    server(() -> add(value));
+                    return;
+                }
                 try {
                     messenger.addContact(value);
                     dialog.dismiss();
                     changed.run();
+                    if (card.universal()) open(peer.id, () -> android.widget.Toast.makeText(activity,
+                            "Контакт доступен в локальной сети.", android.widget.Toast.LENGTH_SHORT).show());
                 } catch (Exception error) { note.setText("Не удалось сохранить контакт. Проверь код и повтори попытку."); }
             });
             scroll.post(() -> {
@@ -200,27 +330,53 @@ final class LanChatOptions {
             input.removeCallbacks(review);
             input.postDelayed(review, 90);
         });
+        if (!initial.isEmpty()) input.setText(initial);
     }
 
     void code() {
+        String lan = "";
+        try { lan = messenger.contactCode(); } catch (Exception offline) { /* Internet-only is valid. */ }
+        var link = messenger.coordinator;
+        if (lan.isEmpty() && (!activity.directAvailable || !link.enabled())) {
+            var options = new OrbitSheet.Builder(activity).setTitle("Мой код")
+                    .setMessage("Для локального кода включи сеть в настройках чатов и подключись к Wi-Fi. Для связи из разных сетей укажите один координатор.")
+                    .setNegativeButton("Закрыть", null);
+            if (activity.directAvailable) options.add("Настроить координатор", OrbitSymbol.NETWORK, () -> server(this::code));
+            options.add("Локальная сеть", OrbitSymbol.SETTINGS, this::settings);
+            options.show();
+            return;
+        }
+        showCode(lan, activity.directAvailable && link.enabled());
+    }
+
+    private View internetDetails(String server, String key) {
+        var details = activity.label("Координатор\n" + server + "\nКлюч · " + InternetContact.fingerprint(key),
+                13, MainActivity.MINT, false);
+        details.setTextDirection(View.TEXT_DIRECTION_LTR);
+        details.setGravity(Gravity.CENTER);
+        return details;
+    }
+
+    private void showCode(String lan, boolean universal) {
+        var link = messenger.coordinator;
         String code;
-        try { code = messenger.contactCode(); }
+        try { code = universal ? InternetContact.export(messenger.id(), messenger.title(), link.key(), link.server(), lan) : lan; }
         catch (Exception error) {
-            new OrbitSheet.Builder(activity).setTitle("Мой код")
-                    .setMessage("Включи сеть в настройках локальных чатов и подключись к Wi-Fi или VPN.")
-                    .setPositiveButton("Настройки", (dialog, button) -> settings()).setNegativeButton("Закрыть", null).show();
+            showError("Не удалось создать код. Проверь настройки чатов.");
             return;
         }
         var content = activity.column();
         var profile = activity.column();
         activity.add(profile, identity(messenger.title(), messenger.id()), 0);
+        if (universal) activity.add(profile, internetDetails(link.server(), link.key()), 6);
         var text = activity.label(code, 12, MainActivity.MUTED, false);
         text.setSingleLine(true);
         text.setTextDirection(View.TEXT_DIRECTION_LTR);
         text.setTextIsSelectable(true);
         text.setTypeface(Typeface.MONOSPACE);
         activity.add(profile, text, 8);
-        var hint = activity.label("Покажи код другу и попроси его показать свой. Перед добавлением сверьте отпечатки.",
+        var hint = activity.label((universal ? lan.isEmpty() ? "Интернет" : "Локальная сеть и интернет" : "Локальная сеть")
+                + " · Обменяйтесь кодами, сверьте отпечатки и откройте контакт на обоих устройствах.",
                 13, MainActivity.MUTED, false);
         activity.add(profile, hint, 8);
         content.addView(profile, new LinearLayout.LayoutParams(-1, -2));
@@ -238,6 +394,12 @@ final class LanChatOptions {
                 .setNegativeButton("Закрыть", null).setPositiveButton("Копировать", (window, button) -> {
                     OrbitSheet.copy(activity, "Контакт Orbit", code);
                 }).show();
+        if (activity.directAvailable) activity.add(profile, activity.button(universal ? "Координатор" : "Связь через интернет",
+                false, view -> { dialog.dismiss(); server(this::code); }), 8);
+        if (universal && !lan.isEmpty()) activity.add(profile, activity.button("Показать локальный код", false, view -> {
+            dialog.dismiss();
+            showCode(lan, false);
+        }), 6);
         var scroll = dialog.viewport();
         activity.renderContactCode(code, bitmap -> {
             if (!dialog.isShowing()) return;
@@ -275,7 +437,7 @@ final class LanChatOptions {
     }
 
     void settings() {
-        var menu = new OrbitSheet.Builder(activity).setTitle("Локальные чаты");
+        var menu = new OrbitSheet.Builder(activity).setTitle("Настройки чатов");
         var profile = menu.row(messenger.title(), OrbitSymbol.PERSON, "Изменить имя профиля");
         profile.setOnClickListener(v -> edit("Имя профиля", messenger.title(), value -> {
             messenger.rename(value);
@@ -304,6 +466,7 @@ final class LanChatOptions {
         });
 
         menu.divider();
+        if (activity.directAvailable) menu.add("Координатор", OrbitSymbol.NETWORK, () -> server(null));
         menu.add("Оформление", OrbitSymbol.LOOK, activity::showAppearance);
         menu.add("Обновления", OrbitSymbol.UPDATE, activity::showUpdates);
 
@@ -332,10 +495,15 @@ final class LanChatOptions {
         menu.setPositiveButton("Готово", null).show();
     }
 
-    void contact(String id) {
+    void contact(String id) { contact(id, null); }
+
+    void contact(String id, Runnable history) {
         var contact = messenger.contacts().stream().filter(item -> item.id.equals(id)).findFirst().orElse(null);
         if (contact == null) return;
         var menu = new OrbitSheet.Builder(activity).setTitle(contact.displayName());
+        if (history != null) menu.add("Открыть локальную историю", OrbitSymbol.CHAT, history);
+        if (activity.directAvailable && messenger.coordinator.approved(contact))
+            menu.add("Связаться через интернет", OrbitSymbol.NETWORK, () -> TransportActivity.openContact(activity, id));
         menu.add("Имя у меня", OrbitSymbol.EDIT, () -> edit("Имя у меня", contact.alias == null ? "" : contact.alias, name -> {
             try { messenger.alias(id, name); changed.run(); }
             catch (Exception error) { throw new IllegalStateException("Не удалось сохранить псевдоним.", error); }

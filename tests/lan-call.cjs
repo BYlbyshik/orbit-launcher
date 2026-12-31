@@ -20,6 +20,8 @@ function page() {
   const context = vm.createContext({ document, sound, replaceProjectedTrack: (sender, track) => sender.replaceTrack(track),
     playCallScreenAudio: player => player.play(), stopCallScreenAudio: player => player.pause(), window: { OrbitLanCall: { send() {} } },
     CallProjection: class { update(on) { projection.push(on); } } });
+  vm.runInContext('(() => {' + readFileSync(path.join(__dirname, '../Assets/LocalCall/call-output.js'), 'utf8') +
+    '\nObject.assign(globalThis, {syncCallVideo, observeCallCamera, fitCallCamera})})()', context);
   vm.runInContext(source, context);
   return { calls, projection, eval: expression => vm.runInContext(expression, context) };
 }
@@ -104,6 +106,28 @@ test('screen audio attaches only to a participant watching the current share', a
   assert.equal(app.eval('link.screenAudioSender.track'), null);
 });
 
+test('phone releases hidden camera and presentation sinks and restores them on demand', () => {
+  const app = page();
+  app.eval(`
+    const source = () => ({ getVideoTracks: () => [{ readyState: 'live', muted: false }] });
+    const member = Object.assign(Object.create(CallLink.prototype), {
+      id:1, remote:{ screen:true, camera:true }, transport:'connected', smallTile:true,
+      control:{ readyState:'open', send(data){ this.latest = JSON.parse(data); } },
+      cameraStream:source(), screenStream:source(),
+      screen:sound('video'), camera:sound('camera'), screenAudio:sound(1), syncScreen(){}
+    });
+    links.set(1,member);
+    viewing(true,null,null,true);
+  `);
+  assert.equal(app.eval('member.camera.srcObject === member.cameraStream && !member.screen.srcObject'), true);
+  assert.equal(app.eval('member.control.latest.thumb'), 1);
+  assert.equal(app.eval('viewing(true,null,1,false); member.control.latest.thumb'), undefined);
+  assert.equal(app.eval('viewing(true,1); member.screen.srcObject === member.screenStream && !member.camera.srcObject'), true);
+  assert.equal(app.eval('document.hidden = true; refresh(); !member.screen.srcObject && !member.camera.srcObject'), true);
+  assert.equal(app.eval('document.hidden = false; refresh(); member.screen.srcObject === member.screenStream'), true);
+  assert.equal(app.eval('viewing(false,null); !member.screen.srcObject && !member.camera.srcObject'), true);
+});
+
 test('direct camera focus, grid and hidden video change the subscriptions of only the relevant peers', () => {
   const app = page();
   app.eval(`
@@ -160,6 +184,7 @@ test('direct camera publishing survives opt-out and resumes for the same viewer 
 function capturePage() {
   const app = page();
   app.eval(`
+    panel = true;
     const self = { style:{}, play:async()=>{} };
     document.getElementById = () => self;
     const grants = [], events = [];

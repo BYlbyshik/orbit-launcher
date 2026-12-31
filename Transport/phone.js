@@ -45,9 +45,11 @@ const orbitPhone = (() => {
     }
     if (b.hadPicture && !ending) {
       if (b.camera) b.camera.enabled=false;
-      local.srcObject=c.stream;
+      local.srcObject=null;
       if (b.picture && c.pc.signalingState!=='closed')
-        void b.picture.replaceTrack(b.camera||null).catch(()=>{});
+        void b.picture.replaceTrack(b.camera||null).then(()=>{
+          if (current(c)&&!binding) orbitScreen.camera(c);
+        }).catch(()=>{});
     }
     notify(b,'closed');
     display(ending?'':b.switched?'Звук на ПК. Микрофон выключен.':'Перенос звука отменён.');
@@ -105,10 +107,12 @@ const orbitPhone = (() => {
     if (b.camera) b.camera.enabled=false;
     if (previous) {previous.enabled=false;previous.stop();}
     const next=b.outgoing=live(input)?input.clone():null;
-    local.srcObject=next?new MediaStream([next]):c.stream;
+    local.srcObject=next?new MediaStream([next]):null;
     if (next) void local.play().catch(()=>{});
     paint();
-    void b.picture.replaceTrack(next||b.camera||null).catch(()=>{
+    void b.picture.replaceTrack(next||b.camera||null).then(()=>{
+      if (binding===b && next===b.outgoing) orbitScreen.phone(c,b.picture,next);
+    }).catch(()=>{
       if (binding!==b || next!==b.outgoing) return;
       if (b.voice.screenRequested) b.voice.disableScreen();
       else b.voice.disableCamera();

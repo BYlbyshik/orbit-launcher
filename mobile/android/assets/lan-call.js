@@ -122,6 +122,11 @@ class CallLink {
     };
     this.connection.onconnectionstatechange = this.connection.oniceconnectionstatechange = () => this.updateTransport();
     this.camera = element('video', 'camera');
+    this.cameraSize = observeCallCamera(this.camera, small => {
+      if (this.closed) return;
+      this.smallTile = small;
+      this.publish();
+    });
     this.screen = element('video', 'screen');
     this.audio = element('audio', 'voice');
     this.screenAudio = element('audio', 'screen-audio');
@@ -149,8 +154,9 @@ class CallLink {
         const state = JSON.parse(event.data);
         if (typeof state?.muted !== 'boolean' || typeof state.camera !== 'boolean' || typeof state.screen !== 'boolean') return;
         const before = this.remote.receivingCamera !== false;
+        const compact = this.remote.thumb === 1;
         this.remote = state;
-        if (before !== (state.receivingCamera !== false)) void this.syncCamera();
+        if (before !== (state.receivingCamera !== false) || compact !== (state.thumb === 1)) void this.syncCamera();
         this.report('remote', state);
         refresh();
       } catch { }
@@ -164,6 +170,7 @@ class CallLink {
     const message = JSON.stringify({
       muted: muted || !microphone || this.voiceSender?.track !== microphone,
       camera: !!camera && !this.cameraBinding?.failed, screen: sharing,
+      thumb: this.smallTile && grid && this.cameraVisible() ? 1 : undefined,
       receivingScreen: viewed, watchingScreen: viewed, receivingCamera: this.cameraVisible() });
     if (message !== this.published) {
       this.control.send(message);
@@ -250,10 +257,16 @@ class CallLink {
       void this.audio.play().catch(() => this.report('playback-error'));
       syncMeters();
     } else if (index >= 1 && index <= 3) {
-      const player = index === 1 ? this.camera : index === 2 ? this.screen : this.screenAudio;
-      player.srcObject = stream;
-      if (index !== 3) void player.play().catch(() => {});
-      else player.volume = screenAudioLevel;
+      if (index === 3) {
+        this.screenAudio.srcObject = stream;
+        this.screenAudio.volume = screenAudioLevel;
+      } else {
+        const field = index === 1 ? 'cameraStream' : 'screenStream';
+        this[field] = stream;
+        event.track.onmute = event.track.onunmute = event.track.onended = () => {
+          if (!this.closed && this[field] === stream) refresh();
+        };
+      }
       refresh();
     }
   }
@@ -357,6 +370,7 @@ class CallLink {
       if (!current()) return;
       const track = wanted();
       if (sender.track === track) {
+        if (video && track) await fitCallCamera(sender, this.remote.thumb === 1);
         // A viewer may opt out while we report camera:false. Preserve the retry
         // budget until a real attachment succeeds, even if they toggle repeatedly.
         if (track) {
@@ -385,6 +399,7 @@ class CallLink {
         return;
       }
       if (!current() || wanted() !== track) return;
+      if (video && track) await fitCallCamera(sender, this.remote.thumb === 1);
       binding.retries = 0;
       this.publish();
     });
@@ -456,6 +471,8 @@ class CallLink {
   close() {
     this.releaseVoice();
     this.closed = true;
+    this.cameraSize?.disconnect();
+    this.screenStream = this.cameraStream = null;
     cancelBindingRetry(this.voiceBinding);
     cancelBindingRetry(this.cameraBinding);
     cancelBindingRetry(this.screenBinding);
@@ -520,17 +537,26 @@ function sampleVoice() {
   }
 }
 
+function renderRemote(player, stream) {
+  const track = stream?.getVideoTracks()[0];
+  syncCallVideo(player, !player.hidden && track && !track.muted && track.readyState !== 'ended' ? stream : null);
+}
+
 function refresh() {
   syncMeters();
   const selected = panel ? links.get(watching) : null;
   const screenOpen = selected?.remote.screen === true && selected.transport === 'connected' && !document.hidden;
   document.body.toggleAttribute('data-screen', screenOpen);
-  document.body.toggleAttribute('data-self', panel && !!camera && !screenOpen && !document.hidden);
+  const preview = panel && !!camera && !screenOpen && !document.hidden;
+  document.body.toggleAttribute('data-self', preview);
+  syncCallVideo(byId('self'), preview ? camera : null);
   let count = 0;
   for (const link of links.values()) {
     const show = screenOpen && selected === link;
     link.screen.hidden = !show;
     link.camera.hidden = !link.cameraVisible();
+    renderRemote(link.camera, link.cameraStream);
+    renderRemote(link.screen, link.screenStream);
     if (!link.camera.hidden) count++;
     if (show && link.screenAudio.srcObject) playCallScreenAudio(link.screenAudio);
     else stopCallScreenAudio(link.screenAudio);
@@ -595,8 +621,7 @@ async function useCamera(on, rear = false, attempt = cameraRevision + 1) {
       track.addEventListener('ended', () => cameraLost(attempt, stream), { once:true });
       camera = stream;
       byId('self').style.transform = rear ? 'none' : '';
-      byId('self').srcObject = stream;
-      void byId('self').play().catch(() => {});
+      refresh();
     } catch {
       if (stream !== camera) stream?.getTracks().forEach(track => track.stop());
       if (attempt === cameraRevision) cameraLost(attempt, camera);

@@ -12,7 +12,7 @@ function fixture() {
   const members = ['first', 'second'].map(id => {
     const screen = { id: id + '-screen' }, audio = { id, readyState: 'live', muted: false };
     return { id, connected: true, remote: { screen: true, camera: true },
-      screen: { srcObject: { getVideoTracks: () => [screen] } },
+      screenSlot: { stream: { getVideoTracks: () => [screen] } },
       screenAudio: { srcObject: { getAudioTracks: () => [audio] } }, camera: { id: id + '-camera' } };
   });
   const find = id => members.find(m => m.id === (id ?? 'first'));
@@ -21,7 +21,7 @@ function fixture() {
     () => members.values(), () => {}, () => {}, (id, showScreen) => {
       const m = find(id);
       if (!m?.connected || m.recovering) return null;
-      return !id || showScreen ? m.remote.screen ? m.screen.srcObject.getVideoTracks()[0] : null : m.camera;
+      return !id || showScreen ? m.remote.screen ? m.screenSlot.stream.getVideoTracks()[0] : null : m.camera;
     }, () => {}, find);
   const node = () => ({ gain: { setTargetAtTime() {} }, connect: next => next, disconnect() {} });
   const commits = [];

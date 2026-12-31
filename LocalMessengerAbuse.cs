@@ -43,6 +43,7 @@ sealed partial class LocalMessenger
 
             return value with
             {
+                DirectPins = value.DirectPins.Where(p => p.Id != peer).ToArray(),
                 BlockedContacts = value.BlockedContacts.Append(new BlockedChatContact(peer, name)).ToArray(),
                 Groups = value.Groups.Select(group => group.Owner == peer && group.State == ChatGroupState.Invited
                     ? group with { State = ChatGroupState.Left } : group).ToArray(),

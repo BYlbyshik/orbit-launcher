@@ -253,7 +253,7 @@ class CallPhoneVoice {
 
   syncDemoAudio(state, trackShown) {
     const peer = this.screenViewer;
-    if (!trackShown || !peer || peer.screen?.srcObject?.getVideoTracks()[0] !== trackShown) {
+    if (!trackShown || !peer || peer.screenSlot?.stream?.getVideoTracks()[0] !== trackShown) {
       if (state.demoStream) this.removeDemoAudio(state);
       return;
     }

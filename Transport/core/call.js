@@ -116,9 +116,13 @@ orbitScreen.draw(); orbitPhone?.draw();
   async function sample(c) {
     if (!current(c) || c.sampling || !c.pc) return;
     c.sampling = true;
+    const sharing = c.orbitSharing;
     try {
       const report = await c.pc.getStats();
-      if (current(c)) showStats(report);
+      if (current(c)) {
+        showStats(report);
+        if (sharing && sharing===c.orbitSharing) orbitScreen.sample(c, report);
+      }
     } catch (_) {
       if (current(c)) showStats(null, 'Браузер не вернул статистику WebRTC.');
     } finally { c.sampling = false; }
@@ -192,12 +196,17 @@ orbitPhone?.retire(c,true); orbitScreen.retire(c);
       c.pc.ontrack = c.pc.onconnectionstatechange = c.pc.oniceconnectionstatechange = null;
       c.pc.close();
     }
-    stopped(c.stream);
-    stopped(c.remote);
+    for (const stream of [c.stream, c.remote]) {
+      if (stream) for (const t of stream.getTracks()) t.onended = null;
+      stopped(stream);
+    }
     for (const tag of [local,remote]) {
       tag.pause();
       tag.srcObject = null;
     }
+    // Permission prompts and pending picker promises can outlive the call.
+    // They must not retain its video decoder, tracks or frame buffers.
+    c.stream = c.remote = c.pc = null;
     if (!stats.hidden) el('StatNote').textContent = 'Последний снимок WebRTC. Прочерк означает отсутствие данных.';
     message = text;
     paint();
@@ -315,7 +324,7 @@ if (current(c) && obj.type==='offer' && c.orbitNoCamera) {
     } else if (state === 'disconnected' || ice === 'disconnected') {
       if (c.state === 'reconnecting') return;
       c.state = 'reconnecting';
-orbitPhone?.retire(c); if(c.orbitSharing) orbitScreen.retire(c);
+orbitPhone?.retire(c); if(c.orbitSharing) void orbitScreen.end(c);
       show(c, 'Медиасвязь прервалась. Ждём восстановления…');
       deadline(c, 12000, 'Медиасвязь не восстановилась.');
     } else if (state === 'connected' || (!state && (ice === 'connected' || ice === 'completed'))) {
@@ -358,7 +367,7 @@ orbitPhone?.retire(c); if(c.orbitSharing) orbitScreen.retire(c);
       pc.addTrack(t, stream);
     });
 if(c.orbitNoCamera && c.caller) pc.addTransceiver('video',{direction:'sendrecv'});
-    if (video(c)) {
+    if (video(c) && !c.orbitNoCamera) {
       local.srcObject = stream;
       local.play().catch(() => {});
     }
@@ -430,7 +439,11 @@ if(c.orbitNoCamera && c.caller) pc.addTransceiver('video',{direction:'sendrecv'}
     el(key).onclick = () => {
 if(kind==='audio' && orbitPhone?.toggle()) return;
       const t = track(active, kind);
-      if (t) { t.enabled = !t.enabled; paint(); }
+      if (t) {
+        t.enabled = !t.enabled;
+        if (kind==='video') orbitScreen.camera(active);
+        paint();
+      }
     };
   }
   window.addEventListener('pagehide', () => { if (active) finish(active, 'Окно закрыто.'); });

@@ -65,6 +65,13 @@ static class TransportChecks
                 typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                     .SetValue(null, Path.Combine(Environment.CurrentDirectory, "synthetic-profile"));
                 MenuTheme.Install(app);
+                if (File.Exists("Coordinator.exe"))
+                {
+                    await TransportWindow.CheckContacts();
+                    Step("PASS");
+                    result = 0;
+                    return;
+                }
                 if (!PhoneRoom)
                 {
                     await NetworkSignalChecks.Run();
@@ -1085,6 +1092,103 @@ sealed partial class TransportWindow
         await Wait(() => !State.HasCall);
         Verify(State.Verified && link < 999 && State.Unread == 0 && State.Key != latest.Key);
         Verify(!leak && changes >= 10 && await Is("window.__captured===0 && window.__smokeErrors===0"));
+    }
+
+    internal static async Task CheckContacts()
+    {
+        Step("Two WPF panels, synthetic DPAPI profiles, real coordinator on loopback, STUN disabled");
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+        listener.Start();
+        var origin = listener.LocalEndpoint.ToString();
+        listener.Stop();
+        using var broker = Process.Start(new ProcessStartInfo(Path.GetFullPath("Coordinator.exe"),"-listen " + origin)
+        { CreateNoWindow = true, UseShellExecute = false })!;
+        using var left = NetworkSignalChecks.Client("TestOne");
+        using var right = NetworkSignalChecks.Client("TestTwo");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        TransportWindow PanelFor(LocalMessenger messenger, bool guest)
+        {
+            var window = new TransportWindow(new FontFamily("Segoe UI"), () => { })
+            {
+                LocalService = () => messenger, ShowInTaskbar=false,ShowActivated=false,
+                IsHitTestVisible=false,Opacity=0,WindowStyle=WindowStyle.None
+            };
+            Native.MakeOverlayClickThrough(new WindowInteropHelper(window).EnsureHandle());
+            Guest = guest;
+            try { window.PresentLocal(new Grid(), false); window.Show(); window.Open(); }
+            finally { Guest = false; }
+            return window;
+        }
+        TransportWindow? a = null, b = null;
+        try
+        {
+            var setup = Path.Combine(Catalog.Data, "CoordinatorSetup.txt");
+            File.WriteAllText(setup,"http://" + origin);
+            left.ImportCoordinatorSetup(setup);
+            Verify(!File.Exists(setup) && left.SetupCoordinator == "http://" + origin && left.ActiveCoordinator == null);
+            Verify(ContactServer.Origin("192.0.2.1:8443")=="https://192.0.2.1:8443");
+            a = PanelFor(left,false);
+            await Until(() => Task.FromResult(a.ready || a.session == null));
+            Verify(a.ready);
+            b = PanelFor(right,true);
+            string url = "http://" + origin;
+            await Until(() => Task.FromResult((a.session?.Ready.IsCompleted ?? true) && (b.session?.Ready.IsCompleted ?? true)));
+            Step("Host address ready. Loading WebViews on hidden chat tabs.");
+            await Until(() => Task.FromResult(a.ready && b.ready || a.session == null || b.session == null));
+            if (!a.ready || !b.ready) Step("WebView status: " + a.message.Text + " / " + b.message.Text);
+            Verify(a.ready && b.ready);
+            Step("Validate URLs and exchange two unified cards");
+            foreach (var invalid in new[] {"http://example.org", "https://a@b", "https://example.org/path", "https://example.org?x"})
+            {
+                try { ContactServer.Origin(invalid); Verify(false); } catch (FormatException) { }
+            }
+            Verify(ContactServer.Origin("https://EXAMPLE.org:443/") == "https://example.org");
+            Verify((await left.UnifiedCode(token)).StartsWith("orbit-chat1:"));
+            left.SaveCoordinator(await a.CheckContactServer(left,url,token));
+            right.SaveCoordinator(await b.CheckContactServer(right,url,token));
+            ContactCard alice = ContactCard.Parse(await left.UnifiedCode(token));
+            ContactCard bob = ContactCard.Parse(await right.UnifiedCode(token));
+            Verify(alice.Id == left.Id && bob.Id == right.Id && alice.Key != bob.Key);
+            using (var fields = JsonDocument.Parse(Convert.FromBase64String(alice.Code()[ContactCard.Prefix.Length..])))
+                Verify(fields.RootElement.EnumerateObject().Select(x=>x.Name).Order().SequenceEqual(new[]{"Id","Key","Lan","Name","Server"}));
+            try { ContactCard.Parse((alice with { Lan = bob.Lan }).Code()); Verify(false); } catch (FormatException) { }
+            static void Add(LocalMessenger owner,ContactCard card) =>
+                owner.SaveContact(card.Contact,new(card.Id,card.Key,card.Server),owner.ActiveCoordinator);
+            Add(left,bob);
+            Add(right,alice);
+            var otherKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            try { Add(left, bob with { Key = otherKey }); Verify(false); } catch (InvalidOperationException ex) when (ex.Message.Contains("Ключ")) { }
+            Verify(await left.Ping(right.Id,token));
+            Step("LAN message, both LAN adapters off, same contact IDs, no server or user secrets in the card");
+            var hello = left.QueueMessage(right.Id,"LAN");
+            await Until(()=>Task.FromResult(left.Profile.Messages.Any(m=>m.Id==hello.Id && m.Delivered)));
+            left.Enable(false); right.Enable(false);
+            Verify(ContactCard.Parse(await left.UnifiedCode(token)).Lan == "");
+            var pa = a.ConnectContact(left,right.Id,true,()=>true,text=>Step("Left: "+text),token);
+            var pb = b.ConnectContact(right,left.Id,true,()=>true,text=>Step("Right: "+text),token);
+            await Until(()=>Task.FromResult(a.NativePeer(a.DirectThread)==right.Id && b.NativePeer(b.DirectThread)==left.Id));
+            Step("Stop coordinator and exchange direct text through the original conversations");
+            broker.Kill();
+            var response = right.QueueMessage(left.Id,"Direct");
+            await Until(()=>Task.FromResult(right.Profile.Messages.Any(m=>m.Id==response.Id && m.Delivered)));
+            Verify(left.Profile.Contacts.Length==1 && left.Profile.Messages.Count(m=>m.Peer==right.Id)==2);
+            left.SetContactBlocked(right.Id,true);
+            a.CheckContactAccess(left);
+            Verify(left.Profile.DirectPins.Length==0 && !a.UsingContact(right.Id));
+            right.RemoveContact(left.Id);
+            b.CheckContactAccess(right);
+            Verify(right.Profile.DirectPins.Length==0 && !b.UsingContact(left.Id));
+            await Task.WhenAll(pa,pb);
+            left.SaveCoordinator(null);
+            Verify(left.ActiveCoordinator==null);
+        }
+        finally
+        {
+            deadline.Cancel();
+            a?.Close(); b?.Close();
+            if (!broker.HasExited) broker.Kill();
+        }
     }
 
     internal static async Task RunChecks()

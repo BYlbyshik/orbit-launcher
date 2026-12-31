@@ -43,6 +43,53 @@ function incomingCallVoice(context, stream, meter, volume = 100) {
   };
 }
 
+// A hidden <video> still owns a WebView decoder/render target. Release the sink,
+// never the source: the camera may serve another participant or the paired phone.
+function syncCallVideo(player, stream) {
+  const next = stream || null;
+  if ((player.srcObject ?? null) === next) return;
+  if (player.srcObject) player.pause?.();
+  player.srcObject = next;
+  if (next) void player.play().catch(() => {});
+}
+
+// Only ask for a smaller encoding when the *physical* camera tile is small.
+// The gap between thresholds avoids repeatedly retuning around a layout boundary.
+function observeCallCamera(tile, changed) {
+  if (typeof ResizeObserver !== 'function') return null;
+  let compact = false;
+  const observer = new ResizeObserver(entries => {
+    const box = entries[0]?.contentRect;
+    if (!box || !box.width || !box.height) return;
+    const pixels = Math.max(box.width, box.height) * (window.devicePixelRatio || 1);
+    const next = pixels <= (compact ? 640 : 560);
+    if (compact !== next) { compact = next; changed(next); }
+  });
+  observer.observe(tile);
+  return observer;
+}
+
+const cameraScales = new WeakMap();
+async function fitCallCamera(sender, compact) {
+  // This runs in the per-sender track replacement queue. Never constrain
+  // capture globally: one member may be watching a large view of the same feed.
+  const track = sender?.track;
+  const previous = cameraScales.get(sender);
+  if (!track || !compact && !previous) return;
+  try {
+    const settings = track.getSettings();
+    const edge = Math.max(settings.width || 0, settings.height || 0);
+    const scale = compact && edge > 640 ? edge / 640 : 1;
+    if ((previous ?? 1) === scale) return;
+    const params = sender.getParameters();
+    if (params.encodings?.length !== 1) return;
+    params.encodings[0].scaleResolutionDownBy = scale;
+    await sender.setParameters(params);
+    if (scale === 1) cameraScales.delete(sender);
+    else cameraScales.set(sender, scale);
+  } catch { /* Older WebViews can reject scaling. Keep the negotiated track. */ }
+}
+
 const screenAudioLevel = .32;
 const screenFadeMs = 250;
 const screenAudioFade = new WeakMap();

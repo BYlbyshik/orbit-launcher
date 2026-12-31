@@ -81,7 +81,9 @@ const orbitScreen = (() => {
   };
   function retire(c) {
     ++seq;
-    clearInterval(c.orbitRate);
+    pressed=null;
+    clearTimeout(c.orbitPause);
+    c.orbitRate=c.orbitSender=null;
     const stream=c.orbitSharing;
     c.orbitSharing=null;
     c.orbitPending=false;
@@ -98,29 +100,88 @@ const orbitScreen = (() => {
     paint();
     try {
       if (sender) await sender.replaceTrack(track(c,'video')||null);
+      if (current(c)) camera(c);
     } catch { if (current(c)) c.orbitNote='Показ завершён. Для видео перезапустите звонок.'; }
     finally { c.orbitPending=false; if (current(c)) paint(); }
   }
-  function watchRate(c,sender,stream) {
-    let previous, running=false;
-    c.orbitRate=setInterval(async ()=>{
-      if (running||!current(c)||stream!==c.orbitSharing) return;
-      running=true;
+  // C1 has a single video sender. Reuse its existing peer report instead of
+  // collecting a second RTCStatsReport on another timer every second.
+  function sample(c,stats) {
+    for (const r of stats.values()) {
+      if (r.type!=='outbound-rtp'||(r.kind||r.mediaType)!=='video'||!r.frameHeight) continue;
+      const {id,timestamp,framesEncoded,bytesSent}=r, previous=c.orbitRate;
+      c.orbitRate={id,timestamp,framesEncoded,bytesSent};
+      if (previous && previous.id===id && timestamp>previous.timestamp) {
+        const fps=Math.max(0,Math.round((framesEncoded-previous.framesEncoded)*1000/(timestamp-previous.timestamp)));
+        const speed=Math.max(0,(bytesSent-previous.bytesSent)*.008/(timestamp-previous.timestamp));
+        if (Number.isFinite(fps)&&Number.isFinite(speed))
+          reading.textContent='Отправка · '+r.frameWidth+' × '+r.frameHeight+' · '+fps+' кадр/с · '+speed.toFixed(1)+' Мбит/с';
+      }
+      break;
+    }
+  }
+  // Serialize getParameters/setParameters transactions on this sender.
+  // A paused camera must not leave the next desktop or phone source paused.
+  function tune(c,sender,source,enabled,profile) {
+    const revision=c.orbitTune=(c.orbitTune||0)+1;
+    const valid=()=>current(c)&&revision===c.orbitTune&&sender.track===source;
+    const apply=async()=>{
+      if (!valid()) return;
       try {
-        const stats=await sender.getStats();
-        if (!current(c)||stream!==c.orbitSharing) return;
-        for (const r of stats.values()) {
-          if (r.type!=='outbound-rtp'||r.kind!=='video'||!r.frameHeight) continue;
-          if (previous&&r.timestamp>previous.timestamp) {
-            const fps=Math.max(0,Math.round((r.framesEncoded-previous.framesEncoded)*1000/(r.timestamp-previous.timestamp)));
-            const speed=Math.max(0,(r.bytesSent-previous.bytesSent)*.008/(r.timestamp-previous.timestamp));
-            if (Number.isFinite(fps)&&Number.isFinite(speed))
-              reading.textContent='Отправка · '+r.frameWidth+' × '+r.frameHeight+' · '+fps+' кадр/с · '+speed.toFixed(1)+' Мбит/с';
+        const params=sender.getParameters();
+        if (!params.encodings?.length) return;
+        const [,,fps,mbps]=profile||[];
+        for (const enc of params.encodings) {
+          enc.active=enabled;
+          if (profile) {
+            enc.maxBitrate=mbps*1000000;
+            enc.maxFramerate=fps;
+            enc.scaleResolutionDownBy=1;
+          } else {
+            // Screen caps belong to the display source, not a later camera.
+            delete enc.maxBitrate;
+            delete enc.maxFramerate;
           }
-          previous=r;
         }
-      } catch {} finally { running=false; }
-    },1000);
+        params.degradationPreference=fps===60?'maintain-framerate':'balanced';
+        await sender.setParameters(params);
+      } catch {
+        if (!valid()||!enabled) return;
+        // Some WebViews support encoding activation but not all constraints.
+        try {
+          const params=sender.getParameters();
+          if (params.encodings?.some(e=>e.active===false)) {
+            for (const e of params.encodings) e.active=true;
+            await sender.setParameters(params);
+          }
+        } catch {}
+        if (profile&&valid()) c.orbitNote='Показ включён. Качество подбирает WebRTC.';
+      }
+    };
+    return c.orbitSettings=(c.orbitSettings||Promise.resolve()).then(apply,apply);
+  }
+  function camera(c) {
+    clearTimeout(c.orbitPause);
+    const t=track(c,'video');
+    const sender=c.pc?.getTransceivers().find(s=>s.receiver.track.kind==='video')?.sender;
+    if (!t||sender?.track!==t||c.orbitSharing||c.orbitPhoneBusy) return;
+    // Drop the local preview while muted, and allow a black frame to replace
+    // the last live image before suspending RTP. Audio remains independent.
+    local.srcObject=t.enabled?c.stream:null;
+    if (t.enabled) {
+      local.play().catch(()=>{});
+      void tune(c,sender,t,true);
+    } else {
+      c.orbitPause=setTimeout(()=>{
+        if (current(c)&&!t.enabled&&!c.orbitSharing&&!c.orbitPhoneBusy&&sender.track===t)
+          void tune(c,sender,t,false);
+      },450);
+    }
+  }
+  function phone(c,sender,t) {
+    clearTimeout(c.orbitPause);
+    if (t) return tune(c,sender,t,true);
+    camera(c);
   }
   let seq=0,pressed;
   share.onpointerdown=()=>{pressed=active;};
@@ -133,7 +194,8 @@ const orbitScreen = (() => {
     if (!available||c.orbitPending||c.orbitPhoneBusy||c.state!=='connected'||!video(c)||document.hidden) return;
     const sender=c.pc.getTransceivers().find(t=>t.receiver.track.kind==='video')?.sender;
     if (!sender) return;
-    const [width,height,fps,mbps]=profiles[mode.selectedIndex]||profiles[0];
+    const profile=profiles[mode.selectedIndex]||profiles[0];
+    const [width,height,fps]=profile;
     const token=++seq;
     const owns=()=>token===seq&&current(c)&&c.pc.signalingState!=='closed'&&!c.orbitPhoneBusy;
     const valid=()=>owns()&&!c.orbitPickerBlocked&&c.state==='connected'&&!document.hidden;
@@ -158,23 +220,15 @@ const orbitScreen = (() => {
       if (!valid()||screen.readyState!=='live') return;
       const camera=track(c,'video');
       if (camera) camera.enabled=false;
+      clearTimeout(c.orbitPause);
+      local.srcObject=null;
       c.orbitSharing=stream;
       screen.enabled=true;
       c.orbitSender=sender;
       screen.onended=()=>{if (c.orbitSharing===stream) end(c);};
       c.orbitNote='Виден выбранный источник. Звук идёт с микрофона. Цель '+height+'p при '+fps+' кадр/с.';
       draw();
-      watchRate(c,sender,stream);
-      try {
-        const params=sender.getParameters();
-        for (const enc of params.encodings||[]) {
-          enc.maxBitrate=mbps*1000000;
-          enc.maxFramerate=fps;
-          enc.scaleResolutionDownBy=1;
-        }
-        params.degradationPreference=fps===60?'maintain-framerate':'balanced';
-        if (params.encodings?.length) await sender.setParameters(params);
-      } catch { if (valid()) c.orbitNote='Показ включён. Качество подбирает WebRTC.'; }
+      await tune(c,sender,screen,true,profile);
     } catch(e) {
       if (valid()) c.orbitNote=e?.name==='NotAllowedError'?'Показ отменён или нет разрешения.':'Не удалось начать показ. Попробуйте выбрать другое окно.';
     } finally {
@@ -195,5 +249,5 @@ const orbitScreen = (() => {
       }
     }
   };
-  return {draw,retire};
+  return {draw,retire,sample,camera,phone,end};
 })();

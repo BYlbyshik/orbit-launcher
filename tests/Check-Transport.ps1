@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$RuntimeVersion = '8.0.34',[string]$TransportImage,[switch]$PhoneRoom)
+param([string]$RuntimeVersion = '8.0.34',[string]$TransportImage,[switch]$PhoneRoom,[string]$ContactServer)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $hostImage = Join-Path $root 'artifacts/transport/OrbitTransport.exe'
@@ -56,15 +56,21 @@ foreach ($pair in @(
     @('Navigate(active, page, environment, endpoint, room);','if (room == null) await ObservePage(page.CoreWebView2); Navigate(active, page, environment, endpoint, room);'),
     # Give the second test computer its own directory and one writer. Production
     # still has a single group profile, guarded by its original semaphore.
-    @('readonly bool group;', 'readonly bool group; readonly bool guest = TransportChecks.Guest; static readonly SemaphoreSlim guestWriter = new(1,1);'),
-    @('writer = group ? groupWriter : directWriter;', 'writer = group ? (guest ? guestWriter : groupWriter) : directWriter;'),
+    @('readonly bool group;', 'readonly bool group; readonly bool guest = TransportChecks.Guest; static readonly SemaphoreSlim guestWriter = new(1,1), guestDirectWriter = new(1,1);'),
+    @('writer = group ? groupWriter : directWriter;', 'writer = group ? (guest ? guestWriter : groupWriter) : (guest ? guestDirectWriter : directWriter);'),
     @('group ? NetworkSlot.Folder(groupSlot)', 'group ? (guest ? Path.Combine(Catalog.Data,"group-guest") : NetworkSlot.Folder(groupSlot))'),
+    @('Path.Combine(Catalog.Data,"Transport");','Path.Combine(Catalog.Data,guest ? "TransportGuest" : "Transport");'),
     @('using var process = Launch(stop.Token);','using var process = Launch(stop.Token); TransportChecks.Record(process);')
 )) {
     if (!$text.Contains($pair[0])) { throw 'Transport harness needs updated observation points.' }
     $text = $text.Replace($pair[0],$pair[1])
 }
 [IO.File]::WriteAllText($source,$text)
+if ($ContactServer) {
+    Copy-Item -LiteralPath $ContactServer -Destination (Join-Path $work 'Coordinator.exe')
+    $client = Join-Path $code 'ContactConnections.cs'
+    [IO.File]::WriteAllText($client,[IO.File]::ReadAllText($client).Replace('stun:stun.l.google.com:19302',''))
+}
 # Exercise the real call WebViews with an oscillator. Deny hardware access in
 # the native host as well, even if a future JS change bypasses the fixture.
 $script = Join-Path $code 'Assets/LocalCall/call.js'

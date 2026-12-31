@@ -386,6 +386,53 @@ sealed partial class TransportWindow : Window
     WebView2CompositionControl? view;
     bool closed, ready, prompting, suspended;
 
+    // Keep signalling and notifications alive while letting WebView2 trim
+    // idle documents. Calls and visible pages always get the normal budget.
+    sealed class BrowserBudget
+    {
+        readonly System.Windows.Threading.DispatcherTimer idle = new() { Interval = TimeSpan.FromSeconds(25) };
+        WebView2CompositionControl? page;
+        bool low;
+
+        internal BrowserBudget()
+        {
+            idle.Tick += (_,_) => { idle.Stop(); Apply(true); };
+        }
+
+        internal void Update(WebView2CompositionControl? current, bool active)
+        {
+            if (page != current)
+            {
+                idle.Stop();
+                page = current;
+                low = false;
+            }
+            if (page == null) return;
+            if (active)
+            {
+                idle.Stop();
+                if (low) Apply(false);
+            }
+            else if (!low && !idle.IsEnabled) idle.Start();
+        }
+
+        void Apply(bool reduce)
+        {
+            if (page == null) return;
+            try
+            {
+                page.CoreWebView2.MemoryUsageTargetLevel = reduce
+                    ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+                low = reduce;
+            }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException or NotImplementedException or NotSupportedException)
+            { /* An older WebView2 runtime can keep its own budget. */ }
+        }
+    }
+
+    readonly BrowserBudget directBudget = new();
+    void RefreshDirectBudget() => directBudget.Update(ready ? view : null, Showing || State.HasCall);
+
     internal TransportState State { get; private set; } = TransportState.Empty;
     internal event Action? Changed;
     internal Func<bool>? CanStartMedia { get; set; }
@@ -416,6 +463,7 @@ sealed partial class TransportWindow : Window
         Phone.Check(false);
         State=next with { PhoneDevice=Phone.Device };
         if (previous.Key!=State.Key || (noteTag!=null && !CanRecord)) StopNote();
+        if (previous.HasCall != State.HasCall) RefreshDirectBudget();
         if (previous!=State) { DrawTabs(); InboxChanged(); Changed?.Invoke(); RefreshRoomControls(); }
     }
 
@@ -546,6 +594,7 @@ sealed partial class TransportWindow : Window
 
     void UpdateForeground()
     {
+        RefreshDirectBudget();
         bool foreground = Showing && IsActive;
         if (foreground && State.Ringing) DirectFocused?.Invoke();
         RefreshMediaAccess();
@@ -639,8 +688,17 @@ sealed partial class TransportWindow : Window
         }
     }
 
+    void RestoreDirectStage()
+    {
+        if (networkVisible || localVisible) stage.Visibility = Visibility.Collapsed;
+        stage.Opacity = 1;
+        stage.IsHitTestVisible = true;
+    }
+
     void Stop()
     {
+        directBudget.Update(null,false);
+        RestoreDirectStage();
         TrimChats(false);
         pairedContact = null;
         ready = false;
@@ -711,7 +769,20 @@ sealed partial class TransportWindow : Window
             };
             if (room == null) { view=page; stage.Children.Insert(0, page); }
             else { room.Page=page; room.Content.Children.Insert(0, page); }
-            await page.EnsureCoreWebView2Async(environment, options);
+            // The composition control waits for its first layout. A direct contact
+            // can be opened from Chats while the direct tab is still collapsed.
+            bool bootstrap = room == null && stage.Visibility == Visibility.Collapsed;
+            if (bootstrap)
+            {
+                stage.Opacity = 0;
+                stage.IsHitTestVisible = false;
+                stage.Visibility = Visibility.Visible;
+            }
+            try { await page.EnsureCoreWebView2Async(environment, options); }
+            finally
+            {
+                if (bootstrap && view == page) RestoreDirectStage();
+            }
             creatingView = false;
             if (!Current()) return;
             using var script = new StreamReader(typeof(TransportWindow).Assembly.GetManifestResourceStream("Orbit.Transport.Bridge")

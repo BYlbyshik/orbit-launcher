@@ -325,13 +325,31 @@ sealed partial class OrbitSession
         controls.Children.Add(new StackPanel { VerticalAlignment=VerticalAlignment.Center, Children={
             myName, new DockPanel { Margin=new Thickness(0,1,0,0), Children={stationLight,station} }
         } });
+        var inboxHost = window as TransportWindow;
+        void Coordinator()
+        {
+            if (inboxHost == null) return;
+            var was = service.ActiveCoordinator;
+            if (ContactSettings.Configure(inboxHost,service))
+                status.Text = "Координатор проверен. Обменяйтесь кодами в меню +.";
+            else if (was != null && service.ActiveCoordinator == null) status.Text = "Координатор отключён.";
+        }
         var copy = new MenuItem { Header = "Копировать мой код" };
         copy.Click += async (_, _) =>
         {
             try
             {
-                string code = await service.ContactCodeWithVpn(token);
-                if (!token.IsCancellationRequested) { Clipboard.SetText(code); status.Text = "Код скопирован."; }
+                if (inboxHost != null && service.SetupCoordinator is { } setup)
+                {
+                    status.Text = "Проверяем координатор из установщика…";
+                    var setting = await inboxHost.CheckContactServer(service,setup,token);
+                    if (service.SetupCoordinator == setup && !token.IsCancellationRequested)
+                        service.SaveCoordinator(setting);
+                }
+                if (!service.LanListening && service.ActiveCoordinator == null && inboxHost != null &&
+                    !ContactSettings.Configure(inboxHost,service)) return;
+                string code = await service.UnifiedCode(token);
+                if (!token.IsCancellationRequested) { Clipboard.SetText(code); status.Text = service.ActiveCoordinator == null ? "Код для локальной сети скопирован." : "Код скопирован. Передайте его другу и введите его код в меню +."; }
             }
             catch (Exception ex) when (ChatError(ex) || ex is System.Runtime.InteropServices.ExternalException)
             { status.Text = ex.Message; }
@@ -341,12 +359,27 @@ sealed partial class OrbitSession
         findNearby.Click += (_, _) => OpenNearby(service, window);
         newChatMenu.Items.Insert(2,findNearby);
         newChatMenu.Items.Insert(3,new Separator());
-        var inboxHost = window as TransportWindow;
         if (inboxHost != null)
         {
+            AddMenu(shortcuts, "Координатор чатов…", Coordinator);
+            AddMenu(newChatMenu, "Координатор чатов…", Coordinator);
+            var lanCode = new MenuItem { Header = "Копировать только код LAN" };
+            newChatMenu.Opened += (_,_) => lanCode.Visibility = service.LanListening &&
+                (service.ActiveCoordinator != null || service.SetupCoordinator != null) ? Visibility.Visible : Visibility.Collapsed;
+            lanCode.Click += async (_,_) =>
+            {
+                try
+                {
+                    var value = await service.ContactCodeWithVpn(token);
+                    if (!token.IsCancellationRequested) { Clipboard.SetText(value); status.Text = "Код локальной сети скопирован."; }
+                }
+                catch (Exception ex) when (ChatError(ex) || ex is System.Runtime.InteropServices.ExternalException)
+                { status.Text = ex.Message; }
+            };
+            newChatMenu.Items.Insert(1,lanCode);
             var networks = new MenuItem { Header = "Подключить друга через Orbit…" };
             networks.Click += (_,_) => inboxHost.PresentNetwork();
-            newChatMenu.Items.Insert(0, networks);
+            newChatMenu.Items.Add(networks);
         }
         newChat.ToolTip = "Добавить друга по коду, найти рядом или создать группу";
         var voiceOverlay = new MenuItem();
@@ -1472,6 +1505,22 @@ sealed partial class OrbitSession
         {
             bool friendBlocked = service.IsBlocked(friend.Id);
             var options = new ContextMenu();
+            if (!friendBlocked && inboxHost != null && service.Profile.DirectPins.Any(pin => pin.Id == friend.Id))
+            {
+                if (inboxHost.UsingContact(friend.Id))
+                    AddMenu(options, "Завершить прямое подключение", () => { inboxHost.CloseContact(); status.Text = "Отключено."; });
+                else if (service.DirectPin(friend.Id) != null)
+                    AddMenu(options, "Подключить напрямую", () =>
+                    {
+                        _ = inboxHost.ConnectContact(service,friend.Id,false,() => active == friend.Id,t => status.Text=t,token);
+                    });
+                AddMenu(options, "Забыть привязку к координатору", () =>
+                {
+                    if (inboxHost.UsingContact(friend.Id)) inboxHost.CloseContact();
+                    try { service.ForgetDirect(friend.Id); status.Text = "Привязка удалена. Переписка сохранена."; }
+                    catch (Exception ex) when (ChatError(ex)) { status.Text = ex.Message; }
+                });
+            }
             if (!friendBlocked && inboxHost != null && service.UseRoomMedia(friend.Id))
                 AddMenu(options, "Звонки и файлы через Orbit", () => inboxHost.OpenContactMedia(friend.Id));
             AddMenu(options, "Имя у меня…", async () =>
@@ -1505,6 +1554,7 @@ sealed partial class OrbitSession
         void Render()
         {
             var profile = service.Profile;
+            inboxHost?.CheckContactAccess(service);
             bool namesChanged = false;
             if (!ReferenceEquals(profile.Contacts, lastContacts))
             {
@@ -1540,7 +1590,8 @@ sealed partial class OrbitSession
             toggle.Background = profile.Enabled ? Chrome(ThemeTone.Selected,"#554E557F") : Brushes.Transparent;
             toggle.ToolTip = toggleCaption + ". Локальные сообщения и звонки. VPN управляется в «Сетях».";
             toggle.IsEnabled = !changingNetwork;
-            copy.IsEnabled = service.LanListening;
+            copy.IsEnabled = service.LanListening || inboxHost != null;
+            copy.Header = service.ActiveCoordinator == null && service.SetupCoordinator == null && service.LanListening ? "Копировать мой код · LAN" : "Копировать мой код";
             findNearby.IsEnabled = service.LanListening;
             blockedMenu.IsEnabled = profile.BlockedContacts.Length != 0;
             bool blocked = contact is not null && service.IsBlocked(contact.Id);
@@ -1571,6 +1622,8 @@ sealed partial class OrbitSession
             chatDetail.Text = group != null ? "Группа · " + LocalChatAppearance.MemberCount(group.Members.Length) :
                 contact == null || path == LocalMessenger.PathKind.Network ? "" : blocked ? "Заблокирован" : connected ? LocalMessenger.PathLabel(path) :
                 "Не в сети";
+            if (!blocked && contact != null && !connected && inboxHost?.UsingContact(contact.Id) == true)
+                chatDetail.Text = inboxHost.DirectMobile == contact.Id ? "На связи · через интернет" : "Прямая связь · подключение…";
             chatDetail.Foreground = connected ? Accent : Muted;
             title.ToolTip = title.Text;
             chatDetail.ToolTip = chatDetail.Text;
@@ -1955,6 +2008,7 @@ sealed partial class OrbitSession
             if (inboxHost != null)
             {
                 if (id.StartsWith("orbit/", StringComparison.Ordinal)) { inboxHost.SelectThread(id); return; }
+                if (result == null && inboxHost.ShowDirectMobile(id)) return;
                 if (inboxHost.RemoteSelected) inboxHost.PresentLocal(grid,false);
             }
             if (id != active)
@@ -1975,6 +2029,8 @@ sealed partial class OrbitSession
             active = id;
             showConversation = true;
             Render();
+            if (result == null && inboxHost != null && service.DirectPin(id) != null)
+                _ = inboxHost.ConnectContact(service,id,true,() => active == id,t => status.Text = t,token);
             if (input.IsEnabled && !lookup!.Visible) input.Focus();
             if (result != null)
                 window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
@@ -2103,10 +2159,12 @@ sealed partial class OrbitSession
             }
             try
             {
-                var contact = await Task.Run(() => service.AddContact(code));
-                if (token.IsCancellationRequested) return;
+                var contact = code.Trim().StartsWith(ContactCard.Prefix,StringComparison.Ordinal) && inboxHost != null
+                    ? ContactSettings.Confirm(inboxHost,service,ContactCard.Parse(code))
+                    : await Task.Run(() => service.AddContact(code));
+                if (contact == null || token.IsCancellationRequested) return;
                 Select(contact.Id);
-                status.Text = "Обменяйтесь кодами на обоих ПК.";
+                status.Text = "Обменяйтесь кодами и откройте беседу на обоих устройствах.";
             }
             catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
         }

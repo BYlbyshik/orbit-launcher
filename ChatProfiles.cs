@@ -88,6 +88,9 @@ sealed record ChatRoomLink(string Room, string Member, string Contact);
 sealed record BlockedChatContact(string Id, string Name);
 sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, ChatMessage[] Messages)
 {
+    // Private to the existing DPAPI profile. Never include these fields in discovery or a contact card.
+    public ContactServer? Coordinator { get; init; }
+    public ContactPin[] DirectPins { get; init; } = [];
     public ChatRoomLink[] RoomLinks { get; init; } = Array.Empty<ChatRoomLink>();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public long NameRevision { get; init; }

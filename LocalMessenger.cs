@@ -69,6 +69,7 @@ sealed partial class LocalMessenger : IDisposable
         try
         {
             var service = new LocalMessenger(folder, certificate, port: port);
+            service.ImportCoordinatorSetup(Path.Combine(Catalog.Data, "CoordinatorSetup.txt"));
             service.networkRefresh = new Timer(_ => service.RefreshNetwork());
             NetworkChange.NetworkAddressChanged += service.OnAddressesChanged;
             return service;
@@ -95,7 +96,11 @@ sealed partial class LocalMessenger : IDisposable
 
     internal ChatContact AddContact(string code)
     {
-        var contact = ChatContact.FromCode(code);
+        return SaveContact(ChatContact.FromCode(code), null, null);
+    }
+
+    internal ChatContact SaveContact(ChatContact contact, ContactPin? pin, ContactServer? expected)
+    {
         if (contact.Id == Id) throw new FormatException("Это ваш собственный код.");
         Change(value =>
         {
@@ -105,9 +110,22 @@ sealed partial class LocalMessenger : IDisposable
             if (value.Contacts.FirstOrDefault(item => item.Id == contact.Id) is { } existing)
                 contact = contact with
                 {
+                    Routes = contact.Routes.Length == 0 ? existing.Routes : contact.Routes,
+                    TailnetName = contact.Routes.Length == 0 ? existing.TailnetName : contact.TailnetName,
                     Alias = existing.Alias, NameRevision = existing.NameRevision,
                     Name = existing.NameRevision > 0 ? existing.Name : contact.Name
                 };
+            if (pin != null)
+            {
+                if (pin.Id != contact.Id || expected == null || value.Coordinator != expected ||
+                    value.Coordinator.Server != pin.Server || pin.Server.Length == 0)
+                    throw new InvalidOperationException("Сначала выберите тот же координатор, что и у друга.");
+                if (pin.Key == expected.Key)
+                    throw new InvalidOperationException("В коде указан ключ этого устройства. Проверьте код друга.");
+                if (value.DirectPins.Any(old => old.Id == pin.Id && old.Key != pin.Key))
+                    throw new InvalidOperationException("Ключ друга изменился. Сверьте его с другом и удалите старую привязку в меню контакта.");
+                value = value with { DirectPins = value.DirectPins.Where(old => old.Id != pin.Id).Append(pin).ToArray() };
+            }
             return value with { Contacts = others.Append(contact).ToArray() };
         });
         WakeOutbox();
@@ -119,6 +137,7 @@ sealed partial class LocalMessenger : IDisposable
     {
         Change(value => value with
         {
+            DirectPins = value.DirectPins.Where(p => p.Id != peer).ToArray(),
             Contacts = value.Contacts.Where(contact => contact.Id != peer).ToArray(),
             Messages = TrimHistory(value.Messages.Select(row => row.Unread && row.GroupId is null && row.Peer == peer
                 ? row with { Unread = false }

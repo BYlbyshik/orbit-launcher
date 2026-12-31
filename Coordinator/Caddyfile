@@ -1,0 +1,14 @@
+# Dedicated instance. Replace the hostname. No access logs or HTTP redirects.
+{
+	auto_https disable_redirects
+	log default {
+		exclude http.log.access http.log.error http.handlers.reverse_proxy
+	}
+}
+
+orbit.example.com {
+	reverse_proxy 127.0.0.1:8787 {
+		# Overwrite any user-supplied value. Use the actual TCP client address.
+		header_up X-Orbit-Client-IP {remote_host}
+	}
+}

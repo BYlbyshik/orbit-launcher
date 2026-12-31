@@ -75,7 +75,7 @@ internal sealed class OrbitChatWire(TransportAddress endpoint) : IOrbitChatWire
 // One application-level request ID across the two directions of a verified
 // connection. Files cannot consume the slots reserved for messages and calls.
 internal sealed class OrbitChatPipe(LocalMessenger owner, IOrbitChatWire wire, string room, string member,
-    Action changed)
+    Action changed, string? expectedPeer = null)
 {
     const int Header = 17;
     const byte Hello = 1, Request = 2, Reply = 3, FileRequest = 4, FileReply = 5, HelloAck = 6;
@@ -134,7 +134,7 @@ internal sealed class OrbitChatPipe(LocalMessenger owner, IOrbitChatWire wire, s
                     var packet = await receive.ConfigureAwait(false);
                     if (packet is { Length: > Header and <= 4096 } && packet[0] is Hello or HelloAck)
                     {
-                        var id = owner.ConfirmOrbitProof(packet[Header..],binding,room,member,opening.Token);
+                        var id = owner.ConfirmOrbitProof(packet[Header..],binding,room,member,opening.Token,expectedPeer);
                         if (id == null || verified != null && id != verified) return;
                         verified = id;
                         if (packet[0] == HelloAck) acknowledged = true;

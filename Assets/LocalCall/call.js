@@ -547,7 +547,7 @@ function screenViewer(frame, video, changed = () => {}) {
     send('screen-view', { show: active });
     sync();
     // Expanding any screen covers all the other feeds, including remote cameras.
-    publishState();
+    refreshStage();
     changed();
     button.focus({ preventScroll: true });
   }
@@ -621,6 +621,11 @@ class CallPeer {
     this.tile.dataset.peer = id;
     this.screenSlot = this.videoSlot('screen', 'Экран');
     this.cameraSlot = this.videoSlot('camera', 'Камера');
+    this.cameraSize = observeCallCamera(this.cameraSlot.frame, small => {
+      if (peers.get(this.id) !== this) return;
+      this.smallTile = small;
+      this.publish();
+    });
     this.caption = document.createElement('figcaption');
     this.caption.textContent = name;
     this.tile.append(this.screenSlot.frame, this.cameraSlot.frame, this.caption);
@@ -705,9 +710,8 @@ class CallPeer {
 
   updateVideoSlot(slot) {
     slot.frame.hidden = !this.remote[slot.kind] || slot.kind === 'screen' && presentingPeer !== this.id;
-    const track = liveTrack(slot.video.srcObject, 'video');
+    const track = liveTrack(slot.stream, 'video');
     const interrupted = this.recovering || !this.connected;
-    const wasHidden = slot.video.hidden;
     const paused = slot.kind === 'screen' && !this.receivingScreen;
     slot.video.hidden = slot.frame.hidden || paused || interrupted || !track || track.muted;
     slot.notice.hidden = !slot.video.hidden;
@@ -718,7 +722,8 @@ class CallPeer {
       slot.subscription.title = this.remote.supportsSubscription ? '' : 'Остановка потока доступна с обновлённым Orbit у отправителя';
       slot.frame.toggleAttribute('data-screen-paused', paused);
     }
-    if (wasHidden && !slot.video.hidden) void slot.video.play().catch(() => {});
+    const visible = callVisible() && (!expandedScreen || expandedScreen === slot.frame);
+    syncCallVideo(slot.video, visible && !slot.video.hidden ? slot.stream : null);
     const caption = paused ? 'Показ скрыт' : slot.label + (interrupted ? ' · восстанавливаем связь' : ' · ждём видео');
     if (slot.notice.textContent !== caption) slot.notice.textContent = caption;
   }
@@ -785,11 +790,11 @@ class CallPeer {
       phoneVoice.syncPeer(this);
       this.playAudio();
     } else if (index === 1 || index === 2) {
-      const video = index === 1 ? this.camera : this.screen;
-      video.srcObject = stream;
+      const slot = index === 1 ? this.cameraSlot : this.screenSlot;
+      slot.stream = stream;
       for (const type of ['mute', 'unmute', 'ended'])
         event.track.addEventListener(type, () => {
-          if (!disposed && peers.get(this.id) === this && video.srcObject === stream) refreshStage();
+          if (!disposed && peers.get(this.id) === this && slot.stream === stream) refreshStage();
         });
     }
     refreshStage();
@@ -850,11 +855,12 @@ class CallPeer {
         if (typeof state?.muted !== 'boolean' || typeof state.camera !== 'boolean' || typeof state.screen !== 'boolean') return;
         const previous = this.remote.receivingScreen;
         const cameraRequested = this.remote.receivingCamera !== false;
+        const compact = this.remote.thumb === 1;
         this.remote = { ...state, receivingScreen: state.receivingScreen !== false, watchingScreen: state.watchingScreen === true,
           supportsSubscription: typeof state.receivingScreen === 'boolean',
           supportsListen: typeof state.listen === 'boolean',
           listen: state.listen === true && state.receivingScreen === false && state.watchingScreen === true };
-        if (cameraRequested !== (this.remote.receivingCamera !== false))
+        if (cameraRequested !== (this.remote.receivingCamera !== false) || compact !== (this.remote.thumb === 1))
           void queueVideoCommit('camera', () => this.attachVideo('camera', outgoingCamera())).catch(() => {});
         if (previous !== this.remote.receivingScreen)
           void queueVideoCommit('screen', () => this.attachVideo('screen', outgoingScreen()))
@@ -890,7 +896,8 @@ class CallPeer {
       screen: !!screen || phoneVoice.screenRequested,
       receivingCamera: this.remote.camera && (grid || phoneVoice.cameraViewer === this),
       receivingScreen: wantsPicture || (wantsSound && !listen),
-      watchingScreen: wantsSound, listen
+      watchingScreen: wantsSound, listen,
+      thumb: this.smallTile && grid && this.remote.camera && phoneVoice.cameraViewer !== this ? 1 : undefined
     });
     if (next === this.publishedMedia) return;
     this.control.send(next);
@@ -906,6 +913,7 @@ class CallPeer {
     const requested = kind === 'screen' ? this.remote.receivingScreen : this.remote.receivingCamera !== false;
     const outgoing = requested ? track : null;
     if (sender && sender.track !== outgoing) await sender.replaceTrack(outgoing);
+    if (kind === 'camera' && outgoing) await fitCallCamera(sender, this.remote.thumb === 1);
   }
 
   refresh() {
@@ -919,6 +927,11 @@ class CallPeer {
   }
 
   close() {
+    this.cameraSize?.disconnect();
+    for (const slot of [this.cameraSlot, this.screenSlot]) {
+      slot.stream = null;
+      syncCallVideo(slot.video, null);
+    }
     this.connection.onconnectionstatechange = null;
     this.connection.oniceconnectionstatechange = null;
     this.connection.close();
@@ -948,7 +961,8 @@ function publishState(off) {
 function refreshScreenPreview() {
   const video = byId('localScreen');
   const showScreen = !!outgoingScreen() && prefs.screenPreview;
-  const stream = showScreen && callVisible() ? phoneDisplay ?? localDisplay : null;
+  const stream = showScreen && callVisible() && (!expandedScreen || expandedScreen === byId('localScreenFrame'))
+    ? phoneDisplay ?? localDisplay : null;
   if (video.srcObject !== stream) video.srcObject = stream;
   video.hidden = byId('localScreenTile').hidden = !showScreen;
   localScreenViewer(showScreen);
@@ -1013,7 +1027,7 @@ function refreshStage() {
   byId('remoteVideos').hidden = !remoteVisible;
   byId('remoteVideos').toggleAttribute('data-presentation', presentingPeer !== null);
   const camera = byId('localCamera');
-  const preview = callVisible() ? phoneCamera ?? localCam ?? null : null;
+  const preview = callVisible() && !expandedScreen ? phoneCamera ?? localCam ?? null : null;
   if (camera.srcObject !== preview) camera.srcObject = preview;
   camera.hidden = byId('localCameraTile').hidden = !outgoingCamera();
   refreshScreenPreview();
@@ -1240,7 +1254,7 @@ function videoForPhone() {
   const peer = camera ?? phoneVoice.screenViewer;
   const slot = camera ? 'camera' : 'screen';
   if (!peer?.connected || peer.recovering || !peer.remote[slot]) return null;
-  return liveTrack(peer[slot].srcObject, 'video') ?? null;
+  return liveTrack(peer[slot + 'Slot'].stream, 'video') ?? null;
 }
 
 function usePhoneCamera(stream) {

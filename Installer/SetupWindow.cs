@@ -51,6 +51,19 @@ static partial class Setup
         readonly Panel footer;
         readonly HeaderArt header;
         readonly TextBox folder;
+        readonly TextBox coordinator;
+        readonly TableLayoutPanel coordinatorRow;
+        bool OfferCoordinator
+        {
+            get
+            {
+#if LOCAL_CHAT_ONLY
+                return false;
+#else
+                return !removing && !updating;
+#endif
+            }
+        }
         readonly SetupButton browse;
         readonly SetupButton primary;
         readonly SetupButton secondary;
@@ -72,7 +85,7 @@ static partial class Setup
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(680, removing ? 375 : 576);
+            ClientSize = new Size(680, removing ? 375 : OfferCoordinator ? 646 : 576);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = true;
@@ -103,7 +116,7 @@ static partial class Setup
             content = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(25, 14, 25, 0) };
             stack = new TableLayoutPanel
             {
-                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 5,
+                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, RowCount = 6,
                 GrowStyle = TableLayoutPanelGrowStyle.FixedSize
             };
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -111,6 +124,7 @@ static partial class Setup
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 144));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, removing ? 0 : 76));
+            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
 
             description = Copy(removing ? "Профиль, закрепления и настройки останутся доступны для переустановки."
@@ -209,6 +223,48 @@ static partial class Setup
             options.SetColumnSpan(runtimeInfo, 2);
             stack.Controls.Add(options, 0, 3);
 
+            coordinatorRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top, ColumnCount = 2, RowCount = 2, Height = 68, Margin = new Padding(0),
+                TabIndex = 3, Visible = OfferCoordinator && !orbit.Checked
+            };
+            coordinatorRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48F));
+            coordinatorRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52F));
+            coordinatorRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+            coordinatorRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            var coordinatorTitle = Copy("Свой координатор · необязательно", Ink, 10F, true);
+            coordinatorTitle.Dock = DockStyle.Fill;
+            coordinatorRow.Controls.Add(coordinatorTitle, 0, 0);
+            var certificateHint = Copy("HTTPS · нужен доверенный TLS-сертификат", Muted, 9.5F);
+            certificateHint.Dock = DockStyle.Fill;
+            certificateHint.TextAlign = ContentAlignment.TopRight;
+            coordinatorRow.Controls.Add(certificateHint, 1, 0);
+            var addressBox = new FolderPanel
+            {
+                Dock = DockStyle.Fill, BackColor = Surface, Padding = new Padding(10, 9, 10, 4),
+                Margin = new Padding(0, 2, 0, 2)
+            };
+            coordinator = new TextBox
+            {
+                BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, MaxLength = 2048,
+                BackColor = Surface, ForeColor = Ink, AccessibleName = coordinatorTitle.Text,
+                AccessibleDescription = "Домен или IP с портом. По умолчанию HTTPS. Можно указать позже в Orbit."
+            };
+            coordinator.HandleCreated += delegate
+            {
+                SendMessage(coordinator.Handle, 0x1501, IntPtr.Zero, "Домен или IP[:порт]   ·   Можно указать позже в Orbit");
+            };
+            coordinator.TextChanged += delegate
+            {
+                if (validation.GetError(coordinator).Length == 0) return;
+                validation.SetError(coordinator, "");
+                ShowStatus(SelectionHint, false);
+            };
+            addressBox.Controls.Add(coordinator);
+            coordinatorRow.Controls.Add(addressBox, 0, 1);
+            coordinatorRow.SetColumnSpan(addressBox, 2);
+            stack.Controls.Add(coordinatorRow, 0, 4);
+
             var feedback = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 5, 0, 0)
@@ -229,7 +285,7 @@ static partial class Setup
             percent.Margin = new Padding(0, 5, 0, 0);
             percent.TextAlign = ContentAlignment.TopRight;
             feedback.Controls.Add(percent, 1, 1);
-            stack.Controls.Add(feedback, 0, 4);
+            stack.Controls.Add(feedback, 0, 5);
             if (!removing) UpdateEdition();
             content.Controls.Add(stack);
 
@@ -287,8 +343,13 @@ static partial class Setup
             }
         }
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr window, int message, IntPtr flag, string text);
+
         void UpdateEdition()
         {
+            coordinatorRow.Visible = OfferCoordinator && !orbit.Checked;
+            validation.SetError(coordinator, "");
             if (webViewMissing)
             {
                 webView.Text = orbit.Checked
@@ -420,6 +481,17 @@ static partial class Setup
                 catch (InvalidOperationException ex) { ShowStatus(ex.Message, true); desktop.Focus(); return; }
             }
 
+            string coordinatorOrigin = null;
+            if (OfferCoordinator && !orbit.Checked && !paths.IsInstalled &&
+                !TryCoordinator(coordinator.Text, out coordinatorOrigin))
+            {
+                const string hint = "Укажите домен или IP с портом без пути. HTTP разрешён только для 127.0.0.1 и [::1].";
+                validation.SetError(coordinator, hint);
+                ShowStatus(hint, true);
+                coordinator.Focus();
+                return;
+            }
+            bool coordinatorWarning = false;
             bool launchAtSignIn = startup.Checked;
             bool startDesktopShortcut = desktop.Checked;
             string selection = SelectedComponents;
@@ -441,11 +513,21 @@ static partial class Setup
                         if (removing) Remove(paths, updates);
                         else
                         {
+                            bool saveCoordinator = coordinatorOrigin != null && !paths.IsInstalled;
                             Install(paths, updates, selection);
                             Progress(updates, 95, "Сохраняем выбранные параметры");
                             if (launchAtSignIn != originalStartup) SetStartup(paths, launchAtSignIn);
                             else if (updating) MigrateStartup(paths);
                             SetDesktopShortcut(paths, startDesktopShortcut);
+                            if (saveCoordinator)
+                            {
+                                try { SaveCoordinator(paths, coordinatorOrigin); }
+                                catch (Exception ex)
+                                {
+                                    if (!IsPathError(ex)) throw;
+                                    coordinatorWarning = true;
+                                }
+                            }
                         }
                     });
                     // Release the application mutex before any network work.
@@ -462,7 +544,7 @@ static partial class Setup
             {
                 primary.Text = ActionTitle;
                 primary.Enabled = secondary.Enabled = folder.Enabled = browse.Enabled = startup.Enabled = true;
-                components.Enabled = true;
+                components.Enabled = coordinatorRow.Enabled = true;
                 webView.Enabled = true;
                 desktop.Enabled = !string.IsNullOrEmpty(paths.DesktopFolder);
                 progress.Visible = false;
@@ -471,13 +553,16 @@ static partial class Setup
                 return;
             }
             Finish(paths, webViewWarning);
+            if (coordinatorWarning)
+                MessageBox.Show(this, "Orbit установлен. Адрес координатора не сохранился. Его можно указать в настройках Orbit.",
+                    "Свой координатор", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         void SetBusy()
         {
             primary.Text = removing ? "Удаление…" : updating ? "Обновление…" : "Установка…";
             primary.Enabled = secondary.Enabled = folder.Enabled = browse.Enabled = startup.Enabled = desktop.Enabled = false;
-            components.Enabled = false;
+            components.Enabled = coordinatorRow.Enabled = false;
             webView.Enabled = false;
             validation.SetError(folder, "");
             ReportProgress(2, updating || removing ? "Готовим Orbit к завершению работы" : "Подготавливаем установку");
@@ -514,7 +599,7 @@ static partial class Setup
             browse.Text = "Открыть";
             browse.Enabled = !removing;
             options.Visible = false;
-            components.Visible = false;
+            components.Visible = coordinatorRow.Visible = false;
             stack.RowStyles[1].Height = stack.RowStyles[3].Height = 0;
             if (!removing)
             {
@@ -558,6 +643,7 @@ static partial class Setup
             {
                 var button = choice == "all" ? full : choice == "transport" ? transport : orbit;
                 button.PerformClick();
+                coordinator.Text = Environment.GetEnvironmentVariable("ORBIT_SETUP_TEST_COORDINATOR") ?? "";
                 if (!button.Checked || SelectedComponents != choice ||
                     (full.Checked ? 1 : 0) + (orbit.Checked ? 1 : 0) + (transport.Checked ? 1 : 0) != 1)
                 {

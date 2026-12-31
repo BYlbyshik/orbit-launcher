@@ -53,6 +53,7 @@ sealed class LocalCallBrowser : IDisposable
     };
 
     static Task<CoreWebView2Environment>? environment;
+    static int openBrowsers;
     static Task settingsSave = Task.CompletedTask;
     static JsonElement? settingsSnapshot;
     static string SettingsFile => Path.Combine(Catalog.Data, "LocalChat", "call-settings.json");
@@ -79,6 +80,7 @@ sealed class LocalCallBrowser : IDisposable
         this.localName = localName;
         this.remoteName = remoteName;
         this.settingsOnly = settingsOnly;
+        openBrowsers++;
         OverlayChanged += SyncOverlay;
         this.receive = receive;
         this.fail = fail;
@@ -435,6 +437,7 @@ sealed class LocalCallBrowser : IDisposable
         OverlayChanged -= SyncOverlay;
         keys.Stop();
         pending.Clear();
+        if (--openBrowsers == 0) environment = null;
         View.Dispose();
     }
 }

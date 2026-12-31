@@ -9,15 +9,28 @@ import java.util.List;
 // display name or IP and never inject these records into the LAN address book.
 final class OrbitChatPeers {
     private static String direct = "";
+    private static LanContact identified;
     private static int directUnread;
     private static Runnable listener;
     private static Runnable overview;
 
     static void connect(String session) {
+        identified = null;
         direct = session;
         directUnread = 0;
         changed();
     }
+
+    static void identify(String session, LanContact pin) {
+        if (session.equals(direct) && identified == pin) return;
+        direct = session;
+        identified = pin;
+        directUnread = 0;
+        changed();
+    }
+
+    static boolean activeContact(String id) { return paired() && identified != null && identified.id.equals(id); }
+    static int contactUnread(String id) { return activeContact(id) ? directUnread : 0; }
 
     static void disconnect(String session) {
         if (direct.equals(session)) connect("");
@@ -78,8 +91,12 @@ final class OrbitChatPeers {
 
     static List<OrbitChatPeers> snapshot() {
         var list = new ArrayList<OrbitChatPeers>();
-        if (paired()) list.add(new OrbitChatPeers("Собеседник Orbit", "В сети  ·  Чат, звонки и файлы",
-                directUnread, direct, "", "", "", false, false));
+        if (paired()) {
+            var peer = new OrbitChatPeers(identified == null ? "Собеседник Orbit" : identified.displayName(),
+                    "В сети  ·  Чат, звонки и файлы", directUnread, direct, "", "", "", false, false);
+            if (identified != null) peer.lanId = identified.id;
+            list.add(peer);
+        }
         var group = NetworkSession.current();
         if (group == null || !group.ready || !MobileCoordination.managed(group.state()) ||
                 group.coordination != null && group.coordination.loading()) return list;

@@ -501,6 +501,7 @@ final class MobileChatScreen {
                     menu.add("Мой код", OrbitSymbol.CODE, localOptions::code);
                 }
                 menu.add("Создать группу", OrbitSymbol.GROUP, localOptions::createGroup);
+                if (activity.directAvailable) menu.add("Координатор", OrbitSymbol.NETWORK, () -> localOptions.server(null));
                 menu.add("Настройки чатов", OrbitSymbol.SETTINGS, localOptions::settings);
                 if (activity.directAvailable) menu.add("Профиль MCP", OrbitSymbol.CODE, () -> {
                     var session = NetworkSession.current();
@@ -613,11 +614,24 @@ final class MobileChatScreen {
                 if (view.getTag() instanceof JSONObject) {
                     var tapped = (JSONObject)view.getTag();
                     for (var entry : conversations) if (entry.optString("id").equals(tapped.optString("id"))) {
+                        var knownRoute = inbox.peer(entry);
+                        if (standalone != null && activity.directAvailable && !entry.optBoolean("group")
+                                && (knownRoute == null || !knownRoute.online()) &&
+                                localOptions.open(entry.optString("id"), () -> {
+                                    if (active && !closed && conversation == null) select(entry);
+                                })) break;
                         select(entry);
                         break;
                     }
                 } else if (moreChats && position == connectedPeers.size() + conversations.size()) readChats(true);
             } else if (position == 0 && adapter.historyOffset() > 0) loadEarlier();
+        });
+        if (standalone != null && conversation == null) list.setOnItemLongClickListener((parent, view, position, item) -> {
+            if (!(view.getTag() instanceof JSONObject)) return false;
+            var row = (JSONObject) view.getTag();
+            if (row.optBoolean("group") || standalone.savedContact(row.optString("id")) == null) return false;
+            localOptions.contact(row.optString("id"), () -> { if (active && !closed && conversation == null) select(row); });
+            return true;
         });
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override public void onScrollStateChanged(AbsListView view, int state) { scheduleRead(); }
@@ -1063,7 +1077,7 @@ final class MobileChatScreen {
 
     private void refreshInboxActions() {
         if (networkState == null || contactActions == null || standalone == null) return;
-        boolean visible = standalone.enabled() || !conversations.isEmpty() || !connectedPeers.isEmpty();
+        boolean visible = activity.directAvailable || standalone.enabled() || !conversations.isEmpty() || !connectedPeers.isEmpty();
         contactActions.setVisibility(visible ? View.VISIBLE : View.GONE);
         networkState.setVisibility(visible ? View.VISIBLE : View.GONE);
         String status = networkText();
@@ -1071,6 +1085,10 @@ final class MobileChatScreen {
     }
 
     private String networkText() {
+        if (standalone.coordinator.enabled()) {
+            if (OrbitChatPeers.paired()) return "●  Прямая связь  ·  " + standalone.title();
+            return standalone.listening() ? "●  Локальная сеть  ·  Координатор настроен" : "Координатор настроен  ·  " + standalone.title();
+        }
         return standalone.listening() ? "●  В сети  ·  " + standalone.title() :
                 standalone.enabled() ? "○  Ждём Wi-Fi или VPN" : "○  Локальные чаты выключены  ·  Настроить  ›";
     }
@@ -1858,11 +1876,15 @@ final class MobileChatScreen {
             var view = recycled instanceof InboxRow ? (InboxRow)recycled : new InboxRow();
             boolean group = row.optBoolean("group");
             var peer = inbox.peer(row);
+            String id = row.optString("id");
+            boolean direct = standalone != null && !group && standalone.coordinator.approved(standalone.savedContact(id));
             String detail = row.optBoolean("invited") ? "Приглашение" : group ? "Группа" :
                     !row.optBoolean("canSend") ? "Контакт заблокирован" :
+                    direct && OrbitChatPeers.activeContact(id) ? "На связи  ·  Интернет" :
                     standalone != null && standalone.recentlyReached(row.optString("id")) ? "В сети  ·  Локальная сеть" :
-                    peer != null ? peer.detail : "Личный чат";
-            view.bind(row.optString("name"), detail, row.optInt("unread") + (peer == null ? 0 : peer.unread), group, row);
+                    peer != null ? peer.detail : direct ? "Локальная сеть или интернет" : "Личный чат";
+            view.bind(row.optString("name"), detail, row.optInt("unread") + (peer == null ? 0 : peer.unread)
+                    + (direct ? OrbitChatPeers.contactUnread(id) : 0), group, row);
             return view;
         }
     }

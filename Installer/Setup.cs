@@ -117,6 +117,20 @@ static partial class Setup
             return full;
         }
 
+        public string CoordinatorFolder
+        {
+            get
+            {
+#if TEST_PATHS
+                return Path.Combine(testRoot, "OrbitLauncher");
+#else
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(local)) throw new IOException("Папка настроек Orbit недоступна.");
+                return Path.Combine(local, "OrbitLauncher");
+#endif
+            }
+        }
+
         public string App { get { return Path.Combine(Root, AppExe); } }
         public string Components { get { return Path.Combine(Root, ComponentFile); } }
         public string Uninstaller { get { return Path.Combine(Root, UninstallExe); } }
@@ -188,13 +202,60 @@ static partial class Setup
     static void SaveSelection(InstallPaths paths, string value)
     {
         if (!IsSelection(value)) throw new InvalidOperationException("Неизвестный набор компонентов.");
-        var staging = paths.Components + "." + Guid.NewGuid().ToString("N") + ".pending";
+        SaveText(paths.Components, value);
+    }
+
+    // Only the first interactive Messenger/Complete install can offer a
+    // coordinator. No network request or implicit consent to connect here.
+    static bool TryCoordinator(string input, out string origin)
+    {
+        origin = null;
+        string raw = input.Trim();
+        if (raw.Length == 0) return true;
+        if (raw.Length > 2048) return false;
+        var match = System.Text.RegularExpressions.Regex.Match(raw,
+            @"^(?:(https?)://)?(\[[0-9a-f:.]+\]|[^:/\\?#@%\s]+)(?::([0-9]{1,5}))?/?$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        if (!match.Success) return false;
+        string scheme = match.Groups[1].Success ? match.Groups[1].Value.ToLowerInvariant() : "https";
+        string host = match.Groups[2].Value;
+        if (scheme == "http" && host != "127.0.0.1" && host != "[::1]") return false;
+        string port = match.Groups[3].Success ? ":" + match.Groups[3].Value : "";
+        Uri address;
+        if (!Uri.TryCreate(scheme + "://" + host + port, UriKind.Absolute, out address) ||
+            address.Port < 1 || address.HostNameType == UriHostNameType.Basic ||
+            (address.HostNameType == UriHostNameType.IPv4 && address.Host != host)) return false;
+        if (address.HostNameType == UriHostNameType.Dns)
+        {
+            if (System.Text.RegularExpressions.Regex.IsMatch(host, @"^[0-9.]+$")) return false;
+            try { host = new System.Globalization.IdnMapping { UseStd3AsciiRules = true }.GetAscii(host); }
+            catch (ArgumentException) { return false; }
+            if (!Uri.TryCreate(scheme + "://" + host + port, UriKind.Absolute, out address) ||
+                address.HostNameType != UriHostNameType.Dns) return false;
+        }
+        // .NET Framework can expand [::1], losing the literal accepted by the client.
+        origin = address.HostNameType == UriHostNameType.IPv6
+            ? scheme + "://" + host + port : address.GetLeftPart(UriPartial.Authority);
+        return true;
+    }
+
+    static void SaveCoordinator(InstallPaths paths, string origin)
+    {
+        string directory = paths.CoordinatorFolder;
+        if ((Directory.CreateDirectory(directory).Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Папка настроек Orbit является перенаправлением.");
+        SaveText(Path.Combine(directory, "CoordinatorSetup.txt"), origin);
+    }
+
+    static void SaveText(string destination, string value)
+    {
+        var staging = destination + "." + Guid.NewGuid().ToString("N") + ".pending";
         try
         {
             using (var stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
                 writer.Write(value);
-            CommitFile(staging, paths.Components);
+            CommitFile(staging, destination);
         }
         finally { File.Delete(staging); }
     }

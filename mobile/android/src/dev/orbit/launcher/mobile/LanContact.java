@@ -15,7 +15,7 @@ import java.util.Locale;
 final class LanContact {
     private static final String PREFIX = "orbit-chat1:";
     static final int ROUTE_LIMIT = 8;
-    final String id, name, alias;
+    final String id, name, alias, internetServer, internetKey;
     final long revision;
     final boolean blocked;
     final List<Route> routes;
@@ -31,7 +31,14 @@ final class LanContact {
     }
 
     LanContact(String id, String name, List<Route> routes, String alias, long revision, boolean blocked) {
+        this(id, name, routes, alias, revision, blocked, "", "");
+    }
+
+    LanContact(String id, String name, List<Route> routes, String alias, long revision, boolean blocked,
+               String internetServer, String internetKey) {
         this.id = id;
+        this.internetServer = internetServer;
+        this.internetKey = internetKey;
         this.name = name;
         this.routes = new ArrayList<>(routes);
         this.alias = alias;
@@ -51,7 +58,7 @@ final class LanContact {
         }
         if (next <= revision || !validName(value)) { value = name; next = revision; }
         if (next == revision && addresses == routes) return this;
-        return new LanContact(id, value.trim(), addresses, alias, next, blocked);
+        return new LanContact(id, value.trim(), addresses, alias, next, blocked, internetServer, internetKey);
     }
 
     static boolean validId(String value) { return value != null && value.matches("[0-9a-fA-F]{64}"); }

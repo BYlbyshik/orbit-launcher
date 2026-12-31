@@ -29,7 +29,7 @@ sealed partial class LocalMessenger
             key.SignData(ProofInput(binding,name,Id),HashAlgorithmName.SHA256),name));
     }
 
-    internal string? ConfirmOrbitProof(byte[] proof, string binding, string room, string member, CancellationToken token)
+    internal string? ConfirmOrbitProof(byte[] proof, string binding, string room, string member, CancellationToken token, string? expectedPeer = null)
     {
         token.ThrowIfCancellationRequested();
         if (binding.Length != 64 || !binding.All(char.IsAsciiHexDigit) ||
@@ -39,6 +39,7 @@ sealed partial class LocalMessenger
             X509Certificate2.GetCertContentType(identity.Certificate) != X509ContentType.Cert) return null;
         using var cert = new X509Certificate2(identity.Certificate);
         string peer = ChatIdentity.Fingerprint(cert);
+        if (expectedPeer != null && (peer != expectedPeer || !KnowsOrbitContact(peer))) return null;
         if (peer == Id || IsBlocked(peer) || !cert.RawData.AsSpan().SequenceEqual(identity.Certificate)) return null;
         using var key = cert.GetECDsaPublicKey();
         if (key == null || key.KeySize != 256 || !key.VerifyData(ProofInput(binding,identity.Name,peer),

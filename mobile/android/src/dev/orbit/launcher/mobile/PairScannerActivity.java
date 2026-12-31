@@ -92,7 +92,7 @@ public final class PairScannerActivity extends Activity {
         titlePlacement.leftMargin = dp(12);
         header.addView(title, titlePlacement);
 
-        status = label(contact ? "Попроси друга открыть «Мой код» в локальных чатах Orbit."
+        status = label(contact ? "Попроси друга открыть «Мой код» в чатах Orbit."
                 : "Наведите камеру на код в настройках Orbit на ПК.", 14, MainActivity.MUTED);
         var statusPlacement = new LinearLayout.LayoutParams(-1, -2);
         statusPlacement.topMargin = dp(6);
@@ -341,7 +341,7 @@ public final class PairScannerActivity extends Activity {
 
     private boolean validCode(String value) {
         if (!contact) return OrbitLink.isPairCode(value);
-        try { LanContact.fromCode(value); return true; }
+        try { InternetContact.parse(value); return true; }
         catch (Exception invalid) { return false; }
     }
 

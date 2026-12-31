@@ -53,11 +53,11 @@ sealed partial class TransportWindow
 
     internal IEnumerable<OrbitThread> ThreadRows()
     {
-        if (State.Verified && (!ChatStarting(DirectThread) || State.HasCall || State.Unread > 0))
+        if (State.Verified && (DirectMobile != null || !ChatStarting(DirectThread) || State.HasCall || State.Unread > 0))
         {
             string status = State.Paused ? "Восстанавливаем связь" : State.Ringing ? "Входящий звонок" :
                 State.HasCall ? "Звонок Orbit" : "На связи · Orbit Network";
-            yield return new(DirectThread, pairedName ?? "Друг в Orbit", status, !State.Paused, State.Unread,NativePeer(DirectThread) ?? pairedContact);
+            yield return new(DirectThread, pairedName ?? "Друг в Orbit", status, !State.Paused, State.Unread,NativePeer(DirectThread) ?? DirectMobile ?? pairedContact);
         }
         if (network != null)
             foreach (var row in network.RoomThreads().OrderByDescending(t => t.Online).ThenBy(t => t.Name))

@@ -20,7 +20,9 @@ for (const [file, command] of [['lan-call.js', 'useCamera'], ['orbit-voice.js', 
       } } }
     });
     const run = script => vm.runInContext(script, context);
+    if (command === 'useCamera') run(readFileSync(path.join(__dirname, '../Assets/LocalCall/call-output.js'), 'utf8'));
     run(readFileSync(path.join(__dirname, '../mobile/android/assets', file), 'utf8'));
+    if (command === 'useCamera') run('viewing(true, null)');
     if (command === 'cameraOrbitVoice') run('cameraSender = { replaceTrack: async () => {} }');
     assert.equal(captures.length, 0);
     for (const rear of [true, false]) {

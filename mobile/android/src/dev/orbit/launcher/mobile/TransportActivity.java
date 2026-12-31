@@ -52,7 +52,15 @@ public class TransportActivity extends Activity {
 
     private static final int MEDIA = 611, VPN = 612;
     private MobileAppearance look;
-    private static final ExecutorService core = Executors.newSingleThreadExecutor();
+    static final ExecutorService core = Executors.newSingleThreadExecutor();
+    static String panelRoot; // Accessed only from core.
+    private static java.lang.ref.WeakReference<TransportActivity> direct = new java.lang.ref.WeakReference<>(null);
+    private static final String CONTACT = "orbit.contact.id";
+    private LanContact contact;
+    private ContactCoordinator coordinator;
+    private String verifiedSession = "", reportedSession = "";
+    private boolean querying;
+    private final Runnable monitor = () -> contactRequest(false);
     private LinearLayout surface;
     private TextView status;
     private WebView page;
@@ -65,6 +73,40 @@ public class TransportActivity extends Activity {
 
     static boolean available(Context context) {
         return new File(context.getApplicationInfo().nativeLibraryDir, "liborbit.so").isFile();
+    }
+
+    static void openContact(MainActivity host, String id) {
+        var book = NetworkDiscovery.contacts();
+        if (book == null || !book.coordinator.approved(book.savedContact(id)) || !host.canOpenContact()) return;
+        var current = direct.get();
+        if (current != null && !current.destroyed && !current.isFinishing() && !current.released) {
+            if (current.contact != null && id.equals(current.contact.id) && current.coordinator.current(current.contact)) host.openDirect();
+            else new OrbitSheet.Builder(host).setTitle("Открыто другое подключение")
+                    .setMessage("Сначала заверши текущее прямое соединение. Если остался экран приглашения, закрой его кнопкой «Назад».")
+                    .setPositiveButton("Открыть", (d, b) -> host.openDirect()).setNegativeButton("Отмена", null).show();
+            return;
+        }
+        try {
+            host.startActivity(new Intent(host, TransportActivity.class).putExtra(CONTACT, id)
+                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+        } catch (RuntimeException unavailable) {
+            Toast.makeText(host, "Не удалось открыть подключение.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    static void checkPin() {
+        var current = direct.get();
+        if (current != null && current.contact != null && !current.coordinator.current(current.contact))
+            revoke(current.contact.id);
+    }
+
+    static void revoke(String id) {
+        var current = direct.get();
+        if (current != null && current.contact != null && current.contact.id.equals(id)) {
+            current.detachDirectory();
+            current.releaseTransport();
+            current.finish();
+        }
     }
 
     private int dp(int size) { return Math.round(size * getResources().getDisplayMetrics().density); }
@@ -100,7 +142,20 @@ public class TransportActivity extends Activity {
                     intent.getStringExtra("peer"), ticket);
             if (directory == null) { notice("Соединение с участником изменилось."); finish(); return; }
             memberTicket = ticket;
-        } else directory = getDir("transport", MODE_PRIVATE).getAbsolutePath();
+        } else {
+            if (getIntent().hasExtra(CONTACT)) {
+                var book = NetworkDiscovery.contacts();
+                if (book == null || !book.coordinator.approved(contact = book.savedContact(getIntent().getStringExtra(CONTACT)))) {
+                    released = true;
+                    notice("Открой подключение из чата с подтверждённым контактом.");
+                    finish();
+                    return;
+                }
+                coordinator = book.coordinator;
+            }
+            direct = new java.lang.ref.WeakReference<>(this);
+            directory = getDir("transport", MODE_PRIVATE).getAbsolutePath();
+        }
         core.execute(() -> {
             try {
                 String styles = asset("direct-theme.css") + "\n" + asset("direct-mobile.css");
@@ -109,6 +164,7 @@ public class TransportActivity extends Activity {
                 scripts = (grouped ? "document.documentElement.dataset.orbitGroup='true';" : "") +
                         asset("direct-mobile.js") + "\n" + asset("direct-photo.js");
                 String location = grouped ? Lab.groupPeerOpen(directory, memberTicket) : Lab.start(directory);
+                if (!grouped) panelRoot = location;
                 runOnUiThread(() -> attach(location));
             } catch (LinkageError | RuntimeException | IOException unavailable) { runOnUiThread(this::fail); }
         });
@@ -116,8 +172,7 @@ public class TransportActivity extends Activity {
 
     private void attach(String location) {
         if (destroyed || isFinishing()) return;
-        if (location == null || !location.matches("http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}/[A-Za-z0-9_-]{20,128}/") ||
-                Uri.parse(location).getPort() > 65535) { fail(); return; }
+        if (!ContactApi.validRoot(location)) { fail(); return; }
         root = location;
         try {
             page = new WebView(this);
@@ -142,9 +197,57 @@ public class TransportActivity extends Activity {
             page.addJavascriptInterface(files, "OrbitExport");
             page.addJavascriptInterface(new DirectDirectory(page), "OrbitMobileDirectory");
             surface.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
-            status.setVisibility(View.GONE);
+            if (contact == null) status.setVisibility(View.GONE);
+            else {
+                page.setVisibility(View.GONE);
+                status.setText("Подключаемся к " + contact.displayName() + "…");
+                contactRequest(true);
+            }
             page.loadUrl(root);
         } catch (RuntimeException | LinkageError unavailable) { fail(); }
+    }
+
+    private void contactRequest(boolean connect) {
+        if (contact == null || page == null || querying || destroyed || released || isFinishing()) return;
+        if (!coordinator.current(contact)) { revoke(contact.id); return; }
+        querying = true;
+        status.removeCallbacks(monitor);
+        core.execute(() -> {
+            try {
+                var result = connect ? coordinator.connect(root, contact)
+                        : ContactApi.request(root, "status", new JSONObject());
+                runOnUiThread(() -> contactResult(result));
+            } catch (Exception | LinkageError error) { runOnUiThread(() -> contactResult(null)); }
+        });
+    }
+
+    private void contactResult(JSONObject result) {
+        querying = false;
+        if (page == null || destroyed || released || isFinishing()) return;
+        if (!coordinator.current(contact)) { revoke(contact.id); return; }
+        if (result == null || !result.optBoolean("OK")) {
+            String error = result == null ? "" : result.optString("Detail");
+            fail();
+            if (!error.isEmpty()) status.setText(error);
+            return;
+        }
+        String phase = result.optString("Phase");
+        if ("off".equals(phase)) { finish(); return; }
+        if (!contact.id.equals(result.optString("Peer"))) { fail(); return; }
+        String verified = "online".equals(phase) ? result.optString("Session") : "";
+        boolean online = SESSION.matcher(verified).matches();
+        verifiedSession = online ? verified : "";
+        page.setVisibility(online ? View.VISIBLE : View.GONE);
+        status.setVisibility(online ? View.GONE : View.VISIBLE);
+        if (online) {
+            if (verified.equals(reportedSession) && !verified.equals(directSession)) bindDirectory(page, verified);
+            if (visible() && directSession.isEmpty()) page.evaluateJavascript("window.OrbitTransport?.refresh?.()", null);
+        } else {
+            if (!directSession.isEmpty()) detachDirectory();
+            status.setText(contact.displayName() + "\n\n" + result.optString("Detail") +
+                    "\n\nДобавьте коды друг друга и откройте контакт на обоих устройствах.\n\nНазад · отменить подключение");
+        }
+        if (started && (!online || !verified.equals(directSession))) status.postDelayed(monitor, 1200);
     }
 
     private String baseStyle, scripts;
@@ -184,6 +287,19 @@ public class TransportActivity extends Activity {
                 "#ffa0aa" : "#8a1530") + "}";
     }
 
+    private void bindDirectory(WebView owner, String id) {
+        detachDirectory();
+        directSession = id;
+        if (contact == null) OrbitChatPeers.connect(id);
+        else OrbitChatPeers.identify(id, contact);
+        NetworkDiscovery.directReady(this, id, data -> {
+            if (destroyed || isFinishing() || owner != page || !root.equals(owner.getUrl())
+                    || !directSession.equals(id) || !payload(data)) return false;
+            owner.evaluateJavascript("window.OrbitMobilePanel?.send('" + id + "','" + data + "')", null);
+            return true;
+        });
+    }
+
     private void detachDirectory() {
         if (directSession.isEmpty()) return;
         OrbitChatPeers.disconnect(directSession);
@@ -208,16 +324,11 @@ public class TransportActivity extends Activity {
         @JavascriptInterface public void session(String id) {
             if (id == null || !id.isEmpty() && !SESSION.matcher(id).matches()) return;
             runOnUiThread(() -> {
-                if (grouped || !current() || directSession.equals(id)) return;
+                if (grouped || !current() || reportedSession.equals(id)) return;
+                reportedSession = id;
                 detachDirectory();
-                if (id.isEmpty()) return;
-                directSession = id;
-                OrbitChatPeers.connect(id);
-                NetworkDiscovery.directReady(TransportActivity.this, id, data -> {
-                    if (!current() || !directSession.equals(id) || !payload(data)) return false;
-                    owner.evaluateJavascript("window.OrbitMobilePanel?.send('" + id + "','" + data + "')", null);
-                    return true;
-                });
+                if (!id.isEmpty() && (contact == null || id.equals(verifiedSession))) bindDirectory(owner, id);
+                else if (contact != null) contactRequest(false);
             });
         }
 
@@ -247,7 +358,7 @@ public class TransportActivity extends Activity {
         LocalPage(String base) { this.base = base; }
 
         @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
-            if (page == view) detachDirectory();
+            if (page == view) { reportedSession = ""; detachDirectory(); }
         }
 
         @Override public void onPageFinished(WebView view, String url) {
@@ -378,7 +489,7 @@ public class TransportActivity extends Activity {
     }
 
     void connect(String session) {
-        if (grouped || !visible()) return;
+        if (grouped || contact != null || !visible()) return;
         var peer = TransportVpnService.Peer.ready(session);
         if (peer == null) { notice("Сначала подтвердите игровую сеть на обоих устройствах."); return; }
         confirm("Подключить игровую сеть с собеседником? Разрешён только адрес " + peer.remote +
@@ -442,6 +553,7 @@ public class TransportActivity extends Activity {
     }
 
     private void leave() {
+        if (contact != null && verifiedSession.isEmpty()) { finish(); return; }
         // A verified WebView stays in this task, with the same pairing and
         // session. Only the explicit End action disconnects the peer.
         if (grouped) {
@@ -472,6 +584,7 @@ public class TransportActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (contact != null) contactRequest(false);
         if (page != null) page.onResume();
         var next = MobileConnections.theme(this);
         if (!next.same(look)) {
@@ -493,6 +606,7 @@ public class TransportActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        status.removeCallbacks(monitor);
         if (files != null) files.background();
         if (page != null && root.equals(page.getUrl())) page.evaluateJavascript("if(window.OrbitTransport?.background) window.OrbitTransport.background();" +
                 " else window.OrbitCall?.background?.()", null);
@@ -529,6 +643,7 @@ public class TransportActivity extends Activity {
     private void releaseTransport() {
         if (released) return;
         released = true;
+        status.removeCallbacks(monitor);
         waiting = null;
         if (grouped) {
             if (!memberTicket.isEmpty()) core.execute(() -> {
@@ -538,14 +653,20 @@ public class TransportActivity extends Activity {
             return;
         }
         TransportVpnService.end(this);
+        if (direct.get() == this) direct.clear();
         core.execute(() -> {
+            panelRoot = null;
+            if (contact != null && root != null) {
+                try { ContactApi.request(root, "stop", new JSONObject()); }
+                catch (Exception ignored) { }
+            }
             try { Lab.stopLab(); }
             catch (LinkageError | RuntimeException ignored) { }
         });
     }
 
     @Override public void finish() {
-        if (grouped) releaseTransport();
+        if (grouped || contact != null) releaseTransport();
         super.finish();
     }
 

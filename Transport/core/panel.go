@@ -24,6 +24,7 @@ type panel struct {
 	server  *http.Server
 	url     string
 	muPanel sync.Mutex
+	contact *contactLink
 	group   groupService
 	closed  bool
 }
@@ -40,6 +41,7 @@ func (p *panel) shutdown() {
 	p.muPanel.Lock()
 	defer p.muPanel.Unlock()
 	p.closed = true
+	p.cancelContactLocked()
 	p.command("clear", Config{}, "")
 }
 func (p *panel) commandHTTP(body []byte, session string) bool {
@@ -62,6 +64,14 @@ func (p *panel) commandProblem(body []byte, session string) string {
 	defer p.muPanel.Unlock()
 	if p.closed {
 		return unavailable
+	}
+	if p.contact != nil {
+		switch req.Action {
+		case "stop", "clear":
+			p.cancelContactLocked()
+		case "offer", "answer", "finish":
+			return "Сначала отключите соединение с контактом."
+		}
 	}
 	var cfg Config
 	switch req.Action {
@@ -195,12 +205,20 @@ func servePanel(dir, device string, groupOnly bool, pinnedGroup *groupService, t
 			}
 			return
 		}
+		if path == "contact" {
+			p.contactHTTP(w, r)
+			return
+		}
 		if nativePath(path) {
 			p.nativeHTTP(path, w, r)
 			return
 		}
 		session := r.Header.Get("X-Orbit-Session")
 		if path == "extensions" {
+			if r.Method == http.MethodPost && p.contactPending() {
+				http.Error(w, "Идёт проверка контакта", http.StatusConflict)
+				return
+			}
 			if r.Method == "GET" {
 				h.Set("Content-Type", "application/json")
 			}
@@ -216,7 +234,7 @@ func servePanel(dir, device string, groupOnly bool, pinnedGroup *groupService, t
 			case "state":
 				w.Write(p.safeState(r.Header.Get("X-Orbit-Chat")))
 			case "exchange":
-				w.Write(pack(p.panelInfo()))
+				w.Write(pack(p.exchangeHTTP()))
 			case "network":
 				w.Write(pack(p.networkState()))
 			case "licenses":

@@ -19,6 +19,10 @@ if ((Get-FileHash -LiteralPath $json -Algorithm SHA256).Hash -ne 'DFB7BAE2F404CF
     throw 'Unexpected Android JSON dependency digest.'
 }
 $sources = @(
+    (Join-Path $src 'InternetContact.java')
+    (Join-Path $src 'LanContact.java')
+    (Join-Path $src 'ContactApi.java')
+    (Join-Path $PSScriptRoot 'MobileContactChecks.java')
     (Join-Path $src 'MobileBotClient.java')
     (Join-Path $src 'MobileBotHttp.java')
     (Join-Path $src 'NetworkSignal.java')
@@ -29,6 +33,8 @@ $sources = @(
 )
 javac --release 11 -encoding UTF-8 -cp $json -d $work @sources
 if ($LASTEXITCODE) {throw 'Mobile bot checks did not compile.'}
+java -cp ($work + [IO.Path]::PathSeparator + $json) dev.orbit.launcher.mobile.MobileContactChecks
+if ($LASTEXITCODE) {throw 'Mobile contact checks failed.'}
 java -cp ($work + [IO.Path]::PathSeparator + $json) dev.orbit.launcher.mobile.MobileCoordinationChecks
 if ($LASTEXITCODE) {throw 'Mobile coordination checks failed.'}
 $key = Join-Path $work 'loopback.p12'

@@ -70,6 +70,8 @@ function fixture() {
     setInterval: () => 1, clearInterval() {}
   });
   const run = script => vm.runInContext(script, sandbox);
+  run('(() => {' + readFileSync(path.join(__dirname, '../Assets/LocalCall/call-output.js'), 'utf8') +
+    '\nObject.assign(globalThis, {syncCallVideo, observeCallCamera, fitCallCamera})})()');
   for (const file of ['call-screen', 'call-phone-voice', 'call-quality', 'call'])
     run(readFileSync(path.join(__dirname, '../Assets/LocalCall/' + file + '.js'), 'utf8'));
   const api = run(`
@@ -81,8 +83,8 @@ function fixture() {
     const peer = new api.CallPeer(id, id, 1);
     api.peers.set(id, peer);
     peer.connected = true;
-    peer.camera.srcObject = stream(id + '-camera');
-    peer.screen.srcObject = stream(id + '-screen');
+    peer.cameraSlot.stream = stream(id + '-camera');
+    peer.screenSlot.stream = stream(id + '-screen');
     peer.screenAudio.srcObject = stream(id + '-screen-audio');
     peer.audioSender = sender(stream(id + '-voice-audio').getAudioTracks()[0]);
     peer.cameraSender = sender();
@@ -117,6 +119,51 @@ function demand(peer) {
   assert.ok(peer.publishedMedia.length <= 150);
   return (receivingCamera ? 'C' : '-') + (receivingScreen ? 'S' : '-') + (watchingScreen ? 'A' : '-');
 }
+
+test('hidden and covered video sinks detach without stopping forwarding or losing the source', () => {
+  const call = fixture(), a = call.add('a'), b = call.add('b');
+  const original = a.screenSlot.stream;
+  assert.equal(a.screen.srcObject, original);
+  assert.equal(b.screen.srcObject ?? null, null);
+  a.screen.click();
+  assert.equal(a.camera.srcObject, null);
+  assert.equal(b.camera.srcObject, null);
+  assert.equal(a.screen.srcObject, original);
+  call.visible(false);
+  assert.equal(a.screen.srcObject, null);
+  assert.equal(a.screen.paused, true);
+  assert.equal(a.screenSlot.stream, original);
+  call.phoneVoice.current = { active: true, video: true, hasScreen: false };
+  call.phoneVoice.setVideo(false, true, false, a.id, true);
+  assert.equal(call.videoForPhone(), original.getVideoTracks()[0]);
+  assert.equal(a.screen.srcObject, null);
+  call.visible(true);
+  assert.equal(a.screen.srcObject, original);
+  a.screen.click();
+  assert.equal(a.camera.srcObject, a.cameraSlot.stream);
+  assert.equal(b.camera.srcObject, b.cameraSlot.stream);
+});
+
+test('camera thumbnail requests affect only one encoder and restore the original size', async () => {
+  const call = fixture(), a = call.add('a'), b = call.add('b');
+  call.run('phoneCamera = peers.get("b").cameraSlot.stream');
+  a.receive({ receivingCamera: true, thumb: 1 });
+  b.receive({ receivingCamera: false });
+  await call.settle();
+  b.receive({ receivingCamera: true });
+  await call.settle();
+  assert.equal(a.cameraSender.track, b.cameraSender.track);
+  assert.equal(a.cameraSender.parameters.encodings[0].scaleResolutionDownBy, 4);
+  assert.equal(b.cameraSender.parameters, undefined);
+  assert.equal(a.screenSender.parameters, undefined);
+  a.receive({ receivingCamera: true });
+  await call.settle();
+  assert.equal(a.cameraSender.parameters.encodings[0].scaleResolutionDownBy, 1);
+  a.smallTile = true;
+  call.refreshStage();
+  assert.equal(JSON.parse(a.publishedMedia).thumb, 1);
+  assert.ok(a.publishedMedia.length <= 150);
+});
 
 test('the grid requests every camera but only the selected share, and keeps explicit opt-outs', () => {
   const call = fixture(), a = call.add('a'), b = call.add('b');
@@ -183,7 +230,7 @@ test('background sound follows only the selected share, keeps legacy fallback an
 
 test('audio-only subscribers receive no screen frames and cannot resume after stop', async () => {
   const call = fixture(), peer = call.add('a', false, false);
-  call.run('localDisplay = peers.get("a").screen.srcObject; localDisplay.getTracks().push(peers.get("a").screenAudio.srcObject.getAudioTracks()[0])');
+  call.run('localDisplay = peers.get("a").screenSlot.stream; localDisplay.getTracks().push(peers.get("a").screenAudio.srcObject.getAudioTracks()[0])');
   const sound = { receivingScreen: false, watchingScreen: true };
   peer.receive(sound);
   await call.settle();
@@ -211,11 +258,11 @@ test('hidden PC requests only the phone viewer choice, even before a track has a
   assert.deepEqual([demand(a), demand(b)], ['-SA', '---']);
   assert.equal(a.screenAudio.paused, true);
   assert.equal(a.receivingScreen, false);
-  b.camera.srcObject = null;
+  b.cameraSlot.stream = null;
   choose(b.id, false);
   assert.deepEqual([demand(a), demand(b)], ['---', 'C--']);
   assert.equal(call.videoForPhone(), null);
-  b.camera.srcObject = stream('b-camera');
+  b.cameraSlot.stream = stream('b-camera');
   assert.equal(call.videoForPhone().id, 'b-camera');
   b.receive({ camera: false });
   assert.deepEqual([demand(a), demand(b)], ['---', '---']);
@@ -237,7 +284,7 @@ test('a late viewer gets the live track and quality controls, hiding stops only 
   a.receive(disabled);
   b.receive(disabled);
   await call.settle();
-  call.run('phoneDisplay = peers.get("a").screen.srcObject; phoneCamera = peers.get("b").camera.srcObject');
+  call.run('phoneDisplay = peers.get("a").screenSlot.stream; phoneCamera = peers.get("b").cameraSlot.stream');
   call.run('phoneDisplay.getTracks().push(peers.get("a").screenAudio.srcObject.getAudioTracks()[0])');
   call.refreshStage();
   assert.equal(JSON.parse(a.publishedMedia).camera, true);
@@ -271,6 +318,9 @@ test('a late viewer gets the live track and quality controls, hiding stops only 
   assert.equal(call.byId('localScreen').srcObject, null);
   assert.equal(b.screenSender.track.id, 'a-screen');
   call.visible(true);
+  assert.equal(call.byId('localCamera').srcObject, null);
+  assert.ok(call.byId('localScreen').srcObject);
+  call.byId('localScreen').click();
   assert.ok(call.byId('localCamera').srcObject);
   assert.ok(call.byId('localScreen').srcObject);
 });

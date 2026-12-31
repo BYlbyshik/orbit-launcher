@@ -95,7 +95,7 @@ sealed partial class TransportWindow
 
     internal void RefreshPairChat()
     {
-        if (!closed && State.Verified && !State.Paused && session is { } host &&
+        if (!closed && DirectMobile == null && State.Verified && !State.Paused && session is { } host &&
             host.Ready.IsCompletedSuccessfully && host.Ready.Result is { } address)
         {
             TrimChats(false,new(StringComparer.Ordinal) { DirectThread });
@@ -133,7 +133,7 @@ sealed partial class TransportWindow
                     ActiveRoomCall == null && !link.Pipe.Finished) OpenContact?.Invoke(id);
             });
         }
-        var pipe = new OrbitChatPipe(service,new OrbitChatWire(endpoint),room,member,Changed);
+        var pipe = new OrbitChatPipe(service,new OrbitChatWire(endpoint),room,member,Changed,room.Length == 0 ? contactTarget?.Id : null);
         chatLinks[key] = link = new(endpoint.Root,pipe);
         pipe.Start();
     }

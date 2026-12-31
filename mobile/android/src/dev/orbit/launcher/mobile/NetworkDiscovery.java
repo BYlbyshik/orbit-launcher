@@ -46,6 +46,7 @@ final class NetworkDiscovery {
     // Only the active listener below may deliver discovery or resume signals.
     private static WeakReference<LanMessenger> directory = new WeakReference<>(null);
     static void opened(LanMessenger source) { directory = new WeakReference<>(source); }
+    static LanMessenger contacts() { return directory.get(); }
     static void closed(LanMessenger source) {
         if (directory.get() == source) directory.clear();
     }

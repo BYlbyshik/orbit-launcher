@@ -32,6 +32,7 @@ sealed partial class TransportWindow
         internal readonly Grid Content = new() { Visibility = Visibility.Collapsed };
         internal readonly TextBlock Prompt = Label("Открываем беседу…",14,Muted);
         internal WebView2CompositionControl? Page;
+        internal readonly BrowserBudget Budget = new();
         internal bool Ready;
         internal bool? WasForeground, MediaAllowed;
         internal string? Note;
@@ -102,6 +103,8 @@ sealed partial class TransportWindow
         foreach (var room in roomPages.Values)
         {
             bool here = ReadingRoom && room.Content.IsVisible && SelectedThread == room.Key && IsActive;
+            room.Budget.Update(room.Ready ? room.Page : null, room.Status.HasCall ||
+                ReadingRoom && room.Content.IsVisible && SelectedThread == room.Key);
             bool available = RoomAvailable(room);
             if ((!here || !available || room.Status.HasCall || room.Status.Paused) && room.Note != null)
             {
@@ -142,6 +145,7 @@ sealed partial class TransportWindow
     {
         if (roomPages.GetValueOrDefault(page.Key) != page) return;
         roomPages.Remove(page.Key);
+        page.Budget.Update(null,false);
         page.Ready = false;
         if (page.Content.Parent is Grid grid) grid.Children.Remove(page.Content);
         page.Content.Children.Clear();

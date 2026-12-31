@@ -52,6 +52,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private static final long DELIVERY_RETRY = 13000, NAME_RETRY = 60000;
     private final LanChatStore store;
     private final LanIdentity identity;
+    final ContactCoordinator coordinator;
     private final SharedPreferences preferences;
     private final Map<String, LanContact> contacts = new ConcurrentHashMap<>();
     private final Map<String, SSLServerSocket> listeners = new ConcurrentHashMap<>();
@@ -158,6 +159,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             store.close();
             throw error;
         }
+        coordinator = new ContactCoordinator(context, this);
         preferences = context.getSharedPreferences("standalone-chat", Context.MODE_PRIVATE);
         enabled = preferences.getBoolean("network", false);
         deliveries.setKeepAliveTime(20, TimeUnit.SECONDS);
@@ -421,15 +423,21 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     }
 
     synchronized void addContact(String code) throws Exception {
-        var imported = LanContact.fromCode(code);
+        var card = InternetContact.parse(code);
+        var imported = card.peer;
         if (id().equals(imported.id)) throw new IllegalArgumentException("Это твой собственный код.");
         var known = contacts.get(imported.id);
-        if (known != null) {
-            imported = new LanContact(imported.id, known.revision > 0 ? known.name : imported.name, imported.routes,
-                    known.alias, known.revision, known.blocked);
-        }
+        if (card.universal() && (!coordinator.accepts(card) || known != null && known.blocked))
+            throw new IllegalArgumentException("Проверь координатор и блокировку контакта.");
+        imported = new LanContact(imported.id, known != null && known.revision > 0 ? known.name : imported.name,
+                known != null && imported.routes.isEmpty() ? known.routes : imported.routes,
+                known == null ? null : known.alias, known == null ? 0 : known.revision, known != null && known.blocked,
+                card.universal() || known == null ? card.server : known.internetServer,
+                card.universal() || known == null ? card.key : known.internetKey);
         store.save(imported, known == null);
         contacts.put(imported.id, imported);
+        if (known != null && (!known.internetKey.equals(imported.internetKey) ||
+                !known.internetServer.equals(imported.internetServer))) TransportActivity.revoke(known.id);
         forgotRetries(imported.id);
         textRetry.reachable(imported.id);
         if (!imported.blocked) nameDue.put(imported.id, 0L);
@@ -442,14 +450,17 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         String cleaned = alias.trim();
         if (!cleaned.isEmpty() && !LanContact.validName(cleaned))
             throw new IllegalArgumentException("Псевдоним может содержать до 48 знаков.");
-        update(new LanContact(id, peer.name, peer.routes, cleaned.isEmpty() ? null : cleaned, peer.revision, peer.blocked));
+        update(new LanContact(id, peer.name, peer.routes, cleaned.isEmpty() ? null : cleaned, peer.revision, peer.blocked,
+                peer.internetServer, peer.internetKey));
     }
 
     synchronized void block(String id, boolean blocked) throws Exception {
         var peer = contacts.get(id);
         if (peer == null || peer.blocked == blocked) return;
-        update(new LanContact(id, peer.name, peer.routes, peer.alias, peer.revision, blocked));
+        update(new LanContact(id, peer.name, peer.routes, peer.alias, peer.revision, blocked,
+                peer.internetServer, peer.internetKey));
         if (blocked) {
+            TransportActivity.revoke(id);
             forgotRetries(id);
             nameDue.remove(id);
             store.blockPending(id);
@@ -460,6 +471,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     synchronized void remove(String id) {
         store.remove(id);
         contacts.remove(id);
+        TransportActivity.revoke(id);
         interruptStreams(item -> id.equals(item.peer));
         forgotRetries(id);
         nameDue.remove(id);

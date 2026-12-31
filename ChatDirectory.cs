@@ -401,8 +401,9 @@ sealed class ChatDirectory
         var states = snapshot.Contacts.Select(person =>
         {
             bool blocked = service.IsBlocked(person.Id);
-            bool online = !blocked && service.Listening && service.Online(person.Id);
-            string state = blocked ? "Заблокирован" : online ? service.ChatPath(person.Id) : "Не в сети";
+            var direct = peers.FirstOrDefault(t => t.LocalContact == person.Id && t.Online);
+            bool online = !blocked && (direct != null || service.Listening && service.Online(person.Id));
+            string state = blocked ? "Заблокирован" : online ? direct?.Route ?? service.ChatPath(person.Id) : "Не в сети";
             return (Blocked:blocked, Online:online, Status:state);
         }).ToArray();
         // A presence sweep or call update should not rebuild a directory of
@@ -505,7 +506,9 @@ sealed class ChatDirectory
         }
         foreach (var (person, state) in snapshot.Contacts.Zip(states).OrderBy(pair => pair.First.DisplayName))
         {
-            var row = Add(person.Id, person.DisplayName, false, state.Online, state.Status);
+            int remoteUnread = peers.Where(t => t.LocalContact == person.Id).Sum(t => t.Unread);
+            var row = Add(person.Id, person.DisplayName, false, state.Online, state.Status,
+                unreadOverride: remoteUnread + counts.GetValueOrDefault(person.Id));
             row.Button.ToolTip = person.Alias is null ? state.Status : state.Status + "\nИмя в профиле · " + person.Name;
             row.Button.ContextMenu = menu(person);
         }
