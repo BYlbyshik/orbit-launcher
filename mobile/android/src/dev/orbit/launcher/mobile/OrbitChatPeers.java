@@ -110,8 +110,9 @@ final class OrbitChatPeers {
             boolean linked = member.optBoolean("Linked");
             if (!member.optBoolean("Approved") || !MobileCoordinationWire.id(id)) continue;
             if (linked ? !MobileCoordinationWire.id(ticket) : !ticket.isEmpty() || !group.messages.containsKey(id)) continue;
-            boolean media = linked && member.optBoolean("MediaReady");
-            String status = !linked ? "Нет соединения" :
+            boolean recovering = linked && "recovering".equals(member.optString("Phase"));
+            boolean media = linked && !recovering && member.optBoolean("MediaReady");
+            String status = !linked ? "Нет соединения" : recovering ? "Восстанавливаем связь…" :
                     media && member.optBoolean("IncomingCall") ? "Входящий звонок" :
                     media && member.optBoolean("IncomingFile") ? "Входящий файл" :
                     member.optBoolean("Active") ? "В сети  ·  VPN" : "В сети  ·  Orbit Network";
@@ -135,8 +136,8 @@ final class OrbitChatPeers {
         return true;
     }
 
-    void openMedia(MainActivity host) {
-        if (mediaReady && current()) GroupConversationActivity.open(host, profile, peer, session);
+    void openMedia(MainActivity host, GroupConversationActivity.Focus focus) {
+        if (mediaReady && current()) GroupConversationActivity.open(host, profile, peer, session, name, media ? GroupConversationActivity.Focus.INBOX : focus);
         else Toast.makeText(host, "Канал звонков и файлов пока недоступен.", Toast.LENGTH_SHORT).show();
     }
 

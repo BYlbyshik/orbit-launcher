@@ -179,6 +179,13 @@ details .stack { gap:8px; padding-top:8px }
 #voiceNote svg { width:21px; height:21px }
 .orbitNote { display:flex; flex-direction:column; gap:10px; min-width:0; border-radius:18px;
   padding:12px; background:#99738914; border:1px solid #d77d961f; overflow-wrap:anywhere }
+.orbitMediaSlot { display:contents }
+#orbitFiles.ofVoice { display:none!important }
+.orbitVoiceRow { display:flex; align-items:center; gap:9px; min-width:0; flex-wrap:wrap }
+.orbitVoiceRow audio { flex:1 1 175px; min-width:0; width:auto; height:44px }
+.orbitVoiceRow .voiceStatus { font-size:13px; color:var(--muted); flex:1 1 80px }
+.orbitVoiceRow button { min-height:42px; border-radius:20px; font-size:14px; padding:8px 14px }
+.orbitVoiceRow .voiceDismiss { color:var(--muted); font-size:22px; background:none; padding:5px 10px }
 .orbitNote time { font-variant-numeric:tabular-nums; color:var(--muted) }
 .orbitNote audio,#acceptedMedia img { width:100%; min-width:0; max-height:36vh; object-fit:contain; border-radius:12px }
 #draftTools { flex-wrap:wrap }
@@ -1232,7 +1239,7 @@ async function refresh() {
 }
 let incoming='';
 new MutationObserver(()=>{
-  const next=byId('orbitCall').dataset.state==='ringing'?'orbitCall':byId('ofAccept')?.hidden===false?'orbitFiles':'';
+  const next=byId('orbitCall').dataset.state==='ringing'?'orbitCall':byId('ofAccept')?.hidden===false?(byId('playVoice')?'acceptedMedia':'orbitFiles'):'';
   if(next&&incoming!==next) byId(next).scrollIntoView({block:'nearest'});
   incoming=next;
 }).observe(byId('orbitTools'),{subtree:true,attributes:true,attributeFilter:['data-state','hidden']});

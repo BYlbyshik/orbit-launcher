@@ -309,3 +309,89 @@ html[data-orbit=light] #live.active:has(#chatPanel:not(.hide)) {
   #live.active::before {display:none}
   #live.active .message {border:1px solid CanvasText}
 }
+
+/* Call stage for desktop threads. A single move back to chat retains the
+   running media stream, along with any file transfers and voice drafts. */
+#live.active #orbitCall[data-call-view] #threadPeer { display:flex }
+#live.active #orbitCall[data-call-view] #threadPeer>i { border-radius:14px }
+#live.active #orbitCall[data-call-view] :is(.ocTitle,.ocHead .ocButtons) { display:none }
+#live.active #orbitCall[data-call-view] .ocHead { flex-wrap:nowrap }
+#live.active #threadCallSwitch {
+  flex:none; color:var(--accent); background:var(--tint); min-height:36px;
+  padding:7px 12px; font-size:13px; font-weight:600; border:1px solid var(--line); border-radius:13px;
+}
+#live.active #threadCallSwitch:hover { border-color:var(--focus) }
+#live.active #orbitCall[data-call-view=chat] > :not(.ocHead) { display:none }
+#live.active #orbitCall[data-call-view=chat] #threadPeer small { color:var(--accent) }
+#live.active:has(#orbitCall[data-call-view=stage]:not(.hide)) { padding:0 }
+#live.active:has(#orbitCall[data-call-view=stage]:not(.hide)) #chatPanel { display:none }
+#live.active #orbitTools:not(.hide):has(>#orbitCall[data-call-view=stage]:not(.hide)) {
+  display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; gap:0;
+}
+#live.active #orbitTools:has(>#orbitCall[data-call-view=stage]:not(.hide)) > :not(#orbitCall,#pause) { display:none }
+#live.active #orbitCall[data-call-view=stage] {
+  display:flex; flex-direction:column; flex:1; gap:12px; padding:clamp(10px,2.5vw,20px);
+  border:1px solid var(--line); border-radius:21px;
+  background:radial-gradient(95% 47% at 20% 0%,color-mix(in srgb,var(--accent) 10%,transparent),transparent 90%),
+    color-mix(in srgb,var(--surface) 44%,var(--bg));
+}
+#live.active #orbitCall[data-call-view=stage] #callStatus { color:var(--muted); font-size:13px; margin:0 }
+#live.active #orbitCall[data-call-view=stage][data-state=connected] #callStatus:not(:has(*)) { color:var(--a) }
+#live.active #orbitCall[data-call-view=stage] #threadVoice {
+  display:flex; flex-direction:column; justify-content:center; align-items:center;
+  gap:12px; padding:12px; min-height:140px; flex:1 0 auto;
+  background:radial-gradient(ellipse at 50% 46%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 66%),
+    color-mix(in srgb,var(--bg) 79%,var(--inset));
+  border:1px solid var(--line); border-radius:18px;
+}
+#live.active #orbitCall[data-call-view=stage]:has(#callStage:not([hidden])) #threadVoice { display:none }
+#threadVoice b { font-size:clamp(16px,3vw,23px); max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#threadVoice time { color:var(--muted); font-variant-numeric:tabular-nums }
+#threadVoice time:empty { display:none }
+#threadVoice>div {
+  display:grid; place-items:center; position:relative; width:clamp(72px,21vh,138px); aspect-ratio:1; border-radius:50%;
+  border:1px solid color-mix(in srgb,var(--accent) 25%,transparent);
+  box-shadow:0 0 30px color-mix(in srgb,var(--accent) 9%,transparent);
+}
+#threadVoice>div::before {
+  content:""; position:absolute; inset:12%; border-radius:inherit;
+  border:1px solid color-mix(in srgb,var(--accent) 33%,transparent);
+}
+#threadVoice i {
+  display:grid; place-items:center; width:58%; aspect-ratio:1; border-radius:inherit;
+  color:var(--ink); font:normal clamp(19px,5vh,29px)/1 "Segoe Fluent Icons","Segoe MDL2 Assets";
+  background:radial-gradient(circle at 30% 25%,color-mix(in srgb,var(--accent) 68%,white),var(--accent) 76%);
+  box-shadow:0 9px 24px color-mix(in srgb,var(--accent) 26%,transparent);
+}
+@media (prefers-reduced-motion:no-preference) {
+  #orbitCall:is([data-state=ringing],[data-state=calling]) #threadVoice>div::before { animation:threadPulse 1.8s ease-out infinite }
+}
+@keyframes threadPulse { from { transform:scale(.9); opacity:1 } to { transform:scale(1.45); opacity:0 } }
+#live.active #orbitCall[data-call-view=stage]:not(.viewing) #callStage {
+  margin:0; flex:1 0 135px; min-height:135px; border:1px solid var(--line); border-radius:18px;
+}
+#live.active #orbitCall[data-call-view=stage]:not(.viewing) #callRemote {
+  position:absolute; inset:0; width:100%; height:100%; object-fit:contain;
+}
+#live.active #orbitCall[data-call-view=stage] :is(#callConsent,#callTools,#shareBar) {
+  order:2; justify-content:center; gap:7px; margin:0;
+}
+#live.active #orbitCall[data-call-view=stage] :is(#callConsent,#callTools) { order:3 }
+#live.active #orbitCall[data-call-view=stage] :is(#callConsent,#callTools) button {
+  min-height:42px; margin:0; flex:1 1 auto; max-width:210px;
+}
+#live.active #orbitCall[data-call-view=stage] #callListen { order:1 }
+#live.active #orbitCall[data-call-view=stage] :is(#callEnd,#callDecline) {
+  order:2; background:#ac3d56; border-color:transparent; color:white; font-weight:600;
+}
+#live.active #orbitCall[data-call-view=stage] :is(#callEnd,#callDecline):hover { background:#bc415d }
+#live.active #orbitCall[data-call-view=stage] :is(#callMic,#callCamera,#callEnd,#callAccept)::before {
+  font:normal 16px/1 "Segoe Fluent Icons","Segoe MDL2 Assets"; content:"\E717"; margin-right:6px;
+}
+#live.active #orbitCall[data-call-view=stage] #callEnd::before { content:"\E778" }
+#live.active #orbitCall[data-call-view=stage] #callCamera::before { content:"\E714" }
+#live.active #orbitCall[data-call-view=stage] #callMic::before { content:"\E720" }
+#live.active :is(#acceptedMedia,#voiceDraft):not([hidden]) { flex:0 0 auto; max-height:35vh; overflow:auto }
+#live.active :is(#acceptedMedia,#voiceDraft) audio { min-height:44px; flex:none }
+#live.active :is(#acceptedMedia,#voiceDraft) .row { flex-wrap:wrap }
+#live.active #orbitTools:has(#bulkAccept:not(.hide),#ofAccept:not([hidden])) #threadCallSwitch::after { content:" •" }

@@ -43,6 +43,8 @@ internal sealed record GroupStatus
     public GroupMcpEvent[] MCPEvents { get; set; } = [];
     public string MCPToken { get; set; } = "";
     public GroupHint[] Hints { get; init; } = [];
+    public bool DirectoryReady { get; init; }
+    public GroupDirectoryEntry[] Directory { get; init; } = [];
     public GroupBridgeOffer[] Offers { get; init; } = [];
     public GroupPending? Pending { get; init; }
     public bool Established => Room.Length != 0 && Self.Length != 0 && !Joining;
@@ -81,8 +83,13 @@ internal sealed record GroupMember
     public bool Approved { get; init; }
     public bool CanRevoke { get; init; }
     public bool Allowed { get; init; }
+    public bool CanRequestVPN { get; init; }
+    public string VPNRequest { get; init; } = "";
+    public bool VPNRequested { get; init; }
+    public string VPNReply { get; init; } = "";
     public bool Remote { get; init; }
     public bool Linked { get; init; }
+    internal bool Recovering => Linked && Phase=="recovering";
     public bool MCPReady { get; init; }
     public string ChatBinding { get; init; } = "";
     public string ChatProof { get; init; } = "";
@@ -128,6 +135,22 @@ internal sealed record GroupHint
     public string ViaName { get; init; } = "";
     public string Ticket { get; init; } = "";
     public override string ToString() => nameof(GroupHint);
+}
+
+// A directory handle is only usable via the current administrator link.
+// Never use it as a peer ID, a contact or a display name.
+internal sealed record GroupDirectoryEntry
+{
+    public string Handle { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Ticket { get; init; } = "";
+    public string Run { get; init; } = "";
+    public bool Online { get; init; }
+    public bool CanRequest { get; init; }
+    public bool Incoming { get; init; }
+    public bool Outgoing { get; init; }
+    internal string Label => string.IsNullOrWhiteSpace(Name) ? "Участник сети" : Name;
+    public override string ToString() => nameof(GroupDirectoryEntry);
 }
 
 internal sealed record GroupBridgeOffer
@@ -284,9 +307,12 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         meshPoll.Start();
     }
 
-    bool MayCommand(string action, string peer, string ticket)
+    bool MayCommand(string action, string peer, string ticket, string session = "")
     {
         if (mesh.Revoked) return action is "" or "leave" or "stop" or "cancel";
+        if (action is "vpn-request" or "vpn-accept" or "vpn-decline" or
+            "directory-request" or "directory-accept" or "directory-decline")
+            return NetworkRoster.CanSend(mesh,action,peer,ticket,session);
         if (action == "chat-proof") return mesh.Managed && mesh.Established && !mesh.NeedsApproval &&
             mesh.Members.Any(m=>m.ID==peer && m.Approved && m.Linked && m.Ticket==ticket && m.ChatBinding.Length==64);
         if (action.StartsWith("mcp-", StringComparison.Ordinal)) return MayCommandMcp(action, peer, ticket);
@@ -317,7 +343,8 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         await meshGate.WaitAsync();
         try
         {
-            if (meshClosed || meshEndpoint == null || mesh.Room != room || !MayCommand(action, peer, ticket)) return null;
+            if (meshClosed || meshEndpoint == null || mesh.Room != room || mesh.Self != self ||
+                !MayCommand(action, peer, ticket, session)) return null;
             if (action == "chat-proof" && (mesh.Self!=self || !mesh.Members.Any(m=>m.ID==peer && m.ChatBinding==session))) return null;
             if (action.StartsWith("mcp-", StringComparison.Ordinal) && mesh.Self != self) return null;
             if (action.StartsWith("mcp-api-", StringComparison.Ordinal) && mesh.MCPEndpoint != api) return null;
@@ -356,7 +383,8 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
             if (action == "mcp-api-token" && !string.IsNullOrEmpty(token) && state is { MCPEnabled: true, Error: "" } &&
                 NetworkMcpAccount.Available(state) && state.Room == room && state.Self == self && state.MCPEndpoint == api)
                 receiveMcpToken?.Invoke(token);
-            mesh = state with { Members = state.Members ?? [], Forgotten = state.Forgotten ?? [], Hints = state.Hints ?? [], Offers = state.Offers ?? [], Messages = state.Messages ?? [] };
+            mesh = state with { Members = state.Members ?? [], Forgotten = state.Forgotten ?? [], Hints = state.Hints ?? [],
+                Directory = state.Directory ?? [], Offers = state.Offers ?? [], Messages = state.Messages ?? [] };
             meshLoaded = true;
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException or ObjectDisposedException)
@@ -384,7 +412,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         string session = "", string alias = "", string name = "", bool share = false, string stun = "",bool publish = false)
     {
         if (!meshLoaded || meshClosed || manualBusy) return;
-        if (!MayCommand(action, peer, ticket))
+        if (!MayCommand(action, peer, ticket, session))
         {
             MeshNotice("Состояние сети изменилось. Проверьте участника и повторите действие.");
             return;

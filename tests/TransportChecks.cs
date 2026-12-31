@@ -1535,8 +1535,49 @@ internal sealed partial class GroupNetworkWindow
         Verify(await MeshCommand("create",alias:"Мира",name:name) is { Established:true,Active:false });
         Verify(advertising==null);
     }
+    internal static void CheckRoster()
+    {
+        var host=new GroupMember { ID="owner", Name="A", Linked=true, Founder=true, Approved=true, Ticket="admin" };
+        var peer=new GroupMember { ID="peer", Name="A", Linked=true, Approved=true, Ticket="link", CanRequestVPN=true };
+        var hint=new GroupHint {ID="via", Alias="A", Share=true, Via=host.ID, Ticket=host.Ticket};
+        var entry=new GroupDirectoryEntry {Handle="opaque", Online=true, CanRequest=true, Ticket=host.Ticket};
+        var s=new GroupStatus { Room="room", Self="me", Managed=true, OwnerID=host.ID, DirectoryReady=true,
+            Members=[host,peer], Hints=[hint,hint,hint with { ID=peer.ID },hint with { ID="me" }],
+            Directory=[entry,entry,entry with { Handle="other", Name="A" },entry with {Handle="old",Ticket="stale"}] };
+        var rows=new NetworkRoster(s);
+        Verify(rows.Count==6 && rows.People.Length==2 && rows.Hints.Length==1 && rows.Directory.Length==2);
+        Verify(entry.Label=="Участник сети" && !entry.ToString().Contains(entry.Handle));
+        Verify(NetworkRoster.CanSend(s,"directory-request","opaque","admin",""));
+        Verify(!NetworkRoster.CanSend(s,"directory-request","opaque","stale",""));
+        Verify(!NetworkRoster.CanSend(s with {DirectoryReady=false},"directory-request","opaque","admin",""));
+        Verify(!NetworkRoster.CanSend(s with {Revoked=true},"directory-request","opaque","admin",""));
+        var incoming=s with {Directory=[entry with { Incoming=true, Run="chat" }]};
+        var outgoing=s with {Directory=[entry with { Outgoing=true, Run="chat" }]};
+        Verify(!SameMeshPage(s,incoming,"home") && !SameMeshPage(incoming,outgoing,"home"));
+        Verify(NetworkRoster.CanSend(incoming,"directory-accept","opaque","admin","chat"));
+        Verify(!NetworkRoster.CanSend(incoming,"directory-accept","opaque","admin","expired"));
+        Verify(!NetworkRoster.CanSend(outgoing,"directory-accept","opaque","admin","chat"));
+        Verify(NetworkRoster.CanSend(outgoing,"directory-decline","opaque","admin","chat"));
+        Verify(NetworkRoster.CanSend(s,"vpn-request","peer","link","") && !peer.Allowed);
+        Verify(!NetworkRoster.CanSend(s,"vpn-request","owner","admin",""));
+        var request=s with {Members=[host,peer with {VPNRequest="nonce"}]};
+        Verify(!SameMeshPage(s,request,"home"));
+        Verify(!SameMeshPage(s,s with {Members=[host,peer with {VPNRequested=true}]},"home"));
+        Verify(!SameMeshPage(s,s with {Members=[host,peer with {VPNReply="accepted"}]},"home"));
+        Verify(!SameMeshPage(s,s with {Members=[host,peer with {Phase="recovering"}]},"home"));
+        foreach (var action in new[]{"vpn-accept","vpn-decline"})
+        {
+            Verify(NetworkRoster.CanSend(request,action,"peer","link","nonce"));
+            Verify(!NetworkRoster.CanSend(request,action,"peer","old","nonce"));
+            Verify(!NetworkRoster.CanSend(request,action,"peer","link","old"));
+            Verify(!NetworkRoster.CanSend(request,action,"owner","admin","nonce"));
+            Verify(!NetworkRoster.CanSend(s,action,"peer","link",""));
+        }
+    }
+
     internal async Task CheckMembership(bool owner)
     {
+        CheckRoster();
         Verify(mesh.Managed && mesh.Admin==owner && mesh.CanInvite==owner && !mesh.Revoked && !mesh.NeedsApproval);
         var other = mesh.Members.Single();
         Verify(other.Approved && other.CanRevoke==owner && other.Founder!=owner);

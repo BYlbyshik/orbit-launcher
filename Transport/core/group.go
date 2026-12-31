@@ -17,6 +17,7 @@ func groupIP(subnet, slot byte) netip.Addr {
 }
 
 type groupPipe struct {
+	onPause func(bool)
 	ctx     context.Context
 	stop    context.CancelFunc
 	lease   *portIP
@@ -27,6 +28,53 @@ type groupPipe struct {
 	proofs  chan string
 	media   *peerInbox
 	signals <-chan extensionEvent
+}
+
+// A short interruption does not replace the identity of a verified mesh
+// peer. Keep the control channel, but retire outstanding IP traffic. Never
+// hold the link mutex when reaching back into the group or engine.
+func (l *ipLink) pauseTraffic(paused bool) {
+	l.mu.Lock()
+	q := l.group
+	if q == nil || q.onPause == nil {
+		if paused {
+			l.reset(true)
+		}
+		l.mu.Unlock()
+		return
+	}
+	l.mu.Unlock()
+	q.onPause(paused)
+}
+
+// Called only after updating the engine state and releasing e.mu. Resume
+// requires a fresh authenticated peer packet and the exact same live link.
+func (g *groupService) pausePeer(p *groupPeer, q *groupPipe, paused bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed || g.peers[p.id] != p || p.pipe != q || q.ctx.Err() != nil {
+		return
+	}
+	if !p.connected() || !g.profile.approved(p.remote.ID) {
+		q.stop()
+		return
+	}
+	if p.reconnecting == paused {
+		return
+	}
+	if paused {
+		p.reconnecting = true
+		g.directoryPause(p, true)
+		g.route(p, false)
+		return
+	}
+	if !p.checks("", true) {
+		q.stop()
+		return
+	}
+	p.reconnecting = false
+	g.directoryPause(p, false)
+	g.publishVPN(p)
 }
 
 func (p *groupPipe) receive(s string) {

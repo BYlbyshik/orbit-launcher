@@ -243,6 +243,9 @@ sealed partial class OrbitSession
         // File hashing can take seconds. Keep that submission separate from the next message.
         var outgoing = new Dictionary<string, (ChatAttachmentDraft Draft, string Caption, string? Error)>(StringComparer.Ordinal);
         var playback = new ChatVoicePlayback();
+        ChatAttachment? requestedVoice = null;
+        long voiceUntil = 0;
+        int listenRevision = 0;
         var recordingClock = new Stopwatch();
         var recordingTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
         VoiceRecorder? recorder = null;
@@ -825,6 +828,7 @@ sealed partial class OrbitSession
             if (composerConversation != active)
             {
                 composerConversation = active;
+                CancelListen();
                 playback.Stop();
                 input.Text = active is { } id ? textDrafts.GetValueOrDefault(id, "") : "";
             }
@@ -884,6 +888,7 @@ sealed partial class OrbitSession
                 return;
             }
             playback.Stop();
+            CancelListen();
             recordingFor = id;
             recordingBusy = true;
             status.Text = "";
@@ -959,11 +964,43 @@ sealed partial class OrbitSession
             Describe(draftPlay, playing ? "Остановить прослушивание" : "Прослушать черновик");
         }
 
-        async Task ToggleVoice(object key, Func<VoiceClip> load)
+        // A click is a short-lived request to hear one specific authenticated
+        // attachment. Do not retain it across navigation, focus loss or calls.
+        void CancelListen()
         {
+            requestedVoice = null;
+            ++listenRevision;
+        }
+
+        bool MayListen(ChatAttachment item) => !token.IsCancellationRequested && window.IsActive &&
+            window.WindowState != WindowState.Minimized && conversation.IsVisible &&
+            active == item.Conversation && recordingFor is null && DisplayedCall.Session == Guid.Empty;
+
+        void OnCallChange()
+        {
+            if (DisplayedCall.Session != Guid.Empty) CancelListen();
+        }
+
+        void PlayWhenReady(ChatAttachment[] rows)
+        {
+            if (requestedVoice is not { } offer) return;
+            var row = rows.FirstOrDefault(x => x.Id == offer.Id && x.Peer == offer.Peer && x.Voice &&
+                !x.Outgoing && x.Digest == offer.Digest && x.Conversation == offer.Conversation);
+            if (row is null || !MayListen(row) || Environment.TickCount64 > voiceUntil) { CancelListen(); return; }
+            if (row.Pending) return;
+            requestedVoice = null;
+            if (row is not { State: ChatFileState.Complete, Path: { } path }) return;
+            int request = listenRevision;
+            _ = ToggleVoice(row.BatchId ?? row.Id, () => VoiceClip.ReadFile(path),
+                () => request == listenRevision && MayListen(row));
+        }
+
+        async Task ToggleVoice(object key, Func<VoiceClip> load, Func<bool>? stillWanted = null)
+        {
+            if (stillWanted is null) CancelListen();
             string? id = active;
             if (recordingFor is not null) return;
-            try { await playback.Toggle(key, load, token); }
+            try { await playback.Toggle(key, load, token, stillWanted); }
             catch (Exception ex) when (ChatError(ex) || ex is TimeoutException)
             {
                 if (active == id && !token.IsCancellationRequested) status.Text = ex.Message;
@@ -983,7 +1020,11 @@ sealed partial class OrbitSession
             {
                 if (recordingFor is not null) return;
                 if (file.Voice) await ToggleVoice(key, () => VoiceClip.ReadFile(file.Path!));
-                else playback.ToggleAudio(key, file.Path!, () => status.Text = "Не удалось воспроизвести аудиофайл.");
+                else
+                {
+                    CancelListen();
+                    playback.ToggleAudio(key, file.Path!, () => status.Text = "Не удалось воспроизвести аудиофайл.");
+                }
             },
                 Chrome(ThemeTone.Control, "#50476285"), new Thickness(8, 5, 8, 5));
             button.HorizontalAlignment = HorizontalAlignment.Left;
@@ -1269,13 +1310,24 @@ sealed partial class OrbitSession
                         Describe(inline, "Загрузить аудио в чат без воспроизведения");
                         controls.Children.Add(inline);
                     }
-                    controls.Children.Add(Button(Label(file.CachedMedia ? "Загрузить" : canListen ? "Сохранить…" : "Принять…",
+                    controls.Children.Add(Button(Label(file.Voice ? "Загрузить и слушать" :
+                        file.CachedMedia ? "Загрузить" : canListen ? "Сохранить…" : "Принять…",
                         11, canListen ? Text : Dark, true), async () =>
                     {
                         try
                         {
                             if (file.CachedMedia)
                             {
+                                if (file.Voice)
+                                {
+                                    CancelListen();
+                                    if (MayListen(file))
+                                    {
+                                        playback.Stop();
+                                        requestedVoice = file;
+                                        voiceUntil = Environment.TickCount64 + 15000;
+                                    }
+                                }
                                 await Task.Run(() =>
                                 {
                                     if (file.Voice) service.AcceptVoiceClip(file.Id);
@@ -1287,12 +1339,17 @@ sealed partial class OrbitSession
                                 AddExtension = false, OverwritePrompt = false };
                             if (picker.ShowDialog(window) == true) await Task.Run(() => service.AcceptFile(file.Id, picker.FileName), token);
                         }
-                        catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
+                        catch (Exception ex) when (ChatError(ex))
+                        {
+                            if (requestedVoice == file) CancelListen();
+                            if (!token.IsCancellationRequested) status.Text = ex.Message;
+                        }
                     }, canListen ? Chrome(ThemeTone.Control, "#50476285") : Accent));
                 }
                 controls.Children.Add(Button(Label(!file.Outgoing && file.State == ChatFileState.Offered ? "Отклонить" : "Отменить",
                     11, Text), async () =>
                 {
+                    if (requestedVoice?.Id == file.Id) CancelListen();
                     try { await Task.Run(() => service.CancelFile(file.Id), token); }
                     catch (Exception ex) when (ChatError(ex)) { if (!token.IsCancellationRequested) status.Text = ex.Message; }
                 }));
@@ -1782,6 +1839,7 @@ sealed partial class OrbitSession
             bool newOutgoingFile = files.LastOrDefault() is { Outgoing: true } lastFile &&
                 drawnFiles.All(file => file.Id != lastFile.Id);
             drawnFiles = files;
+            if (fileChanged) PlayWhenReady(files);
             bool peerChanged = drawnPeer != active;
             if (peerChanged && OrbitPalette.MotionEnabled && scene.IsVisible)
                 scene.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(
@@ -2070,7 +2128,7 @@ sealed partial class OrbitSession
         callWatch.Updated += Event;
         conversation.IsVisibleChanged += (_, _) =>
         {
-            if (!conversation.IsVisible) callWatch.Watch(null);
+            if (!conversation.IsVisible) { CancelListen(); callWatch.Watch(null); }
             else Event();
         };
         service.TransferProgressChanged += Progress;
@@ -2084,6 +2142,8 @@ sealed partial class OrbitSession
             else { playback.Stop(); _ = FinishRecording(keep: true); }
         };
         window.Activated += (_, _) => QueueMarkRead();
+        window.Deactivated += (_, _) => CancelListen();
+        CallControlsChanged += OnCallChange;
         transcript.ScrollChanged += (_, e) =>
         {
             if (e.ViewportHeightChange < 0 && e.ExtentHeightChange == 0 &&
@@ -2108,6 +2168,7 @@ sealed partial class OrbitSession
         };
         window.Closed += (_, _) =>
         {
+            CallControlsChanged -= OnCallChange;
             callWatch.Dispose();
             lifetime.Cancel();
             recordingTimer.Stop();

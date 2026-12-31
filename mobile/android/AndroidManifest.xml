@@ -25,6 +25,7 @@
             android:launchMode="singleTop" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".GroupConversationActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.Dialog.NoActionBar"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <activity android:name=".NetworkActivity" android:exported="false"

@@ -1,7 +1,8 @@
 // Installed inside the pinned C1 UI at build time. The existing peer connection
 // carries one video stream. Switching the source does not open a second call.
 const orbitScreen = (() => {
-  const available = !!navigator.mediaDevices?.getDisplayMedia;
+  const mobile = !!globalThis.OrbitProjection;
+  const available = mobile || !!navigator.mediaDevices?.getDisplayMedia;
   const control = (parent, tag, id, text) => {
     const node = document.createElement(tag);
     node.id = id;
@@ -18,6 +19,7 @@ const orbitScreen = (() => {
   const mode = control(bar,'select','shareMode','');
   mode.setAttribute('aria-label','Разрешение и частота демонстрации');
   const profiles = [[1280,720,30,4],[1920,1080,30,8],[1920,1080,60,15]];
+  if (mobile) profiles.length=1;
   for (const [i,[,height,fps]] of profiles.entries()) {
     control(mode,'option','shareMode'+i,height+'p · '+fps+' кадр/с').value = String(i);
   }
@@ -65,14 +67,16 @@ const orbitScreen = (() => {
     reading.hidden=!sharing;
     if (!sharing) reading.textContent='';
   }
-  startDesk.onclick = event => {
-    if (!event.isTrusted || active || !available || !canSignal() || !supported) return;
+  function startScreenCall() {
+    if (active || !available || !canSignal() || !supported) return;
     start('video');
     if (!active) return;
     active.orbitNoCamera=true;
     active.orbitNote='Камера выключена. После ответа нажмите «Показать экран» и выберите источник.';
     show(active,'Ждём ответа. Понадобится микрофон.');
   };
+  startDesk.onclick = event => { if (event.isTrusted) startScreenCall(); };
+  if (mobile) window.OrbitStartScreenCall=startScreenCall;
   listen.onclick = event => {
     const c=active;
     if (!event.isTrusted||!c||c.state!=='ringing'||!video(c)||!current(c)||!supported) return;
@@ -80,6 +84,7 @@ const orbitScreen = (() => {
     prepare(c).catch(e=>fail(c,e));
   };
   function retire(c) {
+    if (mobile) window.OrbitMobilePanel?.stopProjection();
     ++seq;
     pressed=null;
     clearTimeout(c.orbitPause);
@@ -205,7 +210,8 @@ const orbitScreen = (() => {
     draw();
     let stream,screen,previous;
     try {
-      stream=await navigator.mediaDevices.getDisplayMedia({video:{
+      stream=mobile ? await window.OrbitMobilePanel.captureProjection() :
+        await navigator.mediaDevices.getDisplayMedia({video:{
         width:{ideal:width,max:width},height:{ideal:height,max:height},
         frameRate:{ideal:fps,max:fps}},audio:false});
       if (!valid()) return;
@@ -233,6 +239,7 @@ const orbitScreen = (() => {
       if (valid()) c.orbitNote=e?.name==='NotAllowedError'?'Показ отменён или нет разрешения.':'Не удалось начать показ. Попробуйте выбрать другое окно.';
     } finally {
       if (stream && stream!==c.orbitSharing) {
+        if (mobile && token===seq) window.OrbitMobilePanel.stopProjection();
         stopped(stream);
         // Ending during replaceTrack can leave an ended track attached. Never
         // overwrite a phone source, a newer selection or a replacement call.

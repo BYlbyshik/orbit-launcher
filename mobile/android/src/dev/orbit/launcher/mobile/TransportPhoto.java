@@ -51,7 +51,8 @@ final class TransportPhoto {
         style = new PhotoControls(activity);
     }
 
-    private static String session() {
+    private String session() {
+        if (activity instanceof GroupConversationActivity) return activity.verifiedMemberTicket();
         try { return new JSONObject(Lab.networkInfo()).optString("Session"); }
         catch (Exception | LinkageError unavailable) { return ""; }
     }

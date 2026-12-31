@@ -192,7 +192,11 @@ func (m *mobileGroup) snapshot() mobileGroupState {
 	}
 	fixed := make(map[string]string)
 	for _, peer := range state.Members {
-		if peer.Linked && peer.Allowed && peer.Ticket != "" && g.peers[peer.Ticket].checks("", true) {
+		// Preserve an existing Android VPN descriptor while just one peer is
+		// paused. Its IP lease has already been invalidated. Never add a
+		// paused peer to a new descriptor or retain a changed permission.
+		held := peer.Phase == "recovering" && m.started && m.fixed[peer.ID] == peer.Ticket
+		if peer.Linked && peer.Allowed && peer.Ticket != "" && (held || g.peers[peer.Ticket].checks("", true)) {
 			state.Routes = append(state.Routes, peer.Address)
 			fixed[peer.ID] = peer.Ticket
 		}

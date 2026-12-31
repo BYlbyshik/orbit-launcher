@@ -106,9 +106,9 @@ internal sealed partial class GroupNetworkWindow
 
     // Names from an introduction are untrusted hints. Both people approve
     // forwarding their endpoint data first, then verify the new pair in person.
-    void ShowIntroductions()
+    void ShowIntroductions(NetworkRoster roster)
     {
-        foreach (var offer in mesh.Offers)
+        foreach (var offer in roster.Offers)
         {
             if (!CanIntroduce(offer.Via, offer.Ticket)) continue;
             bool sameRoute = offer.Internet == (mesh.Stun != "");
@@ -132,39 +132,58 @@ internal sealed partial class GroupNetworkWindow
         }
     }
 
-    void ShowNetworkNeighbours()
+    void ShowRosterEntries(GroupStatus seen, NetworkRoster roster, bool incoming)
     {
-        var visible = mesh.Hints.Where(h => h.Share && !mesh.Offers.Any(o => o.Peer == h.ID)).ToArray();
-        if (visible.Length == 0 && !mesh.Members.Any(m => m.Linked)) return;
-        var title=MeshText("Через общих друзей",16,Text,true);
-        title.Margin=new Thickness(0,0,0,3);
-        var list=MeshStack();
-        if (!mesh.Share)
+        foreach (var entry in roster.Directory.Where(d=>d.Incoming==incoming))
         {
-            var enable = MeshButton("Разрешить знакомства", () =>
+            void Send(string action)
             {
-                var current = mesh;
-                if (!CanJoin || current.Share ||
-                    !MeshAsk("Разрешить участникам, с которыми вы на связи, передавать ваше имя и адрес Orbit другим людям в этой сети? Для каждого соединения потребуется отдельное подтверждение.")) return;
-                if (CanJoin && current.Room == mesh.Room && current.Self == mesh.Self && !mesh.Share)
-                    ManualMesh("settings", alias:mesh.Alias, share:true, stun:mesh.Stun);
-            });
-            var note=MeshText("Чтобы обменяться приглашениями через друга, разрешите знакомства на обоих ПК.",13,Muted);
-            note.Margin=default;
-            list.Children.Add(MeshActionLine(MeshStack(title,note),MeshRow(enable),650));
+                bool Current() => !meshClosed && mesh.Room==seen.Room && mesh.Self==seen.Self &&
+                    mesh.Directory.Contains(entry);
+                if (!Current()) return;
+                if (action!="directory-decline")
+                {
+                    if (!CanJoin) { MeshNotice("Сначала завершите текущее подключение."); return; }
+                    var question=entry.Incoming ? "Принять запрос на чат" : "Запросить чат";
+                    if (!MeshAsk($"{question} с «{entry.Label}»?\n\nАдминистратор передаст приглашение. После взаимного согласия только этот участник получит ваши имя и сетевой адрес для подключения. Затем сверьте код друг с другом. VPN останется выключенным.")) return;
+                    if (!CanJoin) return;
+                }
+                if (Current()) ManualMesh(action,peer:entry.Handle,ticket:entry.Ticket,
+                    session:action=="directory-request" ? "" : entry.Run);
+                else MeshNotice("Запрос изменился. Откройте список участников ещё раз.");
+            }
+            var actions=MeshRow();
+            string note;
+            if (entry.Incoming)
+            {
+                note=entry.Online ? "Хочет начать чат   ·   Через администратора" : "Запрос на чат   ·   Сейчас не в сети";
+                if (entry.Online) actions.Children.Add(MeshButton("Принять",()=>Send("directory-accept"),true));
+                actions.Children.Add(MeshButton("Отклонить",()=>Send("directory-decline")));
+            }
+            else if (entry.Outgoing)
+            {
+                note="Запрос на чат отправлен   ·   Ждём ответа";
+                actions.Children.Add(MeshButton("Отменить запрос",()=>Send("directory-decline")));
+            }
+            else if (!entry.Online) note="Не в сети   ·   Запросить чат можно, когда участник вернётся";
+            else if (!entry.CanRequest) note="В сети   ·   Обменяйтесь кодами или попросите участника обновить Orbit";
+            else
+            {
+                note="В сети   ·   Через администратора";
+                actions.Children.Add(MeshButton("Запросить чат",()=>Send("directory-request"),true));
+            }
+            meshBody.Children.Add(MeshMember(new GroupMember { Name=entry.Label, Linked=entry.Online },note,actions,false));
         }
-        else
-        {
-            list.Children.Add(title);
-            list.Children.Add(MeshText(visible.Length==0 ?
-                "Здесь появятся другие участники, когда они разрешат знакомства." :
-                "Подключитесь и сверьте код. Для автосвязи привяжите устройства в «Координации».",13,Muted));
-        }
-        foreach (var hint in visible)
+    }
+
+    void ShowNetworkNeighbours(GroupStatus seen, NetworkRoster roster)
+    {
+        ShowRosterEntries(seen,roster,incoming:false);
+        foreach (var hint in roster.Hints)
         {
             bool online = CanIntroduce(hint.Via, hint.Ticket);
             var actions = MeshRow();
-            if (online) actions.Children.Add(MeshButton("Связаться", () =>
+            if (online) actions.Children.Add(MeshButton("Запросить чат", () =>
             {
                 if (!CanJoin || !mesh.Hints.Contains(hint) || !CanIntroduce(hint.Via, hint.Ticket)) return;
                 if (!MeshAsk($"Отправить приглашение участнику «{hint.Alias}»? Коды с вашими сетевыми адресами увидит и передаст {hint.ViaName}. После обмена сверьте код с новым собеседником лично.")) return;
@@ -176,11 +195,22 @@ internal sealed partial class GroupNetworkWindow
                 if (CanJoin && mesh.Hints.Contains(hint)) ManualMesh("offer", peer:hint.ID);
             }));
             var detail = online ? $"Общий друг   ·   {hint.ViaName}" : "Передайте код лично";
-            var row = MeshActionLine(MeshStack(MeshText(hint.Alias,16,Text,true),MeshText(detail,13,Muted)), actions, 615);
-            row.Margin = new Thickness(0,5,0,2);
-            list.Children.Add(row);
+            var name=string.IsNullOrWhiteSpace(hint.Alias) ? "Участник сети" : hint.Alias;
+            meshBody.Children.Add(MeshMember(new GroupMember { Name=name, Linked=online },detail,actions,false));
         }
-        var tile=MeshTile(false,list);
+        if (mesh.Share || !mesh.Members.Any(m=>m.Linked)) return;
+        var title=MeshText("Через общих друзей",16,Text,true);
+        title.Margin=new Thickness(0,0,0,3);
+        var enable = MeshButton("Разрешить знакомства", () =>
+        {
+            if (!CanJoin || mesh.Share ||
+                !MeshAsk("Разрешить участникам, с которыми вы на связи, передавать ваше имя и адрес Orbit другим людям в этой сети? Для каждого соединения потребуется отдельное подтверждение.")) return;
+            if (CanJoin && seen.Room == mesh.Room && seen.Self == mesh.Self && !mesh.Share)
+                ManualMesh("settings", alias:mesh.Alias, share:true, stun:mesh.Stun);
+        });
+        var note=MeshText("Общий друг сможет предложить связь с другими участниками. Для личного запроса через администратора это не требуется.",13,Muted);
+        note.Margin=default;
+        var tile=MeshTile(false,MeshActionLine(MeshStack(title,note),MeshRow(enable),650));
         tile.Padding=new Thickness(17,13,9,13);
         meshBody.Children.Add(tile);
     }

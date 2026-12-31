@@ -64,6 +64,30 @@ summary { user-select:none }
   *,*::before,*::after { animation:none!important; transition:none!important }
 }
 
+/* A chat tap opens only its requested action. Incoming consent and active
+   transfers remain visible even if the user started another action first. */
+html[data-orbit-group=true] :is(header,footer,#diagnostics,#orbitCall[data-state=idle] .ocButtons,
+    #orbitCall[data-state=idle] .ocTitle,#callStats,#callStatNote) { display:none!important }
+html[data-orbit-group=true] #live.active { padding:6px; border:none; background:none }
+html[data-orbit-group=true] #live.active :is(#acceptedMedia,#voiceDraft,#voiceNote)[hidden] {display:none!important}
+html[data-orbit-group=true] #live.active :is(#acceptedMedia,#voiceDraft):not([hidden]) {
+  display:flex; flex-direction:column; gap:12px; width:100%; min-width:0; box-sizing:border-box;
+  overflow-wrap:anywhere; padding:16px;
+  background:var(--surface); color:var(--text); border-radius:20px; border:1px solid var(--line);
+}
+html[data-orbit-group=true] #live.active audio { display:block; min-width:0; width:100%; max-width:100% }
+html[data-orbit-group=true] #live.active #voiceNote {width:auto; display:flex; align-items:center; justify-content:center; gap:8px}
+html[data-orbit-group=true] #live.active #voiceNote svg {width:20px; height:20px}
+html[data-orbit-group=true] #live:not([data-action=VOICE]) #voiceNote,
+html[data-orbit-group=true] #live #voiceNote:disabled,
+html[data-orbit-group=true] #live:not([data-action=FILE]) :is(#bulkPanel[data-phase=idle],#bulkLegacy),
+html[data-orbit-group=true] #live:not([data-action=FILE]) #orbitFiles:has(#ofChoose:not([hidden])),
+html[data-orbit-group=true] #live:not([data-action=AUDIO],[data-action=VIDEO],[data-action=SCREEN]) #orbitCall[data-state=idle] { display:none!important }
+html[data-orbit-group=true] #live.active #orbitCall[data-state=idle] #callStatus:not(:empty) {display:block}
+html[data-orbit-group=true] #live #actionNotice { color:var(--muted); text-align:center; font-size:14px }
+html[data-orbit-group=true] #draftTools { flex-wrap:wrap }
+html[data-orbit-group=true] #draftTools button { min-height:46px; flex:auto }
+
 /* Network text lives in the native inbox. The member WebView hosts
    calls and file transfers only; do not expose a second composer. */
 html[data-orbit-group=true] #live #chatPanel { display:none!important }

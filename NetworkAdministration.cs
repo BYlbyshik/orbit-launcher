@@ -105,9 +105,10 @@ internal sealed partial class GroupNetworkWindow
             return;
         }
 
+        var roster=new NetworkRoster(s);
         if (s.Pending==null)
         {
-            ShowIntroductions();
+            ShowIntroductions(roster);
             ShowDirectory();
         }
         if (joining is {Ticket:null}) return;
@@ -130,17 +131,17 @@ internal sealed partial class GroupNetworkWindow
             controls.Children.Add(connect);
         }
 
-        var people = s.Members.Concat(s.Forgotten).OrderByDescending(m=>m.Founder)
-            .ThenByDescending(m=>m.Linked).ThenBy(m=>m.Name).ToArray();
+        var people = roster.People;
         var owner = people.FirstOrDefault(m=>m.Founder);
         var role = s.Admin ? "Вы управляете составом сети. Каждый сам выбирает, кому открыть VPN."
+            : owner?.Recovering == true ? "Восстанавливаем связь с администратором…"
             : owner?.Linked == true ? "Администратор в сети. Доступ к своему ПК настраиваете только вы."
             : "Администратор не на связи. Подтверждённые соединения между участниками продолжают работать.";
-        var title = MeshActionLine(MeshStack(MeshText($"Участники   ·   {people.Length+1}", 18, Text, true),
+        var title = MeshActionLine(MeshStack(MeshText($"Участники   ·   {roster.Count}", 18, Text, true),
             MeshText(role, 13, Muted)), controls, 620);
         title.Margin = new Thickness(6,5,0,8);
         meshBody.Children.Add(title);
-        if (people.Length==0)
+        if (roster.Count==1)
             meshBody.Children.Add(MeshTile(false, MeshText(s.Admin ? "Пока здесь только вы. Отправьте другу приглашение или примите заявку."
                 : "Обменяйтесь кодами подключения с другим участником.",14,Muted)));
         var repeated=people.GroupBy(m=>m.Name.Trim(),StringComparer.OrdinalIgnoreCase)
@@ -148,15 +149,27 @@ internal sealed partial class GroupNetworkWindow
         if (repeated.Count>0)
             meshBody.Children.Add(MeshTile(false,MeshText("Есть устройства с одинаковыми именами",15,Text,true),
                 MeshText("Сравните ID под именем со строкой «Мой ID» у друга. Старая запись не получит доступ новой. Забыть соединение на этом ПК можно через «•••».",13,Muted)));
+        if (joining==null) ShowRosterEntries(s,roster,incoming:true);
         foreach (var item in people)
         {
-            bool forgotten = s.Forgotten.Contains(item);
+            bool forgotten = !s.Members.Any(m=>m.ID==item.ID);
             string note = forgotten ? "Участие сохранено   ·   На этом ПК связь удалена" :
                 !item.Approved ? "Требуется повторная сверка" :
                 !item.Linked ? item.Allowed ? "Не в сети   ·   VPN разрешён" : "Не в сети   ·   Без VPN" :
+                item.Recovering ? "Восстанавливаем связь…" :
                 item.Active ? "На связи" : !item.Allowed ? "На связи без VPN" :
                 !s.Active ? "VPN разрешён" :
                 !item.Remote ? "Ждём VPN друга" : "Подключаем VPN…";
+            bool request=!forgotten && NetworkRoster.IncomingVPN(item);
+            if (request) note="Запрашивает доступ к этому ПК по VPN";
+            else if (item.Linked && !item.Recovering && item.Approved && item.CanRequestVPN && !item.Active)
+                note += item.VPNRequested ? "   ·   Ждём ответа на запрос VPN" : item.VPNReply switch
+                {
+                    "accepted" => item.Allowed ? "   ·   Друг разрешил VPN" : "   ·   Друг разрешил VPN. Ваш доступ ещё закрыт",
+                    "declined" => "   ·   Друг отклонил запрос VPN",
+                    "expired" => "   ·   Срок запроса VPN истёк",
+                    _ => ""
+                };
             if (repeated.Contains(item.Name.Trim())) note = "ID " + DeviceTag(item.ID) + "   ·   " + note;
             if (HasBindingRequest(item)) note += "   ·   Запрос привязки";
             else if (item.Approved && ReconnectPaused(item.ID))
@@ -176,13 +189,29 @@ internal sealed partial class GroupNetworkWindow
             if (!forgotten && item.Approved)
             {
                 actions.Children.Add(MeshChatButton(item.ID));
+                if (request)
+                {
+                    actions.Children.Add(MeshButton("Принять VPN",()=>RespondVPN(s,item,true),true));
+                    actions.Children.Add(MeshButton("Отклонить",()=>RespondVPN(s,item,false)));
+                }
+                else if (item.Linked && !item.Recovering && item.CanRequestVPN && !item.Active &&
+                         !item.VPNRequested && item.VPNReply!="accepted")
+                {
+                    var ask=MeshButton("Запросить VPN",()=>
+                    {
+                        if (mesh.Room==s.Room && mesh.Self==s.Self)
+                            ManualMesh("vpn-request",peer:item.ID,ticket:item.Ticket);
+                    });
+                    ask.ToolTip="Попросить участника открыть доступ к его устройству. Ваши разрешения не изменятся. Запрос действует две минуты.";
+                    actions.Children.Add(ask);
+                }
                 var access = MeshButton(item.Allowed ? "Закрыть VPN" : "Разрешить VPN", () =>
                 {
                     if (!item.Allowed && !MeshAsk($"Разрешить «{item.Name}» доступ к сетевым службам этого ПК, когда оба VPN включены?")) return;
                     if (mesh.Room==s.Room) ManualMesh(item.Allowed ? "vpn-off" : "vpn-on",peer:item.ID,ticket:item.Ticket);
                 });
                 access.ToolTip = "Только доступ к этому ПК. Чаты, звонки и связи остальных участников сохранятся.";
-                actions.Children.Add(access);
+                if (!request || item.Allowed) actions.Children.Add(access);
             }
             if (HasBindingRequest(item)) actions.Children.Add(MeshButton("Привязка",()=>TelegramSettings(),true));
             if (!item.Linked)
@@ -233,6 +262,14 @@ internal sealed partial class GroupNetworkWindow
             }
             meshBody.Children.Add(MeshMember(item,note,actions,!forgotten && item.Approved && item.Linked));
         }
-        if (s.Pending==null && joining==null) ShowNetworkNeighbours();
+        if (s.Pending==null && joining==null) ShowNetworkNeighbours(s,roster);
+    }
+
+    void RespondVPN(GroupStatus seen, GroupMember member, bool accept)
+    {
+        if (accept && !MeshAsk($"Разрешить «{member.Name}» (ID {DeviceTag(member.ID)}) доступ к сетевым службам этого ПК?\n\nРазрешение сохранится только для этого участника. Доступ заработает, когда оба разрешат и включат VPN. Отозвать разрешение можно кнопкой «Закрыть VPN»."))
+            return;
+        if (mesh.Room==seen.Room && mesh.Self==seen.Self)
+            ManualMesh(accept ? "vpn-accept" : "vpn-decline",peer:member.ID,ticket:member.Ticket,session:member.VPNRequest);
     }
 }

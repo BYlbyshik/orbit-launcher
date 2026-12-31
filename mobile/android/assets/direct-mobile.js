@@ -109,7 +109,173 @@
   };
   new MutationObserver(conversation).observe(live, {attributes:true,attributeFilter:['class']});
   conversation();
+  // A member sheet sits over the native chat. The text composer stays hidden,
+  // but the voice draft and received media must not be hidden with it.
+  let permission = null, delayed = 0, used = false;
+  const call = field('orbitCall');
+  const scope = (kind, camera) => {
+    permission = {kind, camera, until:performance.now() + (kind === 'voice' ? 5000 : 65000)};
+  };
+  function resetGesture() {
+    clearTimeout(delayed);
+    permission = null;
+  }
+  if (grouped) {
+    for (const id of ['acceptedMedia','voiceDraft','voiceNote']) {
+      const element = field(id);
+      if (element) live.append(element);
+    }
+    const record = field('voiceNote');
+    if (record) record.append(document.createTextNode(' Записать голосовое'));
+    const banner = document.createElement('p');
+    banner.id = 'actionNotice';
+    banner.setAttribute('role','status');
+    banner.textContent = 'Подключаемся…';
+    live.prepend(banner);
+    const refresh = () => {
+      if (call.dataset.state === 'idle' && permission && permission.kind !== 'voice') permission = null;
+      if (call.dataset.state === 'ringing') {
+        resetGesture();
+        live.dataset.action = 'INBOX';
+        banner.hidden = true;
+      }
+    };
+    new MutationObserver(refresh).observe(call,{attributes:true,attributeFilter:['data-state']});
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || document.hidden) return;
+      const button = event.target.closest?.('button');
+      if (!button || button.disabled || button.hidden || !button.getClientRects().length) return;
+      resetGesture();
+      switch (button.id) {
+        case 'voiceNote': scope('voice',false); break;
+        case 'callDesk': case 'callListen': scope('screen',false); break;
+        case 'callAudio': scope('call',false); break;
+        case 'callVideo': scope('call',true); break;
+        case 'callAccept': scope('call',call.dataset.media === 'video'); break;
+      }
+    }, true);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) resetGesture(); });
+    window.addEventListener('pagehide',resetGesture);
+  }
+  function consumeConsent(camera) {
+    const gesture = permission;
+    permission = null;
+    if (!grouped || !gesture || document.hidden || gesture.until < performance.now() ||
+        camera !== gesture.camera || !live.classList.contains('active')) return false;
+    return gesture.kind === 'voice' ? field('voiceDraft')?.hidden === false :
+      call.dataset.state === 'preparing' && (call.dataset.media === 'video') === (camera || gesture.kind === 'screen');
+  }
+  // An action may be sent once from a fresh native chat tap. A restored
+  // Activity or a late connection never starts a call, capture or picker.
+  function openAction(action, remaining) {
+    if (!grouped || used || document.hidden || !Number.isFinite(remaining) || remaining <= 0 ||
+        !['INBOX','AUDIO','VIDEO','SCREEN','VOICE','FILE'].includes(action)) return;
+    used = true;
+    const banner = field('actionNotice');
+    live.dataset.action = action;
+    const until = performance.now() + Math.min(12000,remaining);
+    function run() {
+      if (document.hidden) return;
+      if (performance.now() >= until) {
+        banner.hidden = false;
+        banner.textContent = 'Связь изменилась. Вернитесь в чат и повторите действие.';
+        return;
+      }
+      if (live.classList.contains('active')) {
+        // Never answer or accept on behalf of the recipient, including when
+        // a peer's incoming event raced a local tap.
+        if (call.dataset.state === 'ringing' || field('bulkPanel')?.dataset.phase === 'incoming' ||
+            field('ofAccept')?.hidden === false || field('acceptedMedia')?.hidden === false) {
+          live.dataset.action = 'INBOX';
+          banner.hidden = true;
+          return;
+        }
+        if (action === 'SCREEN') {
+          const button = field('callDesk');
+          if (button && !button.hidden && !button.disabled && call.dataset.state === 'idle' && window.OrbitStartScreenCall) {
+            banner.hidden = true;
+            scope('screen',false);
+            window.OrbitStartScreenCall();
+            return;
+          }
+        } else if (action === 'AUDIO' || action === 'VIDEO') {
+          const video = action === 'VIDEO';
+          const button = field(video ? 'callVideo' : 'callAudio');
+          if (button && !button.hidden && !button.disabled && call.dataset.state === 'idle') {
+            banner.hidden = true;
+            scope('call',video);
+            button.click();
+            return;
+          }
+        } else if (action === 'VOICE') {
+          const button = field('voiceNote');
+          if (button && !button.hidden && !button.disabled) {
+            banner.hidden = true;
+            if (window.OrbitStartVoice) {scope('voice',false); void window.OrbitStartVoice();}
+            return;
+          }
+        } else if (action === 'FILE') {
+          const button = field('bulkChoose');
+          if (button && !button.disabled && button.dataset.session && !button.dataset.id) {
+            banner.hidden = true;
+            window.OrbitExport.bulkChoose(button.dataset.session);
+            return;
+          }
+          if (field('bulkLegacy')?.getClientRects().length) {banner.hidden = true; return;}
+        }
+      }
+      delayed = setTimeout(run,120);
+    }
+    run();
+  }
+  let projection = null;
+  function awaitingProjection(id) {
+    return !!projection && projection.id === id && !document.hidden &&
+      call.dataset.state === 'connected' && call.dataset.media === 'video';
+  }
+  function stopProjection() {
+    const run = projection;
+    if (!run) return;
+    projection = null;
+    clearTimeout(run.timeout);
+    run.frames.update(false);
+    run.reject(new DOMException('Projection stopped','NotAllowedError'));
+    window.OrbitProjection.stop(run.id);
+  }
+  function projectionResult(id, approved) {
+    const run = projection;
+    if (!run || run.id !== id) return;
+    if (!approved || !awaitingProjection(id)) {
+      const track = run.track;
+      stopProjection();
+      track?.dispatchEvent(new Event('ended'));
+      return;
+    }
+    clearTimeout(run.timeout);
+    run.frames.update(true);
+  }
+  function captureProjection() {
+    return new Promise((resolve,reject) => {
+      if (!grouped || projection || !window.OrbitProjection || document.hidden ||
+          call.dataset.state !== 'connected' || call.dataset.media !== 'video') {
+        reject(new DOMException('Projection unavailable','NotAllowedError'));
+        return;
+      }
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2,'0')).join('');
+      const run = projection = {id, reject};
+      run.frames = new CallProjection(track => {
+        if (projection !== run || !track) return;
+        run.track = track;
+        resolve(new MediaStream([track]));
+      }, () => projectionResult(id,false));
+      run.timeout = setTimeout(() => projectionResult(id,false), 60000);
+      window.OrbitProjection.request(id);
+    });
+  }
+  if (grouped) window.addEventListener('pagehide',stopProjection);
   window.OrbitMobilePanel = {
+    captureProjection,stopProjection,awaitingProjection,projectionResult,
+    openAction,consumeConsent,
     seen,
     send(recipient, data) {
       if (!pair || pair !== recipient || !valid(data)) return;

@@ -219,16 +219,15 @@ def record(page, phone):
     phone.locate("Идёт запись .*")
     phone.tap("Остановить")
     phone.locate("Прослушайте перед отправкой")
-    if page.is_visible("#ofAccept"):
+    if page.is_visible("#playVoice"):
         raise RuntimeError("Premature delivery before offer")
-    phone.tap("Предложить")
-    page.wait_for_selector("#ofAccept:visible")
-    if page.is_visible("#previewAccepted") or page.is_visible("#ofSave"):
+    phone.tap("Отправить")
+    page.wait_for_selector("#playVoice:visible")
+    if page.is_visible("#acceptedMedia audio") or page.is_visible("#ofSave"):
         raise RuntimeError("Media arrived before approval")
-    page.click("#ofAccept")
-    page.click("#previewAccepted")
+    page.click("#playVoice")
     expect(page, "document.querySelector('#acceptedMedia audio')?.currentTime > .1")
-    page.click("#ofClear")
+    page.click("#acceptedMedia .voiceDismiss")
     print("PASS phone voice draft, explicit offer, PC consent, playback", flush=True)
 
 
@@ -240,12 +239,8 @@ def return_voice(page, phone):
     page.click("#draftOffer")
     expect(page, "document.querySelector('#ofStatus').innerText.includes('Ждём решения')")
     time.sleep(1.7)
-    incoming = phone.locate("Принять")
-    if any("Прослушать" in phone.names(x) for x in phone.ui()):
-        raise RuntimeError("Audio preview before approval")
-    phone.tap(incoming)
-    phone.tap(phone.reveal("Прослушать"))
-    expect(page, "document.querySelector('#ofStatus').innerText.includes('подтвердил SHA-256')")
+    phone.tap(phone.locate(".*Слушать"))
+    expect(page, "document.querySelector('#ofStatus').innerText.includes('Голосовое доставлено')")
     # The AOSP test image has no sound device. A short clip can reach its
     # end before the accessibility dump. Check non-zero decoded timing in
     # the native player, not the instantaneous label of its play/pause button.

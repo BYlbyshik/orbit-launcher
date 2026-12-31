@@ -15,9 +15,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -78,6 +80,33 @@ func contactHTTPDo(ctx context.Context, client *http.Client, address string, bod
 		}
 		method = http.MethodPost
 	}
+	health := body == nil && strings.HasSuffix(address, "/v1/health")
+	for attempt := 0; ; attempt++ {
+		var acquired atomic.Bool
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { acquired.Store(true) }}
+		try := httptrace.WithClientTrace(ctx, trace)
+		var cancel context.CancelFunc
+		if health {
+			try, cancel = context.WithTimeout(try, 7*time.Second)
+		}
+		data, err := contactHTTPAttempt(try, client, method, address, body)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil || err == errContactBusy {
+			return data, err
+		}
+		// Once a connection was assigned even a timed-out GET may have
+		// consumed mail. Only the read-only health check is safe to repeat.
+		var ne net.Error
+		if attempt != 0 || ctx.Err() != nil || (!health && acquired.Load()) || !errors.As(err, &ne) || !ne.Timeout() {
+			return nil, errContactHTTP
+		}
+	}
+}
+
+// Raw network errors never leave contactHTTPDo.
+func contactHTTPAttempt(ctx context.Context, client *http.Client, method, address string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
 	if err != nil {
 		return nil, errContactHTTP
@@ -88,7 +117,7 @@ func contactHTTPDo(ctx context.Context, client *http.Client, address string, bod
 	req.Header.Set("Cache-Control", "no-store")
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, errContactHTTP
+		return nil, err
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
@@ -99,7 +128,10 @@ func contactHTTPDo(ctx context.Context, client *http.Client, address string, bod
 	case http.StatusOK:
 		if body == nil {
 			data, err := io.ReadAll(io.LimitReader(res.Body, contactMax+1))
-			if err == nil && len(data) > 0 && len(data) <= contactMax {
+			if err != nil {
+				return nil, err
+			}
+			if len(data) > 0 && len(data) <= contactMax {
 				return data, nil
 			}
 		}
@@ -108,7 +140,7 @@ func contactHTTPDo(ctx context.Context, client *http.Client, address string, bod
 }
 
 func contactHealth(parent context.Context, client *http.Client, origin string) error {
-	ctx, cancel := context.WithTimeout(parent, 7*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 14*time.Second)
 	defer cancel()
 	b, err := contactHTTPDo(ctx, client, origin+"/v1/health", nil)
 	if err != nil {

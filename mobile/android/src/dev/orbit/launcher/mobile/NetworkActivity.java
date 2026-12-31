@@ -40,7 +40,6 @@ import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -359,16 +358,19 @@ public final class NetworkActivity extends Activity {
         if (page.equals("home")) signature.append('/').append(NetworkSession.array(s, "Offers")).append(session.messageVersion)
                 .append(session.discovery.isPublishing()).append(session.discovery.busy())
                 .append(s.optBoolean("CanInvite")).append(s.optBoolean("NeedsApproval"))
-                .append(NetworkSession.array(s, "Forgotten"));
+                .append(NetworkSession.array(s, "Forgotten")).append(s.optBoolean("DirectoryReady"))
+                .append(NetworkSession.array(s, "Directory")).append(s.optBoolean("Share"));
         coordinationUi.signature(signature);
         var members = NetworkSession.array(s, "Members");
         for (int i = 0; i < members.length(); i++) {
             var m = members.optJSONObject(i);
             if (m == null) continue;
             signature.append('|').append(m.optString("ID")).append(m.optString("Name")).append(m.optString("Ticket"))
-                    .append(m.optBoolean("Linked")).append(m.optBoolean("Allowed")).append(m.optBoolean("Remote")).append(m.optBoolean("Active"))
+                    .append(m.optBoolean("Linked")).append(m.optString("Phase")).append(m.optBoolean("Allowed")).append(m.optBoolean("Remote")).append(m.optBoolean("Active"))
                     .append(m.optBoolean("MediaReady")).append(m.optBoolean("IncomingCall")).append(m.optBoolean("IncomingFile"))
-                    .append(m.optBoolean("Approved")).append(m.optBoolean("CanRevoke")).append(m.optBoolean("Founder"));
+                    .append(m.optBoolean("Approved")).append(m.optBoolean("CanRevoke")).append(m.optBoolean("Founder"))
+                    .append(m.optBoolean("CanRequestVPN")).append(m.optString("VPNRequest"))
+                    .append(m.optBoolean("VPNRequested")).append(m.optString("VPNReply"));
             coordinationUi.memberSignature(signature, m);
         }
         return signature.toString();
@@ -640,96 +642,231 @@ public final class NetworkActivity extends Activity {
             body.addView(hint("После сверки собеседники появятся в «Чатах». VPN каждый включает отдельно."));
             return;
         }
-        var members = NetworkSession.array(s, "Members");
-        var forgotten = NetworkSession.array(s, "Forgotten");
-        var seenNames = new HashSet<String>();
-        var repeated = new HashSet<String>();
-        for (var list : new org.json.JSONArray[]{members,forgotten}) {
-            for (int i = 0; i < list.length(); i++) {
-                var member = list.optJSONObject(i);
-                if (member == null) continue;
-                String name = member.optString("Name").trim().toLowerCase(Locale.ROOT);
-                if (!seenNames.add(name)) repeated.add(name);
-            }
-        }
-        body.addView(title("Участники   ·   " + (1 + members.length() + forgotten.length())));
-        body.addView(hint(owner ? "Вы управляете составом сети. Доступ по VPN каждый даёт отдельно." :
-                "Новых участников приглашает администратор. С уже принятыми можно связаться и без него."));
-        if (members.length() == 0 && forgotten.length() == 0)
-            body.addView(hint("Пока здесь только вы. Обменяйтесь кодами с другом и выберите доступ на каждом устройстве."));
-        for (int i = 0; i < members.length(); i++) {
-            var m = members.optJSONObject(i);
-            if (m == null) continue;
-            String id = m.optString("ID");
-            boolean linked = m.optBoolean("Linked"), approved = m.optBoolean("Approved");
-            String route = !linked || !approved ? null : m.optBoolean("Active") ? "VPN активен" : "Orbit Network";
-            var notes = new java.util.ArrayList<String>();
-            if (m.optBoolean("Founder")) notes.add("Администратор");
-            if (!approved) notes.add("Нужна повторная сверка");
-            else if (!linked) notes.add("Нет соединения");
-            if (m.optBoolean("Allowed") && !m.optBoolean("Active")) notes.add("VPN разрешён");
-            if (repeated.contains(m.optString("Name").trim().toLowerCase(Locale.ROOT))) notes.add("ID " + tag(id));
-            var card = card();
-            person(card, m.optString("Name"), String.join("  ·  ",notes), linked && approved, route);
-            coordinationUi.memberNote(card, m);
-            int unread = session.unread.getOrDefault(id, 0);
-            var chat = button("Чат" + (unread == 0 ? "" : "   ·   " + unread),true,() -> openChat(id));
-            if (approved && (linked || session.messages.containsKey(id))) {
-                card.addView(row(chat, button("Доступ",false,() -> memberMenu(m))));
-            } else {
-                card.addView(row(button("Связаться",true,() -> {
-                    if (approved) recoveryMenu(m); else prepareOffer(id);
-                }),
-                        button("Доступ",false,() -> memberMenu(m))));
-            }
-            body.addView(card);
-        }
-        for (int i = 0; i < forgotten.length(); i++) {
-            var m = forgotten.optJSONObject(i);
-            if (m == null || !owner || !m.optBoolean("CanRevoke") || m.optBoolean("Founder")) continue;
-            var card = card();
-            person(card, m.optString("Name"), "Забыто на телефоне   ·   ID " + tag(m.optString("ID")), false);
-            card.addView(row(button("Связаться", false, () -> prepareOffer(m.optString("ID"))),
-                    danger("Исключить", () -> revoke(m))));
-            body.addView(card);
-        }
-        var offers = NetworkSession.array(state(), "Offers");
-        for (int i = 0; i < offers.length(); i++) {
-            var offer = offers.optJSONObject(i);
-            if (offer == null || offer.optString("Peer").isEmpty() || offer.optString("Ticket").isEmpty() ||
-                    offer.optString("Run").isEmpty()) continue;
-            var proposal = card();
-            proposal.addView(label(offer.optString("Alias") + " хочет подключиться", 18, PAPER, true));
-            proposal.addView(hint("Общий участник " + offer.optString("ViaName") +
-                    " увидит адреса подключения при обмене кодами. Затем сверьте код с собеседником лично."));
-            proposal.addView(row(button("Принять", true, () -> reply(offer, true)),
-                    button("Отклонить", false, () -> reply(offer, false))));
-            body.addView(proposal);
-        }
-        var known = NetworkSession.array(state(),"Hints");
-        if (known.length() > 0) {
-            var hints = card();
-            hints.addView(title("Знакомые участников"));
-            hints.addView(hint("Доступ откроется только после личной сверки."));
-            for (int i=0; i<known.length(); i++) {
-                var h = known.optJSONObject(i);
-                if (h == null || h.optString("ID").isEmpty()) continue;
-                String nickname = h.optString("Alias");
-                String id = h.optString("ID"), ticket = h.optString("Ticket");
-                if (!ticket.isEmpty() && !h.optString("Via").isEmpty()) {
-                    hints.addView(button("Связаться с " + nickname, false, () -> ask("Пригласить " + nickname + "?",
-                            "Общий участник " + h.optString("ViaName") +
-                            " передаст коды и увидит адреса подключения. После обмена нужна личная сверка.",
-                            "Отправить", () -> send(session.command("bridge-offer", "Peer", id, "Ticket", ticket), null))));
-                } else hints.addView(button("Пригласить " + nickname, false, () -> prepareOffer(id)));
-            }
-            body.addView(hints);
-        }
+        showParticipants(s, owner);
         body.addView(button(OrbitChatPeers.paired() ? "Чат с другом вне сети" : "Подключить друга вне этой сети",
                 false, () -> MobileConnections.open(this, false, null)));
         body.addView(button("Отключиться",false,() -> ask("Отключиться от сети?",
                 "Текущие соединения закроются. Адрес и права участников сохранятся на телефоне.",
                 "Отключиться",() -> { session.close(); finish(); })));
+    }
+
+    // Directory handles exist only for this administrator session. Nothing in
+    // this projection is a route, a chat identity or a permission.
+    private void showParticipants(JSONObject s, boolean owner) {
+        var roster = new NetworkRoster<JSONObject>(s.optString("Self"));
+        boolean founderOnline = false, currentAdmin = false;
+        var members = NetworkSession.array(s, "Members");
+        for (int i = 0; i < members.length(); ++i) {
+            var m = members.optJSONObject(i);
+            if (m == null) continue;
+            roster.add(NetworkRoster.Kind.MEMBER, m.optString("ID"), m.optString("Name"), m);
+            if (m.optBoolean("Founder") && m.optBoolean("Approved") && reachable(m)) {
+                founderOnline = true;
+                currentAdmin = m.optBoolean("CanRequestVPN");
+            }
+        }
+        if (owner) {
+            var forgotten = NetworkSession.array(s, "Forgotten");
+            for (int i = 0; i < forgotten.length(); ++i) {
+                var m = forgotten.optJSONObject(i);
+                if (m != null && m.optBoolean("CanRevoke") && !m.optBoolean("Founder"))
+                    roster.add(NetworkRoster.Kind.FORGOTTEN, m.optString("ID"), m.optString("Name"), m);
+            }
+        }
+        var offers = NetworkSession.array(s, "Offers");
+        for (int i = 0; i < offers.length(); ++i) {
+            var m = offers.optJSONObject(i);
+            if (m != null && !m.optString("Ticket").isEmpty() && !m.optString("Run").isEmpty())
+                roster.add(NetworkRoster.Kind.OFFER, m.optString("Peer"), m.optString("Alias"), m);
+        }
+        var hints = NetworkSession.array(s, "Hints");
+        for (int i = 0; i < hints.length(); ++i) {
+            var m = hints.optJSONObject(i);
+            if (m != null) roster.add(NetworkRoster.Kind.HINT, m.optString("ID"), m.optString("Alias"), m);
+        }
+        boolean directory = !owner && founderOnline && s.optBoolean("DirectoryReady");
+        if (directory) {
+            var entries = NetworkSession.array(s, "Directory");
+            for (int i = 0; i < entries.length(); ++i) {
+                var m = entries.optJSONObject(i);
+                if (m != null) roster.add(NetworkRoster.Kind.DIRECTORY, m.optString("Handle"), m.optString("Name"), m);
+            }
+        }
+        body.addView(title("Участники   ·   " + (1 + roster.entries().size())));
+        if (owner) {
+            body.addView(hint(roster.entries().isEmpty() ? "Пригласите друга в сеть и сверьте код." :
+                    "Вы управляете составом сети. Доступ по VPN каждый даёт отдельно."));
+        } else if (directory) {
+            body.addView(hint("Чтобы начать чат, отправьте запрос и сверьте код. VPN подключается отдельно."));
+        } else if (!founderOnline) {
+            body.addView(hint("Администратор не на связи. Ваши подтверждённые связи работают без него."));
+        } else if (currentAdmin) {
+            body.addView(hint("Получаем список участников от администратора…"));
+        } else {
+            body.addView(hint("Для полного списка обновите Orbit у администратора. В старой версии другие участники могут включить показ имени и адреса в настройках сети."));
+        }
+
+        for (var entry : roster.entries()) {
+            var m = entry.value;
+            var card = card();
+            String name = entry.name.isEmpty() ? "Участник сети" : entry.name;
+            switch (entry.kind) {
+                case MEMBER:
+                    directParticipant(card, m, roster.repeated(entry.name));
+                    break;
+                case FORGOTTEN:
+                    person(card, name, "Забыто на телефоне   ·   ID " + tag(m.optString("ID")), false);
+                    card.addView(row(button("Связаться", false, () -> prepareOffer(m.optString("ID"))),
+                            danger("Исключить", () -> revoke(m))));
+                    break;
+                case OFFER:
+                    person(card, name, "Хочет начать чат", false);
+                    card.addView(hint("Участник «" + m.optString("ViaName") +
+                            "» передаст коды и увидит адреса подключения. Сверьте код с собеседником лично."));
+                    card.addView(row(button("Принять", true, () -> reply(m, true)),
+                            button("Отклонить", false, () -> reply(m, false))));
+                    break;
+                case HINT:
+                    String id = m.optString("ID"), ticket = m.optString("Ticket");
+                    boolean bridge = !ticket.isEmpty() && !m.optString("Via").isEmpty();
+                    person(card, name, bridge ? "Через «" + m.optString("ViaName") + "»" : "Нет прямой связи", false);
+                    if (bridge) {
+                        card.addView(button("Запросить чат", false, () -> ask("Начать чат с «" + name + "»?",
+                                "Участник «" + m.optString("ViaName") +
+                                "» передаст коды и увидит адреса подключения. Затем сверьте код с собеседником лично.",
+                                "Отправить", () -> send(session.command("bridge-offer", "Peer", id, "Ticket", ticket), null))));
+                    } else card.addView(button("Связаться по коду", false, () -> prepareOffer(id)));
+                    break;
+                case DIRECTORY:
+                    directoryParticipant(card, m, name);
+                    break;
+            }
+            body.addView(card);
+        }
+    }
+
+    private static boolean reachable(JSONObject member) {
+        return member.optBoolean("Linked") && !"recovering".equals(member.optString("Phase"));
+    }
+
+    private void directParticipant(LinearLayout card, JSONObject m, boolean duplicate) {
+        String id = m.optString("ID");
+        boolean linked = reachable(m), approved = m.optBoolean("Approved");
+        String route = !linked || !approved ? null : m.optBoolean("Active") ? "VPN активен" : "Orbit Network";
+        var notes = new ArrayList<String>();
+        if (m.optBoolean("Founder")) notes.add("Администратор");
+        if (!approved) notes.add("Нужна повторная сверка");
+        else if ("recovering".equals(m.optString("Phase"))) notes.add("Восстанавливаем связь…");
+        else if (!linked) notes.add("Нет соединения");
+        if (m.optBoolean("Allowed") && !m.optBoolean("Active")) notes.add("VPN разрешён");
+        if (duplicate) notes.add("ID " + tag(id));
+        person(card, m.optString("Name"), String.join("  ·  ",notes), linked && approved, route);
+        coordinationUi.memberNote(card, m);
+        int unread = session.unread.getOrDefault(id, 0);
+        var primary = approved && (linked || session.messages.containsKey(id))
+                ? button("Чат" + (unread == 0 ? "" : "   ·   " + unread),true,() -> openChat(id))
+                : button("Связаться",true,() -> { if (approved) recoveryMenu(m); else prepareOffer(id); });
+        card.addView(row(primary, button("Доступ",false,() -> memberMenu(m))));
+        vpnRequest(card, m, false);
+    }
+
+    private static NetworkRoster.Request introduction(JSONObject m) {
+        return NetworkRoster.introduction(m.optBoolean("Online"), m.optBoolean("CanRequest"), m.optString("Ticket"),
+                m.optString("Run"), m.optBoolean("Incoming"), m.optBoolean("Outgoing"));
+    }
+
+    private void directoryParticipant(LinearLayout card, JSONObject m, String name) {
+        var request = introduction(m);
+        String note;
+        switch (request) {
+            case ACCEPT: note = "Хочет начать чат"; break;
+            case WAIT: note = "Ждём ответ на запрос"; break;
+            default: note = m.optBoolean("Online") ? "В сети   ·   Нет прямой связи" : "Не в сети";
+        }
+        if (m.optString("Name").trim().isEmpty()) note += "   ·   Имя скрыто";
+        person(card, name, note, false);
+        if (request == NetworkRoster.Request.ACCEPT) {
+            card.addView(row(button("Принять", true, () -> introductionConsent(m, name, false)),
+                    button("Отклонить", false, () -> introductionAction(m, "directory-decline"))));
+        } else if (request == NetworkRoster.Request.WAIT) {
+            card.addView(button("Отменить запрос", false, () -> introductionAction(m, "directory-decline")));
+        } else if (request == NetworkRoster.Request.ASK) {
+            card.addView(button("Запросить чат", false, () -> introductionConsent(m, name, true)));
+        } else if (m.optBoolean("Online") && !m.optBoolean("CanRequest")) {
+            card.addView(hint("Попросите участника обновить Orbit или обменяйтесь кодами вручную."));
+            card.addView(button("Получить код для участника", false, () -> prepareOffer("")));
+        }
+    }
+
+    private void introductionConsent(JSONObject m, String name, boolean initiate) {
+        ask(initiate ? "Запросить чат?" : "Принять запрос на чат?",
+                name + "\n\nПосле обоюдного согласия вы откроете друг другу имена и адреса подключения. Администратор передаст приглашение и увидит адреса. Сверьте код лично. VPN останется выключенным.",
+                initiate ? "Отправить запрос" : "Принять", () -> introductionAction(m, initiate ? "directory-request" : "directory-accept"));
+    }
+
+    private void introductionAction(JSONObject m, String action) {
+        String handle = m.optString("Handle"), ticket = m.optString("Ticket"), run = m.optString("Run");
+        var entries = NetworkSession.array(state(), "Directory");
+        for (int i = 0; valid() && state().optBoolean("DirectoryReady") && i < entries.length(); i++) {
+            var now = entries.optJSONObject(i);
+            if (now == null || !handle.equals(now.optString("Handle")) || !ticket.equals(now.optString("Ticket")) ||
+                    !run.equals(now.optString("Run")) || !m.optString("Name").equals(now.optString("Name")) ||
+                    introduction(now) != introduction(m)) continue;
+            send(session.command(action, "Peer", handle, "Ticket", ticket, "Session", run), null);
+            return;
+        }
+        notice("Список изменился. Откройте карточку заново.");
+    }
+
+    private static NetworkRoster.Request vpnState(JSONObject m) {
+        return NetworkRoster.vpn(m.optBoolean("Approved"), reachable(m), m.optString("Ticket"),
+                m.optBoolean("CanRequestVPN"), m.optString("VPNRequest"), m.optBoolean("VPNRequested"),
+                m.optString("VPNReply"));
+    }
+
+    private void vpnRequest(LinearLayout card, JSONObject m, boolean menu) {
+        var request = vpnState(m);
+        switch (request) {
+            case NONE: return;
+            case ACCEPT:
+                card.addView(label("Запрос на доступ по VPN", 15, MINT, true));
+                card.addView(hint("Этот участник просит доступ к сетевым службам телефона."));
+                card.addView(row(button("Разрешить", true, () -> ask("Разрешить доступ по VPN?",
+                                "Участник «" + m.optString("Name") +
+                                "» сможет подключаться к сетевым службам телефона через VPN. Разрешение действует только для него. Каждый включает VPN отдельно.",
+                                "Разрешить", () -> vpnAction(m, "vpn-accept"))),
+                        button("Отклонить", false, () -> { dismiss(); vpnAction(m, "vpn-decline"); })));
+                return;
+            case WAIT:
+                card.addView(hint("Запрос VPN отправлен. Ждём ответ."));
+                return;
+            case ACCEPTED:
+                if (!m.optBoolean("Active")) card.addView(hint(m.optBoolean("Allowed") ?
+                        "Друг разрешил VPN. Включите VPN на обоих устройствах." :
+                        "Друг разрешил VPN. Выберите «Доступ», чтобы разрешить его со своей стороны."));
+                return;
+            case DECLINED: card.addView(hint("Друг отклонил запрос VPN.")); break;
+            case EXPIRED: card.addView(hint("Срок запроса VPN истёк.")); break;
+            default: break;
+        }
+        if (menu && m.optBoolean("CanRequestVPN") && !m.optBoolean("Active")) {
+            card.addView(button("Запросить VPN у друга", true, () -> ask("Запросить VPN?",
+                    "Участник «" + m.optString("Name") +
+                    "» получит запрос на доступ к своему устройству. Запрос не открывает доступ к этому телефону и не запускает VPN.",
+                    "Отправить запрос", () -> vpnAction(m,"vpn-request"))));
+        }
+    }
+
+    private void vpnAction(JSONObject m, String action) {
+        String id = m.optString("ID"), ticket = m.optString("Ticket"), nonce = m.optString("VPNRequest");
+        var now = approvedMember(id);
+        if (!valid() || now == null || ticket.isEmpty() || !ticket.equals(now.optString("Ticket")) ||
+                !nonce.equals(now.optString("VPNRequest")) || vpnState(now) != vpnState(m) ||
+                !now.optString("Name").equals(m.optString("Name"))) {
+            notice("Соединение или запрос изменились. Откройте карточку заново.");
+            return;
+        }
+        send(session.command(action, "Peer", id, "Ticket", ticket, "Session", nonce), null);
     }
 
     private void reply(JSONObject offer, boolean accept) {
@@ -776,12 +913,13 @@ public final class NetworkActivity extends Activity {
         boolean allowed = member.optBoolean("Allowed");
         var card = card();
         person(card, member.optString("Name"), "ID " + tag(id) + (member.optBoolean("Founder") ? "  ·  Администратор" : ""),
-                member.optBoolean("Linked"));
+                reachable(member));
         if (member.optBoolean("Approved")) {
             card.addView(hint(allowed ? "VPN разрешён. Можно открыть один HTTP-сервис или включить VPN всей сети на главном экране." :
                     "Orbit Network без VPN. Разрешите VPN для этого участника, чтобы выбрать частичный или полный режим."));
+            vpnRequest(card, member, true);
             if (allowed)
-                card.addView(button("Использовать Orbit Network", true, () -> {
+                card.addView(button("Запретить VPN для участника", false, () -> {
                     dismiss();
                     send(session.command("vpn-off", "Peer", id, "Ticket", ticket), null);
                 }));
@@ -789,7 +927,7 @@ public final class NetworkActivity extends Activity {
                     "Когда вы оба включите VPN, участник «" + member.optString("Name") +
                             "» получит доступ к сетевым службам телефона. Частичный режим открывает только выбранную службу ПК в браузере телефона.",
                     "Разрешить", () -> send(session.command("vpn-on", "Peer", id, "Ticket", ticket), null))));
-            if (allowed && member.optBoolean("Linked") && !NetworkVpnService.inUse() && state().optJSONObject("Port") == null)
+            if (allowed && reachable(member) && !NetworkVpnService.inUse() && state().optJSONObject("Port") == null)
                 card.addView(button("Частичный VPN  ·  Открыть порт", true, () -> portSetup(member)));
             if (allowed && NetworkVpnService.inUse()) card.addView(hint("Для частичного режима сначала выключите полный VPN Orbit."));
             if (member.optBoolean("Active"))
@@ -955,7 +1093,8 @@ public final class NetworkActivity extends Activity {
             card.addView(hint("Контакты онлайн увидят название сети и смогут запросить вход. Выбор сохраняется сразу."));
         }
         if (edit && !state().optBoolean("NeedsApproval")) coordinationUi.startup(card);
-        var share = alias == null ? null : option(card,"Показывать имя и IP сети знакомым участников",state().optBoolean("Share"));
+        var share = alias == null ? null : option(card,"Показывать моё имя и адрес Orbit другим участникам",state().optBoolean("Share"));
+        if (share != null) card.addView(hint("Если выключено, в общем списке ваше имя скрыто до взаимного согласия на чат."));
         card.addView(button(create ? "Создать сеть" : edit ? "Сохранить" : "Подготовить ответ",true, () -> {
             String nickname = alias == null ? state().optString("Alias") : alias.getText().toString().trim();
             String title = name == null ? "" : name.getText().toString().trim();

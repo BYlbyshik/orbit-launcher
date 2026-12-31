@@ -91,6 +91,11 @@ func (g *groupService) removeBridge(p *groupPeer) {
 		if progress.answering && !progress.sent {
 			g.sendBridge(progress.offer, "decline", "")
 		}
+		o := progress.offer
+		if via := g.peers[o.Ticket]; via != nil && g.privateIntroduction(via, o.Peer, o.Run) {
+			via.sendDirectory(directorySignal{Kind: "end", Handle: directoryHandle(via.token, o.Peer), Run: o.Run})
+			via.finishIntroduction(via.token, o.Peer, o.Run)
+		}
 	}
 }
 
@@ -146,7 +151,7 @@ func (p *groupPeer) sendBridge(s bridgeSignal) bool {
 
 func (g *groupService) sendBridge(offer bridgeOffer, kind, code string) bool {
 	via := g.peers[offer.Ticket]
-	if !via.connected() || via.remote.ID != offer.Via || !g.profile.Self.Share {
+	if !via.connected() || via.remote.ID != offer.Via || !g.profile.Self.Share && !g.privateIntroduction(via, offer.Peer, offer.Run) {
 		return false
 	}
 	return via.sendBridge(bridgeSignal{Room: g.profile.Room, From: g.profile.Self.ID, To: offer.Peer, Via: offer.Via, Run: offer.Run, Kind: kind, Code: code})
@@ -207,7 +212,7 @@ func (g *groupService) progressBridge(out *groupPending) {
 		return
 	}
 	offer := step.offer
-	if !step.sent && (!time.Now().Before(offer.expiry) || !g.profile.Self.Share || !g.peers[offer.Ticket].connected()) {
+	if !step.sent && (!time.Now().Before(offer.expiry) || !g.profile.Self.Share && !g.privateIntroduction(g.peers[offer.Ticket], offer.Peer, offer.Run) || !g.peers[offer.Ticket].connected()) {
 		p.bridge = nil
 		g.issue = "Посредник недоступен. Можно передать код вручную."
 		return
@@ -228,6 +233,9 @@ func (g *groupService) progressBridge(out *groupPending) {
 			return
 		}
 		step.sent = true
+		if via := g.peers[offer.Ticket]; step.answering && via != nil {
+			via.finishIntroduction(via.token, offer.Peer, offer.Run)
+		}
 	}
 	out.Bridged = true
 	out.ViaName = offer.ViaName
@@ -256,7 +264,7 @@ func (g *groupService) receiveBridge(p *groupPeer, event extensionEvent) {
 	case "offer", "answer":
 		var ok bool
 		card, ok = readGroupCard(s.Code, s.Kind == "offer")
-		if !ok || card.Name != g.profile.Name || card.Target != s.To || card.Sender.ID != s.From || !card.Sender.Share ||
+		if !ok || card.Name != g.profile.Name || card.Target != s.To || card.Sender.ID != s.From ||
 			card.Room != g.profile.Room || card.Founder != g.profile.Founder || card.Subnet != g.profile.Subnet {
 			return
 		}
@@ -273,10 +281,10 @@ func (g *groupService) receiveBridge(p *groupPeer, event extensionEvent) {
 	now := time.Now()
 	g.pruneBridge(now)
 	if s.Via == g.profile.Self.ID {
-		// At most one hop. The relay can only join two currently visible
-		// neighbours. A replacement ticket cannot finish an earlier request.
+		// At most one hop, with public visibility or one mutually agreed
+		// introduction. New tickets cannot complete an earlier request.
 		to := g.member(s.To)
-		if p.remote.ID != s.From || !p.remote.Share || !to.connected() || !to.remote.Share ||
+		if p.remote.ID != s.From || !to.connected() || (!p.remote.Share || !to.remote.Share) && !g.privateForward(p, to, s) ||
 			(s.Code != "" && p.remote != card.Sender) {
 			return
 		}
@@ -311,14 +319,36 @@ func (g *groupService) receiveBridge(p *groupPeer, event extensionEvent) {
 		}
 		if to.sendBridge(s) {
 			delete(g.bridge.forwarded, s.Run)
+			p.finishIntroduction(p.other, s.To, s.Run)
+			to.finishIntroduction(to.other, s.From, s.Run)
 		}
 		return
 	}
-	if s.To != g.profile.Self.ID || s.Via != p.remote.ID || !g.profile.Self.Share {
+	if s.To != g.profile.Self.ID || s.Via != p.remote.ID {
 		return
 	}
 	h := g.hints[s.From]
-	if h.viaTicket != p.id || !h.capable || (s.Code != "" && card.Sender != h.groupIdentity) {
+	if g.privateIntroduction(p, s.From, s.Run) {
+		key := directoryHandle(p.token, s.From)
+		x := p.directory.pair(key)
+		if x.outgoing != (s.Kind == "decline" || s.Kind == "answer") {
+			return
+		}
+		if s.Kind == "offer" {
+			if !g.startDirectoryBridge(p, card.Sender, s.Run, s.Code) {
+				p.sendDirectory(directorySignal{Kind: "end", Handle: key, Run: s.Run})
+				delete(p.directory.pairs, key)
+			}
+			return
+		}
+		delete(p.directory.pairs, key)
+		if s.Kind == "cancel" {
+			if pending := g.pending; pending != nil && pending.bridge != nil && pending.bridge.offer.Ticket == p.id && pending.bridge.offer.Peer == s.From && pending.bridge.offer.Run == s.Run {
+				g.drop(pending)
+			}
+			return
+		}
+	} else if !g.profile.Self.Share || h.viaTicket != p.id || !h.capable || !h.Share || (s.Code != "" && card.Sender != h.groupIdentity) {
 		return
 	}
 	switch s.Kind {

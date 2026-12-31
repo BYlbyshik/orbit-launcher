@@ -119,7 +119,14 @@ def until(nodes, ready, label, timeout=25):
 
 def pair(left, right):
     nodes = (left, right)
-    left.request("offer")
+    if left.view["Founder"]:
+        left.request("offer")
+    else:
+        # Only the owner may invite new members. Use the existing
+        # authenticated hint to contact this specific admitted member.
+        left.request("offer", reject=True)
+        assert not left.pending and right.uid
+        left.request("offer", peer=right.uid)
     until(nodes, lambda: left.pending.get("Stage") == "offer", "offer")
     right.request("answer", code=left.pending["Code"])
     until(nodes, lambda: right.pending.get("Stage") == "answer", "answer")
@@ -147,7 +154,11 @@ def pair(left, right):
     right.progress("allow", left)
     until(nodes, lambda: left.linked(right) and right.linked(left), "bilateral link")
     for p, q in (nodes, nodes[::-1]):
-        assert p.view["Ready"] and not p.pending and p.row(q)["Address"] == q.view["Address"]
+        # A confirmed new member has chat access. Ready indicates VPN
+        # eligibility, which plain "allow" must no longer grant.
+        row = p.row(q)
+        assert not p.pending and row["Approved"] and row["Address"] == q.view["Address"]
+        assert not p.view["Ready"] and not row["Allowed"] and not row["Remote"]
 
 
 def test(binary):
@@ -183,14 +194,15 @@ def test(binary):
         b.text(c, "01" * 16, "Invalid edge", ticket=wrong_ticket, reject=True)
         assert not c.request()["Messages"] and not a.request()["Messages"]
         saved = [p.identity for p in nodes]
-        print("PASS six independent approvals, incorrect peer and cross-edge ticket rejected", flush=True)
+        print("PASS six independent chat approvals without VPN, incorrect peer and cross-edge ticket rejected", flush=True)
 
         a.close()
         def founder_offline():
             assert b.linked(c) and c.linked(b)
             return not b.linked(a) and not c.linked(a)
         until((b, c), founder_offline, "founder offline", timeout=48)
-        assert b.view["Ready"] and c.view["Ready"]
+        for p, q in ((b, c), (c, b)):
+            assert p.row(q)["Approved"] and not p.view["Ready"] and not p.row(q)["Allowed"]
         b.bind(c, "Fixture_B_to_C")
         c.bind(b, "Fixture_C_to_B")
         until((b, c), lambda: c.row(b)["Binding"] == "Fixture_B_to_C" and
@@ -231,6 +243,7 @@ def test(binary):
                         continue
                     row = p.row(q)
                     assert row["Address"] == q.view["Address"] and not row["Linked"]
+                    assert row["Approved"] and not row["Allowed"]
                     assert row["Phase"] == "offline" and not row["Binding"] and not row["Ticket"]
             time.sleep(.1)
         print("PASS restart retained identities and addresses, no automatic connections", flush=True)
@@ -240,12 +253,12 @@ def test(binary):
         until(nodes, lambda: a.pending.get("Stage") == "offer", "targeted offer")
         c.request("answer", peer=b.uid, code=a.pending["Code"], reject=True)
         assert not c.pending
-        c.request("answer", peer=a.uid, code=a.pending["Code"])
-        until(nodes, lambda: c.pending.get("Stage") == "answer", "different recipient")
-        a.request("finish", code=c.pending["Code"], ticket=a.pending["Ticket"], peer=c.uid, reject=True)
-        assert a.pending["Peer"] == b.uid and not a.view["Ready"] and not c.view["Ready"]
-        b.request()
-        assert not b.pending and not b.view["Ready"]
+        c.request("answer", peer=a.uid, code=a.pending["Code"], reject=True)
+        assert not c.pending and not c.view["Ready"]
+        b.request("answer", peer=a.uid, code=a.pending["Code"])
+        until(nodes, lambda: b.pending.get("Stage") == "answer", "intended recipient")
+        a.request("finish", code=b.pending["Code"], ticket=a.pending["Ticket"], peer=c.uid, reject=True)
+        assert a.pending["Peer"] == b.uid and not a.view["Ready"] and not b.view["Ready"]
         print("PASS a targeted invitation cannot be completed by the third member", flush=True)
 
 

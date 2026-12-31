@@ -127,12 +127,14 @@ def notes(a,b):
         a.click("#"+decision)
         if decision=="draftDiscard":
             assert a.evaluate("voiceDraft.hidden && !document.getElementById('voicePreview')")
-    b.wait_for_selector("#ofAccept:visible")
-    assert b.evaluate("acceptedMedia.hidden && !document.getElementById('previewAccepted')")
-    b.click("#ofAccept")
-    b.click("#previewAccepted")
+    b.wait_for_selector("#playVoice:visible")
+    assert not b.is_visible("#ofAccept") and not b.is_visible("#ofSave")
+    b.evaluate("document.getElementById('playVoice').click()")
+    assert b.evaluate("!document.querySelector('#acceptedMedia audio') && !document.getElementById('playVoice').disabled")
+    b.click("#playVoice")
     expect_js(b,"document.querySelector('#acceptedMedia audio')?.currentTime>0")
-    b.click("#ofClear")
+    assert not b.is_visible("#ofSave") and b.is_enabled("#voiceNote")
+    b.click("#acceptedMedia .voiceDismiss")
     assert b.evaluate("acceptedMedia.hidden && !document.querySelector('#acceptedMedia audio')")
     # Simulate the Android F1 picker with a tiny real PNG.
     import base64

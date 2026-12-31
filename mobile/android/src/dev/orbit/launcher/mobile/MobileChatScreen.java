@@ -245,13 +245,15 @@ final class MobileChatScreen {
         return contact.equals(peer.lanId) && ChatPeerLinks.canRoute(peer.profile, peer.peer, contact);
     }
 
-    private void showMedia() {
+    private void showMedia(GroupConversationActivity.Focus focus) {
         var peer = inbox.peer(conversation);
         if (peer == null || !peer.current() || !verifiedRoute(peer) || ChatPeerLinks.blocked(standalone, peer.profile, peer.peer)) {
             setNotice("Контакт недоступен.");
             return;
         }
-        peer.openMedia(activity);
+        if (recording != null || microphonePending) { setNotice("Сначала завершите запись."); return; }
+        stopVoicePlayback();
+        peer.openMedia(activity, focus);
     }
 
     private void paintRoute() {
@@ -260,11 +262,12 @@ final class MobileChatScreen {
         boolean allowed = conversation.optBoolean("canSend") && (peer == null ||
                 !ChatPeerLinks.blocked(standalone, peer.profile, peer.peer));
         if (localCallButton != null) {
-            localCallButton.setVisibility(network || networkOnly() ? View.GONE : View.VISIBLE);
+            localCallButton.setVisibility(network || networkOnly() || peer != null && peer.media ? View.GONE : View.VISIBLE);
             localCallButton.setEnabled(allowed || conversation.optBoolean("group"));
         }
         if (mediaButton != null) {
             mediaButton.setVisibility(peer != null && (network || peer.media) ? View.VISIBLE : View.GONE);
+            mediaButton.setContentDescription(peer != null && peer.media ? peer.detail : "Позвонить");
             mediaButton.setEnabled(peer != null && allowed && peer.mediaReady);
             mediaButton.setAlpha(mediaButton.isEnabled() ? 1f : .45f);
         }
@@ -292,8 +295,14 @@ final class MobileChatScreen {
             return;
         }
         var menu = new OrbitSheet.Builder(activity).setTitle(selected.optString("name")).setMessage(peer.detail);
-        if (peer.mediaReady && selected.optBoolean("canSend"))
-            menu.add("Звонки и файлы Orbit", OrbitSymbol.AUDIO, this::showMedia);
+        if (peer.mediaReady && selected.optBoolean("canSend")) {
+            if (peer.media) menu.add("Открыть входящее", OrbitSymbol.CHAT, () -> showMedia(GroupConversationActivity.Focus.INBOX));
+            else {
+                menu.add("Аудиозвонок", OrbitSymbol.AUDIO, () -> showMedia(GroupConversationActivity.Focus.AUDIO));
+                menu.add("Видеозвонок", OrbitSymbol.CAMERA, () -> showMedia(GroupConversationActivity.Focus.VIDEO));
+                menu.add("Демонстрация экрана", OrbitSymbol.DISPLAY, () -> showMedia(GroupConversationActivity.Focus.SCREEN));
+            }
+        }
         if (!networkOnly()) {
             menu.add("Локальный контакт", OrbitSymbol.PERSON, () -> localOptions.contact(id));
             if (ChatPeerLinks.manual(peer.profile, peer.peer, id))
@@ -457,9 +466,9 @@ final class MobileChatScreen {
             if (localCallButton != null) localCallButton.setEnabled(conversation == null || callable || conversation.optBoolean("group"));
             if (conversation != null) {
                 if (!conversation.optBoolean("group") && activity.directAvailable) {
-                    mediaButton = activity.button("", false, view -> showMedia());
+                    mediaButton = activity.button("", false, view -> showMedia(GroupConversationActivity.Focus.AUDIO));
                     MobileCallSheet.chip(activity, mediaButton, false);
-                    mediaButton.setContentDescription("Звонки и файлы Orbit");
+                    mediaButton.setContentDescription("Позвонить");
                     header.addView(mediaButton, new LinearLayout.LayoutParams(dp(46), dp(44)));
                     routeLabel = activity.label("", 12, MainActivity.MINT, false);
                     routeLabel.setGravity(Gravity.CENTER_VERTICAL);
@@ -469,7 +478,7 @@ final class MobileChatScreen {
                     routeLabel.setMinHeight(dp(35));
                     routeLabel.setOnClickListener(v -> {
                         var peer = inbox.peer(conversation);
-                        if (peer != null && peer.media) showMedia();
+                        if (peer != null && peer.media) showMedia(GroupConversationActivity.Focus.INBOX);
                         else if (networkOnly() && peer != null && peer.online()) chooseContact(peer);
                         else conversationOptions();
                     });
@@ -761,7 +770,8 @@ final class MobileChatScreen {
             photoThumbnail.setImageBitmap(photo == null ? null : photo.thumbnail);
         }
         removePhoto.setEnabled(!busy);
-        updateVoiceTray(!relay && writable && !preparingAttachment, photo != null, voice, audio, file);
+        boolean canRecord = !relay || inbox.peer(conversation) != null && inbox.peer(conversation).mediaReady;
+        updateVoiceTray(canRecord && writable && !preparingAttachment, photo != null, voice, audio, file);
     }
 
     private void makeVoiceTray(LinearLayout root) {
@@ -794,7 +804,7 @@ final class MobileChatScreen {
     private void updateVoiceTray(boolean writable, boolean photo, byte[] voice, ChatAudioDraft audio, ChatFileDraft file) {
         if (recordVoice == null || voiceTray == null) return;
         boolean capturing = recording != null;
-        recordVoice.setVisibility(capturing || soundAvailable() && !networkOnly() && !viaOrbit(inbox.peer(conversation))
+        recordVoice.setVisibility(capturing || soundAvailable()
                 ? View.VISIBLE : View.GONE);
         recordVoice.setText(capturing ? "■" : "🎙");
         recordVoice.setContentDescription(capturing ? "Закончить запись" : "Записать голосовое сообщение");
@@ -827,6 +837,7 @@ final class MobileChatScreen {
             setNotice("Убери или отправь вложение из другого черновика.");
             return;
         }
+        if (networkOnly() || viaOrbit(inbox.peer(selected))) { showMedia(GroupConversationActivity.Focus.VOICE); return; }
         stopVoicePlayback();
         microphonePending = true;
         updateComposer();
@@ -1282,7 +1293,7 @@ final class MobileChatScreen {
     }
 
     private void chooseAttachment() {
-        if (networkOnly() || viaOrbit(inbox.peer(conversation))) { showMedia(); return; }
+        if (networkOnly() || viaOrbit(inbox.peer(conversation))) { showMedia(GroupConversationActivity.Focus.FILE); return; }
         if (conversation == null || preparingAttachment || recording != null) return;
         String chat = conversation.optString("id");
         var menu = new OrbitSheet.Builder(activity).setTitle("Добавить вложение");

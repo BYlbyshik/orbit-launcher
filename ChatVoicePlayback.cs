@@ -23,7 +23,7 @@ sealed class ChatVoicePlayback : IDisposable
 
     internal ChatVoicePlayback() => timer.Tick += (_, _) => Stop();
 
-    internal async Task Toggle(object key, Func<VoiceClip> load, CancellationToken token)
+    internal async Task Toggle(object key, Func<VoiceClip> load, CancellationToken token, Func<bool>? stillWanted = null)
     {
         bool alreadySelected = Selected(key);
         Stop();
@@ -36,6 +36,7 @@ sealed class ChatVoicePlayback : IDisposable
         {
             byte[] wav = await Task.Run(() => SoftenVoice(load(), token), token);
             if (version != request || token.IsCancellationRequested) return;
+            if (stillWanted?.Invoke() == false) { Stop(); return; }
 
             source = new MemoryStream(wav, writable: false);
             player = new SoundPlayer(source);

@@ -48,6 +48,26 @@ import lab.orbit.net.Lab;
 public class TransportActivity extends Activity {
     private final boolean grouped = this instanceof GroupConversationActivity;
     private String memberTicket = "";
+    private GroupConversationActivity.Focus pendingAction;
+    private long gestureDeadline;
+
+    String verifiedMemberTicket() {
+        var group = NetworkSession.current();
+        return grouped && group != null && group.hasPeer(getIntent().getStringExtra("profile"),
+                getIntent().getStringExtra("peer"), memberTicket, true) ? memberTicket : "";
+    }
+
+    private void fitChatSheet() {
+        var cfg = getResources().getConfiguration();
+        var window = getWindow();
+        window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        int height = cfg.screenHeightDp;
+        String focus = getIntent().getStringExtra("mediaFocus");
+        boolean video = "VIDEO".equals(focus) || "SCREEN".equals(focus) || "INBOX".equals(focus);
+        window.setLayout(dp(Math.min(600, cfg.screenWidthDp)), dp(Math.min(height,
+                Math.max(298, Math.round(height * (video ? .84f : .63f))))));
+        window.setDimAmount(.28f);
+    }
     String bulkInfo() { return grouped ? Lab.groupPeerBulkInfo(memberTicket) : Lab.bulkInfo(); }
 
     private static final int MEDIA = 611, VPN = 612;
@@ -66,6 +86,10 @@ public class TransportActivity extends Activity {
     private WebView page;
     private String root;
     private TransportExport files;
+    private GroupProjection projection;
+    private Intent screenConsent;
+    private int screenResult;
+    private boolean screenPending;
     private PermissionRequest media;
     private TransportVpnService.Peer waiting;
     private OrbitSheet prompt;
@@ -132,6 +156,17 @@ public class TransportActivity extends Activity {
         status = label("Открываем подключение…", look.headerMuted(), 15);
         surface.addView(status, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(surface);
+        if (grouped) {
+            setFinishOnTouchOutside(false);
+            getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            var shape = new android.graphics.drawable.GradientDrawable();
+            shape.setColor(look.background);
+            int radius = dp(22);
+            shape.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
+            surface.setBackground(shape);
+            surface.setClipToOutline(true);
+            fitChatSheet();
+        }
         if (!available(this)) { fail(); return; }
         final String directory;
         if (grouped) {
@@ -142,6 +177,11 @@ public class TransportActivity extends Activity {
                     intent.getStringExtra("peer"), ticket);
             if (directory == null) { notice("Соединение с участником изменилось."); finish(); return; }
             memberTicket = ticket;
+            // Do not redial, capture or open a picker when Android restores an activity.
+            if (state == null && intent.hasExtra("mediaFocus")) {
+                pendingAction = GroupConversationActivity.Focus.valueOf(intent.getStringExtra("mediaFocus"));
+                gestureDeadline = android.os.SystemClock.elapsedRealtime() + 12000;
+            }
         } else {
             if (getIntent().hasExtra(CONTACT)) {
                 var book = NetworkDiscovery.contacts();
@@ -161,7 +201,7 @@ public class TransportActivity extends Activity {
                 String styles = asset("direct-theme.css") + "\n" + asset("direct-mobile.css");
                 baseStyle = "(()=>{const style=document.createElement('style');style.textContent=" +
                         JSONObject.quote(styles) + ";document.head.append(style)})();\n";
-                scripts = (grouped ? "document.documentElement.dataset.orbitGroup='true';" : "") +
+                scripts = (grouped ? "document.documentElement.dataset.orbitGroup='true';\n" + asset("call-projection.js") + "\n" : "") +
                         asset("direct-mobile.js") + "\n" + asset("direct-photo.js");
                 String location = grouped ? Lab.groupPeerOpen(directory, memberTicket) : Lab.start(directory);
                 if (!grouped) panelRoot = location;
@@ -195,6 +235,10 @@ public class TransportActivity extends Activity {
             page.setWebChromeClient(new Controls());
             files = new TransportExport(this);
             page.addJavascriptInterface(files, "OrbitExport");
+            if (grouped) {
+                projection = new GroupProjection(this, page);
+                page.addJavascriptInterface(projection, "OrbitProjection");
+            }
             page.addJavascriptInterface(new DirectDirectory(page), "OrbitMobileDirectory");
             surface.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
             if (contact == null) status.setVisibility(View.GONE);
@@ -364,7 +408,15 @@ public class TransportActivity extends Activity {
         @Override public void onPageFinished(WebView view, String url) {
             if (page == view && base.equals(url) && base.equals(view.getUrl()))
                 view.evaluateJavascript(baseStyle + paletteScript() + scripts, result -> {
-                    if (page == view) view.setAlpha(1f);
+                    if (page != view) return;
+                    view.setAlpha(1f);
+                    if (grouped && visible() && pendingAction != null && !verifiedMemberTicket().isEmpty()) {
+                        var action = pendingAction;
+                        pendingAction = null;
+                        long remaining = gestureDeadline - android.os.SystemClock.elapsedRealtime();
+                        if (remaining > 0) view.evaluateJavascript("window.OrbitMobilePanel?.openAction?.(" +
+                                JSONObject.quote(action.name()) + "," + remaining + ")", null);
+                    }
                 });
         }
 
@@ -374,6 +426,10 @@ public class TransportActivity extends Activity {
 
         @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             String url = request.getUrl().toString();
+            if (grouped && !request.isForMainFrame() && "GET".equals(request.getMethod()) &&
+                    url.startsWith(Uri.parse(base).getScheme() + "://" + Uri.parse(base).getAuthority() + "/projection/frame?after=")) {
+                return projection.frame(request.getUrl().getQueryParameter("after"));
+            }
             if (url.startsWith(base)) {
                 String action = url.substring(base.length());
                 boolean read = "GET".equals(request.getMethod());
@@ -456,7 +512,7 @@ public class TransportActivity extends Activity {
         String purpose = permissions.contains(Manifest.permission.CAMERA)
                 ? " для этого звонка? При выходе с экрана звонок завершится."
                 : " для звонка или голосового сообщения? При выходе с экрана микрофон отключится.";
-        confirm("Включить " + devices + purpose, "Включить", () -> {
+        Runnable proceed = () -> {
             if (media != request) return;
             permissions.removeIf(p -> checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED);
             if (permissions.isEmpty()) finishMedia(true);
@@ -465,7 +521,20 @@ public class TransportActivity extends Activity {
                 try { requestPermissions(permissions.toArray(new String[0]), MEDIA); }
                 catch (RuntimeException unavailable) { asking = false; finishMedia(false); }
             }
-        }, () -> { if (media == request) finishMedia(false); });
+        };
+        Runnable promptUser = () -> confirm("Включить " + devices + purpose, "Включить", proceed,
+                () -> { if (media == request) finishMedia(false); });
+        // A confirmed, single-use gesture is scoped to the current foreground
+        // member and exact devices. Android still controls every runtime grant.
+        if (grouped && permissions.contains(Manifest.permission.RECORD_AUDIO)) {
+            boolean camera = permissions.contains(Manifest.permission.CAMERA);
+            page.evaluateJavascript("window.OrbitMobilePanel?.consumeConsent?.(" + camera + ")", result -> {
+                if (media != request) return;
+                if (!sameOrigin(request) || verifiedMemberTicket().isEmpty()) { finishMedia(false); return; }
+                if ("true".equals(result)) proceed.run();
+                else promptUser.run();
+            });
+        } else promptUser.run();
     }
 
     private void finishMedia(boolean allowed) {
@@ -508,7 +577,11 @@ public class TransportActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == VPN) {
+        if (request == GroupProjection.PICK && projection != null) {
+            screenPending = true;
+            screenConsent = data;
+            screenResult = result;
+        } else if (request == VPN) {
             var peer = waiting;
             waiting = null;
             if (result == RESULT_OK && peer != null && visible() && peer.matches()) TransportVpnService.start(this, peer);
@@ -586,6 +659,11 @@ public class TransportActivity extends Activity {
         super.onResume();
         if (contact != null) contactRequest(false);
         if (page != null) page.onResume();
+        if (screenPending && projection != null) {
+            screenPending = false;
+            projection.result(screenResult, screenConsent);
+            screenConsent = null;
+        }
         var next = MobileConnections.theme(this);
         if (!next.same(look)) {
             look = next;
@@ -602,19 +680,26 @@ public class TransportActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
+        if (grouped) fitChatSheet();
         if (files != null) files.resize();
     }
 
     @Override protected void onStop() {
+        pendingAction = null;
         status.removeCallbacks(monitor);
         if (files != null) files.background();
-        if (page != null && root.equals(page.getUrl())) page.evaluateJavascript("if(window.OrbitTransport?.background) window.OrbitTransport.background();" +
-                " else window.OrbitCall?.background?.()", null);
         started = false;
         if (prompt != null) prompt.cancel();
         finishMedia(false);
-        if (page != null) page.onPause();
+        if (projection == null || !projection.active()) projectionStopped();
         super.onStop();
+    }
+
+    void projectionStopped() {
+        if (started || page == null) return;
+        if (root.equals(page.getUrl())) page.evaluateJavascript("if(window.OrbitTransport?.background) window.OrbitTransport.background();" +
+                " else window.OrbitCall?.background?.()", null);
+        page.onPause();
     }
 
     private void fail() {
@@ -630,12 +715,15 @@ public class TransportActivity extends Activity {
         detachDirectory();
         if (prompt != null) prompt.cancel();
         finishMedia(false);
+        if (projection != null) projection.close();
+        screenConsent = null;
         if (files != null) files.close();
         files = null;
         var old = page;
         page = null;
         surface.removeView(old);
         old.removeJavascriptInterface("OrbitExport");
+        if (grouped) old.removeJavascriptInterface("OrbitProjection");
         old.removeJavascriptInterface("OrbitMobileDirectory");
         old.destroy();
     }

@@ -145,10 +145,10 @@ internal sealed partial class GroupNetworkWindow
         avatar.Width=avatar.Height=44;
         var trimmed=item.Name.Trim();
         var initial=trimmed.Length==0 ? "?" : System.Globalization.StringInfo.GetNextTextElement(trimmed).ToUpperInvariant();
-        var letter=Label(initial,18,item.Linked ? OrbitPalette.Accent : Muted,true);
+        var letter=Label(initial,18,item.Linked && !item.Recovering ? OrbitPalette.Accent : Muted,true);
         letter.HorizontalAlignment=HorizontalAlignment.Center;
         avatar.Child=letter;
-        var dot=Panel(item.Linked ? OrbitPalette.Accent : Muted,7,stroke:MeshBackground);
+        var dot=Panel(item.Linked && !item.Recovering ? OrbitPalette.Accent : Muted,7,stroke:MeshBackground);
         dot.Width=dot.Height=13;
         dot.BorderThickness=new Thickness(2);
         dot.HorizontalAlignment=HorizontalAlignment.Right;
@@ -157,7 +157,7 @@ internal sealed partial class GroupNetworkWindow
         identity.Children.Add(new Grid { Margin=new Thickness(0,0,13,0),VerticalAlignment=VerticalAlignment.Center,
             Children={avatar,dot} });
         var heading = new WrapPanel { Children={ name } };
-        if (online)
+        if (online && !item.Recovering)
         {
             var badge = Panel(MeshControl,10,new Thickness(9,3,9,3));
             badge.Margin = new Thickness(6,0,0,2);
@@ -376,13 +376,16 @@ internal sealed partial class GroupNetworkWindow
         if (p != null || page != "home") return true;
         if (a.Active != b.Active || a.Ready != b.Ready || a.Starting != b.Starting ||
             a.Members.Length != b.Members.Length || !a.Hints.SequenceEqual(b.Hints) ||
-            !a.Offers.SequenceEqual(b.Offers)) return false;
+            !a.Offers.SequenceEqual(b.Offers) || a.DirectoryReady != b.DirectoryReady ||
+            !a.Directory.SequenceEqual(b.Directory)) return false;
         for (int i = 0; i < a.Members.Length; i++)
         {
             var m = a.Members[i];
             var n = b.Members[i];
             if (m.ID != n.ID || m.CanRevoke != n.CanRevoke || m.Approved != n.Approved || m.Name != n.Name || m.Founder != n.Founder || m.Ticket != n.Ticket ||
-                m.Linked != n.Linked || m.Remote != n.Remote || m.Allowed!=n.Allowed || m.Address != n.Address || m.Active != n.Active) return false;
+                m.Linked != n.Linked || m.Phase != n.Phase || m.Remote != n.Remote || m.Allowed!=n.Allowed || m.Address != n.Address || m.Active != n.Active ||
+                m.CanRequestVPN != n.CanRequestVPN || m.VPNRequest != n.VPNRequest || m.VPNRequested != n.VPNRequested ||
+                m.VPNReply != n.VPNReply) return false;
         }
         return true;
     }
@@ -398,10 +401,11 @@ internal sealed partial class GroupNetworkWindow
         meshStop.Visibility = s.Established || Failed ? Visibility.Visible : Visibility.Collapsed;
         profilePicker.Visibility = s.Established || Host.NetworkPreferences.Networks.Count>0 ? Visibility.Visible : Visibility.Collapsed;
         meshCoordination.IsEnabled = !s.Revoked && joining==null && (!s.Joining || coordinator?.Visiting==true);
-        int linked = s.Members.Count(m => m.Linked);
+        int linked = s.Members.Count(m => m.Linked && !m.Recovering);
         meshLight.Background = linked > 0 ? OrbitPalette.Accent : Muted;
         meshSubhead.Text = s.Revoked ? "Доступ отозван" : s.NeedsApproval ? "Ожидает подтверждения" : s.Starting ? "Включаем VPN…" :
-            s.Established ? s.Members.Length==0 ? "Нет подключений" : $"На связи   {linked} из {s.Members.Length}" : "Сети Orbit";
+            s.Established ? linked!=0 ? $"Прямых подключений   ·   {linked}" :
+                s.Members.Any(m=>m.Recovering) ? "Восстанавливаем связь…" : "Нет прямых подключений" : "Сети Orbit";
         if (pending != null) meshTime.Text = pending.Seconds > 0 ?
             $"Код действует ещё {pending.Seconds / 60}:{pending.Seconds % 60:00}" : "Ожидаем соединения…";
         // A server retry can start while the user is editing the network.

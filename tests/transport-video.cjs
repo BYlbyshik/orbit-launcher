@@ -5,7 +5,7 @@ const {readFileSync}=require('node:fs');
 const {join}=require('node:path');
 const source=readFileSync(join(__dirname,'../Transport/screen.js'),'utf8');
 
-function fixture() {
+function fixture(android=false) {
   const nodes={};
   const node=()=>({append(child){nodes[child.id]=child},setAttribute(){},classList:{contains:()=>false}});
   const root=node(),camera={enabled:true},local={play:async()=>{}};
@@ -19,15 +19,35 @@ function fixture() {
   };
   const call={state:'connected',stream:{},pc:{signalingState:'stable',
     getTransceivers:()=>[{sender,receiver:{track:{kind:'video'}}}]}};
+  const native={starts:0,stops:0};
   const ui=vm.runInNewContext(source+'\norbitScreen',{
+    OrbitProjection:android?{}:null,
+    window:{OrbitMobilePanel:{
+      captureProjection:async()=>{native.starts++;return stream;},
+      stopProjection:()=>{native.stops++;},
+    }},
     local,root,active:call,current:c=>c===call,video:()=>true,track:()=>camera,paint:()=>{},
     canSignal:()=>true,supported:true,el:()=>({...node(),parentElement:root}),
     navigator:{mediaDevices:{getDisplayMedia:async()=>stream}},
     document:{createElement:node,addEventListener(){}},
     setTimeout:f=>{timeout=f;return 1},clearTimeout:()=>{timeout=null}
   });
-  return {ui,call,camera,nodes,sender,local,params:()=>settings,tick:async()=>{timeout?.();await call.orbitSettings}};
+  return {ui,call,camera,nodes,sender,local,native,params:()=>settings,tick:async()=>{timeout?.();await call.orbitSettings}};
 }
+
+test('Android projection uses a user gesture and retires capture with the call',async()=>{
+  const {ui,call,nodes,native,params}=fixture(true);
+  await nodes.callShare.onclick({isTrusted:false,detail:0});
+  assert.equal(native.starts,0);
+  await nodes.callShare.onclick({isTrusted:true,detail:0});
+  assert.equal(native.starts,1);
+  assert.equal(params().encodings[0].maxFramerate,30);
+  const started=call.orbitSharing;
+  assert.ok(started);
+  ui.retire(call);
+  assert.equal(native.stops,1);
+  assert.equal(started.getVideoTracks()[0].readyState,'ended');
+});
 
 test('direct mute suspends only video, sharing restores full 1080/60, unmute restores camera',async()=>{
   const {ui,call,camera,nodes,sender,local,params,tick}=fixture();

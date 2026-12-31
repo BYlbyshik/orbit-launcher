@@ -592,6 +592,7 @@ var bulkData,bulkControls <-chan bulkMessage
 				e.view.Paused = false
 				e.view.Queued = 0
 				e.mu.Unlock()
+				link.pauseTraffic(false)
 				note(fmt.Sprintf("Приём восстановлен через %.1f мс после паузы", dur))
 			}
 			switch v.Type {
@@ -786,13 +787,13 @@ bulk.tick(now)
 				}
 				if pausedAt.IsZero() {
 					pausedAt = now
-link.withdraw()
 					e.mu.Lock()
 					e.view.Paused = true
 					e.view.State = "Ждём восстановления"
 					e.view.Queued = len(out)
 					r.Pauses++
 					e.mu.Unlock()
+					link.pauseTraffic(true)
 					note("Пауза 6 с • ждём старый канал, новые тексты остаются в очереди")
 				}
 			}

@@ -45,12 +45,14 @@ type groupCard struct {
 	Code                     string
 }
 type groupRequest struct {
+	pair                                                   *groupIdentity // Local only, never populated by JSON.
 	Paused                                                 []string
 	Stun                                                   string
 	Action, Name, Alias, Code, Room, Ticket, Peer, Session string
 	Share                                                  bool
 }
 type groupMemberView struct {
+	vpnRequestView
 	TextReceipts                              []string `json:",omitempty"`
 	ChatBinding, ChatProof                    string   `json:",omitempty"`
 	MCPReady                                  bool
@@ -71,6 +73,8 @@ type groupPending struct {
 	Local, Remote, Capable                           bool
 }
 type groupView struct {
+	Directory                                        []directoryEntry
+	DirectoryReady                                   bool
 	Coordination                                     string
 	MCPEnabled                                       bool
 	MCPEndpoint                                      string
@@ -108,6 +112,9 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	reconnecting bool
+	vpnRequestState
+	directory                       peerDirectory
 	coordinated                     bool
 	chatIdentity                    groupChatIdentity
 	mcp                             peerMCP
@@ -511,10 +518,13 @@ func (g *groupService) startPeer(r groupRequest) bool {
 		}
 		if !g.profile.knownMember(r.Peer) && r.Peer != g.profile.Founder && !(g.profile.owner() && g.profile.Auth.grant(r.Peer) != nil) && !(membersOnly && validGroupID(r.Peer)) {
 			hint, ok := g.hints[r.Peer]
-			if !ok || !hint.Share || !g.memberAllowed(hint.groupIdentity) {
+			if r.pair != nil && r.pair.ID == r.Peer && g.memberAllowed(*r.pair) {
+				slot = r.pair.Slot
+			} else if !ok || !hint.Share || !g.memberAllowed(hint.groupIdentity) {
 				return false
+			} else {
+				slot = hint.Slot
 			}
-			slot = hint.Slot
 		}
 	}
 	if r.Action == "answer" {
@@ -631,6 +641,10 @@ func (g *groupService) applyAction(r groupRequest) bool {
 		return false
 	}
 	switch r.Action {
+	case "vpn-request", "vpn-accept", "vpn-decline":
+		return g.vpnRequestAction(r)
+	case "directory-request", "directory-accept", "directory-decline":
+		return g.directoryAction(r)
 	case "coordinator":
 		return g.configureCoordinator(r)
 	case "bridge-offer", "bridge-answer", "bridge-manual", "bridge-decline":

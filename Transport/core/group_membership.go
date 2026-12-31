@@ -225,6 +225,7 @@ func (g *groupService) mergeEpochs(v groupEpochs) bool {
 	for id := range removed {
 		g.forgetTexts(id)
 	}
+	g.directoryChanged()
 	if next.revoked() {
 		g.disableMCP(false)
 		g.stopDevice()

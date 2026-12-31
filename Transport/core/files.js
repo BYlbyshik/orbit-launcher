@@ -91,6 +91,7 @@
     if (!ui) return;
     const t = current, stage = t && t.stage;
     const stored = !!(t && t.blob);
+    ui.root.classList.toggle('ofVoice', !!t?.voice && t.received!==undefined && !stored);
     ui.root.classList.toggle('ofWarn', warning);
     ui.root.classList.toggle('ofReady', stored || stage === 'incoming');
     ui.Status.textContent = note || blocked || 'Выберите файл, чтобы предложить его собеседнику.';
@@ -195,7 +196,7 @@
       t.id = hex(window.crypto.getRandomValues(new Uint8Array(16)));
       t.stage = 'offered';
       arm(t, DECISION);
-      show('Предложение отправлено. Ждём решения получателя.');
+      show(t.voice?'Голосовое отправлено. Ждём решения получателя.':'Предложение отправлено. Ждём решения получателя.');
       await frame(t.id, 'offer', {name:t.name, bytes:t.bytes, sha});
     } catch (_) {
       if (t.stage === 'hashing') fail(t, 'Не удалось прочитать файл или вычислить SHA-256.');
@@ -234,6 +235,7 @@
       return;
     }
     current = {
+      voice: !!orbitNotes && obj.name==='Orbit-voice.webm' && obj.bytes>=4 && obj.bytes<=8*1024*1024,
       stage: 'incoming', name: safeName(obj.name), bytes: obj.bytes, id: obj.id, sha: obj.sha,
       count: Math.ceil(obj.bytes / PART), received: 0, ackSent: 0
     };
@@ -270,6 +272,7 @@
     for (let i = 0; i < length; i++) t.data[start + i] = decoded.charCodeAt(i);
     const next = ++t.received;
     progress(t);
+    if(t.voice) orbitNotes?.voiceOffer(t);
     arm(t);
     t.tail = t.tail.then(async () => {
       if (!active(t)) return;
@@ -288,11 +291,19 @@
       const sha = await digest(t.data);
       if (!active(t)) return;
       if (sha !== t.sha) return fail(t, 'SHA-256 не совпал. Файл отклонён.', 'integrity');
+      if (t.voice && new DataView(t.data.buffer).getUint32(0)!==0x1a45dfa3)
+        return fail(t, 'Не удалось прочитать голосовое сообщение.', 'invalid');
       t.blob = new Blob([t.data], {type:'application/octet-stream'});
       t.data = null;
       clearTimeout(t.timer);
       t.deadline = 0;
       t.stage = 'received';
+      if (t.voice && orbitNotes?.playClip(t)) {
+        // Release the transfer slot before the next offer arrives.
+        end(t,'');
+        try { await frame(t.id,'done',{sha}); } catch (_) {}
+        return;
+      }
       show('SHA-256 совпал. Файл в памяти. Сохраните его перед закрытием.');
       try {
         await frame(t.id, 'done', {sha});
@@ -358,7 +369,7 @@
         return;
       }
       if (obj.op === 'done' && t.stage === 'sending' && t.ack === t.count && obj.sha === t.sha)
-        return end(t, 'Получатель подтвердил SHA-256 файла «' + t.name + '».');
+        return end(t, t.voice?'Голосовое доставлено.':'Получатель подтвердил SHA-256 файла «' + t.name + '».');
       throw new Error('unexpected');
     } catch (_) {
       fail(t, 'Неверный формат или порядок частей. Передача остановлена.', 'invalid');

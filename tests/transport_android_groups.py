@@ -116,13 +116,16 @@ def run(phone, binary):
                 assert not node.view['Active']
                 print('Two-way group messages delivered with VPN off.',flush=True)
                 until(node, lambda:any(m.get("MediaReady") for m in node.view.get("Members") or []))
-                phone.tap("Звонки и файлы")
-                phone.locate("Видео")
-                phone.locate("Аудио")
-                phone.locate("Прикрепить файл или фото")
-                phone.tap("Чаты")
-                phone.locate(".*В сети.*OrbitFixture.*")
-                print("Group media opened and returned to the unified inbox.",flush=True)
+                # Start a call from the native thread. The fixture never accepts,
+                # so no microphone or camera is opened on either endpoint.
+                phone.locate("Записать голосовое сообщение")
+                phone.tap("Позвонить")
+                until(node, lambda:any(m.get("IncomingCall") for m in node.view.get("Members") or []))
+                phone.tap("Отменить")
+                until(node, lambda:not any(m.get("IncomingCall") for m in node.view.get("Members") or []))
+                phone.tap("Назад")
+                phone.locate("FromDesktop")
+                print("Chat call sheet rang, cancelled, and returned to the same thread.",flush=True)
             finally:
                 node.close()
     finally:

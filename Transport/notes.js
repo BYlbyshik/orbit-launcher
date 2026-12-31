@@ -11,7 +11,7 @@ const orbitNotes = (()=>{
   panel.innerHTML='<div class="row spread"><strong id="draftState" role="status"></strong>'+
     '<time id="draftTime"></time></div><div class="row" id="draftTools">'+
     '<button id="draftStop" type="button" class="danger">Остановить</button>'+
-    '<button id="draftOffer" type="button" class="primary">Предложить</button>'+
+    '<button id="draftOffer" type="button" class="primary">Отправить</button>'+
     '<button id="draftDiscard" type="button">Отменить</button></div>';
   compose.before(panel);
   const attach=document.createElement('section');
@@ -19,6 +19,9 @@ const orbitNotes = (()=>{
   attach.id='acceptedMedia';
   attach.hidden=true;
   compose.before(attach);
+  const mediaSlot=document.createElement('div');
+  mediaSlot.className='orbitMediaSlot';
+  attach.append(mediaSlot);
   const record=document.createElement('button');
   record.type='button';
   record.id='voiceNote';
@@ -72,8 +75,11 @@ const orbitNotes = (()=>{
     release(d);
     stop.hidden=true;
   }
-  async function begin(e) {
-    if (!e.isTrusted || !available() || !format || draft || document.hidden) return;
+  function begin(e) {
+    if (e.isTrusted) return beginRecording();
+  }
+  async function beginRecording() {
+    if (!available() || !format || draft || document.hidden) return;
     const d=draft={session,parts:[],bytes:0,token:hex(crypto.getRandomValues(new Uint8Array(12)))};
     panel.hidden=false;
     record.disabled=true;
@@ -123,6 +129,9 @@ const orbitNotes = (()=>{
     } catch {fail(d,'Проверьте доступ к микрофону и попробуйте снова.');}
   }
   record.onclick=begin;
+  if(window.OrbitMobileDirectory) window.OrbitStartVoice=()=>{
+    if(document.documentElement.dataset.orbitGroup==='true' && window===window.top) return beginRecording();
+  };
   stop.onclick=()=>finish(draft);
   discard.onclick=()=>{forget(draft);panel.hidden=true;};
   offerDraft.onclick=e=>{
@@ -130,16 +139,100 @@ const orbitNotes = (()=>{
     if (!e.isTrusted || !valid(d) || !d.file) return;
     const file=d.file;
     forget(d);
-    current={stage:'chosen',file,name:file.name,bytes:file.size,count:Math.ceil(file.size/PART),sent:0,ack:0};
+    current={stage:'chosen',voice:true,file,name:file.name,bytes:file.size,count:Math.ceil(file.size/PART),sent:0,ack:0};
     void offer();
   };
+  // A voice offer only contains metadata. Fetch it on a real play tap.
+  // Keep the accepted, verified audio separate from the single file slot.
+  const clips=[];
+  let pending=null;
+  function refreshPanel() {
+    attach.hidden=!preview && !pending && !clips.length;
+  }
+  function removeClip(clip) {
+    clip.audio.pause();
+    clip.audio.removeAttribute('src');
+    clip.audio.load();
+    URL.revokeObjectURL(clip.url);
+    clip.row.remove();
+    clips.splice(clips.indexOf(clip),1);
+    refreshPanel();
+  }
+  function clearVoice() {
+    pending?.row.remove();
+    pending=null;
+    for(const clip of [...clips]) removeClip(clip);
+    refreshPanel();
+  }
+  function voiceOffer(t) {
+    if (pending && (pending.item!==t || !ready)) {
+      pending.row.remove();
+      pending=null;
+      refreshPanel();
+    }
+    if (!ready || !t?.voice || t.received===undefined || !['incoming','receiving','checking'].includes(t.stage)) return;
+    if (!pending) {
+      const row=document.createElement('div');
+      row.className='orbitVoiceRow';
+      row.innerHTML='<button type="button" class="primary" id="playVoice">▶ Слушать</button>'+
+        '<span class="voiceStatus" role="status"></span>'+
+        '<button type="button" class="voiceDismiss" aria-label="Отклонить голосовое">×</button>';
+      const play=row.firstChild, label=play.nextSibling, close=row.lastChild;
+      pending={item:t,row,play,label};
+      attach.append(row);
+      refreshPanel();
+      play.onclick=e=>{
+        if(!e.isTrusted || t!==current || !ready || document.hidden || !active(t) || t.stage!=='incoming') return;
+        t.listen=true;
+        accept();
+      };
+      close.onclick=()=>{
+        if(t===current && !t.blob) end(t,'',t.stage==='incoming'?'decline':'cancel');
+      };
+    }
+    pending.play.disabled=t.stage!=='incoming';
+    pending.label.textContent=t.stage==='incoming'?'Голосовое · '+sizeText(t.bytes):
+      t.stage==='checking'?'Проверяем запись…':'Загрузка · '+ui.Percent.textContent;
+  }
+  function playClip(t) {
+    if (!ready || t!==current || !t.blob || fileSession!==session) return false;
+    const audio=document.createElement('audio');
+    audio.controls=true;
+    audio.preload='metadata';
+    audio.setAttribute('aria-label','Голосовое сообщение');
+    const row=document.createElement('div');
+    row.className='orbitVoiceRow';
+    const close=document.createElement('button');
+    close.className='voiceDismiss';
+    close.type='button';
+    close.textContent='×';
+    close.setAttribute('aria-label','Убрать запись из памяти');
+    const url=URL.createObjectURL(t.blob.slice(0,t.blob.size,'audio/webm'));
+    const clip={audio,row,url,bytes:t.bytes};
+    while(clips.length && (clips.length>=3 || clips.reduce((n,c)=>n+c.bytes,t.bytes)>8*1024*1024)) removeClip(clips[0]);
+    clips.push(clip);
+    audio.onplay=()=>{
+      if(document.hidden || !ready || !clips.includes(clip)) {audio.pause();return;}
+      for(const other of clips) if(other!==clip) other.audio.pause();
+    };
+    audio.onerror=()=>{
+      if(clips.includes(clip)) audio.replaceWith(document.createTextNode('Не удалось воспроизвести запись.'));
+    };
+    close.onclick=()=>{if(clips.includes(clip))removeClip(clip);};
+    row.append(audio,close);
+    attach.append(row);
+    audio.src=url;
+    refreshPanel();
+    if(t.listen && !document.hidden) void audio.play().catch(()=>{});
+    return true;
+  }
   function clearPreview() {
     if (!preview) return;
     preview.player?.pause?.();
     if (preview.url) URL.revokeObjectURL(preview.url);
-    attach.replaceChildren();
-    attach.hidden=true;
+    mediaSlot.replaceChildren();
     preview=null;
+    refreshPanel();
   }
   function media(t) {
     if (!t?.blob || !ready || !session || fileSession!==session) {clearPreview();return;}
@@ -158,7 +251,7 @@ const orbitNotes = (()=>{
     btn.id='previewAccepted';
     btn.textContent=photo?'Открыть фото':'Прослушать';
     attach.hidden=false;
-    attach.append(name,btn);
+    mediaSlot.append(name,btn);
     btn.onclick=e=>{
       if(!e.isTrusted || p!==preview || t!==current || !t.blob || !ready || document.hidden) return;
       const type=photo?image[extension]:sound[extension];
@@ -180,27 +273,32 @@ const orbitNotes = (()=>{
     record.hidden=!format || !ready || card.dataset.state!=='idle';
     record.disabled=!available()||!!draft;
     if (current && !current.blob) fileSession=session;
-    media(current);
+    voiceOffer(current);
+    media(current?.voice?null:current);
   }
   function refresh(ctx) {
     if (latest!==session) {
       forget(draft);
       panel.hidden=true;
       clearPreview();
+      clearVoice();
       fileSession=null;
       latest=session;
     }
     ready=!!(ctx.online && ctx.ready && ctx.verified && session && !blocked);
+    if(!ready && (pending || clips.length)) suspend();
     draw();
   }
   function suspend() {
     if (draft && !draft.file) forget(draft);
     draft?.audio?.pause();
     preview?.player?.pause?.();
+    if(pending) pending.item.listen=false;
+    for (const clip of clips) clip.audio.pause();
   }
   window.OrbitNoteSuspend=suspend;
   new MutationObserver(draw).observe(card,{attributes:true,attributeFilter:['data-state']});
   document.addEventListener('visibilitychange',()=>{if(document.hidden)suspend();});
-  window.addEventListener('pagehide',()=>{forget(draft);clearPreview();});
-  return {draw,refresh};
+  window.addEventListener('pagehide',()=>{forget(draft);clearPreview();clearVoice();});
+  return {draw,refresh,playClip,voiceOffer};
 })();

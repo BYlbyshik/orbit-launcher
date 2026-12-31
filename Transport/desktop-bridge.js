@@ -173,6 +173,74 @@
     return () => { searching(false); emojis(false); };
   }
 
+  // Keep the original media elements, consent buttons and input handlers in
+  // place. Switching between chat and the stage never reopens a device.
+  function callPresentation(card, header, title) {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.id = 'threadCallSwitch';
+    toggle.setAttribute('aria-controls','orbitCall');
+    toggle.hidden = true;
+    header.append(toggle);
+    const center = document.createElement('div');
+    center.id = 'threadVoice';
+    center.innerHTML = '<div aria-hidden="true"><i></i></div><b></b><time></time>';
+    center.hidden = true;
+    card.querySelector('#callStatus').after(center);
+    const duration = center.querySelector('time'), sub = title.querySelector('small');
+    let activeEpoch, start, timer, lastState;
+    function tick() {
+      if (start === undefined) return;
+      const sec = Math.max(0, Math.floor((performance.now() - start) / 1000));
+      const fmt = n => String(n).padStart(2,'0');
+      const value = (sec >= 3600 ? Math.floor(sec / 3600) + ':' : '') + fmt(Math.floor(sec / 60) % 60) + ':' + fmt(sec % 60);
+      if (duration.textContent !== value) duration.textContent = value;
+      if (lastState === 'connected') sub.textContent = 'В разговоре · ' + value;
+    }
+    function switchView(open) {
+      card.dataset.callView = open ? 'stage' : 'chat';
+      toggle.textContent = open ? 'К чату' : 'К звонку';
+      toggle.setAttribute('aria-expanded', String(open));
+      if (open) card.parentElement.scrollTop = 0;
+    }
+    toggle.onclick = () => switchView(card.dataset.callView !== 'stage');
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || card.dataset.callView !== 'stage' ||
+          card.classList.contains('viewing') || e.target.tagName === 'SELECT') return;
+      e.preventDefault();
+      switchView(false);
+    }, true);
+    function draw(state, epoch, paused) {
+      const open = state !== 'idle';
+      if (!open && activeEpoch === undefined) return;
+      if (activeEpoch !== epoch || !open) {
+        clearInterval(timer);
+        timer = start = undefined;
+        duration.textContent = '';
+        activeEpoch = open ? epoch : undefined;
+        toggle.hidden = center.hidden = !open;
+        if (open) switchView(true);
+        else {
+          delete card.dataset.callView;
+          sub.textContent = paused ? 'Переподключение…' : 'На связи';
+        }
+      }
+      if (!open) return;
+      const name = title.querySelector('b').textContent;
+      if (center.querySelector('b').textContent !== name) center.querySelector('b').textContent = name;
+      center.querySelector('i').textContent = card.dataset.media === 'video' ? '\uE714' : '\uE717';
+      lastState = paused ? 'reconnecting' : state;
+      if (state === 'connected' && start === undefined) {
+        start = performance.now();
+        timer = setInterval(tick, 1000);
+      }
+      if (lastState === 'connected') tick();
+      else sub.textContent = ({ringing:'Входящий звонок', calling:'Вызываем…', preparing:'Подготовка звонка',
+        connecting:'Подключение…', reconnecting:'Восстанавливаем связь…'})[lastState] || 'Звонок';
+    }
+    return {draw, show() { if (activeEpoch !== undefined) switchView(true); }};
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     const sheet = document.createElement('style');
     sheet.textContent = /*orbit-theme*/"";
@@ -202,7 +270,7 @@
       title.querySelector('b').textContent = name;
       avatar(title.querySelector('i'),name);
     }
-    let clearThreadTools;
+    let clearThreadTools, callView;
     peerName('Друг в Orbit');
     if (header && info) {
       header.prepend(title);
@@ -235,14 +303,19 @@
         key.setAttribute('aria-label',label);
         key.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>';
       }
-      if (document.documentElement.dataset.orbit) clearThreadTools = threadTools(chat, menu);
+      if (document.documentElement.dataset.orbit) {
+        clearThreadTools = threadTools(chat, menu);
+        callView = callPresentation(card, header, title);
+      }
       const status = document.getElementById('callStatus');
       const update = () => status.toggleAttribute('data-alert',!!status.textContent && !status.textContent.startsWith('Аудио использует'));
       if (status) { new MutationObserver(update).observe(status,{childList:true,subtree:true,characterData:true}); update(); }
     }
     host.addEventListener('message', e => {
-      if (typeof e.data === 'string' && e.data.startsWith('direct1|peer|') && e.data.length <= 110)
+      if (typeof e.data === 'string' && e.data.startsWith('direct1|peer|') && e.data.length <= 110) {
         peerName(e.data.slice('direct1|peer|'.length));
+        snapshot();
+      }
     });
     const button = name => card.querySelector('#call' + name);
     const style=document.createElement('style');
@@ -310,6 +383,7 @@
       const raw = card.dataset.state;
       const phase = verified ? phaseOf(raw) : 'idle';
       mark(phase !== 'idle');
+      callView?.draw(current ? raw : 'idle', generation, paused);
       const canMute = current && phase !== 'ringing' && usable(mic) &&
         !button('Tools')?.hidden && /^(true|false)$/.test(mic.getAttribute('aria-pressed'));
       const muted = canMute && mic.getAttribute('aria-pressed') === 'false';
@@ -336,7 +410,7 @@
       verified = !!(next && ext.Capable && ext.LocalOK && ext.RemoteOK);
       paused = !!v?.Paused;
       const presence = paused ? 'Переподключение…' : 'На связи';
-      if (title.querySelector('small').textContent !== presence) title.querySelector('small').textContent = presence;
+      if (!current && title.querySelector('small').textContent !== presence) title.querySelector('small').textContent = presence;
       // The host can omit unchanged chat history. Compare only message IDs,
       // including when a full, bounded history drops its oldest entry.
       if (next && Array.isArray(v.Chat) && (!v.ChatRevision || v.ChatRevision !== previousRevision)) {
@@ -457,7 +531,7 @@
         return;
       }
       if (command === 'direct1|show') {
-        if (verified) card.scrollIntoView({block:'nearest'});
+        if (verified) { callView?.show(); card.scrollIntoView({block:'nearest'}); }
         return;
       }
       const state = snapshot();

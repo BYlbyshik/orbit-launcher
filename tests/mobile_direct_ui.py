@@ -213,6 +213,43 @@ def check(directory):
             left, top, right, bottom = bounds
             assert 0 <= top < bottom <= height and 0 <= left < right <= width, bounds
             assert bottom - top >= 80 and abs((right-left) - 2*(bottom-top)) <= 1, bounds
+        # Reproduce GroupConversationActivity. Only the native text chat is hidden.
+        # Its media controls and single-use actions belong to the bottom sheet.
+        group = browser.new_page(is_mobile=True, has_touch=True, viewport={"width": 360, "height": 510})
+        group.route("**/*", lambda route: route.abort())
+        group.set_default_timeout(3000)
+        group.on("pageerror", lambda exc: errors.append(str(exc)))
+        group.evaluate(stub)
+        group.evaluate("window.OrbitProjection={request:id=>eventsForTest.push(['screen',id]),stop:()=>{}}")
+        group.set_content(html)
+        group.evaluate("document.documentElement.dataset.orbit='dark';document.documentElement.dataset.orbitGroup='true'")
+        group.add_style_tag(content=styles)
+        group.evaluate(read(mobile / "call-projection.js") + "\n" + read(mobile / "direct-mobile.js"))
+        group.evaluate("""
+        () => {
+          window.fetch=()=>new Promise(()=>{});
+          const field=id=>document.getElementById(id);
+          field('home').classList.add('hide');
+          field('live').classList.add('active');
+          for (const id of ['orbitTools','orbitCall','chatPanel','bulkPanel'])
+              field(id).classList.remove('hide');
+          field('bulkPanel').dataset.phase='idle';
+          field('acceptedMedia').hidden=false;
+          field('acceptedMedia').innerHTML='<button id="sampleVoice">Слушать</button>';
+          field('voiceDraft').hidden=false;
+          field('voiceDraft').innerHTML='<audio controls></audio>';
+          OrbitMobilePanel.openAction('AUDIO',10000);
+        }
+        """)
+        group.locator('#sampleVoice').wait_for()
+        assert not group.locator('#chatPanel').is_visible()
+        assert group.locator('#voiceDraft audio').is_visible()
+        assert not group.locator('#bulkPanel').is_visible()
+        assert group.evaluate("typeof OrbitStartVoice === 'function' && typeof OrbitStartScreenCall === 'function'")
+        assert group.evaluate("document.querySelector('#live').dataset.action === 'INBOX'")
+        assert not group.evaluate("OrbitMobilePanel.consumeConsent(false)")
+        assert not group.evaluate("OrbitMobilePanel.awaitingProjection('missing')")
+        assert not errors, errors
         browser.close()
         print("Android Direct UI: five widths, explicit route, group code, sender, verification, pause and image preview passed.")
 

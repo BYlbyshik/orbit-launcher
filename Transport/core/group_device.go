@@ -79,7 +79,7 @@ func (g *groupService) route(p *groupPeer, on bool) {
 	if p.routed == on {
 		return
 	}
-	if on && (g.device == nil || g.device.dev == nil || g.peers[p.id] != p || !p.connected() ||
+	if on && (p.reconnecting || g.device == nil || g.device.dev == nil || g.peers[p.id] != p || !p.connected() ||
 		g.device.fixed != nil && g.device.fixed[p.remote.ID] != p.id ||
 		!p.up || !g.profile.vpnAllowed(p.remote.ID) || !p.checks("", true)) {
 		return

@@ -11,10 +11,11 @@ import (
 // Each pair is established and approved separately. Its member ID is a
 // routing hint, never a credential. A confirmed call/chat cannot join here.
 type groupNotice struct {
-	Proof                []byte       `json:",omitempty"`
-	Permit               *groupPermit `json:",omitempty"`
-	Epochs               *groupEpochs `json:",omitempty"`
-	Bridge               bool         `json:",omitempty"`
+	Directory            *directorySignal `json:",omitempty"`
+	Proof                []byte           `json:",omitempty"`
+	Permit               *groupPermit     `json:",omitempty"`
+	Epochs               *groupEpochs     `json:",omitempty"`
+	Bridge               bool             `json:",omitempty"`
 	Kind, Room, From, To string
 	Who                  *groupIdentity
 	Binding              string
@@ -75,6 +76,7 @@ func (g *groupService) bind(p *groupPeer, l *ipLink) {
 	q.proofs = make(chan string, 2)
 	p.pipe = q
 	p.link = l
+	q.onPause = func(paused bool) { g.pausePeer(p, q, paused) }
 	l.group = q
 	p.token = unique(12)
 	go g.runPeer(p, q)
@@ -97,6 +99,7 @@ func (g *groupService) unbind(p *groupPeer) {
 	p.mcp = peerMCP{}
 	p.chatIdentity = groupChatIdentity{}
 	p.pipe = nil
+	g.directoryGone(p)
 }
 func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 	pulse := time.NewTicker(time.Second)
@@ -128,7 +131,11 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 		}
 		if q.ctx.Err() != nil {
 			if g.pending == nil || !g.pending.recovery || g.pending.replaces != p.id {
-				g.issue = "Прямая связь прервана. Обменяйтесь новыми кодами с этим участником."
+				if p.admitted && g.profile.approved(p.remote.ID) {
+					g.issue = "Связь прервалась. Orbit проверит доступные способы восстановления. При необходимости нажмите «Связаться»."
+				} else {
+					g.issue = "Прямая связь прервана. Обменяйтесь новыми кодами с этим участником."
+				}
 			}
 			g.drop(p)
 			g.mu.Unlock()
@@ -211,6 +218,10 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 		return
 	}
 	switch n.Kind {
+	case "vpn-request1":
+		g.vpnRequestNotice(p, n)
+	case "directory1":
+		g.directoryNotice(p, n.Directory)
 	case "chat-id1":
 		if n.Binding == p.chatIdentity.binding && n.Binding != "" {
 			p.chatIdentity.supported = true
@@ -238,6 +249,7 @@ func (g *groupService) notice(p *groupPeer, n groupNotice) {
 			p.remote = *n.Who
 			g.remember(p)
 			g.shareHint(p, p.remote.Share)
+			g.directoryChanged()
 		}
 	case "unhint":
 		if n.Who != nil && g.hints[n.Who.ID].viaTicket == p.id {
@@ -293,6 +305,8 @@ func (g *groupService) consent(p *groupPeer) {
 		p.enqueue(groupNotice{Kind: "epochs", Epochs: &g.profile.Auth.Epochs})
 	}
 	g.publishVPN(p)
+	p.vpnRequestReady()
+	g.directoryJoined(p)
 	for _, other := range g.peers {
 		if other == p || !other.connected() {
 			continue
@@ -414,6 +428,10 @@ func (g *groupService) view() groupView {
 			row.Binding = p.binding
 			row.Phase = "linked"
 			row.Linked = true
+			if p.reconnecting {
+				row.Phase = "recovering"
+			}
+			row.vpnRequestView = p.vpnRequestsView()
 			if row.Approved && p.checks("", true) {
 				row.TextReceipts = p.media.textReceipts()
 			}
@@ -436,6 +454,7 @@ func (g *groupService) view() groupView {
 			v.Hints = append(v.Hints, g.visibleHint(hint))
 		}
 	}
+	g.directoryView(&v)
 	sort.Slice(v.Hints, func(i, j int) bool { return v.Hints[i].ID < v.Hints[j].ID })
 	return v
 }
