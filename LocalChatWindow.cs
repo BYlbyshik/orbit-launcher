@@ -330,9 +330,10 @@ sealed partial class OrbitSession
         {
             if (inboxHost == null) return;
             var was = service.ActiveCoordinator;
-            if (ContactSettings.Configure(inboxHost,service))
-                status.Text = "Координатор проверен. Обменяйтесь кодами в меню +.";
-            else if (was != null && service.ActiveCoordinator == null) status.Text = "Координатор отключён.";
+            ContactSettings.Configure(inboxHost,service);
+            if (was != service.ActiveCoordinator)
+                status.Text = service.ActiveCoordinator==null ? "Сервер координации отключён." :
+                    "Сервер проверен. Для личного чата обменяйтесь кодами в меню +.";
         }
         var copy = new MenuItem { Header = "Копировать мой код" };
         copy.Click += async (_, _) =>
@@ -361,8 +362,8 @@ sealed partial class OrbitSession
         newChatMenu.Items.Insert(3,new Separator());
         if (inboxHost != null)
         {
-            AddMenu(shortcuts, "Координатор чатов…", Coordinator);
-            AddMenu(newChatMenu, "Координатор чатов…", Coordinator);
+            AddMenu(shortcuts, "Координация…", Coordinator);
+            AddMenu(newChatMenu, "Координация…", Coordinator);
             var lanCode = new MenuItem { Header = "Копировать только код LAN" };
             newChatMenu.Opened += (_,_) => lanCode.Visibility = service.LanListening &&
                 (service.ActiveCoordinator != null || service.SetupCoordinator != null) ? Visibility.Visible : Visibility.Collapsed;

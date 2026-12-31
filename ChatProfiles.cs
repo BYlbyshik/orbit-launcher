@@ -90,6 +90,11 @@ sealed record ChatProfile(string Name, bool Enabled, ChatContact[] Contacts, Cha
 {
     // Private to the existing DPAPI profile. Never include these fields in discovery or a contact card.
     public ContactServer? Coordinator { get; init; }
+    // Both flags default to false so older profiles keep chat-only coordination.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CoordinatorPaused { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RestoreNetworks { get; init; }
     public ContactPin[] DirectPins { get; init; } = [];
     public ChatRoomLink[] RoomLinks { get; init; } = Array.Empty<ChatRoomLink>();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

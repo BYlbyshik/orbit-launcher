@@ -243,7 +243,7 @@ internal sealed class NetworkLanResume : IDisposable
         if (revision==before && state.Room==a.Room && state.Self==a.Self) state=result;
         if (starting)
         {
-            if (result.Pending is not {Ticket.Length:>0} p || p.Peer!=a.Member) { End(a);return; }
+            if (result.Pending is not {Coordinated:false,Ticket.Length:>0} p || p.Peer!=a.Member) { End(a);return; }
             a.Ticket=p.Ticket;
             // An interrupt may have happened while the initial POST was in flight.
             if (current!=a) { await Cancel(a);return; }

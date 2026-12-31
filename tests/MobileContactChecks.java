@@ -61,8 +61,31 @@ public final class MobileContactChecks {
         require(updated.name.equals("B") && updated.internetKey.equals(key) && updated.internetServer.equals(server));
         require(!new String(Base64.getDecoder().decode(updated.code().substring("orbit-chat1:".length())),
                 StandardCharsets.UTF_8).contains(key));
+        coordination(server, key);
         panel();
-        System.out.println("Android contact cards and native-only panel checks passed");
+        System.out.println("Android contact cards, shared coordination preferences and native-only panel checks passed");
+    }
+
+    private static void coordination(String server, String key) throws Exception {
+        var old = new JSONObject().put("Server", server).put("Key", key).put("Secret", "fixture");
+        var saved = CoordinatorOptions.read(old);
+        require(saved.server.equals(server) && saved.saved.equals(server) && saved.networkServer().isEmpty());
+        require(CoordinatorOptions.read(old.put("Networks", "true")).networkServer().isEmpty());
+        saved.change(server, true).write(old);
+        var both = CoordinatorOptions.read(old);
+        require(both.networkServer().equals(server) && both.server.equals(server));
+        both.change("", true).write(old);
+        var disabled = CoordinatorOptions.read(old);
+        require(disabled.saved.equals(server) && disabled.server.isEmpty() && disabled.networkServer().isEmpty());
+        require(old.getString("Key").equals(key) && old.getString("Secret").equals("fixture"));
+        var enabled = disabled.change(disabled.saved, disabled.networks);
+        require(enabled.networkServer().equals(server));
+        var chats = enabled.change("https://SECOND.example:443/", false);
+        require(chats.server.equals("https://second.example") && chats.networkServer().isEmpty());
+        try { chats.change("http://insecure.example", true); throw new AssertionError(); }
+        catch (IOException expected) { }
+        require(chats.networkServer().isEmpty());
+        require(CoordinatorOptions.OFF.server.isEmpty() && CoordinatorOptions.OFF.networkServer().isEmpty());
     }
 
     private static void panel() throws Exception {

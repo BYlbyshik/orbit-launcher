@@ -67,6 +67,7 @@ sealed partial class OrbitSession
     void ConnectDirectory(TransportWindow center)
     {
         center.LocalService=()=>localChat;
+        center.LoadContacts=GetLocalChat;
         center.PrepareContacts=()=>PrepareOrbitContacts(center);
         center.NetworkPreferences=settings;
         settings.Networks??=new();

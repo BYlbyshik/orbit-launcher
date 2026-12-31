@@ -362,6 +362,34 @@ static partial class CoordinationChecks
         finally { Volatile.Write(ref verifyOutage,0); }
     }
 
+    static async Task CheckDualRoutes(string folder)
+    {
+        Stage("An unanswered Telegram bot leaves the room ticket free for HTTPS, even with one peer");
+        var friend=new GroupMember { ID=new string('b',24), Approved=true, Name="Friend" };
+        var state=new GroupStatus { Room=new string('d',24), Self=new string('a',24), Managed=true, Members=[friend] };
+        var own=new NetworkBot(Bot(0),Name(0));
+        var peer=new CoordinationPeer { Member=friend.ID, Local=CoordinationBinding.Create(own),
+            Remote=CoordinationBinding.Create(new(Bot(1),Name(1))) };
+        new CoordinationProfile { Enabled=true,Room=state.Room,Self=state.Self, Token=Token(0),Own=own,Peers=[peer] }.Save(folder);
+        int commands=0;
+        using var c=new NetworkCoordination((_,_,_,_,_)=>{ commands++; return Task.FromResult<GroupStatus?>(null); },
+            folder,token=>new NetworkBotClient(token,new Broker(0))) { ServerEnabled=()=>true };
+        wire.Clear();
+        c.Update(state);
+        var start=Stopwatch.StartNew();
+        while (wire.IsEmpty && commands==0 && start.Elapsed.TotalSeconds<4)
+        {
+            await Task.Delay(25);
+            c.Update(state);
+        }
+        Check(c.Connected && commands==0 && !wire.IsEmpty && !c.AutoBusy);
+        c.Update(state with { Pending=new GroupPending { Coordinated=true,Peer=friend.ID,Ticket=new string('c',24) } });
+        c.Disable(false);
+        Check(commands==0 && !c.Enabled && c.Peer(friend.ID)!=null);
+        wire.Clear();
+        foreach (var queue in inbox) queue.Clear();
+    }
+
     static async Task Run(string image,string path)
     {
         CheckLastText(path);
@@ -369,6 +397,7 @@ static partial class CoordinationChecks
         await CheckBotSteps(Path.Combine(path,"connection-steps"));
         await LanResumeCheck(image,Path.Combine(path,"lan-resume"));
         await VerifyOfflineStartup(Path.Combine(path,"startup"));
+        await CheckDualRoutes(Path.Combine(path,"dual"));
         await VisitCheck(image,Path.Combine(path,"visit"));
         await OfflineOwnerCheck(image,Path.Combine(path,"offline-owner"));
         wire.Clear();

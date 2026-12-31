@@ -127,6 +127,7 @@ sealed partial class NetworkCoordination : IDisposable
     internal event Action? RecoveryChanged;
     internal Func<string,bool>? PreferLocal { get; set; }
     internal Func<bool>? ManualFlow { get; set; }
+    internal Func<bool>? ServerEnabled { get; set; }
     internal bool AutoBusy => startingPeer!="" || current!=null;
     string startingPeer="";
     internal enum CheckPhase { Off, Token, Telegram, Webhook, Profile, Inbox }
@@ -706,7 +707,7 @@ sealed partial class NetworkCoordination : IDisposable
         GroupStatus? result;
         try {result=await command(offer==null?"offer":"answer",offer??"",p.Member,"","");}
         finally {startingPeer="";}
-        if (result?.Pending is not { } pending || pending.Peer!=p.Member || pending.Ticket.Length==0)
+        if (result?.Pending is not { Coordinated:false } pending || result.Error.Length!=0 || pending.Peer!=p.Member || pending.Ticket.Length==0)
         {
             if (!cancel.IsCancellationRequested && !linked.Contains(p.Member))
                 Step(p,"Orbit не смог начать соединение. Проверьте режим сети у обоих участников.");
@@ -808,6 +809,10 @@ sealed partial class NetworkCoordination : IDisposable
     async Task Reconnect(NetworkBotClient client,CancellationToken cancel)
     {
         if (state.Pending!=null || Now<nextSend || !CanCoordinate || ManualFlow?.Invoke()==true) return;
+        // A single paired bot might be disabled on the other end. When
+        // HTTPS is available use the multi-peer challenge first, otherwise
+        // an unanswered Telegram offer could hold the only room ticket.
+        bool immediate=profile.Peers.Count==1 && state.Coordination.Length==0 && ServerEnabled?.Invoke()!=true;
         bool Local(CoordinationPeer p)
         {
             if (PreferLocal?.Invoke(p.Member)!=true) return false;
@@ -835,7 +840,7 @@ sealed partial class NetworkCoordination : IDisposable
             bool echo=lead && probe.Run==signal.Attempt && probe.Until>=Now;
             if (signal.Kind=="knock" && !echo && lastReply.GetValueOrDefault(member)>Now) continue;
             queued.Remove(member);
-            if (signal.Kind=="offer" || lead && (echo || profile.Peers.Count==1))
+            if (signal.Kind=="offer" || lead && (echo || immediate))
             {
                 probes.Remove(member);
                 attempts.Remove(member);
@@ -851,7 +856,7 @@ sealed partial class NetworkCoordination : IDisposable
         if (peer==null) return;
         // Keep the immediate one-to-one flow. With multiple bindings an absent
         // member (including the founder) cannot occupy the group's only ticket.
-        if (profile.Peers.Count==1 && peer.IsLeader(profile.Self))
+        if (immediate && peer.IsLeader(profile.Self))
             await Begin(peer,Guid.NewGuid().ToString("N"),null,cancel);
         else await Knock(client,peer,null,cancel);
     }

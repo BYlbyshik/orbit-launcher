@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Desktop, [switch]$Android, [switch]$Test, [switch]$AllAndroidAbis,
+    [switch]$KeepBuildDirectory,
     [string]$WintunArchive, [string]$Ndk = $env:ANDROID_NDK_ROOT, [string]$GoPath
 )
 $ErrorActionPreference = 'Stop'
@@ -9,7 +10,8 @@ $root = Split-Path $PSScriptRoot
 $output = Join-Path $root 'artifacts/transport'
 if (-not $WintunArchive) { $WintunArchive = Join-Path $output 'wintun-0.14.1.zip' }
 if ($Android -and !$Ndk) { throw 'Set -Ndk or ANDROID_NDK_ROOT to Android NDK r28c.' }
-$work = Join-Path ([IO.Path]::GetTempPath()) ("orbit-net-"+[Guid]::NewGuid().ToString("N"))
+$workRoot = if ($KeepBuildDirectory) { Join-Path $root 'artifacts' } else { [IO.Path]::GetTempPath() }
+$work = Join-Path $workRoot ("orbit-net-"+[Guid]::NewGuid().ToString("N"))
 $entry = @{}
 foreach ($key in 'GOOS','GOARCH','GOPATH','CGO_ENABLED','GOWORK','GOTOOLCHAIN','CC') {
     $entry[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
@@ -73,7 +75,9 @@ try {
     } finally { Pop-Location }
 } finally {
     foreach ($key in $entry.Keys) { [Environment]::SetEnvironmentVariable($key,$entry[$key],'Process') }
-    if (Test-Path -LiteralPath $work) {
+    if ($KeepBuildDirectory) {
+        Write-Output "Retained isolated build files in $work"
+    } elseif (Test-Path -LiteralPath $work) {
         $item = Get-Item -LiteralPath $work
         $expected = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
         if ($item.Parent.FullName -eq $expected -and $item.Name -match '^orbit-net-[0-9a-f]{32}$' -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {

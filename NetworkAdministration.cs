@@ -14,7 +14,9 @@ internal sealed partial class GroupNetworkWindow
         bool Valid() => !meshClosed && mesh.Room==seen.Room && mesh.Self==seen.Self && !manualBusy &&
             !mesh.Revoked && !mesh.NeedsApproval && joining==null && coordinator?.Visiting!=true &&
             mesh.Members.Any(m=>m.ID==member.ID && m.Approved && m.Ticket==member.Ticket) &&
-            (mesh.Pending==null || IsReturning(mesh.Pending.Ticket) && mesh.Pending.Peer==member.ID);
+            (mesh.Pending==null || !mesh.Pending.Coordinated && IsReturning(mesh.Pending.Ticket) && mesh.Pending.Peer==member.ID);
+        if (mesh.Pending is {Coordinated:true})
+        { MeshNotice("Сервер уже восстанавливает связь. Для ручного обмена приостановите автосвязь."); return; }
         if (!Valid()) { MeshNotice("Обновите список участников или завершите текущий обмен кодами."); return; }
         var area=SystemParameters.WorkArea;
         var dialog=new Window
@@ -117,7 +119,7 @@ internal sealed partial class GroupNetworkWindow
             var invite = MeshButton("Добавить участника", () => menu.IsOpen=true, true);
             menu.PlacementTarget = invite;
             OrbitSession.AddMenu(menu, "Создать приглашение", PrepareInvitation);
-            OrbitSession.AddMenu(menu, "Через бота…", () => { openBotInvite=true; OpenNetworkCoordination(); });
+            OrbitSession.AddMenu(menu, "Через бота…", () => { openBotInvite=true; TelegramSettings(); });
             OrbitSession.AddMenu(menu, "Ввести код сети", () => MeshPage("join"));
             controls.Children.Add(invite);
         }
@@ -157,9 +159,13 @@ internal sealed partial class GroupNetworkWindow
                 !item.Remote ? "Ждём VPN друга" : "Подключаем VPN…";
             if (repeated.Contains(item.Name.Trim())) note = "ID " + DeviceTag(item.ID) + "   ·   " + note;
             if (HasBindingRequest(item)) note += "   ·   Запрос привязки";
-            else if (item.Approved && coordinator?.Peer(item.ID) is { } binding)
-                note += binding.Paused ? "   ·   Автосвязь на паузе" :
-                    !coordinator.Connected ? "   ·   "+coordinator.BotSummary :
+            else if (item.Approved && ReconnectPaused(item.ID))
+                note += "   ·   Автосвязь на паузе";
+            else if (item.Approved && SharedServer!="")
+                note += coordinator?.Connected==true && coordinator.Peer(item.ID)!=null
+                    ? "   ·   Сервер и Telegram" : "   ·   Сервер";
+            else if (item.Approved && coordinator?.Peer(item.ID)!=null)
+                note += !coordinator.Connected ? "   ·   "+coordinator.BotSummary :
                     item.Linked ? "   ·   Автосвязь" : "   ·   Восстанавливаем связь";
             else if (coordinator?.Waiting(item.ID)==true) note += "   ·   Ждём согласия";
             else if (!forgotten && item.Approved)
@@ -178,34 +184,28 @@ internal sealed partial class GroupNetworkWindow
                 access.ToolTip = "Только доступ к этому ПК. Чаты, звонки и связи остальных участников сохранятся.";
                 actions.Children.Add(access);
             }
-            if (HasBindingRequest(item)) actions.Children.Add(MeshButton("Привязка",OpenNetworkCoordination,true));
+            if (HasBindingRequest(item)) actions.Children.Add(MeshButton("Привязка",()=>TelegramSettings(),true));
             if (!item.Linked)
             {
-                if (item.Approved && coordinator?.Peer(item.ID) is { } paired && coordinator.Connected)
+                if (item.Approved && ReconnectPaused(item.ID))
+                    actions.Children.Add(MeshButton("Возобновить",()=>SetReconnectPause(item.ID,false)));
+                else if (item.Approved && coordinator?.Peer(item.ID) is { } paired && coordinator.Connected)
                 {
-                    if (paired.Paused) actions.Children.Add(MeshButton("Возобновить",()=>SetReconnectPause(item.ID,false)));
-                    else actions.Children.Add(MeshButton("Повторить",()=>
+                    actions.Children.Add(MeshButton("Повторить",()=>
                     {
                         if (Coordinator.Peer(item.ID) is {Paused:false} current && current==paired)
                             SetReconnectPause(item.ID,false);
                     }));
                 }
-                else if (item.Approved && LocalPause(item.ID))
-                    actions.Children.Add(MeshButton("Возобновить",()=>SetReconnectPause(item.ID,false)));
                 else actions.Children.Add(MeshButton("Связаться", () => ManualMesh("offer",peer:item.ID)));
             }
             var details = new ContextMenu();
             if (!forgotten && item.Approved)
+            {
                 OrbitSession.AddMenu(details,"Код восстановления…",()=>RecoverMember(s,item));
-            if (item.Approved && coordinator?.Peer(item.ID) is {} peer)
-            {
-                if (!peer.Paused) OrbitSession.AddMenu(details,"Приостановить автосвязь",()=>SetReconnectPause(item.ID,true));
-                else if (item.Linked) OrbitSession.AddMenu(details,"Возобновить автосвязь",()=>SetReconnectPause(item.ID,false));
-            }
-            if (!forgotten && item.Approved && coordinator?.Peer(item.ID)==null)
-            {
-                OrbitSession.AddMenu(details,LocalPause(item.ID)?"Возобновить автосвязь":"Приостановить автосвязь",
-                    ()=>SetReconnectPause(item.ID,!LocalPause(item.ID)));
+                bool paused=ReconnectPaused(item.ID);
+                OrbitSession.AddMenu(details,paused?"Возобновить автосвязь":"Приостановить автосвязь",
+                    ()=>SetReconnectPause(item.ID,!paused));
                 OrbitSession.AddMenu(details,"Настроить автосвязь…",OpenNetworkCoordination);
             }
             if (item.Active) OrbitSession.AddMenu(details,"Копировать IP",()=>CopyMesh(item.Address));

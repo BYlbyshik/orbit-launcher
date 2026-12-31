@@ -20,6 +20,7 @@ internal sealed record GroupStatus
     public string Alias { get; init; } = "";
     public string Address { get; init; } = "";
     public string Error { get; init; } = "";
+    public string Coordination { get; init; } = "";
     public string Stun { get; init; } = "";
     public bool Share { get; init; }
     public bool Founder { get; init; }
@@ -110,6 +111,7 @@ internal sealed record GroupPending
     public bool Remote { get; init; }
     public bool Capable { get; init; }
     public bool Bridged { get; init; }
+    public bool Coordinated { get; init; }
     public bool Recovery { get; init; }
     public bool Allowed { get; init; }
     public string ViaName { get; init; } = "";
@@ -292,7 +294,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
             return mesh.Established && Array.Exists(mesh.Members,m=>m.ID==peer && m.Ticket==ticket &&
                 (action=="forget" || m.Approved) && (action!="disconnect" || m.Linked));
         if (action == "recover") return mesh.Established && mesh.Managed && !mesh.NeedsApproval &&
-            (mesh.Pending == null || mesh.Pending.Peer==peer && IsReturning(mesh.Pending.Ticket)) &&
+            (mesh.Pending == null || !mesh.Pending.Coordinated && mesh.Pending.Peer==peer && IsReturning(mesh.Pending.Ticket)) &&
             Array.Exists(mesh.Members,m=>m.ID == peer && m.Approved && m.Ticket == ticket);
         if (action == "offer-member") return mesh.Established && mesh.Managed && !mesh.NeedsApproval;
         if (action == "offer" && peer.Length == 0) return mesh.Admin;
@@ -306,7 +308,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     // the originating control, even if an earlier response changes the screen.
     async Task<GroupStatus?> MeshCommand(string action, string code = "", string peer = "",
         string ticket = "", string session = "", string alias = "", string name = "", bool share = false, string stun = "",
-        Action<string>? receiveMcpToken = null)
+        Action<string>? receiveMcpToken = null, string[]? paused = null)
     {
         Dispatcher.VerifyAccess();
         if (meshClosed || meshEndpoint == null) return null;
@@ -334,7 +336,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
                 request.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     Action = action, Room = room, Code = code, Peer = peer, Ticket = ticket,
-                    Session = session, Alias = alias, Name = name, Share = share, Stun = stun
+                    Session = session, Alias = alias, Name = name, Share = share, Stun = stun, Paused = paused
                 }));
                 request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             }

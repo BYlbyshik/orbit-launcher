@@ -213,7 +213,7 @@ internal sealed partial class GroupNetworkWindow
         var result=await MeshCommand(action,code:code,ticket:flow.Ticket??"",alias:flow.Alias,stun:flow.Route,share:flow.Share);
         flow.Busy=false;
         if (meshClosed || joining!=flow) return;
-        if (result?.Pending is not {} ticket || result.Error!="" || flow.Ticket!=null && flow.Ticket!=ticket.Ticket)
+        if (result?.Pending is not {Coordinated:false} ticket || result.Error!="" || flow.Ticket!=null && flow.Ticket!=ticket.Ticket)
         {
             EndRequest(flow,result?.Error is {Length:>0} error ? error : "Не удалось обменяться кодами. Повторите запрос.");
             return;

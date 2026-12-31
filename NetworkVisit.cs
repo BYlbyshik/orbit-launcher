@@ -109,7 +109,7 @@ sealed partial class NetworkCoordination
         }
         catch (Exception) { }
         v.Starting=false;
-        if (result?.Pending is not {Ticket.Length:>0} p || result.Error.Length!=0)
+        if (result?.Pending is not {Coordinated:false,Ticket.Length:>0} p || result.Error.Length!=0)
         {
             if (visit==v)
             {

@@ -474,6 +474,28 @@ sealed partial class TransportWindow
 
     void CaptureCenter(string file) => CaptureWindow(this,file);
 
+    internal static bool PreviewCoordination(Window dialog, CheckBox server, CheckBox networks, CheckBox bot, TextBlock mode)
+    {
+        dialog.ShowActivated=dialog.ShowInTaskbar=dialog.IsHitTestVisible=false;
+        dialog.WindowStyle=WindowStyle.None;
+        dialog.Opacity=0;
+        Native.MakeOverlayClickThrough(new WindowInteropHelper(dialog).EnsureHandle());
+        dialog.Show();
+        try
+        {
+            Verify(server.IsChecked==true && networks.IsChecked==false && bot.IsChecked==false);
+            networks.IsChecked=true;
+            networks.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Verify(mode.Text.Contains("Сети · Сервер"));
+            CaptureWindow(dialog,"coordination-unified");
+            server.IsChecked=false;
+            server.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Verify(networks.IsEnabled==false && bot.IsEnabled && mode.Text.Contains("Без координации"));
+            return false;
+        }
+        finally {dialog.Close();}
+    }
+
     internal static void CaptureWindow(Window window,string file)
     {
         window.UpdateLayout();
@@ -1147,6 +1169,8 @@ sealed partial class TransportWindow
             Verify((await left.UnifiedCode(token)).StartsWith("orbit-chat1:"));
             left.SaveCoordinator(await a.CheckContactServer(left,url,token));
             right.SaveCoordinator(await b.CheckContactServer(right,url,token));
+            Step("Render shared coordination settings, toggle independent routes and discard edits");
+            Verify(!ContactSettings.Configure(a,left) && !left.Profile.RestoreNetworks && left.ActiveCoordinator!=null);
             ContactCard alice = ContactCard.Parse(await left.UnifiedCode(token));
             ContactCard bob = ContactCard.Parse(await right.UnifiedCode(token));
             Verify(alice.Id == left.Id && bob.Id == right.Id && alice.Key != bob.Key);

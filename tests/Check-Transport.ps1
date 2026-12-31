@@ -68,6 +68,14 @@ foreach ($pair in @(
 [IO.File]::WriteAllText($source,$text)
 if ($ContactServer) {
     Copy-Item -LiteralPath $ContactServer -Destination (Join-Path $work 'Coordinator.exe')
+    # Render the actual shared settings from a synthetic chat profile. Keep
+    # the fixture hidden, with no user input, bot calls or installed profiles.
+    $settings = Join-Path $code 'ContactSettings.cs'
+    $inputText = [IO.File]::ReadAllText($settings)
+    $show = 'return dialog.ShowDialog()==true;'
+    if (!$inputText.Contains($show)) {throw 'Update the shared coordinator dialog fixture'}
+    [IO.File]::WriteAllText($settings,$inputText.Replace($show,
+        'return TransportWindow.PreviewCoordination(dialog, enabled, restore, bot, mode);'))
     $client = Join-Path $code 'ContactConnections.cs'
     [IO.File]::WriteAllText($client,[IO.File]::ReadAllText($client).Replace('stun:stun.l.google.com:19302',''))
 }

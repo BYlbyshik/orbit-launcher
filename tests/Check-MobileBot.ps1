@@ -20,6 +20,7 @@ if ((Get-FileHash -LiteralPath $json -Algorithm SHA256).Hash -ne 'DFB7BAE2F404CF
 }
 $sources = @(
     (Join-Path $src 'InternetContact.java')
+    (Join-Path $src 'CoordinatorOptions.java')
     (Join-Path $src 'LanContact.java')
     (Join-Path $src 'ContactApi.java')
     (Join-Path $PSScriptRoot 'MobileContactChecks.java')

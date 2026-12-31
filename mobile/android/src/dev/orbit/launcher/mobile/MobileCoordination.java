@@ -152,7 +152,7 @@ final class MobileCoordination extends MobileResume.Host {
         if (botFailed()) return botIssue;
         if (checking()) return botStage.title+"…";
         if (!connected()) return manualOff ? "Вы отключили своего бота. Токен и привязки сохранены." :
-                hasToken() ? "Бот отключён. Нажмите «Подключить»." : "Бот ещё не настроен.";
+                hasToken() ? "Бот отключён. Включите Telegram для этой сети." : "Бот ещё не настроен.";
         if (!automatic()) return "Токен проверен. Приём на паузе, автосвязь выключена.";
         if (peers.values().stream().noneMatch(p->p.remote!=null && !p.paused))
             return "Токен проверен. Приём пока не проверен. Свяжите ботов или возобновите автосвязь с другом.";
@@ -182,6 +182,11 @@ final class MobileCoordination extends MobileResume.Host {
     }
     @Override boolean savedContact(String id) { return peers.containsKey(id) && !peers.get(id).contact.isEmpty(); }
     boolean paused(String id) { return peers.containsKey(id) && peers.get(id).paused; }
+    Set<String> pausedMembers() {
+        var result = new HashSet<String>();
+        peers.forEach((id, p) -> { if (p.paused) result.add(id); });
+        return result;
+    }
     boolean waiting(String id) { return waiting.containsKey(id); }
     boolean owns(String ticket) { return resume.owns(ticket); }
     Progress progress(String id) { return resume.progress(id); }
@@ -205,13 +210,15 @@ final class MobileCoordination extends MobileResume.Host {
                 ? last.message : "Автосвязь с этим другом приостановлена.";
         if (m.optBoolean("Linked")) return last!=null && last.restored ? last.message : "";
         if (!automatic()) return "Автосвязь выключена в настройках сети.";
-        boolean telegram=bound(id);
+        boolean telegram=bound(id) && (enabled || checking() || botFailed());
         if (resume.usingLan(id)) return last!=null && !last.bot ? last.message : "Проверяем локальный чат…";
         if (telegram && !botIssue.isEmpty()) return botIssue;
         if (telegram && client!=null && !verified) return "Проверяем вашего бота в Telegram…";
         if (telegram && !connected() && !savedContact(id)) return "Ваш бот выключен. Подключите его выше.";
         boolean viaBot=telegram && connected();
-        if (!viaBot && !eligible(id,false)) return "Локальный контакт недоступен. Проверьте локальный чат.";
+        if (!viaBot && !eligible(id,false))
+            return host.server != null && !host.server.networkServer().isEmpty() ? "" :
+                    "Локальный контакт недоступен. Проверьте локальный чат.";
         if (last!=null && !last.restored && last.bot==viaBot) return last.message;
         if (viaBot) return "Ваш бот подключён. Запрос в очереди.";
         return self.compareTo(id)<0 ? "Ищем друга в локальном чате…" : "Ждём запроса из локального чата.";
@@ -278,7 +285,7 @@ final class MobileCoordination extends MobileResume.Host {
                 save(null);
             }
             if (valid() && enabled && hasToken()) connect(token,proxy,true);
-            else show("Координация выключена");
+            else show("Telegram выключен");
             host.discovery.update();
             host.poll();
         } catch (Exception invalid) { storageFailure(); }
@@ -317,7 +324,8 @@ final class MobileCoordination extends MobileResume.Host {
         ui.post(OrbitChatPeers::changed);
         enabled=false;
         stop();
-        show("Не удалось открыть или сохранить защищённый профиль. Сбросьте координацию и привяжите бота заново.");
+        host.serverChanged();
+        show("Не удалось открыть или сохранить защищённый профиль. Автосвязь этой сети приостановлена.");
     }
     void erase() {
         links.clear();
@@ -474,7 +482,7 @@ final class MobileCoordination extends MobileResume.Host {
             if (peers.isEmpty()) eraseSettings();
             else save(null);
         } else save(null);
-        show("Координация выключена");
+        show("Telegram выключен");
         host.poll();
     }
     void close() {
@@ -510,7 +518,10 @@ final class MobileCoordination extends MobileResume.Host {
         p.manual=true;
         p.unlink();
         resume.forget(id);
-        pause(id,true);
+        // Removing a Telegram binding leaves the LAN and HTTPS choices intact.
+        // The next update will stop only attempts that require this binding.
+        save(null);
+        host.poll();
         show("Привязка удалена на этом устройстве");
     }
 
@@ -583,6 +594,12 @@ final class MobileCoordination extends MobileResume.Host {
 
     boolean manual(JSONObject request) {
         String action=request.optString("Action");
+        var active = pending();
+        if (active != null && active.optBoolean("Coordinated") &&
+                active.optString("Ticket").equals(request.optString("Ticket"))) {
+            host.notice("Автосвязь уже идёт. Чтобы остановить её, поставьте участника на паузу.");
+            return false;
+        }
         if (owns(request.optString("Ticket")) && !"cancel".equals(action)) {
             host.notice("Сначала приостановите автоматическое подключение.");
             return false;

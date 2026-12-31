@@ -501,7 +501,7 @@ final class MobileChatScreen {
                     menu.add("Мой код", OrbitSymbol.CODE, localOptions::code);
                 }
                 menu.add("Создать группу", OrbitSymbol.GROUP, localOptions::createGroup);
-                if (activity.directAvailable) menu.add("Координатор", OrbitSymbol.NETWORK, () -> localOptions.server(null));
+                if (activity.directAvailable) menu.add("Координация", OrbitSymbol.NETWORK, () -> localOptions.server(null));
                 menu.add("Настройки чатов", OrbitSymbol.SETTINGS, localOptions::settings);
                 if (activity.directAvailable) menu.add("Профиль MCP", OrbitSymbol.CODE, () -> {
                     var session = NetworkSession.current();

@@ -18,6 +18,10 @@ Membership uses an owner key pinned during admission. The creator signs a creden
 
 A local profile keeps the network ID, device ID, names and virtual addresses. One profile holds one network with at most 250 address slots. Independently allocated conflicting slots prevent joining that pair. The limit is a format bound, not a measured concurrency target. There is no central directory, broadcast discovery over the adapter, exit node, guaranteed NAT traversal or traffic relay. You can opt into your own STUN service in network settings. Choose matching discovery modes on the two PCs. STUN learns your requesting IP. Android still has the two-party IP link described below.
 
+### Choosing a coordinator
+
+Open **Coordination** from chats or the network. The HTTPS address used for contact cards can also [restore approved network connections](../docs/contact-codes.md#choose-how-a-saved-network-reconnects) when both peers opt in. Telegram has an independent switch for the selected network. Keep both enabled for peers with different preferences, or disable both to rely on local recovery and manual invitations. A network member who has never been approved still needs an invitation and confirmation.
+
 ### Optional private bot coordination
 
 Windows 3.0.8 remembers the active network and can reconnect approved members over their existing authenticated chat. The network profile and saved chat certificate must both match. Orbit exchanges fresh connection cards and verification codes only after both clients respond. Manual pauses, a missing or revoked profile, blocked contacts, and an explicit disconnect are respected. This does not start the VPN adapter. A reachable chat path or a configured pair of bots is still necessary when addresses change.

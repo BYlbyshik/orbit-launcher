@@ -88,7 +88,7 @@ final class LanIdentity {
         return (KeyStore.PrivateKeyEntry) store.getEntry(ALIAS, null);
     }
 
-    static LanIdentity open(Predicate<String> allowed) throws Exception {
+    static synchronized LanIdentity open(Predicate<String> allowed) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         if (!store.containsAlias(ALIAS)) {

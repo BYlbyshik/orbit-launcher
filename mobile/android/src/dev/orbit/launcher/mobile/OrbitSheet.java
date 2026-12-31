@@ -360,19 +360,26 @@ final class OrbitSheet extends Dialog {
         return row;
     }
 
-    private Switch toggle(String name, boolean on) {
+    static Switch switchControl(Activity host, MobileAppearance look, String name, boolean on) {
         var toggle = new Switch(host);
+        float unit = host.getResources().getDisplayMetrics().density;
+        int tint = look.accentOn(look.surface);
         toggle.setChecked(on);
         toggle.setText(name);
         toggle.setTextColor(look.panelText());
         toggle.setTextSize(15 * look.scale / 100f);
-        toggle.setPadding(dp(8), dp(8), dp(10), dp(8));
-        toggle.setMinHeight(dp(50));
+        toggle.setPadding(Math.round(8*unit), Math.round(8*unit), Math.round(10*unit), Math.round(8*unit));
+        toggle.setMinHeight(Math.round(50*unit));
         toggle.setGravity(Gravity.CENTER_VERTICAL);
-        toggle.setSwitchPadding(dp(14));
-        toggle.setSwitchMinWidth(dp(46));
+        toggle.setSwitchPadding(Math.round(14*unit));
+        toggle.setSwitchMinWidth(Math.round(46*unit));
         toggle.setTrackTintList(states(android.R.attr.state_checked, alpha(tint, 44), alpha(look.panelMuted(), 35)));
         toggle.setThumbTintList(states(android.R.attr.state_checked, tint, look.panelMuted()));
+        return toggle;
+    }
+
+    private Switch toggle(String name, boolean on) {
+        var toggle = switchControl(host, look, name, on);
         toggle.setBackground(ripple(rounded(alpha(look.panelText(), 4), 15)));
         append(toggle, 5);
         return toggle;

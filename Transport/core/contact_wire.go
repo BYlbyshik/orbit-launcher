@@ -202,11 +202,15 @@ func (b contactBox) encode(packet contactPacket) []byte {
 }
 
 func (b contactBox) decode(data []byte, seen contactHistory, now int64) (m contactPacket, err error) {
+	return b.decodeBounded(data, seen, now, 15000)
+}
+
+func (b contactBox) decodeBounded(data []byte, seen contactHistory, now int64, limit int) (m contactPacket, err error) {
 	if len(data) <= b.Overhead() || len(data) > contactMax {
 		return m, errContactMail
 	}
 	raw, err := b.Open(nil, nil, data, []byte(b.address))
-	if err != nil || json.Unmarshal(raw, &m) != nil || len(m.Nonce) != 32 || m.Seq == 0 || m.At < now-300 || m.At > now+300 || len(m.Data) > 15000 {
+	if err != nil || json.Unmarshal(raw, &m) != nil || len(m.Nonce) != 32 || m.Seq == 0 || m.At < now-300 || m.At > now+300 || len(m.Data) > limit {
 		return m, errContactMail
 	}
 	if _, err := hex.DecodeString(m.Nonce); err != nil {

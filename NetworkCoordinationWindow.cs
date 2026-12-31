@@ -31,6 +31,9 @@ internal sealed partial class GroupNetworkWindow
         coordinationGroup=status;
         Coordinator.Update(status);
         UpdateReturn(status);
+        coordinationLoaded.TrySetResult(true);
+        SyncCoordinator();
+        CoordinationChanged?.Invoke();
         refreshCoordination?.Invoke();
     }
 
@@ -43,19 +46,41 @@ internal sealed partial class GroupNetworkWindow
 
     partial void MeshStopped()
     {
+        coordinationLoaded.TrySetResult(false);
         Host.WatchReturnContacts?.Invoke(false);
         lanResume?.Dispose();
         localPriority.Reset();
         lanResume=null;
         coordinator?.Dispose();
         coordinator=null;
+        CoordinationChanged?.Invoke();
         coordinationDialog?.Close();
     }
 
     partial void OpenNetworkCoordination()
     {
+        OpenSharedSettings();
+    }
+
+    async void OpenSharedSettings()
+    {
+        if (meshClosed) return;
+        try
+        {
+            var service=Host.LocalService?.Invoke();
+            if (service==null && Host.LoadContacts!=null) service=await Host.LoadContacts();
+            if (!meshClosed && service!=null) ContactSettings.Configure(Host,service);
+        }
+        catch (Exception ex) when (OrbitSession.ChatError(ex)) { if (!meshClosed) MeshNotice(ex.Message); }
+    }
+
+    internal void TelegramSettings(Window? owner=null)
+    {
+        if (meshClosed) return;
         if (coordinationDialog!=null) {coordinationDialog.Activate();return;}
-        MakeCoordinationDialog().ShowDialog();
+        var dialog=MakeCoordinationDialog();
+        if (owner!=null) dialog.Owner=owner;
+        dialog.ShowDialog();
     }
 
     internal Window MakeCoordinationDialog()
@@ -65,7 +90,7 @@ internal sealed partial class GroupNetworkWindow
         var area=SystemParameters.WorkArea;
         var dialog=coordinationDialog=new Window
         {
-            Owner=Host,Title="Координация · Сеть Orbit", FontFamily=FontFamily,
+            Owner=Host,Title="Telegram · Координация", FontFamily=FontFamily,
             Width=Math.Min(area.Width,666),Height=Math.Min(area.Height,805),
             MinWidth=Math.Min(area.Width,390),MinHeight=Math.Min(area.Height,370),
             Background=MeshBackground,Foreground=Text,UseLayoutRounding=true,
@@ -120,7 +145,7 @@ internal sealed partial class GroupNetworkWindow
         proxyButton.VerticalAlignment=VerticalAlignment.Center;
         var title=new DockPanel { Children={
             MeshEmblem("\uE72E",49),
-            MeshStack(Label("Координация",23,Text,true),Label("Сеть Orbit  ·  Telegram",13,Muted)) }};
+            MeshStack(Label("Telegram",23,Text,true),Label("Координация  ·  Сеть Orbit",13,Muted)) }};
         var heading=MeshActionLine(title,MeshRow(proxyButton),465);
         heading.Margin=new Thickness(1,0,0,13);
         body.Children.Add(heading);
@@ -283,7 +308,7 @@ internal sealed partial class GroupNetworkWindow
         },danger:true);
         var switches=MeshStack();
         settings.Children.Add(switches);
-        var autoTitle=MeshText("Запускать координацию вместе с Orbit",14);
+        var autoTitle=MeshText("Возвращаться в эту сеть при запуске Orbit",14);
         autoTitle.Margin=default;
         var auto=new CheckBox{Content=autoTitle,Foreground=Text,Margin=new Thickness(0,13,0,4)};
         AutomationProperties.SetName(auto,autoTitle.Text);
@@ -364,7 +389,7 @@ internal sealed partial class GroupNetworkWindow
             manage.IsEnabled=!control.Busy;
             enable.Visibility=editing || !control.Connected ? Visibility.Visible : Visibility.Collapsed;
             switches.Visibility=control.Connected && !editing ? Visibility.Visible : Visibility.Collapsed;
-            off.Visibility=control.Busy || saved && (editing || !control.Connected && control.Enabled) ? Visibility.Visible : Visibility.Collapsed;
+            off.Visibility=control.Busy || saved && (editing || control.Enabled) ? Visibility.Visible : Visibility.Collapsed;
             erase.Visibility=saved && editing ? Visibility.Visible : Visibility.Collapsed;
             bool wasVisible=peerCard.Visibility==Visibility.Visible;
             peerCard.Visibility=(control.Connected || saved && joined) && !editing && !current.Revoked &&

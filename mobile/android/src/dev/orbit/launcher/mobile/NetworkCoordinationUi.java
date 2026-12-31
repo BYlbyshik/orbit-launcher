@@ -28,6 +28,8 @@ final class NetworkCoordinationUi {
     private final NetworkActivity a;
     private final NetworkSession session;
     private Runnable updateSetup;
+    private boolean changingServer;
+    private String serverNote = "";
     private final HashMap<String,RecoveryRow> recoveryRows=new HashMap<>();
     private static final DateTimeFormatter CLOCK=DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
     private static final DateTimeFormatter DATED=DateTimeFormatter.ofPattern("dd.MM HH:mm:ss", Locale.ROOT);
@@ -96,12 +98,20 @@ final class NetworkCoordinationUi {
     }
 
     boolean automaticTicket(JSONObject pending) {
-        return pending != null && session.coordination != null && session.coordination.owns(pending.optString("Ticket"));
+        return pending != null && (pending.optBoolean("Coordinated") ||
+                session.coordination != null && session.coordination.owns(pending.optString("Ticket")));
+    }
+
+    private boolean networkServer() {
+        return session.server != null && !session.server.networkServer().isEmpty();
     }
 
     void signature(StringBuilder signature) {
         if (updateSetup!=null) updateSetup.run();
         if (!a.coordinationVisible()) recoveryRows.clear();
+        if (session.server != null) signature.append("/server/").append(session.server.enabled())
+                .append(session.server.networks()).append(changingServer)
+                .append(session.state().optString("Coordination"));
         var c = session.coordination;
         if (c == null) return;
         signature.append("/bot/").append(c.connected()).append(c.enabled()).append(c.hasToken())
@@ -128,8 +138,16 @@ final class NetworkCoordinationUi {
         if (c == null) return;
         var pending = session.state().optJSONObject("Pending");
         if (automaticTicket(pending)) {
-            card.addView(a.label("Восстанавливаем связь…", 14, MINT, true));
+            boolean server = pending.optBoolean("Coordinated");
+            card.addView(a.label(server ? "Восстанавливаем связь через HTTPS…" : "Восстанавливаем связь…", 14, MINT, true));
             card.addView(a.button("Приостановить", false, () -> {
+                if (server) {
+                    var now = session.state().optJSONObject("Pending");
+                    if (current(c) && now != null && now.optBoolean("Coordinated")
+                            && now.optString("Ticket").equals(pending.optString("Ticket")))
+                        c.pause(now.optString("Peer"), true);
+                    return;
+                }
                 if (!current(c) || !c.owns(pending.optString("Ticket"))) return;
                 session.send(session.command("cancel", "Ticket", pending.optString("Ticket"),
                         "Peer", pending.optString("Peer"), "Session", pending.optString("Session")), null);
@@ -143,7 +161,9 @@ final class NetworkCoordinationUi {
             if (m != null && c.requested(m.optString("ID"))) requests++;
         }
         if (requests > 0) card.addView(a.label("Запросы на привязку   ·   " + requests, 14, MINT, true));
-        else if (c.enabled() || c.botFailed()) card.addView(a.label(c.botFailed() ? c.botHealth() : c.status(),
+        if (c.automatic() && networkServer() && !session.state().optString("Coordination").isEmpty())
+            card.addView(a.hint(session.state().optString("Coordination")));
+        if (c.enabled() || c.botFailed()) card.addView(a.label(c.botFailed() ? c.botHealth() : c.status(),
                 13, c.connected() && !c.botFailed() ? MINT : MUTED, false));
     }
 
@@ -157,7 +177,7 @@ final class NetworkCoordinationUi {
                 start.setChecked(c.automatic());
             }
         });
-        card.addView(a.hint("Сначала Orbit проверит локальный чат. Если друг недоступен, попробует связаться через привязанных ботов Telegram. VPN включается вручную."));
+        card.addView(a.hint("Сначала Orbit проверит локальную сеть, затем включённые способы связи. VPN включается вручную."));
     }
 
     void memberNote(LinearLayout card, JSONObject m) {
@@ -167,14 +187,16 @@ final class NetworkCoordinationUi {
         if (c.requested(id)) card.addView(a.button("Запрос на привязку", false, () -> a.navigate("coordination")));
         else if (c.waiting(id)) card.addView(a.hint("Ждём подтверждения привязки"));
         else if (c.paused(id)) card.addView(a.hint("Автосвязь на паузе"));
-        else if (c.bound(id)) card.addView(a.hint(c.botFailed() || !c.connected() ? c.botHealth() : "Боты привязаны"));
+        else if (c.bound(id) && (c.enabled() || c.botFailed()))
+            card.addView(a.hint(c.botFailed() || !c.connected() ? c.botHealth() : "Боты привязаны"));
         else if (c.savedContact(id)) card.addView(a.hint("Сохранён локальный контакт"));
     }
 
     void memberActions(LinearLayout card, JSONObject m) {
         var c = session.coordination;
         if (c == null) return;
-        if (c.bound(m.optString("ID")) || c.savedContact(m.optString("ID"))) pauseButton(card, c, m);
+        if (networkServer() || c.paused(m.optString("ID")) || c.bound(m.optString("ID"))
+                || c.savedContact(m.optString("ID"))) pauseButton(card, c, m);
         card.addView(a.button("Координация", false, () -> a.navigate("coordination")));
     }
 
@@ -187,48 +209,121 @@ final class NetworkCoordinationUi {
         }));
     }
 
+    private void updateServer(String origin, boolean networks) {
+        if (!a.valid() || changingServer) return;
+        changingServer = true;
+        serverNote = origin.isEmpty() ? "Отключаем сервер…" : "Сохраняем настройки…";
+        session.refresh();
+        session.server.configure(origin, networks, new java.util.concurrent.atomic.AtomicBoolean(), error -> {
+            changingServer = false;
+            serverNote = error;
+            if (a.valid()) session.refresh();
+        });
+    }
+
+    private void serverCard(LinearLayout body) {
+        var s = session.server;
+        var card = a.spotlight();
+        body.addView(card);
+        var c = MobileCoordination.managed(session.state()) ? session.coordination : null;
+        if (c != null && !c.loading() && !c.storageFailed()) {
+            String ways = networkServer() ? c.enabled() ? "HTTPS и Telegram" : "HTTPS" :
+                    c.enabled() ? "Telegram" : "Только локальная сеть";
+            a.heading(card, "Автосвязь  ·  " + session.state().optString("Name"),
+                    c.automatic() ? ways : "На паузе");
+        } else a.heading(card, "Чаты и сети Orbit", "Способы связи");
+        card.addView(a.hint("Выберите один или оба способа для подтверждённых участников. Для прямых чатов через интернет нужен HTTPS."));
+        if (s == null || s.locked()) {
+            card.addView(a.hint("Не удалось открыть ключ сервера. Разблокируйте телефон и перезапустите Orbit."));
+            return;
+        }
+        Runnable edit = () -> {
+            if (a.valid() && !changingServer) CoordinatorEditor.show(a, s, () -> {
+                serverNote = "";
+                session.refresh();
+            });
+        };
+        var toggle = a.toggle(card, "Сервер HTTPS", s.enabled());
+        toggle.setEnabled(!changingServer);
+        toggle.setOnClickListener(v -> {
+            toggle.setChecked(s.enabled());
+            if (s.saved().isEmpty()) edit.run();
+            else if (!s.enabled()) updateServer(s.saved(), s.networks());
+            else a.ask("Отключить сервер?", "Прямое соединение через этот сервер завершится. Адрес и ключи сохранятся. Настройки Telegram не изменятся.",
+                    "Отключить", () -> updateServer("", s.networks()));
+        });
+        if (!s.saved().isEmpty()) {
+            var origin = a.label(s.saved(), 14, MUTED, false);
+            origin.setTextDirection(View.TEXT_DIRECTION_LTR);
+            origin.setTextIsSelectable(true);
+            card.addView(origin);
+        }
+        if (s.enabled()) {
+            var networks = a.option(card, "Восстанавливать сети Orbit", s.networks());
+            networks.setEnabled(!changingServer);
+            networks.setOnClickListener(v -> updateServer(s.server(), networks.isChecked()));
+            if (s.networks()) {
+                if (c != null && !session.automatic())
+                    card.addView(a.hint("Автосвязь этой сети выключена. Включите её ниже."));
+                else if (c != null) {
+                    if (session.state().optString("Stun").isEmpty())
+                        card.addView(a.hint("Для связи через интернет включите STUN в настройках сети на обоих устройствах."));
+                    if (!session.state().optString("Coordination").isEmpty())
+                        card.addView(a.hint(session.state().optString("Coordination")));
+                }
+            } else card.addView(a.hint("Сейчас сервер используется только для прямых чатов."));
+        }
+        if (!serverNote.isEmpty()) card.addView(a.label(serverNote, 14, PAPER, true));
+        if (!changingServer) card.addView(a.button(s.saved().isEmpty() ? "Указать адрес" : "Адрес и проверка",
+                s.saved().isEmpty(), edit));
+    }
+
     void show(LinearLayout body) {
         recoveryRows.clear();
-        var c = session.coordination;
-        var back = a.button("К сети", false, () -> a.navigate("home"));
+        serverCard(body);
+        var c = MobileCoordination.managed(session.state()) ? session.coordination : null;
+        var back = a.button(a.coordinationOnly() ? "Вернуться в чаты" : "К сети", false, a::onBackPressed);
         if (c == null || c.loading() || c.storageFailed()) {
             var info = a.card();
-            info.addView(a.title("Координация"));
-            info.addView(a.hint(c == null ? "Сначала создайте сеть или подтвердите участие по коду." : c.status()));
+            info.addView(a.title("Telegram"));
+            info.addView(a.hint(c == null ? "Telegram настраивается для каждой сети отдельно. Создайте сеть или подтвердите участие по коду." : c.status()));
             if (c != null && c.storageFailed()) {
-                info.addView(a.danger("Сбросить координацию", () -> a.ask("Сбросить координацию?",
-                        "Удалить локальный профиль бота, его прокси и привязки? Повторное подключение потребует токен.",
+                info.addView(a.danger("Сбросить профиль сети", () -> a.ask("Сбросить настройки автосвязи?",
+                        "Будут удалены привязки, прокси, паузы и токен бота для этой сети. Адрес сервера сохранится.",
                         "Сбросить", () -> { if (current(c) && c.storageFailed()) c.disable(true); })));
             }
             info.addView(back);
             body.addView(info);
             return;
         }
-        var card = a.spotlight();
-        a.heading(card, session.state().optString("Name"), "Координация");
+        var card = a.card();
         boolean saved = c.hasToken();
+        var telegram = a.toggle(card, "Telegram  ·  " + session.state().optString("Name"),
+                c.enabled() || c.checking());
+        telegram.setOnClickListener(v -> {
+            telegram.setChecked(c.enabled() || c.checking());
+            if (!current(c)) return;
+            if (c.enabled() || c.checking()) c.disable(false);
+            else if (!c.hasToken()) setup(c);
+            else c.enable("", c.proxy());
+        });
         if (saved && !c.username().isEmpty()) {
             a.person(card, "@" + c.username(), c.botHealth(), c.connected() && !c.botFailed());
             if (!c.botFailed() && !c.checking() && c.connected() && !c.status().startsWith("Подключён @"))
                 card.addView(a.hint(c.status()));
         } else {
-            card.addView(a.hint("Свяжите своих ботов один раз. После смены Wi-Fi Orbit сможет снова соединить вас без обмена кодами."));
-            card.addView(a.label(c.botHealth(), 14, MUTED, true));
+            card.addView(a.hint("Для этой сети можно дополнительно связать ботов. Каждый участник подключает своего бота."));
+            if (c.checking() || c.botFailed()) card.addView(a.label(c.botHealth(), 14, MUTED, true));
         }
-        if (!saved) card.addView(a.button("Настроить бота", true, () -> setup(c)));
-        else {
-            var toggle = a.button(c.enabled() ? "Отключить" : "Подключить", !c.enabled(), () -> {
-                if (!current(c)) return;
-                if (c.enabled()) c.disable(false);
-                else c.enable("", c.proxy());
-            });
-            card.addView(a.row(toggle, a.button("Настроить бота", false, () -> manage(c))));
-        }
+        var configure = a.button("Настроить бота", false, () -> {
+            if (!current(c)) return;
+            if (c.hasToken()) manage(c); else setup(c);
+        });
         String mode = c.proxy().optString("mode");
         String title = mode.equals("socks5") ? "SOCKS5" : mode.equals("direct") ? "Напрямую" : "Система";
         var route = a.button("Прокси  ·  " + title, false, () -> new NetworkProxyUi(a, session, c).show());
         route.setContentDescription("Прокси");
-        card.addView(route);
+        card.addView(a.row(configure, route));
         body.addView(card);
 
         var options = a.card();
@@ -249,11 +344,11 @@ final class NetworkCoordinationUi {
         }
         list.sort(Comparator.comparingInt(m -> c.requested(m.optString("ID")) ? 0 : m.optBoolean("Linked") ? 1 : 2));
         body.addView(a.label("Связь с друзьями", 18, PAPER, true));
-        if (list.isEmpty()) body.addView(a.hint("Пригласите друга в сеть и сверьте код. Затем здесь можно будет связать ваших ботов."));
+        if (list.isEmpty()) body.addView(a.hint("Пригласите друга в сеть и сверьте код. Дальше Orbit сможет восстанавливать связь автоматически."));
         else if (list.stream().anyMatch(m -> c.bound(m.optString("ID"))))
             body.addView(a.hint("Telegram подтверждает отправку. Время ответа появится, когда Orbit проверит ответ устройства друга."));
         for (var m : list) person(body, c, m);
-        body.addView(a.hint("Telegram видит время и объём служебного обмена. Звонки, файлы и игровой трафик идут напрямую."));
+        if (saved) body.addView(a.hint("Telegram видит время и объём служебного обмена. Звонки, файлы и игровой трафик идут напрямую."));
         body.addView(back);
     }
 
@@ -269,7 +364,7 @@ final class NetworkCoordinationUi {
                 bound ? "Привязка сохранена" : c.savedContact(id) ? "Локальный контакт" : "Нет соединения";
         a.person(card, m.optString("Name"), detail + "   ·   ID " + tag(id), linked);
         if (!bot.isEmpty()) card.addView(a.label(bot.startsWith("@") ? bot : "@" + bot, 14, MINT, true));
-        if (approved && (bound || c.savedContact(id))) {
+        if (approved && (bound && c.enabled() || c.savedContact(id))) {
             var row=new RecoveryRow(card);
             recoveryRows.put(id,row);
             row.update(c,id);
@@ -295,12 +390,12 @@ final class NetworkCoordinationUi {
             card.addView(a.button("Запросить привязку", true, () -> {
                 if (same(c, m, true) && !c.bound(id) && !c.waiting(id) && !c.requested(id)) c.bind(id);
             }));
-        } else if (approved && !c.savedContact(id)) {
+        } else if (approved && !c.savedContact(id) && !networkServer()) {
             card.addView(a.hint(linked ? "Для привязки подключите своего бота." :
                     "Для автосвязи подключитесь через локальный чат или свяжите ботов, пока друг в сети."));
         }
-        if (approved && c.savedContact(id) && !bound) {
-            if (linked) card.addView(a.hint("Для возврата через локальный чат включите его на обоих устройствах."));
+        if (approved && (c.savedContact(id) || c.paused(id) || networkServer()) && !bound) {
+            if (linked && c.savedContact(id)) card.addView(a.hint("Для возврата через локальный чат включите его на обоих устройствах."));
             pauseButton(card, c, m);
         }
         if (approved && (linked || session.messages.containsKey(id)))

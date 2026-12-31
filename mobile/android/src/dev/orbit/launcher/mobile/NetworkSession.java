@@ -78,6 +78,9 @@ final class NetworkSession implements NetworkDiscovery.Host {
     private JSONObject latest = new JSONObject();
     NetworkDiscovery discovery;
     MobileCoordination coordination;
+    ContactCoordinator.Settings server;
+    private String appliedServer = "";
+    private Set<String> appliedPauses = Collections.emptySet();
     final McpAccount mcp = new McpAccount(this);
     boolean ready, sending, failed;
 
@@ -148,7 +151,8 @@ final class NetworkSession implements NetworkDiscovery.Host {
         screen = activity;
         if (slot == null) {
             String last = prefs.getString("last", null);
-            open(validSlot(last) && !prefs.getBoolean("offline." + last,false) ? last : fresh());
+            open(validSlot(last) && !prefs.getBoolean("offline." + last,false)
+                    && (!activity.coordinationOnly() || prefs.getBoolean("restore." + last, true)) ? last : fresh());
         } else {
             if (discovery != null) discovery.update();
             refresh();
@@ -184,6 +188,8 @@ final class NetworkSession implements NetworkDiscovery.Host {
             catch (RuntimeException | LinkageError ignored) { }
         });
         slot = directory = null;
+        appliedServer = "";
+        appliedPauses = Collections.emptySet();
         latest = new JSONObject();
         mcp.sync();
         reading = sending = failed = false;
@@ -210,12 +216,44 @@ final class NetworkSession implements NetworkDiscovery.Host {
         boolean pending = latest.optJSONObject("Pending") != null;
         boolean chatting = inboxOpen && array(latest, "Members").length() > 0;
         if (screen != null || chatting || pending || mcp.enabled() || discovery.busy() || discovery.isPublishing() || NetworkVpnService.inUse()
-                || coordination != null && coordination.active())
+                || coordination != null && coordination.active()
+                || serverWatching())
             ui.postDelayed(timer, screen != null || chatting ? pending ? 510 : 1050 : pending || NetworkVpnService.inUse() ? 1300 : 4000);
     }
 
+    private boolean serverWatching() {
+        if (appliedServer.isEmpty() || !MobileCoordination.managed(latest)) return false;
+        var members = array(latest, "Members");
+        for (int i = 0; i < members.length(); i++) {
+            var m = members.optJSONObject(i);
+            if (m != null && m.optBoolean("Approved") && !appliedPauses.contains(m.optString("ID"))) return true;
+        }
+        return false;
+    }
+
     void poll() {
-        if (ready && !reading && !sending && slot != null) run("", null);
+        if (ready && !reading && !sending && slot != null && !syncServer()) run("", null);
+    }
+
+    void serverChanged() {
+        syncServer();
+        refresh();
+    }
+
+    // Reconcile after every completed command so a setting changed during a
+    // handshake or profile load is applied exactly once on the same writer.
+    // Never use the chat key for a network, or start a VPN from this path.
+    private boolean syncServer() {
+        if (!ready || slot == null || server == null || sending || reading) return false;
+        String origin = automatic() && MobileCoordination.managed(latest) && coordination != null &&
+                !coordination.loading() && !coordination.storageFailed() ? server.networkServer() : "";
+        if (origin.isEmpty() && appliedServer.isEmpty()) return false;
+        Set<String> paused = origin.isEmpty() ? Collections.emptySet() : coordination.pausedMembers();
+        if (origin.equals(appliedServer) && paused.equals(appliedPauses)) return false;
+        appliedServer = origin;
+        appliedPauses = paused;
+        run(command("coordinator", "Code", origin, "Paused", new JSONArray(paused)).toString(), null);
+        return true;
     }
 
     JSONObject command(String action, Object... fields) {
@@ -282,12 +320,13 @@ final class NetworkSession implements NetworkDiscovery.Host {
                     ui.post(() -> {
                         if (previous == revision) sending = false;
                         sent.accept(result);
-                        if (previous == revision) schedule();
+                        if (previous == revision && !syncServer()) schedule();
                     });
                     return;
                 }
             }
             JSONObject answer = null;
+            var settings = body == null ? ContactCoordinator.Settings.open(app) : null;
             try {
                 if (body != null || new File(path).mkdirs() || new File(path).isDirectory()) {
                     String result = body == null ? Lab.groupOpen(path) : Lab.groupCommand(path, body);
@@ -309,6 +348,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 }
                 if (write) sending = false;
                 else reading = false;
+                if (settings != null) server = settings;
                 if (value == null || !value.has("Room")) {
                     failed = true;
                     ready = false;
@@ -344,6 +384,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
                     sent.accept(accepted ? "" : error.isEmpty() ? DISCONNECTED : error);
                 }
                 if (previous != revision) return;
+                syncServer();
                 if (coordination != null) coordination.update();
                 discovery.update();
                 if (screen != null) screen.update(false);

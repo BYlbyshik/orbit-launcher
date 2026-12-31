@@ -379,11 +379,16 @@ func (g *groupService) view() groupView {
 		pending = g.progress(g.pending)
 		if pending != nil {
 			g.progressBridge(pending)
+			if g.pending != nil && g.pending.coordinated {
+				pending.Coordinated = true
+				pending.Code, pending.Verify, pending.Session = "", "", ""
+			}
 		}
 	}
 	profile := g.profile
 	v := groupView{Messages: append([]groupText{}, g.messages...), SentMessages: append([]groupText{}, g.sentMessages...), Stun: profile.Stun, Room: profile.Room, Self: profile.Self.ID, Name: profile.Name, Alias: profile.Self.Alias, Share: profile.Self.Share, Error: g.issue,
 		Founder: profile.owner(), Joining: g.joining, Pending: pending}
+	v.Coordination = g.pollCoordinator(time.Now())
 	v.MCPEnabled = g.mcp.enabled
 	g.mcpAPIStatus(&v)
 	v.MCPEvents = append([]mcpEvent{}, g.mcp.events...)

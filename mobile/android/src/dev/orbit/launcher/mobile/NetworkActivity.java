@@ -63,6 +63,7 @@ public final class NetworkActivity extends Activity {
     private TextView error, time;
     private Dialog sheet;
     private String page = "home", drawn = "", route = "", incoming = "", lastRoom = "";
+    private boolean coordinationRequest, fromChats;
     private int directoryChanges;
     private EditText answer;
     private String answerTicket = "";
@@ -100,7 +101,21 @@ public final class NetworkActivity extends Activity {
         readIntent(getIntent());
     }
 
+    static void openCoordination(MainActivity host) {
+        if (host.isFinishing() || host.isDestroyed()) return;
+        try {
+            host.startActivity(new Intent(host, NetworkActivity.class).putExtra("orbit.coordination", true)
+                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+        } catch (RuntimeException unavailable) {
+            Toast.makeText(host, "Не удалось открыть координацию.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void readIntent(Intent intent) {
+        coordinationRequest = intent != null && intent.getBooleanExtra("orbit.coordination", false);
+        fromChats = coordinationRequest;
+        if (intent != null) intent.removeExtra("orbit.coordination");
+        if (coordinationRequest) incoming = "";
         String code = intent == null ? null : intent.getStringExtra("code");
         if (intent != null) intent.removeExtra("code");
         if (code != null && code.length() <= 30000) incoming = clean(code);
@@ -138,7 +153,8 @@ public final class NetworkActivity extends Activity {
         if (sheet != null && sheet.isShowing()) sizeSheet();
     }
     @Override public void onBackPressed() {
-        if (!page.equals("home") && !page.equals("revoked")) navigate("home");
+        if (page.equals("coordination") && fromChats) finish();
+        else if (!page.equals("home") && !page.equals("revoked")) navigate("home");
         else finish();
     }
 
@@ -312,6 +328,14 @@ public final class NetworkActivity extends Activity {
     private boolean connected() { return !state().optString("Room").isEmpty() && !state().optBoolean("Joining"); }
     boolean valid() { return !isFinishing() && session.activity() == this && session.ready; }
     boolean coordinationVisible() { return page.equals("coordination"); }
+    boolean coordinationOnly() { return fromChats; }
+    android.widget.Switch toggle(LinearLayout card, String title, boolean on) {
+        var toggle = OrbitSheet.switchControl(this, look, title, on);
+        toggle.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(
+                MobileAppearance.alpha(look.panelText(), 12)), MobileConnections.glass(this, look, 16, on), null));
+        card.addView(toggle, -1, -2);
+        return toggle;
+    }
     private void send(JSONObject cmd, Runnable done) {
         if (!valid()) return;
         session.send(cmd, () -> {
@@ -372,7 +396,7 @@ public final class NetworkActivity extends Activity {
             return;
         }
         if (!lastRoom.equals(s.optString("Room"))) { lastRoom = s.optString("Room"); page = "home"; dismiss(); }
-        if (s.optBoolean("Revoked")) {
+        if (s.optBoolean("Revoked") && !(fromChats && (coordinationRequest || coordinationVisible()))) {
             if (!page.equals("revoked")) { dismiss(); page = "revoked"; }
             pending = null;
             incoming = "";
@@ -380,6 +404,11 @@ public final class NetworkActivity extends Activity {
         // A reconnect is owned by the session, not a second manual exchange.
         // Keep ongoing chats, configuration fields and their drafts untouched.
         if (coordinationUi.automaticTicket(pending)) pending = null;
+        if (coordinationRequest) {
+            coordinationRequest = false;
+            if (pending == null) page = "coordination";
+            else notice("Сначала завершите текущее подключение.");
+        }
         if (pending != null) page = "home";
         if (!incoming.isEmpty() && pending == null && incoming.startsWith("OG3.")) page = "join";
         String message = s.optString("Error");
@@ -395,6 +424,10 @@ public final class NetworkActivity extends Activity {
         if (!key.equals(drawn)) {
             boolean change = drawn.isEmpty() || !route.equals(pending == null ? page : pending.optString("Stage"));
             int top = change ? 0 : scroll.getScrollY();
+            if (coordinationVisible() != route.equals("coordination")) {
+                root.removeViewAt(0);
+                root.addView(MobileConnections.header(this, this::onBackPressed), 0);
+            }
             route = pending == null ? page : pending.optString("Stage");
             drawn = key;
             shownSeconds = -1;
@@ -602,6 +635,7 @@ public final class NetworkActivity extends Activity {
             first.addView(hint("Добавьте нескольких участников. Каждый выбирает, кому разрешить доступ по VPN."));
             first.addView(row(button("Создать сеть", true, () -> navigate("create")),
                     button("Войти по коду", false, () -> navigate("join"))));
+            first.addView(button("Координация", false, () -> navigate("coordination")));
             body.addView(first);
             body.addView(hint("После сверки собеседники появятся в «Чатах». VPN каждый включает отдельно."));
             return;

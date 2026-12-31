@@ -110,7 +110,8 @@ final class MobileConnections {
         home.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         row.addView(home, new LinearLayout.LayoutParams(dp(host, 46), dp(host, 46)));
         var title = new TextView(host);
-        title.setText(host instanceof NetworkActivity ? "Сети" : "Подключение");
+        title.setText(host instanceof NetworkActivity ?
+                ((NetworkActivity) host).coordinationVisible() ? "Координация" : "Сети" : "Подключение");
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setTypeface(Typeface.DEFAULT_BOLD);

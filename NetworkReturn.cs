@@ -19,13 +19,15 @@ internal sealed partial class GroupNetworkWindow
         return localPriority.Prefer(member,chat.Online(id),Environment.TickCount64);
     }
     string returnStarting="";
-    bool IsReturning(string ticket) => coordinator?.AutoTicket(ticket)==true || lanResume?.Owns(ticket)==true ||
+    bool IsReturning(string ticket) => mesh.Pending is {Coordinated:true} auto && auto.Ticket==ticket ||
+        coordinator?.AutoTicket(ticket)==true || lanResume?.Owns(ticket)==true ||
         returnStarting!="" && mesh.Pending is {} p && p.Ticket==ticket && p.Peer==returnStarting;
 
     bool LocalPause(string member) => Host.CurrentSlot?.Paused?.Contains(member)==true;
+    bool ReconnectPaused(string member) => LocalPause(member) || coordinator?.Peer(member)?.Paused==true;
 
-    // The local contact and the paired bot are two routes to one person.
-    // Keep both pause flags in sync, whichever screen initiated the action.
+    // Pause every route for one device, including saved Telegram bindings
+    // while the bot is turned off.
     void SetReconnectPause(string member,bool pause)
     {
         if (meshClosed || !mesh.Established || mesh.Revoked ||
@@ -35,7 +37,8 @@ internal sealed partial class GroupNetworkWindow
             if (pause) coordinator.Manual("disconnect",member);
             else coordinator.Resume(member);
         }
-        PauseLocal(member,pause);
+        if (LocalPause(member)!=pause) PauseLocal(member,pause);
+        else SyncCoordinator(true);
     }
 
     void PauseLocal(string member,bool pause)
@@ -43,6 +46,7 @@ internal sealed partial class GroupNetworkWindow
         if (!CoordinationPeer.ValidId(member,24) || LocalPause(member)==pause) return;
         Host.UpdateSlot(slot=>slot with {Paused=pause ? [..slot.Paused??[],member] :
             (slot.Paused??[]).Where(id=>id!=member).ToArray()});
+        SyncCoordinator(true);
         drawnPage="";
         if (IsVisible) DrawMesh();
     }
@@ -69,7 +73,7 @@ internal sealed partial class GroupNetworkWindow
             IsChecked=coordinator is {Enabled:true} c ? c.Startup : Host.CurrentSlot?.ReturnOnStart!=false };
         System.Windows.Automation.AutomationProperties.SetName(toggle,title.Text);
         toggle.Click+=(_,_)=>SetNetworkStartup(toggle.IsChecked==true);
-        return MeshStack(toggle,MeshText("Сначала Orbit ищет знакомое устройство в доступных локальных сетях. Если оно не ответит, Orbit попробует связаться через привязанных ботов. VPN включается вручную.",13,Muted));
+        return MeshStack(toggle,MeshText("Сначала Orbit ищет устройство в локальной сети. Если оно не ответит, используются включённые способы координации. VPN включается вручную.",13,Muted));
     }
 
     // Only a proven chat identity or the TLS contact that exchanged the

@@ -16,6 +16,7 @@ var (
 
 type contactAttempt struct {
 	*contactLink
+	room             bool
 	nonce, peerNonce string
 	seq              uint64
 }
@@ -66,6 +67,10 @@ func (a *contactAttempt) next(ctx context.Context) (contactPacket, error) {
 			return contactPacket{}, errContactHTTP
 		}
 		return contactPacket{}, nil
+	}
+	if a.room {
+		// Targeted OG3/GA3 cards wrap the compact direct offer and its signature.
+		return box.decodeBounded(data, a.seen, time.Now().Unix(), 28000)
 	}
 	return box.decode(data, a.seen, time.Now().Unix())
 }

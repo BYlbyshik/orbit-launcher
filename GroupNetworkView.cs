@@ -218,7 +218,7 @@ internal sealed partial class GroupNetworkWindow
         status.Child = new DockPanel { Children = { meshLight, meshSubhead } };
         meshCoordination = MeshButton("Координация", () => OpenNetworkCoordination());
         meshCoordination.IsEnabled = false;
-        meshCoordination.ToolTip = "Дополнительно · приглашения и повторное подключение через Telegram";
+        meshCoordination.ToolTip = "Сервер HTTPS и Telegram для чатов и сетей Orbit";
         var stop = MeshButton("Отключиться", () =>
         {
             if (!mesh.Members.Any(m => m.Linked) ||
@@ -404,11 +404,15 @@ internal sealed partial class GroupNetworkWindow
             s.Established ? s.Members.Length==0 ? "Нет подключений" : $"На связи   {linked} из {s.Members.Length}" : "Сети Orbit";
         if (pending != null) meshTime.Text = pending.Seconds > 0 ?
             $"Код действует ещё {pending.Seconds / 60}:{pending.Seconds % 60:00}" : "Ожидаем соединения…";
+        // A server retry can start while the user is editing the network.
+        // Keep the draft and keyboard focus until they return to the dashboard.
+        if (pending?.Coordinated==true && drawn?.Pending==null && drawn?.Room==s.Room &&
+            drawnPage==meshPage && meshPage!="home" && !s.Revoked) return;
         ulong tx = 0, rx = 0;
         foreach (var m in s.Members) { tx += m.Tx; rx += m.Rx; }
         meshMeter.Text = $"Передано {MeshBytes(tx)}   ·   Получено {MeshBytes(rx)}";
         string coordination = meshPage=="home" && coordinator!=null && s.Established ?
-            (coordinator.Connected ? "on" : coordinator.BotSummary) + string.Concat(s.Members.Select(m=>
+            (SharedServer!="" ? "server/" : "")+(coordinator.Connected ? "on" : coordinator.BotSummary) + string.Concat(s.Members.Select(m=>
                 HasBindingRequest(m) ? 'r' : coordinator.Peer(m.ID) is {} peer ? peer.Paused ? 'p' : 'a' : coordinator.Waiting(m.ID) ? 'w' : '-')) : "";
         if (drawn != null && drawnPage == meshPage && SameMeshPage(drawn, s, meshPage) &&
             (pending!=null || drawnCoordination==coordination)) return;
@@ -437,7 +441,7 @@ internal sealed partial class GroupNetworkWindow
         }
         if (coordinator?.Invitation is { } invite)
             meshBody.Children.Add(MeshTile(true,MeshText(invite,18,Text,true),MeshRow(
-                MeshButton("Посмотреть",OpenNetworkCoordination,true),
+                MeshButton("Посмотреть",()=>TelegramSettings(),true),
                 MeshButton("Отклонить",async ()=>await Coordinator.DeclineVisit()))));
         if (pending != null) MeshInvitation(pending);
         else if (meshPage=="request") RequestForm();
@@ -823,6 +827,16 @@ internal sealed partial class GroupNetworkWindow
         void Act(string action, string code = "") =>
             ManualMesh(action, code, peer: p.Peer, ticket: p.Ticket, session: p.Session);
         if (p.Name.Length != 0) card.Children.Add(MeshText(p.Name, 16, OrbitPalette.Accent, true));
+        if (p.Coordinated)
+        {
+            card.Children.Add(MeshText("Восстанавливаем связь через сервер",20,Text,true));
+            card.Children.Add(MeshText("Проверяем знакомое устройство. Права доступа и режим VPN не меняются.",14,Muted));
+            if (mesh.Members.Any(m=>m.ID==p.Peer && m.Approved))
+                card.Children.Add(MeshRow(MeshButton("Приостановить",()=>SetReconnectPause(p.Peer,true))));
+            meshBody.Children.Add(MeshTile(true,card));
+            if (mesh.Established) MeshDashboard();
+            return;
+        }
         if (IsReturning(p.Ticket))
         {
             card.Children.Add(MeshText("Восстанавливаем связь",22,Text,true));

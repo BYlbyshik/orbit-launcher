@@ -128,67 +128,17 @@ final class LanChatOptions {
     }
 
     void server(Runnable after) {
-        var link = messenger.coordinator;
-        if (!activity.directAvailable || link.locked()) {
-            showError(link.locked() ? "Не удалось открыть ключ координатора. Разблокируй телефон и перезапусти Orbit."
-                    : "В этой версии нет сетевого модуля.");
+        if (!activity.directAvailable) {
+            showError("В этой версии нет сетевого модуля.");
             return;
         }
-        var content = activity.column();
-        var address = editor("https://orbit.example.org", link.server(), 321);
-        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        address.setSingleLine(true);
-        address.setTextDirection(View.TEXT_DIRECTION_LTR);
-        address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        activity.add(content, address, 0);
-        var hint = activity.label("Оба участника указывают один сервер. Обменяйтесь кодами и откройте контакт. " +
-                "Если локальная сеть недоступна, Orbit попробует прямую связь без VPN.", 14, MainActivity.PAPER, false);
-        activity.add(content, hint, 10);
-        activity.add(content, activity.label("Координатор получает зашифрованные данные подключения. " +
-                "Координатор и STUN Google видят твой IP. Чат и звонки идут напрямую.", 13, MainActivity.MUTED, false), 8);
-        var cancel = new java.util.concurrent.atomic.AtomicBoolean();
-        var menu = new OrbitSheet.Builder(activity).setTitle("Координатор").setView(content)
-                .setNegativeButton("Отмена", null).setPositiveButton("Проверить и сохранить", null)
-                .setOnDismissListener(d -> cancel.set(true));
-        var disable = activity.button("Отключить координатор", false, v -> {});
-        if (link.enabled()) activity.add(content, disable, 10);
-        var dialog = menu.show();
-        var save = dialog.getButton(OrbitSheet.BUTTON_POSITIVE);
-        Consumer<String> apply = origin -> {
-            save.setEnabled(false);
-            address.setEnabled(false);
-            disable.setEnabled(false);
-            hint.setText(origin.isEmpty() ? "Отключаем координатор…" : "Проверяем сервер…");
-            link.configure(origin, cancel, error -> {
-                if (!dialog.isShowing() || activity.isDestroyed() || activity.isFinishing()) return;
-                if (!error.isEmpty()) {
-                    hint.setText(error);
-                    address.setEnabled(true);
-                    save.setEnabled(true);
-                    disable.setEnabled(true);
-                    return;
-                }
-                dialog.dismiss();
-                changed.run();
-                android.widget.Toast.makeText(activity, origin.isEmpty() ? "Координатор отключён" : "Координатор доступен",
-                        android.widget.Toast.LENGTH_SHORT).show();
-                if (after != null) after.run();
-            });
-        };
-        save.setOnClickListener(v -> {
-            String origin;
-            try { origin = InternetContact.origin(address.getText().toString()); }
-            catch (Exception invalid) { address.setError("Нужен адрес HTTPS без пути и параметров."); return; }
-            if (link.enabled() && !link.server().equals(origin)) {
-                new OrbitSheet.Builder(activity).setTitle("Сменить координатор?")
-                        .setMessage("Текущее подключение через координатор завершится. Для нового сервера обменяйтесь кодами ещё раз.")
-                        .setNegativeButton("Отмена", null).setPositiveButton("Сменить", (d, b) -> apply.accept(origin)).show();
-            } else apply.accept(origin);
+        // Opening settings from the chat menu always shows the shared screen.
+        // An interrupted contact-code flow only needs its HTTPS editor.
+        if (after == null) NetworkActivity.openCoordination(activity);
+        else CoordinatorEditor.show(activity, messenger.coordinator.settings, () -> {
+            changed.run();
+            if (messenger.coordinator.enabled()) after.run();
         });
-        disable.setOnClickListener(v -> new OrbitSheet.Builder(activity).setTitle("Отключить координатор?")
-                .setMessage("Прямая связь через этот сервер завершится. Контакты и ключ устройства сохранятся.")
-                .setNegativeButton("Отмена", null).destructive(OrbitSheet.BUTTON_POSITIVE, "Отключить",
-                        (d, b) -> apply.accept("")).show());
     }
 
     private void showError(String message) {
@@ -466,7 +416,7 @@ final class LanChatOptions {
         });
 
         menu.divider();
-        if (activity.directAvailable) menu.add("Координатор", OrbitSymbol.NETWORK, () -> server(null));
+        if (activity.directAvailable) menu.add("Координация", OrbitSymbol.NETWORK, () -> server(null));
         menu.add("Оформление", OrbitSymbol.LOOK, activity::showAppearance);
         menu.add("Обновления", OrbitSymbol.UPDATE, activity::showUpdates);
 

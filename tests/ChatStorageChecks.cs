@@ -66,6 +66,33 @@ static class ChatStorageChecks
                 app.Profile.Messages[1].Waiting && app.Profile.Messages[0].Unread && app.Profile.HistoryRevision==8,"Reload lost state.");
         }
         Console.WriteLine("PASS legacy migration, incompatible old reader, unread markers, outbox, attachment metadata, failed replace and reopen");
+        var server=new ContactServer("https://coordinator.example.org",Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+            Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        var pin=new ContactPin(peer,Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),server.Server);
+        ChatProfileStorage.Save(path,fixture with { Coordinator=server,DirectPins=[pin] });
+        using (var app = new LocalMessenger(dir,ChatIdentity.Create(),()=>[]))
+        {
+            Check(app.ActiveCoordinator==server && app.DirectPin(peer)==pin && app.NetworkCoordinator=="","Legacy server opted into networks.");
+            app.SaveCoordinator(server,true);
+            Check(app.NetworkCoordinator==server.Server && app.DirectPin(peer)==pin,"Sharing the server lost the contact.");
+        }
+        using (var app = new LocalMessenger(dir,ChatIdentity.Create(),()=>[]))
+        {
+            Check(app.NetworkCoordinator==server.Server && app.DirectPin(peer)==pin,"Network preference was lost on restart.");
+            app.SaveCoordinator(null);
+            Check(app.ActiveCoordinator==null && app.SetupCoordinator==null && app.NetworkCoordinator=="" && app.DirectPin(peer)==null,
+                "Paused coordinator still usable.");
+        }
+        using (var app = new LocalMessenger(dir,ChatIdentity.Create(),()=>[]))
+        {
+            Check(app.Profile.Coordinator==server && app.ActiveCoordinator==null && app.NetworkCoordinator=="" &&
+                app.Profile.RestoreNetworks && app.Profile.DirectPins.Single()==pin,"Pausing discarded bindings or did not persist.");
+            app.SaveCoordinator(server with {Server="https://different.example.org"});
+            Check(app.DirectPin(peer)==null && app.NetworkCoordinator=="","A replacement server silently inherited previous grants.");
+            app.SaveCoordinator(server);
+            Check(app.DirectPin(peer)==pin && app.NetworkCoordinator=="","Saved chat identity not restored.");
+        }
+        Console.WriteLine("PASS shared server opt-in, independent pause, encrypted profile restart and pinned contact preservation");
         RejectWithoutChanging(path,"{}"u8.ToArray());
         RejectWithoutChanging(path,JsonSerializer.SerializeToUtf8Bytes(fixture with { Messages=[null!] }));
         RejectWithoutChanging(path,JsonSerializer.SerializeToUtf8Bytes(fixture with { Contacts=[null!] }));

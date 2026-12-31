@@ -45,6 +45,7 @@ type groupCard struct {
 	Code                     string
 }
 type groupRequest struct {
+	Paused                                                 []string
 	Stun                                                   string
 	Action, Name, Alias, Code, Room, Ticket, Peer, Session string
 	Share                                                  bool
@@ -60,6 +61,7 @@ type groupMemberView struct {
 	Tx, Rx                                    uint64
 }
 type groupPending struct {
+	Coordinated                                      bool
 	Recovery, Allowed                                bool
 	Bridged                                          bool
 	ViaName                                          string
@@ -69,6 +71,7 @@ type groupPending struct {
 	Local, Remote, Capable                           bool
 }
 type groupView struct {
+	Coordination                                     string
 	MCPEnabled                                       bool
 	MCPEndpoint                                      string
 	MCPToken                                         string `json:",omitempty"`
@@ -86,6 +89,7 @@ type groupView struct {
 	Pending                                          *groupPending
 }
 type groupService struct {
+	coordinator                     *roomCoordinator
 	mcp                             groupMCP
 	mcpAPI                          *orbitMCPServer
 	key                             ed25519.PrivateKey
@@ -104,6 +108,7 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	coordinated                     bool
 	chatIdentity                    groupChatIdentity
 	mcp                             peerMCP
 	recovery                        bool
@@ -297,6 +302,7 @@ func (g *groupService) close() {
 	g.disconnect()
 }
 func (g *groupService) disconnect() {
+	g.stopCoordinator()
 	g.disableMCP(false)
 	g.messages, g.sentMessages = nil, nil
 	g.bridge = bridgeDirectory{}
@@ -603,6 +609,16 @@ func (*groupConfirm) Write(b []byte) (int, error) { return len(b), nil }
 func (w *groupConfirm) WriteHeader(code int)      { w.ok = code == http.StatusNoContent }
 
 func (g *groupService) action(r groupRequest) bool {
+	if p := g.pending; p != nil && p.coordinated {
+		switch r.Action {
+		case "finish", "confirm", "allow", "allow-chat", "allow-vpn", "cancel":
+			return false
+		}
+	}
+	return g.applyAction(r)
+}
+
+func (g *groupService) applyAction(r groupRequest) bool {
 	if g.broken || g.closed || r.Room != g.profile.Room {
 		return false
 	}
@@ -615,6 +631,8 @@ func (g *groupService) action(r groupRequest) bool {
 		return false
 	}
 	switch r.Action {
+	case "coordinator":
+		return g.configureCoordinator(r)
 	case "bridge-offer", "bridge-answer", "bridge-manual", "bridge-decline":
 		return g.bridgeAction(r)
 	case "create":
@@ -752,6 +770,9 @@ func (g *groupService) action(r groupRequest) bool {
 			g.drop(p)
 		}
 		if r.Action == "disconnect" {
+			if g.coordinator != nil {
+				g.coordinator.paused[r.Peer] = true
+			}
 			return p != nil
 		}
 		next := g.profile.withVPN(r.Peer, true)

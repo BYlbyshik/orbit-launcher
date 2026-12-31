@@ -71,8 +71,9 @@ sealed record ContactCard(string Id, string Name, string Key, string Server, str
 sealed partial class LocalMessenger
 {
     internal ContactServer? ActiveCoordinator =>
-        Profile.Coordinator is { Server.Length: > 0, Key.Length: 44, Secret.Length: 44 } server ? server : null;
-    internal string? SetupCoordinator => Profile.Coordinator is { Server.Length: > 0, Key: "" } pending ? pending.Server : null;
+        Profile is { CoordinatorPaused:false, Coordinator: { Server.Length: > 0, Key.Length: 44, Secret.Length: 44 } server } ? server : null;
+    internal string? SetupCoordinator => Profile is { CoordinatorPaused:false, Coordinator: { Server.Length: > 0, Key: "" } pending } ? pending.Server : null;
+    internal string NetworkCoordinator => Profile.RestoreNetworks ? ActiveCoordinator?.Server ?? "" : "";
 
     // One-time handoff from the interactive installer. No DNS, key creation
     // or transport startup on login. A saved preference always takes priority.
@@ -92,9 +93,16 @@ sealed partial class LocalMessenger
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or CryptographicException) { }
     }
 
-    internal void SaveCoordinator(ContactServer? setting)
+    internal void SaveCoordinator(ContactServer? setting, bool restoreNetworks = false)
     {
-        Change(value => value with { Coordinator = setting ?? (value.Coordinator is { } old ? old with { Server = "" } : null) });
+        // Pausing preserves the address and keys. No route is used until the
+        // address is checked again. An installer or chat card cannot opt a room in.
+        Change(value => value with
+        {
+            Coordinator = setting ?? value.Coordinator,
+            CoordinatorPaused = setting == null,
+            RestoreNetworks = setting != null ? restoreNetworks : value.RestoreNetworks
+        });
     }
 
     internal void ForgetDirect(string id) =>
