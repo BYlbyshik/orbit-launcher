@@ -119,10 +119,6 @@ final class MobileConnections {
         title.setTextColor(look.headerText());
         title.setPadding(dp(host, 12), 0, dp(host, 8), 0);
         row.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        if (host instanceof GroupConversationActivity) {
-            title.setText(host.getIntent().getStringExtra("peerName"));
-            return row;
-        }
         var chats = navButton(host, look, "Чаты", () -> {
             if (host instanceof TransportActivity) ((TransportActivity) host).showChats();
             else chats(host);

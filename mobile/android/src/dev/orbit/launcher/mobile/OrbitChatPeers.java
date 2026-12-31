@@ -136,11 +136,6 @@ final class OrbitChatPeers {
         return true;
     }
 
-    void openMedia(MainActivity host, GroupConversationActivity.Focus focus) {
-        if (mediaReady && current()) GroupConversationActivity.open(host, profile, peer, session, name, media ? GroupConversationActivity.Focus.INBOX : focus);
-        else Toast.makeText(host, "Канал звонков и файлов пока недоступен.", Toast.LENGTH_SHORT).show();
-    }
-
     void open(MainActivity host) {
         if (profile.isEmpty() && paired() && direct.equals(session)) { host.openDirect(); return; }
         if (!profile.isEmpty() && current()) { MobileConnections.conversation(host, this); return; }

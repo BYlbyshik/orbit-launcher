@@ -104,7 +104,7 @@ def run(phone, binary):
                 phone.tap("Чаты")
                 phone.locate(".*В сети.*OrbitFixture.*")
                 phone.tap(".*В сети.*OrbitFixture.*")
-                phone.locate('Написать…')
+                phone.locate('Сообщение')
                 phone.tap(fields(phone)[0])
                 keyboard(phone,'FromMobile')
                 click(phone,'Отправить')
@@ -123,9 +123,9 @@ def run(phone, binary):
                 until(node, lambda:any(m.get("IncomingCall") for m in node.view.get("Members") or []))
                 phone.tap("Отменить")
                 until(node, lambda:not any(m.get("IncomingCall") for m in node.view.get("Members") or []))
-                phone.tap("Назад")
                 phone.locate("FromDesktop")
-                print("Chat call sheet rang, cancelled, and returned to the same thread.",flush=True)
+                phone.locate("Записать голосовое сообщение")
+                print("Call rang and was cancelled without leaving the native thread.",flush=True)
             finally:
                 node.close()
     finally:
@@ -140,4 +140,4 @@ if __name__=='__main__':
     args.add_argument('--port',required=True,type=int)
     args.add_argument('--serial',required=True)
     opts=args.parse_args()
-    run(Mobile(opts.adb,opts.port,opts.serial,True,'3.0.14-preview.1'),opts.binary)
+    run(Mobile(opts.adb,opts.port,opts.serial,True,'3.0.26'),opts.binary)

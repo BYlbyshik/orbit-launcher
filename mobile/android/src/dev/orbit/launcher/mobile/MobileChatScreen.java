@@ -184,11 +184,15 @@ final class MobileChatScreen {
     void showRequestedChat() {
         closeMcp();
         var requested = MobileConnections.takeConversation();
-        if (conversation != null && requested != null && requested.key().equals(conversation.optString("id"))) {
+        if (conversation != null && requested != null && (requested.key().equals(conversation.optString("id"))
+                || memberMedia != null && memberMedia.matches(requested))) {
             refreshPeers();
             return;
         }
-        if (conversation != null) back();
+        if (conversation != null) {
+            back();
+            if (conversation != null) return;
+        }
         refreshPeers();
         if (requested != null) openPeer(requested);
     }
@@ -245,15 +249,92 @@ final class MobileChatScreen {
         return contact.equals(peer.lanId) && ChatPeerLinks.canRoute(peer.profile, peer.peer, contact);
     }
 
-    private void showMedia(GroupConversationActivity.Focus focus) {
+    // The verified member owns exactly one media surface in the current
+    // conversation. An untrusted notification can display an offer, never
+    // start a recorder, picker, call or download. No WebView for idle chats.
+    private LinearLayout memberSlot;
+    private EmbeddedMemberMedia memberMedia;
+    private String failedOffer = "";
+    private OrbitSymbol videoAction, screenAction;
+
+    void releaseMemberMedia() {
+        var old = memberMedia;
+        memberMedia = null;
+        if (old != null) old.close();
+    }
+
+    private boolean eligibleForMedia(OrbitChatPeers peer) {
+        return standalone != null && conversation != null && !conversation.optBoolean("group")
+                && conversation.optBoolean("canSend") && peer != null && peer.online()
+                && peer.current() && verifiedRoute(peer)
+                && !ChatPeerLinks.blocked(standalone, peer.profile, peer.peer);
+    }
+
+    private void updateMemberMedia(OrbitChatPeers peer) {
+        if (peer == null || !peer.media) failedOffer = "";
+        if (memberMedia != null && memberMedia.isClosed() && peer != null && peer.media)
+            failedOffer = peer.session;
+        if (memberMedia != null && (peer == null || memberMedia.isClosed() || !memberMedia.matches(peer)
+                || !eligibleForMedia(peer))) releaseMemberMedia();
+        if (memberMedia == null && active && !closed && memberSlot != null && peer != null
+                && peer.media && !failedOffer.equals(peer.session) && peer.mediaReady && eligibleForMedia(peer)) {
+            showMedia(EmbeddedMemberMedia.Focus.INBOX);
+        }
+    }
+
+    private void showMedia(EmbeddedMemberMedia.Focus focus) {
+        if (closed || !active || conversation == null || memberSlot == null) return;
         var peer = inbox.peer(conversation);
-        if (peer == null || !peer.current() || !verifiedRoute(peer) || ChatPeerLinks.blocked(standalone, peer.profile, peer.peer)) {
-            setNotice("Контакт недоступен.");
+        if (!eligibleForMedia(peer) || !peer.mediaReady) {
+            setNotice("Канал звонков и вложений пока недоступен.");
             return;
         }
-        if (recording != null || microphonePending) { setNotice("Сначала завершите запись."); return; }
-        stopVoicePlayback();
-        peer.openMedia(activity, focus);
+        if (recording != null || microphonePending || preparingAttachment) {
+            if (focus != EmbeddedMemberMedia.Focus.INBOX) setNotice("Сначала завершите запись или подготовку вложения.");
+            return;
+        }
+        if (focus != EmbeddedMemberMedia.Focus.INBOX) stopVoicePlayback();
+        if (memberMedia != null && (memberMedia.isClosed() || !memberMedia.matches(peer))) releaseMemberMedia();
+        if (memberMedia == null) {
+            failedOffer = "";
+            memberMedia = new EmbeddedMemberMedia(activity, memberSlot, peer);
+            if (peer.media) focus = EmbeddedMemberMedia.Focus.INBOX;
+        }
+        memberMedia.open(focus);
+    }
+
+    private OrbitSymbol mediaShortcut(LinearLayout row, int symbol, String label, EmbeddedMemberMedia.Focus focus) {
+        var icon = new OrbitSymbol(activity, symbol, activity.themeColor(MainActivity.PAPER));
+        icon.setPadding(dp(11), dp(10), dp(11), dp(10));
+        icon.setBackground(activity.touch(0xFF172B34, 15, MainActivity.STROKE));
+        icon.setContentDescription(label);
+        icon.setFocusable(true);
+        icon.setOnClickListener(v -> showMedia(focus));
+        var bounds = new LinearLayout.LayoutParams(dp(44), dp(44));
+        bounds.leftMargin = dp(5);
+        row.addView(icon, bounds);
+        return icon;
+    }
+
+    private void attachMemberMedia(LinearLayout root) {
+        if (memberSlot == null) {
+            memberSlot = activity.column();
+            // The chat list can shrink for a call without pushing a user who
+            // was reading older messages down to the latest message.
+            memberSlot.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+                if (b-t == ob-ot || list == null || adapter == null || conversation == null) return;
+                var current = list;
+                if (current.getLastVisiblePosition() >= adapter.getCount()-2)
+                    current.post(() -> {
+                        if (current == list && adapter != null && adapter.getCount() > 0)
+                            current.setSelection(adapter.getCount()-1);
+                    });
+            });
+        }
+        var parent = memberSlot.getParent();
+        if (parent instanceof ViewGroup) ((ViewGroup)parent).removeView(memberSlot);
+        root.addView(memberSlot, new LinearLayout.LayoutParams(-1, -2));
+        paintRoute();
     }
 
     private void paintRoute() {
@@ -261,20 +342,29 @@ final class MobileChatScreen {
         boolean network = viaOrbit(peer);
         boolean allowed = conversation.optBoolean("canSend") && (peer == null ||
                 !ChatPeerLinks.blocked(standalone, peer.profile, peer.peer));
+        updateMemberMedia(peer);
+        boolean handlingCall = memberMedia != null && memberMedia.activeCall();
+        boolean showMember = peer != null && (network || peer.media || handlingCall);
+        if (videoAction != null && screenAction != null) {
+            boolean available = showMember && allowed && peer.mediaReady && !handlingCall && !peer.media;
+            videoAction.setVisibility(available ? View.VISIBLE : View.GONE);
+            screenAction.setVisibility(available ? View.VISIBLE : View.GONE);
+        }
         if (localCallButton != null) {
-            localCallButton.setVisibility(network || networkOnly() || peer != null && peer.media ? View.GONE : View.VISIBLE);
+            localCallButton.setVisibility(showMember || networkOnly() ? View.GONE : View.VISIBLE);
             localCallButton.setEnabled(allowed || conversation.optBoolean("group"));
         }
         if (mediaButton != null) {
-            mediaButton.setVisibility(peer != null && (network || peer.media) ? View.VISIBLE : View.GONE);
-            mediaButton.setContentDescription(peer != null && peer.media ? peer.detail : "Позвонить");
+            mediaButton.setVisibility(showMember && !handlingCall && !peer.media ? View.VISIBLE : View.GONE);
+            mediaButton.setContentDescription("Позвонить");
             mediaButton.setEnabled(peer != null && allowed && peer.mediaReady);
             mediaButton.setAlpha(mediaButton.isEnabled() ? 1f : .45f);
         }
         if (routeLabel != null) {
             routeLabel.setVisibility(peer == null ? View.GONE : View.VISIBLE);
             if (peer != null) routeLabel.setText(!allowed && !networkOnly() ? "Контакт заблокирован" :
-                    peer.media ? peer.detail + "  ›" :
+                    peer.media && failedOffer.equals(peer.session) ? "Повторить подключение  ›" :
+                    peer.media ? peer.detail :
                     networkOnly() && peer.online() && standalone.contacts().stream().anyMatch(c ->
                             !c.blocked && c.displayName().equalsIgnoreCase(peer.name)) ? "Orbit Network  ·  Объединить с контактом  ›" :
                     network || networkOnly() ? peer.detail :
@@ -295,14 +385,6 @@ final class MobileChatScreen {
             return;
         }
         var menu = new OrbitSheet.Builder(activity).setTitle(selected.optString("name")).setMessage(peer.detail);
-        if (peer.mediaReady && selected.optBoolean("canSend")) {
-            if (peer.media) menu.add("Открыть входящее", OrbitSymbol.CHAT, () -> showMedia(GroupConversationActivity.Focus.INBOX));
-            else {
-                menu.add("Аудиозвонок", OrbitSymbol.AUDIO, () -> showMedia(GroupConversationActivity.Focus.AUDIO));
-                menu.add("Видеозвонок", OrbitSymbol.CAMERA, () -> showMedia(GroupConversationActivity.Focus.VIDEO));
-                menu.add("Демонстрация экрана", OrbitSymbol.DISPLAY, () -> showMedia(GroupConversationActivity.Focus.SCREEN));
-            }
-        }
         if (!networkOnly()) {
             menu.add("Локальный контакт", OrbitSymbol.PERSON, () -> localOptions.contact(id));
             if (ChatPeerLinks.manual(peer.profile, peer.peer, id))
@@ -359,6 +441,7 @@ final class MobileChatScreen {
             if (value) refreshPeers();
         }
         if (value) {
+            if (memberSlot != null && conversation != null) paintRoute();
             if (adapter != null && conversation != null) {
                 timeFormat = android.text.format.DateFormat.getTimeFormat(activity);
                 adapter.notifyDataSetChanged();
@@ -379,6 +462,7 @@ final class MobileChatScreen {
     }
 
     void close() {
+        releaseMemberMedia();
         closeMcp();
         active(false);
         closed = true;
@@ -406,6 +490,20 @@ final class MobileChatScreen {
 
     void back() {
         if (conversation == null) { leave.run(); return; }
+        if (memberMedia != null && memberMedia.needsAttention()) {
+            var current = memberMedia;
+            boolean call = current.activeCall();
+            new OrbitSheet.Builder(activity).setTitle(call ? "Завершить звонок?" : "Выйти из беседы?")
+                    .setMessage(call ? "При выходе звонок завершится." : "Незавершённая передача или запись прервётся.")
+                    .setNegativeButton("Остаться", null)
+                    .setPositiveButton("Выйти", (d,b) -> {
+                        if (memberMedia == current && !closed) { releaseMemberMedia(); back(); }
+                    }).show();
+            return;
+        }
+        releaseMemberMedia();
+        memberSlot = null;
+        failedOffer = "";
         clearRoster();
         cancelRecording();
         stopVoicePlayback();
@@ -431,6 +529,7 @@ final class MobileChatScreen {
 
         if (conversation != null) timeFormat = android.text.format.DateFormat.getTimeFormat(activity);
         mediaButton = routeLabel = null;
+        videoAction = screenAction = null;
         var header = new LinearLayout(activity);
         header.setBaselineAligned(false);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -466,10 +565,13 @@ final class MobileChatScreen {
             if (localCallButton != null) localCallButton.setEnabled(conversation == null || callable || conversation.optBoolean("group"));
             if (conversation != null) {
                 if (!conversation.optBoolean("group") && activity.directAvailable) {
-                    mediaButton = activity.button("", false, view -> showMedia(GroupConversationActivity.Focus.AUDIO));
+                    mediaButton = activity.button("", false, view -> showMedia(EmbeddedMemberMedia.Focus.AUDIO));
                     MobileCallSheet.chip(activity, mediaButton, false);
                     mediaButton.setContentDescription("Позвонить");
                     header.addView(mediaButton, new LinearLayout.LayoutParams(dp(46), dp(44)));
+                    var routeRow = new LinearLayout(activity);
+                    routeRow.setGravity(Gravity.CENTER_VERTICAL);
+                    routeRow.setBaselineAligned(false);
                     routeLabel = activity.label("", 12, MainActivity.MINT, false);
                     routeLabel.setGravity(Gravity.CENTER_VERTICAL);
                     routeLabel.setSingleLine(true);
@@ -478,12 +580,17 @@ final class MobileChatScreen {
                     routeLabel.setMinHeight(dp(35));
                     routeLabel.setOnClickListener(v -> {
                         var peer = inbox.peer(conversation);
-                        if (peer != null && peer.media) showMedia(GroupConversationActivity.Focus.INBOX);
-                        else if (networkOnly() && peer != null && peer.online()) chooseContact(peer);
+                        if (peer != null && peer.media) {
+                            if (failedOffer.equals(peer.session)) showMedia(EmbeddedMemberMedia.Focus.INBOX);
+                            return;
+                        }
+                        if (networkOnly() && peer != null && peer.online()) chooseContact(peer);
                         else conversationOptions();
                     });
-                    activity.add(root, routeLabel, 1);
-                    paintRoute();
+                    routeRow.addView(routeLabel, new LinearLayout.LayoutParams(0, -2, 1));
+                    videoAction = mediaShortcut(routeRow, OrbitSymbol.CAMERA, "Видеозвонок", EmbeddedMemberMedia.Focus.VIDEO);
+                    screenAction = mediaShortcut(routeRow, OrbitSymbol.DISPLAY, "Демонстрация экрана", EmbeddedMemberMedia.Focus.SCREEN);
+                    activity.add(root, routeRow, 2);
                 }
                 var actions = activity.button("⋯", false, view -> conversationOptions());
                 actions.setContentDescription("Настройки диалога");
@@ -608,6 +715,7 @@ final class MobileChatScreen {
         adapter = new Rows(conversation != null);
         list.setAdapter(adapter);
         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (routeLabel != null) attachMemberMedia(root);
         if (standalone != null && conversation == null) {
             var empty = MobileConnections.welcome(activity,localOptions::settings);
             root.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
@@ -837,7 +945,7 @@ final class MobileChatScreen {
             setNotice("Убери или отправь вложение из другого черновика.");
             return;
         }
-        if (networkOnly() || viaOrbit(inbox.peer(selected))) { showMedia(GroupConversationActivity.Focus.VOICE); return; }
+        if (networkOnly() || viaOrbit(inbox.peer(selected))) { showMedia(EmbeddedMemberMedia.Focus.VOICE); return; }
         stopVoicePlayback();
         microphonePending = true;
         updateComposer();
@@ -956,6 +1064,11 @@ final class MobileChatScreen {
     }
 
     private void select(JSONObject row) {
+        failedOffer = "";
+        if (memberMedia != null) {
+            var next = inbox.peer(row);
+            if (next == null || !memberMedia.matches(next)) releaseMemberMedia();
+        }
         clearRoster();
         stopVoicePlayback();
         viewGeneration++;
@@ -1293,7 +1406,7 @@ final class MobileChatScreen {
     }
 
     private void chooseAttachment() {
-        if (networkOnly() || viaOrbit(inbox.peer(conversation))) { showMedia(GroupConversationActivity.Focus.FILE); return; }
+        if (networkOnly() || viaOrbit(inbox.peer(conversation))) { showMedia(EmbeddedMemberMedia.Focus.FILE); return; }
         if (conversation == null || preparingAttachment || recording != null) return;
         String chat = conversation.optString("id");
         var menu = new OrbitSheet.Builder(activity).setTitle("Добавить вложение");

@@ -6,6 +6,7 @@
   if (!client || window !== window.top || window.OrbitMobilePanel ||
       typeof window.orbitBridge !== 'function') return;
   const grouped = document.documentElement.dataset.orbitGroup === 'true';
+  const inline = grouped && document.documentElement.dataset.orbitInline === 'true';
   let pair = '', unread = 0, ids = new Set(), revision;
   function seen() {
     if (!pair || !unread) return;
@@ -58,7 +59,7 @@
   // Reveal the replacement once, only after its intrinsic size is known.
   field('acceptedMedia')?.addEventListener('load', event => {
     const image = event.target;
-    if (!(image instanceof HTMLImageElement)) return;
+    if (inline || !(image instanceof HTMLImageElement)) return;
     requestAnimationFrame(() => {
       if (!document.hidden && image.isConnected && image.getClientRects().length)
         image.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -109,8 +110,7 @@
   };
   new MutationObserver(conversation).observe(live, {attributes:true,attributeFilter:['class']});
   conversation();
-  // A member sheet sits over the native chat. The text composer stays hidden,
-  // but the voice draft and received media must not be hidden with it.
+  // The host can place member media directly in the native conversation.
   let permission = null, delayed = 0, used = false;
   const call = field('orbitCall');
   const scope = (kind, camera) => {
@@ -165,11 +165,109 @@
     return gesture.kind === 'voice' ? field('voiceDraft')?.hidden === false :
       call.dataset.state === 'preparing' && (call.dataset.media === 'video') === (camera || gesture.kind === 'screen');
   }
-  // An action may be sent once from a fresh native chat tap. A restored
-  // Activity or a late connection never starts a call, capture or picker.
+  // An embedded WebView has no navigation, title or text composer of its own.
+  // Its intrinsic content height must not depend on the Android viewport.
+  let inlineStatus, legacyPicker = false;
+  if (inline) {
+    const host = window.OrbitExport;
+    const abort = document.createElement('button');
+    abort.type = 'button';
+    abort.id = 'inlineCancelPick';
+    abort.textContent = 'Отмена';
+    abort.onclick = () => { delete live.dataset.action; legacyPicker = false; };
+    field('ofChoose')?.after(abort);
+    field('ofInput')?.addEventListener('cancel', abort.onclick);
+    const banner = field('actionNotice'), bulk = field('bulkPanel'), files = field('orbitFiles');
+    const accepted = field('acceptedMedia'), draft = field('voiceDraft');
+    let height = -1, busy, onCall, timer, lastPhase, lastError, wasConnected = false;
+    banner.hidden = true;
+    const labels = {draftOffer:'Отправить', bulkOffer:'Отправить', ofSend:'Отправить',
+      bulkAccept:'Принять и сохранить', callListen:'Без камеры'};
+    for (const [id,label] of Object.entries(labels)) {
+      if (field(id)) field(id).textContent = label;
+    }
+    inlineStatus = (text='', timeout=0) => {
+      clearTimeout(timer);
+      banner.hidden = !text;
+      banner.textContent = text;
+      if (timeout) timer = setTimeout(() => inlineStatus(), timeout);
+    };
+    function measure() {
+      const px = Math.ceil(live.getBoundingClientRect().height);
+      if (px === height) return;
+      height = px;
+      host.inlineHeight(px);
+    }
+    function syncCards() {
+      const connected = live.classList.contains('active') && !live.inert;
+      const calling = connected && !!call.dataset.state && call.dataset.state !== 'idle';
+      const phase = connected && !bulk.classList.contains('hide') ? bulk.dataset.phase : '';
+      const transfer = ['chosen','incoming','offered','sending','receiving','saving'].includes(phase);
+      const legacy = connected && !files.classList.contains('hide') && field('ofMeta')?.hidden === false;
+      const sending = legacy && field('ofSave')?.hidden !== false;
+      const recording = connected && draft?.hidden === false && field('draftDiscard')?.textContent !== 'Убрать';
+      const working = !!(calling || transfer || sending || recording);
+      if (working !== busy) host.inlineBusy(busy = working);
+      if (calling !== onCall) {
+        if (onCall && !calling && connected) {
+          const message = field('callStatus').textContent;
+          if (message && !message.startsWith('Аудио использует') &&
+              !['Звонок завершён.','Звонок отклонён.'].includes(message)) inlineStatus(message, 4200);
+        }
+        host.inlineCall(onCall = calling);
+      }
+      if (wasConnected && !connected) {
+        resetGesture();
+        delete live.dataset.action;
+        if (!banner.hidden) inlineStatus();
+      }
+      wasConnected = connected;
+      if (lastPhase !== phase || lastError !== field('bulkError').textContent) {
+        lastPhase = phase;
+        lastError = field('bulkError').textContent;
+        if (['sent','received','failed','cancelled'].includes(phase))
+          inlineStatus(lastError || field('bulkStatus').textContent, lastError ? 7000 : 2800);
+      }
+      const showPicker = connected && live.dataset.action === 'FILE' && legacyPicker && !legacy && !transfer;
+      if (legacy || transfer || calling) { delete live.dataset.action; legacyPicker = false; }
+      if (abort.hidden === showPicker) abort.hidden = !showPicker;
+      bulk.toggleAttribute('data-card',transfer);
+      files.toggleAttribute('data-card',legacy || showPicker || connected && files.classList.contains('ofWarn'));
+      if (accepted && !accepted.hidden && field('playVoice')) accepted.style.order = '-1';
+      else if (accepted) accepted.style.removeProperty('order');
+      measure();
+    }
+    new ResizeObserver(measure).observe(live);
+    new MutationObserver(syncCards).observe(live,{subtree:true,childList:true,attributes:true,
+      attributeFilter:['hidden','disabled','class','inert','data-state','data-phase','data-action']});
+    syncCards();
+  }
+
+  // A fresh native chat tap may replace a waiting action. Incoming calls
+  // and transfer offers still require the recipient's own visible button.
   function openAction(action, remaining) {
-    if (!grouped || used || document.hidden || !Number.isFinite(remaining) || remaining <= 0 ||
+    if (!grouped || (!inline && used) || document.hidden || !Number.isFinite(remaining) || remaining <= 0 ||
         !['INBOX','AUDIO','VIDEO','SCREEN','VOICE','FILE'].includes(action)) return;
+    if (inline) {
+      if (action === 'INBOX') return;
+      clearTimeout(delayed);
+      const picking = action === 'FILE', recording = action === 'VOICE';
+      if (field('voiceDraft')?.hidden === false && !picking) {
+        inlineStatus('Сначала отправьте или отмените запись.', 3500);
+        return;
+      }
+      if ((call.dataset.state && call.dataset.state !== 'idle') && !picking) return;
+      if (picking && ['chosen','incoming','offered','sending','receiving','saving'].includes(field('bulkPanel').dataset.phase)) {
+        inlineStatus('Сначала завершите текущую передачу.', 3500);
+        return;
+      }
+      if (recording && field('ofMeta')?.hidden === false) {
+        inlineStatus('Сначала завершите передачу вложения.', 3500);
+        return;
+      }
+      legacyPicker = false;
+      inlineStatus();
+    }
     used = true;
     const banner = field('actionNotice');
     live.dataset.action = action;
@@ -177,15 +275,18 @@
     function run() {
       if (document.hidden) return;
       if (performance.now() >= until) {
-        banner.hidden = false;
-        banner.textContent = 'Связь изменилась. Вернитесь в чат и повторите действие.';
+        if (inline) inlineStatus('Связь изменилась. Попробуйте ещё раз.', 4500);
+        else {
+          banner.hidden = false;
+          banner.textContent = 'Связь изменилась. Вернитесь в чат и повторите действие.';
+        }
         return;
       }
-      if (live.classList.contains('active')) {
+      if (live.classList.contains('active') && !live.inert) {
         // Never answer or accept on behalf of the recipient, including when
         // a peer's incoming event raced a local tap.
         if (call.dataset.state === 'ringing' || field('bulkPanel')?.dataset.phase === 'incoming' ||
-            field('ofAccept')?.hidden === false || field('acceptedMedia')?.hidden === false) {
+            field('ofAccept')?.hidden === false || (!inline && field('acceptedMedia')?.hidden === false)) {
           live.dataset.action = 'INBOX';
           banner.hidden = true;
           return;
@@ -209,9 +310,10 @@
           }
         } else if (action === 'VOICE') {
           const button = field('voiceNote');
-          if (button && !button.hidden && !button.disabled) {
+          if (button && !button.hidden && !button.disabled && window.OrbitStartVoice) {
             banner.hidden = true;
-            if (window.OrbitStartVoice) {scope('voice',false); void window.OrbitStartVoice();}
+            scope('voice',false);
+            void window.OrbitStartVoice();
             return;
           }
         } else if (action === 'FILE') {
@@ -221,13 +323,23 @@
             window.OrbitExport.bulkChoose(button.dataset.session);
             return;
           }
-          if (field('bulkLegacy')?.getClientRects().length) {banner.hidden = true; return;}
+          if (inline && !field('bulkLegacy').classList.contains('hide') && field('bulkPanel').classList.contains('hide')) {
+            const choose = field('ofChoose');
+            if (choose && !choose.disabled && !choose.hidden) {
+              legacyPicker = true;
+              field('orbitFiles').toggleAttribute('data-card', true);
+              choose.click();
+              return;
+            }
+          }
+          if (!inline && field('bulkLegacy')?.getClientRects().length) {banner.hidden = true; return;}
         }
       }
       delayed = setTimeout(run,120);
     }
     run();
   }
+
   let projection = null;
   function awaitingProjection(id) {
     return !!projection && projection.id === id && !document.hidden &&

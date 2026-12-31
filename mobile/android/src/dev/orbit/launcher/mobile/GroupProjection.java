@@ -11,13 +11,13 @@ import android.webkit.WebView;
  * permission result or projection token crosses the WebView boundary. */
 final class GroupProjection {
     static final int PICK = 625;
-    private final TransportActivity host;
+    private final TransportController host;
     private final WebView view;
     private volatile ScreenProjectionService.Share source;
     private String token, picker;
     private boolean closed;
 
-    GroupProjection(TransportActivity host, WebView view) {
+    GroupProjection(TransportController host, WebView view) {
         this.host = host;
         this.view = view;
     }

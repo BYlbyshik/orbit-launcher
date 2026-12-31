@@ -184,6 +184,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        if (localVisible) EmbeddedMemberMedia.resumed(this);
         updates.foreground(true);
         schedulePresence(3500);
         syncCallControls();
@@ -200,7 +201,13 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (localVisible) EmbeddedMemberMedia.resumed(this);
+    }
+
     @Override protected void onStop() {
+        EmbeddedMemberMedia.stopped(this);
         foreground = false;
         updates.foreground(false);
         stopRecovery();
@@ -218,6 +225,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         closing = true;
+        EmbeddedMemberMedia.destroyed(this);
         if (directAvailable) NetworkDiscovery.onLanVisibility(null);
         contactScan = null;
         generation++;
@@ -249,6 +257,7 @@ public final class MainActivity extends Activity {
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         draw();
+        EmbeddedMemberMedia.resized(this);
         if (musicRemote != null) musicRemote.resize();
         if (assistantCalls != null) assistantCalls.resize();
         if (localCalls != null) localCalls.resize();
@@ -1603,6 +1612,7 @@ public final class MainActivity extends Activity {
             return;
         }
         localVisible = false;
+        localChatScreen.releaseMemberMedia();
         localChatScreen.active(false);
         localCalls.leave();
         refreshLocalNetwork();
@@ -1635,6 +1645,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (EmbeddedMemberMedia.permission(this, requestCode, permissions, results)) return;
         if (requestCode == REQUEST_CALL_MEDIA && mediaPermissionResult != null) {
             var reply = mediaPermissionResult;
             mediaPermissionResult = null;
@@ -1746,6 +1757,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (EmbeddedMemberMedia.result(this, requestCode, resultCode, data)) return;
         if (requestCode == SCAN_CONTACT) {
             var result = contactScan;
             contactScan = null;

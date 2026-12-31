@@ -144,3 +144,62 @@ header .brand small { display:none }
   .mobileConversation #chatPanel #empty { min-height:56px; padding:6px }
   .mobileConversation #empty :is(svg,h3) {display:none}
 }
+
+/* The native chat owns navigation, text input and the available height.
+   Never size cards with vh — that would feed the WebView's height back
+   into its own measurement. No empty panel is left behind between actions. */
+html[data-orbit-inline=true], html[data-orbit-inline=true] body,
+html[data-orbit-inline=true] main {
+  min-height:0; height:auto; width:100%; max-width:none; padding:0; margin:0;
+  background:transparent; overscroll-behavior:contain;
+}
+html[data-orbit-inline=true] main { padding:0!important }
+html[data-orbit-inline=true] main > :not(#live),
+html[data-orbit-inline=true] #live:not(.active) > :not(#actionNotice),
+html[data-orbit-inline=true] #live > :not(#actionNotice,#acceptedMedia,#voiceDraft,#orbitTools),
+html[data-orbit-inline=true] #orbitTools > :not(#orbitCall,#orbitFiles,#bulkPanel),
+html[data-orbit-inline=true] #orbitCall[data-state=idle],
+html[data-orbit-inline=true] #orbitCall:not([data-state]),
+html[data-orbit-inline=true] :is(#orbitFiles,#bulkPanel):not([data-card]),
+html[data-orbit-inline=true] :is(#bulkChoose,#bulkPanel details,#ofCheck,#orbitFiles .ofHead,#voiceNote,#callStats),
+html[data-orbit-inline=true] #inlineCancelPick[hidden] {
+  display:none!important;
+}
+html[data-orbit-inline=true] #live.active {
+  display:flex; flex-direction:column; gap:6px; padding:0; border:none; margin:0; background:none;
+}
+html[data-orbit-inline=true] #live.active :is(#orbitCall,#bulkPanel,#orbitFiles,#voiceDraft,#acceptedMedia):not(.hide) {
+  padding:12px; color:var(--text); background:var(--surface); border-radius:18px;
+  border:1px solid var(--line); gap:8px; overflow-wrap:anywhere; margin:0;
+}
+html[data-orbit-inline=true] #live #actionNotice:not([hidden]) {
+  margin:0; padding:8px 12px; font-size:13px; border-radius:14px; background:var(--surface);
+}
+html[data-orbit-inline=true] #live.active #orbitCall[data-state=ringing] {
+  border-color:var(--focus); background:var(--tint);
+}
+html[data-orbit-inline=true] #live.active #orbitCall .ocTitle i {background:var(--accent)}
+html[data-orbit-inline=true] #live.active #orbitCall #callStatus {margin:4px 0; color:var(--muted); line-height:1.35}
+html[data-orbit-inline=true] #live.active #orbitCall:not(.viewing) #callRemote {
+  height:clamp(142px,54vw,266px); object-fit:contain;
+}
+html[data-orbit-inline=true] #live.active :is(.ocButtons,.ofActions,#draftTools,#bulkActions,#shareBar,.row) {
+  display:flex; flex-wrap:wrap; gap:7px;
+}
+html[data-orbit-inline=true] #live.active :is(.ocButtons,.ofActions,#draftTools,#bulkActions,#shareBar) button {
+  flex:1 1 98px; margin:0; padding:8px 11px; min-height:44px; font-size:14px; border-radius:14px;
+}
+html[data-orbit-inline=true] #live.active #callListen { order:1 }
+html[data-orbit-inline=true] #live.active :is(#callEnd,#callDecline) { order:2 }
+html[data-orbit-inline=true] #live.active #bulkName {font-size:14px}
+html[data-orbit-inline=true] #live.active #bulkStatus {font-size:13px;color:var(--muted)}
+html[data-orbit-inline=true] #live.active :is(#voiceDraft,#acceptedMedia) audio {
+  width:100%; max-width:100%; min-width:0; height:48px; max-height:none;
+}
+html[data-orbit-inline=true] #live.active #acceptedMedia img {
+  max-width:100%; max-height:clamp(120px,61vw,330px); object-fit:contain;
+}
+html[data-orbit-inline=true] #live.active .orbitVoiceRow {flex-wrap:nowrap; gap:6px}
+html[data-orbit-inline=true] #live.active .voiceDismiss {flex:none; min-width:40px}
+html[data-orbit-inline=true] #live.active .orbitVoiceRow audio {flex:1}
+html[data-orbit-inline=true] #live.active .orbitVoiceRow .voiceStatus {font-size:12px}

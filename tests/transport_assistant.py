@@ -106,7 +106,7 @@ def local_ip(sdp):
                  if not addr[4][0].startswith("127.")), "127.0.0.1")
 
 
-def notes(a,b):
+def notes(a,b,inline=False):
     # A programmatic click must never start capture.
     a.set_viewport_size(dict(width=350,height=740))
     a.wait_for_selector("#voiceNote:visible")
@@ -136,6 +136,25 @@ def notes(a,b):
     assert not b.is_visible("#ofSave") and b.is_enabled("#voiceNote")
     b.click("#acceptedMedia .voiceDismiss")
     assert b.evaluate("acceptedMedia.hidden && !document.querySelector('#acceptedMedia audio')")
+    if inline:
+        # A second native mic tap should work on the same live channel, even
+        # after a cancelled recording. No extra page or file picker involved.
+        expect_js(b,"!window.noteHeight")
+        b.evaluate("OrbitMobilePanel.openAction('VOICE',12000)")
+        b.wait_for_selector("#draftStop:visible")
+        b.click("#draftDiscard")
+        expect_js(b,"!window.noteHeight")
+        b.evaluate("OrbitMobilePanel.openAction('VOICE',12000)")
+        b.wait_for_selector("#draftStop:visible")
+        b.wait_for_timeout(900)
+        b.click("#draftStop")
+        b.click("#draftOffer")
+        a.wait_for_selector("#playVoice:visible")
+        a.click("#playVoice")
+        expect_js(a,"document.querySelector('#acceptedMedia audio')?.currentTime>0")
+        a.click("#acceptedMedia .voiceDismiss")
+        print("PASS inline incoming voice, cancel, reply and playback",flush=True)
+        return
     # Simulate the Android F1 picker with a tiny real PNG.
     import base64
     photo=b.evaluate("""() => {
@@ -157,7 +176,7 @@ def notes(a,b):
     print("PASS voice consent, suspension, discard, preview, offer, playback and verified photo",flush=True)
 
 
-def check(binary):
+def check(binary,inline=False):
     with ExitStack() as cleanup:
         hosts=[cleanup.enter_context(boot(binary,False)) for _ in range(2)]
         lab=cleanup.enter_context(sync_playwright())
@@ -180,6 +199,9 @@ def check(binary):
         phone.add_script_tag(content=PHONE)
         phone.add_script_tag(path=ROOT/"Assets/LocalCall/voice-ice.js")
         phone.add_script_tag(path=ROOT/"mobile/android/assets/orbit-voice.js")
+        if inline:
+            import mobile_direct_ui as mobile
+            b.add_init_script(script=mobile.stub.split('window.fetch=')[0])
         a.goto(hosts[0].base)
         b.goto(hosts[1].base)
         a.evaluate("nativeSend('direct1|foreground');nativeSend('direct1|available')")
@@ -197,11 +219,32 @@ def check(binary):
         a.click("#trustPair")
         b.click("#trustPair")
         a.bring_to_front()
-        notes(a,b)
+        if inline:
+            b.set_viewport_size(dict(width=390,height=498))
+            b.evaluate("""() => {
+                Object.assign(document.documentElement.dataset,{orbit:'dark',orbitGroup:'true',orbitInline:'true'});
+                Object.assign(window.OrbitExport,{
+                    inlineHeight:h=>window.noteHeight=h, inlineBusy:b=>window.noteBusy=b, inlineCall:c=>window.calling=c
+                });
+            }""")
+            theme = mobile.read(mobile.src/'desktop-theme.css').partition('/* A confirmed session lives')[0]
+            b.add_style_tag(content=theme+mobile.read(mobile.mobile/'direct-mobile.css')+mobile.palette)
+            b.evaluate(mobile.read(mobile.mobile/'call-projection.js')+'\n'+mobile.read(mobile.mobile/'direct-mobile.js'))
+            b.evaluate("OrbitMobilePanel.openAction('INBOX',12000)")
+        notes(a,b,inline)
         a.click("#callVideo")
         b.click("#callAccept")
         for p in (a,b):
             p.wait_for_selector("#orbitCall[data-state=connected]",state="attached",timeout=25000)
+        if inline:
+            expect_js(b,"window.calling && noteHeight>0")
+            assert not b.is_visible("#chatPanel")
+            b.click("#callEnd")
+            expect_js(b,"!window.calling && !noteHeight")
+            expect_js(a,"orbitCall.dataset.state==='idle'")
+            assert not errors,errors
+            print("PASS inline call, hangup and return to zero height",flush=True)
+            return
         expect_js(a,"statusParts && (Number(statusParts[4]) & 32)!==0")
         print("PASS two verified endpoints, assistant available after answer",flush=True)
         phone.evaluate("startOrbitVoice(true,true,false,true)")
@@ -259,4 +302,6 @@ def check(binary):
 if __name__=="__main__":
     cli=ArgumentParser()
     cli.add_argument("binary",type=Path)
-    check(cli.parse_args().binary)
+    cli.add_argument("--inline",action="store_true",help="exercise the Android in-chat panel on the receiving peer")
+    args=cli.parse_args()
+    check(args.binary,args.inline)

@@ -4,7 +4,7 @@
 param(
     [string] $Folder = (Join-Path $PSScriptRoot '../dist'),
     [string] $Sdk = $env:ANDROID_SDK_ROOT,
-    [string] $Version = '3.0.25',
+    [string] $Version = '3.0.26',
     [string] $PreviousStable,
     [string] $PreviousPreview
 )
@@ -63,6 +63,7 @@ try {
         if ($LASTEXITCODE -or !$manifest.Contains("$package.updates") -or !$manifest.Contains('.PairScannerActivity')) {
             throw "Missing APK provider or scanner in $file"
         }
+        if ($manifest.Contains('.GroupConversationActivity')) { throw "Separate member media screen in $file" }
         foreach ($feature in 'android.permission.RECORD_AUDIO','android.permission.BIND_VPN_SERVICE',
                 'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION','.TransportActivity','.NetworkActivity',
                 '.IncomingCallService','.CallAudioService',"$package.capture") {

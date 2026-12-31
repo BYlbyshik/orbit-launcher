@@ -28,11 +28,11 @@ import lab.orbit.net.Lab;
 final class TransportBulk {
     private static final int SOURCE = 623, TARGET = 624;
     private static final String RETRY = "Связь или передача изменилась. Выберите файл заново.";
-    private final TransportActivity owner;
+    private final TransportController owner;
     private final ContentResolver resolver;
     private Selection active;
 
-    TransportBulk(TransportActivity owner) {
+    TransportBulk(TransportController owner) {
         this.owner = owner;
         resolver = owner.getContentResolver();
     }
@@ -174,7 +174,7 @@ final class TransportBulk {
             copying = stream;
             owner.confirm("Источник не указал размер файла. Подготовить временную копию в памяти устройства? " +
                     "Она займёт место на диске до завершения или отмены передачи.", "Подготовить", () -> {
-                progress = new OrbitSheet.Builder(owner).setTitle("Подготовка файла").setMessage("Читаем документ…")
+                progress = new OrbitSheet.Builder(owner.activity).setTitle("Подготовка файла").setMessage("Читаем документ…")
                         .setNegativeButton("Отмена", (dialog, button) -> cancel()).setOnCancelListener(dialog -> cancel()).show();
                 new Thread(() -> copy(stream, name), "orbit-file-copy").start();
             }, () -> { closeDocument(stream); complete(null); });

@@ -29,7 +29,7 @@ import lab.orbit.net.Lab;
 final class TransportPhoto {
     static final int PICK = 621, CAMERA = 622;
     private static final int LIMIT = 16 * 1024 * 1024;
-    private final TransportActivity activity;
+    private final TransportController activity;
     private final TransportExport host;
     private final PhotoControls style;
     final String session;
@@ -42,17 +42,17 @@ final class TransportPhoto {
     private byte[] jpeg;
     private boolean picking, asking, closed, attaching;
 
-    TransportPhoto(TransportActivity activity, TransportExport host, int ticket) {
+    TransportPhoto(TransportController activity, TransportExport host, int ticket) {
         this.activity = activity;
         this.host = host;
         this.ticket = ticket;
         this.session = session();
         streaming = host.streaming(session);
-        style = new PhotoControls(activity);
+        style = new PhotoControls(activity.activity);
     }
 
     private String session() {
-        if (activity instanceof GroupConversationActivity) return activity.verifiedMemberTicket();
+        if (activity.member != null) return activity.verifiedMemberTicket();
         try { return new JSONObject(Lab.networkInfo()).optString("Session"); }
         catch (Exception | LinkageError unavailable) { return ""; }
     }
@@ -65,7 +65,7 @@ final class TransportPhoto {
     }
 
     private LinearLayout panel(String title, String detail) {
-        sheet = new Dialog(activity);
+        sheet = new Dialog(activity.activity);
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
         sheet.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         sheet.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -146,7 +146,7 @@ final class TransportPhoto {
         asking = false;
         if (!granted) { fail("Нет доступа к камере. Можно выбрать снимок в галерее."); return; }
         if (!valid()) return;
-        camera = CallCameraPicker.forPhoto(activity, bytes -> {
+        camera = CallCameraPicker.forPhoto(activity.activity, bytes -> {
             camera = null;
             if (bytes != null && valid()) prepare(null, bytes);
             else {

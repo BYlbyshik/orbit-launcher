@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class TransportExport {
     private static final int OPEN_DOCUMENT = 619, CREATE_DOCUMENT = 620;
     private static final int MAX_FILE = 16 * 1024 * 1024;
-    private final TransportActivity owner;
+    private final TransportController owner;
     private final AtomicBoolean exporting = new AtomicBoolean();
     private ValueCallback<Uri[]> selection;
     private TransportPhoto photo;
@@ -32,9 +32,21 @@ final class TransportExport {
     private int cursor;
     private String filename;
 
-    TransportExport(TransportActivity owner) {
+    TransportExport(TransportController owner) {
         this.owner = owner;
         bulk = new TransportBulk(owner);
+    }
+
+    @JavascriptInterface public void inlineHeight(int pixels) {
+        if (!closed && owner.member != null) owner.runOnUiThread(() -> { if (!closed) owner.inlineHeight(pixels); });
+    }
+
+    @JavascriptInterface public void inlineBusy(boolean busy) {
+        if (!closed && owner.member != null) owner.runOnUiThread(() -> { if (!closed) owner.inlineBusy(busy); });
+    }
+
+    @JavascriptInterface public void inlineCall(boolean active) {
+        if (!closed && owner.member != null) owner.runOnUiThread(() -> { if (!closed) owner.inlineCall(active); });
     }
 
     boolean streaming(String session) { return bulk.supported(session); }
