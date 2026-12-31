@@ -4,9 +4,9 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.23** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.23/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Settings → Updates**. [Release notes](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.23).
+**Windows · 3.0.24** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.24/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Settings → Updates**. [Release notes](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.24).
 
-**Host your own coordinator** — [Windows and Linux downloads](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.23) · [Server setup](Coordinator/README.md) · [Connect with a single contact code](docs/contact-codes.md). This is optional for Messenger and Complete.
+**Host your own coordinator** — [Windows and Linux downloads](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.24) · [Server setup](Coordinator/README.md) · [Connect with a single contact code](docs/contact-codes.md). This is optional for Messenger and Complete.
 
 **Android · 3.0.23 stable** — [Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.23/Orbit-Complete.apk) · [Mobile Assistant](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.23/Orbit-Assistant.apk) · [Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.23/Orbit-Messenger.apk) · [Classic for existing stable profiles](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.23/Orbit-Classic.apk). [Which APK should I install?](#orbit-mobile)
 

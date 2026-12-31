@@ -53,12 +53,17 @@ func contactOrigin(raw string) (string, error) {
 }
 
 func contactClient() *http.Client {
+	// Some routes negotiate h2 but stall before the first response byte.
+	// Use TLS with HTTP/1.1 from the start: retrying a mailbox POST can
+	// duplicate a signal, and replaying a consuming GET can lose one.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
 	return &http.Client{
 		Timeout: 22 * time.Second,
 		Transport: &http.Transport{
 			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			TLSHandshakeTimeout: 5 * time.Second, IdleConnTimeout: 45 * time.Second, MaxIdleConnsPerHost: 2,
-			DisableCompression: true, ForceAttemptHTTP2: true, MaxResponseHeaderBytes: 8192,
+			TLSHandshakeTimeout: 5 * time.Second, IdleConnTimeout: 45 * time.Second, MaxIdleConnsPerHost: 4,
+			DisableCompression: true, Protocols: protocols, MaxResponseHeaderBytes: 8192,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

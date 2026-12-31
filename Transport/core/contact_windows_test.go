@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +20,71 @@ import (
 	"testing"
 	"time"
 )
+
+// Reproduce a network where the edge advertises h2 but only HTTP/1.1
+// responses reach the peer. Keep a poll open while posting on the same client.
+func TestCoordinatorHTTPSCompatibility(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	poll, posted := make(chan struct{}), make(chan struct{})
+	const mailbox = "/v1/mail/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || r.Proto != "HTTP/1.1" {
+			t.Errorf("coordinator requires HTTPS with HTTP/1.1, got %s", r.Proto)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		switch {
+		case r.URL.Path == "/v1/health":
+			io.WriteString(w, "orbit-coordinator/1")
+		case r.URL.Path == mailbox && r.Method == http.MethodGet && r.URL.Query().Get("wait") == "15":
+			close(poll)
+			select {
+			case <-posted:
+				io.WriteString(w, "envelope")
+			case <-r.Context().Done():
+			}
+		case r.URL.Path == mailbox && r.Method == http.MethodPost:
+			close(posted)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	server.EnableHTTP2 = true
+	server.TLS = &tls.Config{NextProtos: []string{"h2", "http/1.1"}}
+	server.StartTLS()
+	defer server.Close()
+	client := contactClient()
+	defer client.CloseIdleConnections()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots}
+	if err := contactHealth(ctx, client, server.URL); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		data, err := contactHTTPDo(ctx, client, server.URL+mailbox+"?wait=15", nil)
+		if err == nil && string(data) != "envelope" {
+			err = errContactMail
+		}
+		result <- err
+	}()
+	select {
+	case <-poll:
+	case err := <-result:
+		t.Fatalf("poll stopped before POST: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if _, err := contactHTTPDo(ctx, client, server.URL+mailbox, []byte("envelope")); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
 
 func testContactRequests(t *testing.T, server string) (contactRequest, contactRequest) {
 	t.Helper()
