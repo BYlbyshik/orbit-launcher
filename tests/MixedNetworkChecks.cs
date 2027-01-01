@@ -68,6 +68,8 @@ static class MixedNetworkChecks
         internal readonly System.Threading.Channels.Channel<byte[]> Inbox = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
         internal Wire Other = null!;
         internal bool LoseReceipt;
+        internal bool IceUnavailable;
+        internal int IceRequests;
         public Task<string?> Binding(CancellationToken token) => Task.FromResult<string?>(binding);
         public Task<bool> Send(byte[] packet, CancellationToken token)
         {
@@ -76,7 +78,39 @@ static class MixedNetworkChecks
             return Task.FromResult(Other.Inbox.Writer.TryWrite(packet));
         }
         public async Task<byte[]?> Receive(CancellationToken token) => await Inbox.Reader.ReadAsync(token);
-        public Task<OrbitIceServer?> Ice(CancellationToken token) => Task.FromResult<OrbitIceServer?>(new("loop","u","p","self","peer"));
+        public Task<OrbitIceServer?> Ice(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref IceRequests);
+            return Task.FromResult<OrbitIceServer?>(IceUnavailable ? null : new("loop","u","p","self","peer"));
+        }
+    }
+
+    static async Task CheckCallRepair(LocalMessenger a, LocalMessenger b, Wire fromB, CancellationToken token)
+    {
+        int requests = fromB.IceRequests;
+        Require(await b.Ping(a.Id,token) && await b.VerifyCallLan(a.Id,token), "Two authenticated paths");
+        Require(await b.OrbitIce(a.Id,token,previous:CallMediaPath.Local) != null &&
+            fromB.IceRequests == requests+1, "Broken LAN media switches to Orbit despite reachable LAN signaling");
+        Require(await b.OrbitIce(a.Id,token,previous:CallMediaPath.Orbit) == null &&
+            fromB.IceRequests == requests+1, "Broken Orbit media switches to verified LAN");
+        Require(await b.OrbitIce(a.Id,token,answering:true) != null, "Orbit answer follows the offer");
+        fromB.IceUnavailable = true;
+        Require(await b.OrbitIce(a.Id,token,previous:CallMediaPath.Local) == null,
+            "Unavailable Orbit gateway retains verified LAN");
+        bool rejected = false;
+        try { await b.OrbitIce(a.Id,token,answering:true); }
+        catch (InvalidOperationException) { rejected = true; }
+        Require(rejected, "An Orbit answer cannot silently publish LAN candidates");
+        fromB.IceUnavailable = false;
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        requests = fromB.IceRequests;
+        bool stopped = false;
+        try { await b.OrbitIce(a.Id,cancelled.Token,previous:CallMediaPath.Local); }
+        catch (OperationCanceledException) { stopped = true; }
+        Require(stopped && requests == fromB.IceRequests,"Cancellation cannot allocate a media path");
+        Pass("ICE repair switches paths per participant, respects answer type and cancellation");
     }
 
     static async Task CheckUnified(CancellationToken token)
@@ -124,8 +158,13 @@ static class MixedNetworkChecks
         Require(a.ConfirmOrbitProof(c.OrbitProof(testBinding),testBinding,"room",b.Id,token)==null,"No reassignment");
         Pass("Signed session identity, two same-name contacts, preserving an alias, no remapping");
         Require(await a.OrbitIce(b.Id,token)==null,"Authenticated LAN preferred");
+        await CheckCallRepair(a,b,ab.Back,token);
         b.Enable(false);
         Require(await a.OrbitIce(b.Id,token)!=null,"Fail over from a stale LAN route before making the call");
+        Require(await a.OrbitIce(b.Id,token,previous:CallMediaPath.Orbit)!=null,
+            "Stale host address cannot replace a verified Orbit edge");
+        Require(!await b.VerifyCallLan(a.Id,token) && await b.OrbitIce(a.Id,token,previous:CallMediaPath.Orbit)!=null,
+            "LAN disabled stays disabled during ICE repair");
         a.Enable(false);
         c.Enable(false);
         await Text(a,b,"Orbit");
@@ -146,6 +185,10 @@ static class MixedNetworkChecks
         Pass("LAN to Orbit and back, duplicate suppression across competing paths");
         a.SetContactBlocked(b.Id,true);
         Require(!a.HasOrbitRoute(b.Id) && !await a.Ping(b.Id,token),"Block overrides native route");
+        bool blocked = false;
+        try { await a.OrbitIce(b.Id,token,previous:CallMediaPath.Local); }
+        catch (InvalidOperationException) { blocked = true; }
+        Require(blocked && !await a.VerifyCallLan(b.Id,token),"Block prevents ICE repair on both routes");
         a.SetContactBlocked(b.Id,false);
         a.Enable(false);
         b.Enable(false);

@@ -535,6 +535,21 @@ public final class MainActivity extends Activity {
         return call;
     }
 
+    boolean openLanCallIfActive() {
+        if (localCalls == null || !localCalls.hasSession()) return false;
+        localCalls.openActive();
+        return true;
+    }
+
+    void dialLanContact(String id) {
+        if (localCalls != null && localVisible && foreground) localCalls.openOrDial(id);
+    }
+
+    Runnable networkRedial(String id) {
+        return localVisible && foreground && directAvailable && localChatScreen != null
+                ? localChatScreen.networkRedial(id) : null;
+    }
+
     private final class BoardHeader extends LinearLayout {
         private final boolean wide = landscape(), linked = link != null;
         private final ImageView brand = new ImageView(MainActivity.this);

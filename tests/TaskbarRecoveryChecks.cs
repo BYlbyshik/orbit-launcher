@@ -9,6 +9,49 @@ using System.Windows.Interop;
 
 namespace Orbit;
 
+sealed partial class OrbitSession
+{
+    // Measure real WPF surfaces without starting shell hooks, showing a window
+    // or asking Explorer to change the desktop taskbar.
+    internal static void CheckDockGeometry()
+    {
+        using var session = new OrbitSession(Application.Current, preview: true);
+        var surface = new System.Windows.Controls.Border { Width = 430, Height = 68 };
+        session.dock.Content = surface;
+        double screen = SystemParameters.PrimaryScreenHeight;
+        var work = new Rect(0, 0, 1500, screen - 48);
+        void Check(string state, double expectedBottom)
+        {
+            if (session.DockBottom(work) != expectedBottom)
+                throw new InvalidOperationException("Dock geometry: " + state);
+        }
+        Check("visible Windows taskbar", work.Bottom - 8);
+        session.compact = true;
+        Check("compact desktop", screen - 3);
+        session.fullscreen = true;
+        Check("second monitor or borderless work-area game", work.Bottom - 8);
+        session.fullscreenCoversPrimary = true;
+        session.compact = false; // background shell cleanup has already run
+        Check("fullscreen primary after taskbar restore", screen - 3);
+        session.fullscreenPeek = true;
+        session.PlaceWindows();
+        if (session.dock.Top + session.dockHeight != screen - 3 ||
+            session.launcher.Top + session.launcher.Height > session.dock.Top)
+            throw new InvalidOperationException("Dock geometry: menu over fullscreen");
+        surface.Height = 90;
+        session.MaintainWindows();
+        if (session.dockHeight != 90 || session.dock.Top + session.dockHeight != screen - 3)
+            throw new InvalidOperationException("Dock geometry: remeasure while game is paused");
+        session.fullscreenCoversPrimary = false;
+        session.MaintainWindows();
+        if (session.dock.Top + session.dockHeight != SystemParameters.WorkArea.Bottom - 8)
+            throw new InvalidOperationException("Dock geometry: return to work area");
+        session.fullscreen = false;
+        Check("desktop after game", work.Bottom - 8);
+        Console.WriteLine("Dock geometry: compact, ordinary, fullscreen, secondary display, resize and desktop return passed.");
+    }
+}
+
 // All three processes use a hidden fixture HWND in a unique temporary directory.
 // Never resolve the desktop's taskbar, start Explorer, or change the user's focus.
 static class TaskbarRecoveryChecks
@@ -75,6 +118,7 @@ static class TaskbarRecoveryChecks
 
     internal static async Task Run()
     {
+        OrbitSession.CheckDockGeometry();
         foreach (string mode in new[] { "clean", "abrupt", "plain", "changed", "replacement", "lost",
             "relaunch", "relaunch-plain", "relaunch-visible", "relaunch-changed", "relaunch-replacement",
             "relaunch-unmarked", "relaunch-truncated", "relaunch-invalid", "relaunch-reused" })

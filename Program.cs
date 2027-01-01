@@ -592,6 +592,14 @@ sealed partial class OrbitSession : IDisposable
     void LayoutWindows()
     {
         if (!OrbitComponents.Desktop) return;
+        LayoutDock();
+        LayoutIsland();
+        UpdateProximityTimer();
+        UpdateProximity();
+    }
+
+    void LayoutDock()
+    {
         if (!DesktopWorkPaused)
         {
             if (!desktopPreview && settings.CompactTaskbar) compact = taskbar.TryCompact(settings.AutoHideTray ? trayReveal : 1);
@@ -600,10 +608,11 @@ sealed partial class OrbitSession : IDisposable
 
         nextShellLayout = Environment.TickCount64 + (settings.CompactTaskbar && !compact ? 1000 : 3500);
         PlaceWindows();
-        LayoutIsland();
-        UpdateProximityTimer();
-        UpdateProximity();
     }
+
+    double DockBottom(Rect area) =>
+        (DesktopWorkPaused ? fullscreen && fullscreenCoversPrimary : compact)
+            ? SystemParameters.PrimaryScreenHeight - 3 : area.Bottom - 8;
 
     void PlaceWindows()
     {
@@ -614,10 +623,9 @@ sealed partial class OrbitSession : IDisposable
         if (!surface.IsMeasureValid) surface.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = surface.DesiredSize.Width;
         dockHeight = surface.DesiredSize.Height;
-        bool compactDesktop = compact && !DesktopWorkPaused;
-        double bottom = compactDesktop ? SystemParameters.PrimaryScreenHeight : area.Bottom;
+        lastDockBottom = DockBottom(area);
         dock.Left = Math.Round((area.Left + (area.Width - width) / 2) * dpi.DpiScaleX) / dpi.DpiScaleX;
-        dock.Top = bottom - dockHeight - (compactDesktop ? 3 : 8);
+        dock.Top = lastDockBottom - dockHeight;
         UpdateMenuSize(area, dock.Top - area.Top);
         launcher.Left = area.Left + (area.Width - launcher.Width) / 2;
         launcher.Top = Math.Max(area.Top, dock.Top - launcher.Height - 8);

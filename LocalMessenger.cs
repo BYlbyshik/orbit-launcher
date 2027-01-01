@@ -649,7 +649,9 @@ sealed partial class LocalMessenger : IDisposable
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         bool CallScreenAudio = false,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? AvatarHash = null);
+        string? AvatarHash = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool CallMediaReset = false);
 
     sealed class ListeningEndpoint(TcpListener listener, ChatRoute route) : IDisposable
     {

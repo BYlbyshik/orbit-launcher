@@ -13,7 +13,8 @@ enum ChatCallAction
 }
 
 sealed record ChatCallSignal(string Peer, Guid Session, ChatCallAction Action, string? Description,
-    Guid? Group = null, int Revision = 0, Guid? Member = null, Guid? Target = null, bool ScreenAudio = false);
+    Guid? Group = null, int Revision = 0, Guid? Member = null, Guid? Target = null, bool ScreenAudio = false,
+    bool MediaReset = false);
 
 sealed partial class LocalMessenger
 {
@@ -276,14 +277,19 @@ sealed partial class LocalMessenger
     }
 
     internal async Task<bool> SendCall(string peer, Guid session, ChatCallAction action, string? description,
-        CancellationToken token, Guid? group = null, int revision = 0, Guid? member = null, Guid? target = null)
+        CancellationToken token, Guid? group = null, int revision = 0, Guid? member = null, Guid? target = null,
+        bool resetMedia = false)
     {
         if (session == Guid.Empty || !ValidCall(action, description, group, revision) || !ValidCallMembers(action, session, group, member, target) ||
             !CanCall(peer, group, allowLeft: action == ChatCallAction.End) ||
             Contact(peer, includeBlocked: action == ChatCallAction.End) is not { } contact)
             return false;
+        // Initial offer/answer advertise support. Only a later repair offer
+        // can request a fresh PeerConnection inside the accepted session.
         var frame = new Frame(1, RepeatableCall, Guid.NewGuid(), Text: description, GroupId: group, CallId: session,
-            CallAction: action, CallRevision: revision, CallMember: member, CallTarget: target, CallScreenAudio: true);
+            CallAction: action, CallRevision: revision, CallMember: member, CallTarget: target, CallScreenAudio: true,
+            CallMediaReset: action is ChatCallAction.Offer or ChatCallAction.Answer ||
+                action == ChatCallAction.RepairOffer && resetMedia);
         if (await Exchange(contact, frame, token).ConfigureAwait(false)) return true;
 
         // Older receivers ignore call-v2. Their fallback goes over one route and keeps the original frame ID.
@@ -308,7 +314,7 @@ sealed partial class LocalMessenger
             recentCallOrder.Enqueue(key);
             if (recentCallOrder.Count > RecentCallLimit) receivedCalls.Remove(recentCallOrder.Dequeue());
             received(new ChatCallSignal(peer, session, action, frame.Text, frame.GroupId, frame.CallRevision,
-                frame.CallMember, frame.CallTarget, frame.CallScreenAudio));
+                frame.CallMember, frame.CallTarget, frame.CallScreenAudio, frame.CallMediaReset));
             if (frame.GroupId is Guid room && action is ChatCallAction.Invite or ChatCallAction.Join or ChatCallAction.End)
                 GroupCallChanged?.Invoke(room);
             return true;

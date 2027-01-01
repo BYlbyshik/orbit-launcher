@@ -594,14 +594,7 @@ class CallPeer {
     this.repairDescriptionReady = true;
     this.connected = false;
     this.reportedOnline = false;
-    this.connection = new RTCPeerConnection(this.mediaRoute(ice));
-    this.connection.onconnectionstatechange = () => this.connectionChanged();
-    this.connection.oniceconnectionstatechange = () => this.connectionChanged();
-    this.connection.ontrack = event => this.receiveTrack(event);
-    this.connection.ondatachannel = event => {
-      if (event.channel.label === 'orbit-media-state') this.setControl(event.channel);
-      else event.channel.close();
-    };
+    this.openConnection(ice);
     this.audio = document.createElement('audio');
     this.audio.autoplay = true;
     this.output = new CallOutput(this.audio, () => {
@@ -659,6 +652,27 @@ class CallPeer {
     this.meter = context.createAnalyser();
     this.meter.fftSize = 512;
     this.refresh();
+  }
+
+  openConnection(ice) {
+    const pc = new RTCPeerConnection(this.mediaRoute(ice));
+    if (this.connection) {
+      // ICE restart can keep sending on the previous host pair even after
+      // switching to relay-only policy. Retire only this peer's transport.
+      this.connected = this.reportedOnline = false;
+      this.connection.onconnectionstatechange = this.connection.oniceconnectionstatechange = null;
+      this.connection.ontrack = this.connection.ondatachannel = null;
+      if (this.control) this.control.onmessage = this.control.onopen = this.control.onclose = null;
+      this.control = null;
+      this.connection.close();
+    }
+    this.connection = pc;
+    pc.onconnectionstatechange = pc.oniceconnectionstatechange = () => this.connectionChanged();
+    pc.ontrack = event => this.receiveTrack(event);
+    pc.ondatachannel = event => {
+      if (event.channel.label === 'orbit-media-state') this.setControl(event.channel);
+      else event.channel.close();
+    };
   }
 
   mediaRoute(ice) {
@@ -1101,8 +1115,18 @@ async function negotiate(command) {
   const peer = new CallPeer(command.peer, command.name, generation, command.ice);
   peers.set(command.peer, peer);
   refreshStage();
+  await configureTracks(peer, command, command.type === 'offer', true);
+  if (disposed || peers.get(command.peer) !== peer) return;
   const pc = peer.connection;
-  if (command.type === 'offer') {
+  const local = command.type === 'offer' ? await pc.createOffer() : await pc.createAnswer();
+  await pc.setLocalDescription(local);
+  const sdp = await peer.localSdp();
+  if (!disposed && peers.get(command.peer) === peer) send(local.type, { peer: command.peer, sdp, generation });
+}
+
+async function configureTracks(peer, command, offer, initial) {
+  const pc = peer.connection;
+  if (offer) {
     const media = command.screenAudio === true ? ['audio', 'video', 'video', 'audio'] : ['audio', 'video', 'video'];
     for (const kind of media) pc.addTransceiver(kind, { direction: 'sendrecv' });
     peer.setControl(pc.createDataChannel('orbit-media-state'));
@@ -1116,7 +1140,8 @@ async function negotiate(command) {
   }
   [peer.audioSender, peer.cameraSender, peer.screenSender, peer.screenAudioSender] = pc.getTransceivers().map(track => track.sender);
   updateKeys();
-  if (!captureTask && !liveTrack(microphone, 'audio')) queueMicrophone();
+  // A path change cannot request fresh capture or change mute state.
+  if (initial && !captureTask && !liveTrack(microphone, 'audio')) queueMicrophone();
   if (captureTask) await Promise.race([captureTask, new Promise(resolve => setTimeout(resolve, 850))]);
   if (disposed) return;
   await Promise.allSettled([
@@ -1124,17 +1149,13 @@ async function negotiate(command) {
     queueVideoCommit('camera', () => peer.attachVideo('camera', outgoingCamera())),
     queueVideoCommit('screen', () => peer.attachVideo('screen', outgoingScreen()))
   ]);
-  const local = command.type === 'offer' ? await pc.createOffer() : await pc.createAnswer();
-  await pc.setLocalDescription(local);
-  const sdp = await peer.localSdp();
-  if (!disposed && peers.get(command.peer) === peer) send(local.type, { peer: command.peer, sdp, generation });
 }
 
 async function repair(command) {
   const peer = peers.get(command.peer);
   const revision = command.revision;
   if (!peer || peer.generation !== (command.generation ?? 0) || !Number.isSafeInteger(revision) || revision <= 0) return;
-  const pc = peer.connection;
+  let pc = peer.connection;
   if (command.type === 'repair-connect') {
     if (revision !== peer.revision || pc.signalingState !== 'have-local-offer') return;
     await pc.setRemoteDescription({ type: 'answer', sdp: peer.remoteSdp(command) });
@@ -1147,14 +1168,23 @@ async function repair(command) {
   peer.revision = revision;
   peer.repairDescriptionReady = false;
   peer.markRecovering();
-  if (pc.signalingState === 'have-local-offer') await pc.setLocalDescription({ type: 'rollback' });
-  if (command.ice || peer.orbitPeerIP) pc.setConfiguration(peer.mediaRoute(command.ice));
   let local;
-  if (command.type === 'repair-offer') {
-    local = await pc.createOffer({ iceRestart: true });
+  if (command.resetMedia === true) {
+    const offer = command.type === 'repair-offer';
+    peer.openConnection(command.ice);
+    pc = peer.connection;
+    await configureTracks(peer, command, offer, false);
+    if (disposed || peers.get(command.peer) !== peer) return;
+    local = offer ? await pc.createOffer() : await pc.createAnswer();
   } else {
-    await pc.setRemoteDescription({ type: 'offer', sdp: peer.remoteSdp(command) });
-    local = await pc.createAnswer();
+    if (pc.signalingState === 'have-local-offer') await pc.setLocalDescription({ type: 'rollback' });
+    if (command.ice || peer.orbitPeerIP) pc.setConfiguration(peer.mediaRoute(command.ice));
+    if (command.type === 'repair-offer') {
+      local = await pc.createOffer({ iceRestart: true });
+    } else {
+      await pc.setRemoteDescription({ type: 'offer', sdp: peer.remoteSdp(command) });
+      local = await pc.createAnswer();
+    }
   }
   await pc.setLocalDescription(local);
   const sdp = await peer.localSdp();

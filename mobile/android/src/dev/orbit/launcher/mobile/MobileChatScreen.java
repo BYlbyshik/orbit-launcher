@@ -303,7 +303,85 @@ final class MobileChatScreen {
                 && !ChatPeerLinks.blocked(standalone, peer.profile, peer.peer);
     }
 
+    private MobileCallRoute checkingCall;
+    private static final String CHECKING_CALL = "Проверяем связь…";
+
+    private void cancelCallCheck() {
+        checkingCall = null;
+        if (CHECKING_CALL.equals(notice)) setNotice("");
+    }
+
+    private boolean alternateCall(OrbitChatPeers peer) {
+        return !networkOnly() && eligibleForMedia(peer) && !peer.media && peer.mediaReady
+                && standalone.callContact(peer.lanId) != null
+                && ChatPeerLinks.sameCaller(peer.profile, peer.peer, peer.lanId);
+    }
+
+    private boolean occupiedForCall() {
+        return activity.openLanCallIfActive() || memberMedia != null && memberMedia.needsAttention()
+                || microphonePending || recording != null || preparingAttachment;
+    }
+
+    // LAN and embedded network calls have separate consent and session IDs.
+    // Provide a user-initiated audio redial only in the same verified chat.
+    Runnable networkRedial(String id) {
+        if (!active || closed || conversation == null || memberSlot == null || standalone == null ||
+                !id.equals(conversation.optString("id")) || checkingCall != null || microphonePending ||
+                recording != null || preparingAttachment || memberMedia != null && memberMedia.needsAttention()) return null;
+        var peer = inbox.peer(conversation);
+        if (!alternateCall(peer)) return null;
+        var selected = conversation;
+        return () -> {
+            if (!active || closed || conversation != selected || occupiedForCall()) return;
+            var fresh = inbox.peer(selected);
+            if (alternateCall(fresh) && peer.key().equals(fresh.key()) && peer.session.equals(fresh.session))
+                showMedia(EmbeddedMemberMedia.Focus.AUDIO);
+            else setNotice("Соединение изменилось. Нажмите «Позвонить» ещё раз.");
+        };
+    }
+
+    private void dialContact(boolean orbitButton) {
+        if (closed || !active || checkingCall != null || conversation == null || occupiedForCall()) return;
+        var peer = inbox.peer(conversation);
+        if (peer != null && peer.media) return;
+        String id = conversation.optString("id");
+        if (orbitButton) {
+            showMedia(EmbeddedMemberMedia.Focus.AUDIO);
+            return;
+        }
+        if (!alternateCall(peer)) {
+            activity.dialLanContact(id);
+            return;
+        }
+        // The small probe never sends an invitation. Only its first result
+        // may start a call, and only on the edge visible when the user tapped.
+        var attempt = new MobileCallRoute(peer.session);
+        checkingCall = attempt;
+        var selected = conversation;
+        setNotice(CHECKING_CALL);
+        Consumer<MobileCallRoute.Probe> finish = result -> {
+            if (checkingCall != attempt) return;
+            cancelCallCheck();
+            if (closed || !active || selected != conversation || occupiedForCall()) return;
+            var fresh = inbox.peer(conversation);
+            boolean authorized = alternateCall(fresh) && peer.key().equals(fresh.key());
+            var path = attempt.finish(result, fresh == null ? "" : fresh.session, authorized, standalone.listening());
+            if (path == MobileCallRoute.Path.LAN) activity.dialLanContact(id);
+            else if (path == MobileCallRoute.Path.ORBIT) {
+                android.widget.Toast.makeText(activity, "Звоним через Orbit Network", android.widget.Toast.LENGTH_SHORT).show();
+                showMedia(EmbeddedMemberMedia.Focus.AUDIO);
+            } else if (fresh == null || !fresh.media) setNotice("Соединение изменилось. Нажмите «Позвонить» ещё раз.");
+        };
+        standalone.probeCall(id, SystemClock.elapsedRealtime() + 650, result -> ui.post(() -> finish.accept(result)));
+        ui.postDelayed(() -> finish.accept(MobileCallRoute.Probe.UNREACHABLE), 750);
+    }
+
     private void updateMemberMedia(OrbitChatPeers peer) {
+        // During an explicit transport pause MediaReady is false. Leave the
+        // established WebRTC session alive within its existing deadline.
+        // New attachments and device grants still require a live ticket.
+        if (memberMedia != null && conversation != null &&
+                memberMedia.waitingForSameCall(standalone, conversation.optString("id"))) return;
         if (peer == null || !peer.media) failedOffer = "";
         if (memberMedia != null && memberMedia.isClosed() && peer != null && peer.media)
             failedOffer = peer.session;
@@ -317,6 +395,7 @@ final class MobileChatScreen {
 
     private void showMedia(EmbeddedMemberMedia.Focus focus) {
         if (closed || !active || conversation == null || memberSlot == null) return;
+        cancelCallCheck();
         var peer = inbox.peer(conversation);
         if (!eligibleForMedia(peer) || !peer.mediaReady) {
             setNotice("Канал звонков и вложений пока недоступен.");
@@ -378,14 +457,16 @@ final class MobileChatScreen {
                 !ChatPeerLinks.blocked(standalone, peer.profile, peer.peer));
         updateMemberMedia(peer);
         boolean handlingCall = memberMedia != null && memberMedia.activeCall();
-        boolean showMember = peer != null && (network || peer.media || handlingCall);
+        boolean localReserve = network && !peer.mediaReady && !networkOnly() && standalone.listening()
+                && standalone.callContact(peer.lanId) != null && ChatPeerLinks.sameCaller(peer.profile, peer.peer, peer.lanId);
+        boolean showMember = peer != null && (network && !localReserve || peer.media || handlingCall);
         if (videoAction != null && screenAction != null) {
             boolean available = showMember && allowed && peer.mediaReady && !handlingCall && !peer.media;
             videoAction.setVisibility(available ? View.VISIBLE : View.GONE);
             screenAction.setVisibility(available ? View.VISIBLE : View.GONE);
         }
         if (localCallButton != null) {
-            localCallButton.setVisibility(showMember || networkOnly() ? View.GONE : View.VISIBLE);
+            localCallButton.setVisibility(handlingCall || showMember || networkOnly() ? View.GONE : View.VISIBLE);
             localCallButton.setEnabled(allowed || conversation.optBoolean("group"));
         }
         if (mediaButton != null) {
@@ -401,7 +482,7 @@ final class MobileChatScreen {
                     peer.media ? peer.detail :
                     networkOnly() && peer.online() && standalone.contacts().stream().anyMatch(c ->
                             !c.blocked && c.displayName().equalsIgnoreCase(peer.name)) ? "Orbit Network  ·  Объединить с контактом  ›" :
-                    network || networkOnly() ? peer.detail :
+                    localReserve ? "Звонки  ·  Локальная сеть" : network || networkOnly() ? peer.detail :
                     standalone.recentlyReached(conversation.optString("id")) ? "В сети  ·  Локальная сеть" : "Нет соединения");
         }
     }
@@ -420,6 +501,19 @@ final class MobileChatScreen {
         }
         var menu = new OrbitSheet.Builder(activity).setTitle(selected.optString("name")).setMessage(peer.detail);
         if (!networkOnly()) {
+            if (alternateCall(peer) && standalone.listening()) {
+                boolean local = viaOrbit(peer);
+                menu.add(local ? "Позвонить по локальной сети" : "Позвонить через Orbit Network", OrbitSymbol.AUDIO, () -> {
+                    if (closed || !active || conversation != selected || checkingCall != null || occupiedForCall()) return;
+                    var current = inbox.peer(selected);
+                    if (!alternateCall(current) || !peer.key().equals(current.key()) || !peer.session.equals(current.session)) {
+                        setNotice("Соединение изменилось. Откройте меню заново.");
+                        return;
+                    }
+                    if (local) activity.dialLanContact(id);
+                    else showMedia(EmbeddedMemberMedia.Focus.AUDIO);
+                });
+            }
             menu.add("Локальный контакт", OrbitSymbol.PERSON, () -> localOptions.contact(id));
             if (ChatPeerLinks.manual(peer.profile, peer.peer, id))
                 menu.add("Разделить чаты", OrbitSymbol.CHAT, () -> {
@@ -470,6 +564,7 @@ final class MobileChatScreen {
 
     void active(boolean value) {
         active = value;
+        if (!active) cancelCallCheck();
         updateAvatar();
         if (standalone != null && activity.directAvailable) {
             OrbitChatPeers.watch(connectionUpdate, value);
@@ -524,6 +619,7 @@ final class MobileChatScreen {
     }
 
     void back() {
+        cancelCallCheck();
         if (conversation == null) { leave.run(); return; }
         if (memberMedia != null && memberMedia.needsAttention()) {
             var current = memberMedia;
@@ -608,7 +704,8 @@ final class MobileChatScreen {
             if (localCallButton != null) localCallButton.setEnabled(conversation == null || callable || conversation.optBoolean("group"));
             if (conversation != null) {
                 if (!conversation.optBoolean("group") && activity.directAvailable) {
-                    mediaButton = activity.button("", false, view -> showMedia(EmbeddedMemberMedia.Focus.AUDIO));
+                    if (localCallButton != null) localCallButton.setOnClickListener(v -> dialContact(false));
+                    mediaButton = activity.button("", false, view -> dialContact(true));
                     MobileCallSheet.chip(activity, mediaButton, false);
                     mediaButton.setContentDescription("Позвонить");
                     header.addView(mediaButton, new LinearLayout.LayoutParams(dp(46), dp(44)));
@@ -1107,6 +1204,7 @@ final class MobileChatScreen {
     }
 
     private void select(JSONObject row) {
+        cancelCallCheck();
         failedOffer = "";
         if (memberMedia != null) {
             var next = inbox.peer(row);

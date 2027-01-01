@@ -12,6 +12,8 @@ sealed partial class OrbitSession
     bool checkingForeground, pendingFullscreenMaintenance, fullscreenPeek;
     long nextShellLayout;
     Rect lastWorkArea;
+    double lastDockBottom;
+    bool fullscreenCoversPrimary;
     readonly DispatcherTimer foregroundWatch = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(125) };
 
     bool desktopReady, desktopPaused, previousChartsPaused, previousConsoleQuiet, previousFullscreen;
@@ -57,9 +59,9 @@ sealed partial class OrbitSession
             if (active != 0 && !Native.IsOwnWindow(active))
             {
                 if (fullscreenPeek) HideLauncherImmediately();
-                fullscreenWindow = Native.IsFullscreenWindow(active) ? active : 0;
+                fullscreenWindow = Native.IsFullscreenWindow(active, out fullscreenCoversPrimary) ? active : 0;
             }
-            else if (fullscreenWindow != 0 && !Native.IsFullscreenWindow(fullscreenWindow))
+            else if (fullscreenWindow != 0 && !Native.IsFullscreenWindow(fullscreenWindow, out fullscreenCoversPrimary))
                 fullscreenWindow = 0;
             fullscreen = fullscreenWindow != 0;
         }
@@ -91,8 +93,14 @@ sealed partial class OrbitSession
         }
         else if (changed)
         {
-            // Recover the dock before restoring desktop widgets and checking the Windows taskbar.
-            PlaceWindows();
+            // A game can minimize when the launcher takes focus. Restore desktop
+            // stacking and resolve the current taskbar shape before the first frame.
+            if (fullscreenPeek)
+            {
+                fullscreenPeek = false;
+                dock.Topmost = settings.DockTopmost;
+            }
+            LayoutDock();
             SetDockVisible(!settings.AutoHideDock, immediate: true);
             UpdateProximityTimer();
         }
@@ -118,7 +126,8 @@ sealed partial class OrbitSession
             }
             else
             {
-                LayoutWindows();
+                LayoutIsland();
+                UpdateProximity();
                 desktop.SetSuspended(false);
                 if (pendingSteam) _ = LoadSteam();
             }
@@ -146,7 +155,14 @@ sealed partial class OrbitSession
     {
         bool changed = RefreshFullscreen();
         CheckConsoleGameLifetime();
-        if (changed || DesktopWorkPaused) return;
+        if (changed) return;
+        if (DesktopWorkPaused)
+        {
+            if (fullscreenPeek && (SystemParameters.WorkArea != lastWorkArea ||
+                DockBottom(lastWorkArea) != lastDockBottom || dock.Content is FrameworkElement { IsMeasureValid: false }))
+                PlaceWindows();
+            return;
+        }
         var area = SystemParameters.WorkArea;
         long now = Environment.TickCount64;
         UpdateDockOwner(now);

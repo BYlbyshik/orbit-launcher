@@ -1,6 +1,8 @@
 [CmdletBinding()]
-param([string]$RuntimeVersion = '8.0.34',[string]$TransportImage,[switch]$PhoneRoom,[string]$ContactServer)
+param([string]$RuntimeVersion = '8.0.34',[string]$TransportImage,[switch]$PhoneRoom,[string]$ContactServer,
+    [switch]$CallRecovery)
 $ErrorActionPreference = 'Stop'
+if ($CallRecovery -and ($PhoneRoom -or $ContactServer)) { throw 'Run -CallRecovery as a separate desktop check.' }
 $root = Split-Path -Parent $PSScriptRoot
 $hostImage = Join-Path $root 'artifacts/transport/OrbitTransport.exe'
 if ($TransportImage) { $hostImage = (Resolve-Path -LiteralPath $TransportImage).Path }
@@ -116,7 +118,9 @@ dotnet restore $project @properties --packages $packages --source $packages
 if ($LASTEXITCODE) { throw 'Local .NET packages for the desktop preview are required.' }
 dotnet build $project @properties --output $out --no-restore --nologo -v:q
 if ($LASTEXITCODE) { throw 'Transport harness build failed.' }
-$arguments = if ($PhoneRoom) { @('--transport-check','--mobile-room-check') } else { @('--transport-check') }
+$arguments = @('--transport-check')
+if ($PhoneRoom) { $arguments += '--mobile-room-check' }
+if ($CallRecovery) { $arguments += '--call-recovery' }
 $proc = Start-Process -FilePath (Join-Path $out 'Orbit.exe') -ArgumentList $arguments -WorkingDirectory $work -PassThru -WindowStyle Hidden
 if (!$proc.WaitForExit(145000)) {
     if (!$proc.HasExited) { $proc.Kill() }

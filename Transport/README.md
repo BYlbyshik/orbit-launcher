@@ -84,15 +84,30 @@ Use the **peer's virtual address** for a direct game connection. Services listen
 
 The panel uses a temporary loopback origin and a single consumer for the active session. The embedded host persists a random device identifier. Direct text history stays in process memory and the visible conversation is reset for a new pairing. The ID is not a permanent identity credential. There is no unattended transfer of a pending conversation to a new pair. After a lost acknowledgement, compare the code again and review the warning about possible duplicates before choosing a manual retry.
 
-During brief outages the message queue can hold 16 texts. A lost session requires a fresh invitation. The optional JSON report under **About this connection** contains an allowlist of roles, modes, durations and counters. It omits invitations, verification codes, identifiers, addresses, text and filenames.
+During brief outages the message queue can hold 16 texts. A lost one-time session requires a fresh invitation. Approved room members with coordination configured can re-establish their connection without exchanging new codes. The optional JSON report under **About this connection** contains an allowlist of roles, modes, durations and counters. It omits invitations, verification codes, identifiers, addresses, text and filenames.
 
 Existing LAN contacts, local groups and the PC assistant use the local messenger. A confirmed VPN peer is matched to an existing contact by mutual TLS. Orbit never identifies a person by a nickname or IP address alone. Windows protects saved local chat profiles with DPAPI in 3.0.5. [Migration and rollback](../docs/local-chat.md).
+
+### Call recovery
+
+- On a new start, local discovery gets a nine-second head start. After the transport declares an approved connection lost, the next coordinator attempt can start after one second, subject to polling, server cooldowns and available invitation slots. The transport can keep a silent connection for up to 30 seconds before declaring it lost. Disconnecting manually, pausing or revoking a peer prevents automatic re-entry.
+- On a compatible, established direct call, a short outage starts a bounded recovery window. The original caller negotiates a fresh ICE path for the same verified session. The first attempt waits 900 ms for a brief disruption to heal. Recovery ends after 27 seconds at most. A different session requires a new call. Screen sharing must be started again.
+- Two compatible Windows clients can switch an individual call participant between an authenticated local route and the existing Orbit connection. The loopback WebView2 adapter stays on the participant's PC. The coordinator never carries the audio or video.
+- In the Android chat, when both routes belong to the same verified contact, a short reachability check can select Orbit before sending an audio invitation. During an interrupted local call the open conversation can offer an explicit audio redial over Orbit. This starts a new call with its own acceptance. A matching display name or a manually combined history cannot authorize automatic switching.
 
 ## Local build
 
 The [network engine](core), protocol adapters, call and file panels, and mobile bridge are included in this repository. The build prepares a temporary directory, assembles the shared JavaScript used by the assistant and Direct, and compiles the modules with Go. No lab archive, private reference builds or test profiles are needed.
 
 Use Windows x64, PowerShell 7, Python 3 and Go 1.26.4 on PATH. The desktop app uses the .NET 8 SDK. Download the original [Wintun 0.14.1 ZIP](https://www.wintun.net/) and keep it intact. The build verifies its SHA-256 and embeds the vendor DLL and notice. The first build also needs access to the Go modules in [go.mod](core/go.mod). The connection window displays bundled notices under **Component licenses**.
+
+### ICE checks in desktop and mobile builds
+
+Pion WebRTC v4.2.9 exposes a fixed request limit per candidate pair. Adjusting the search interval or sharing a budget across pairs requires access to the ICE scheduler. [prepare.py](prepare.py) uses Go's normal module verification and checks the pinned WebRTC and ICE versions and checksums. It independently verifies the contents of the ICE v4.2.1 module archive, extracts it into the temporary build tree, and adds two optional scheduler callbacks in that copy. The temporary `go.mod` selects this copy on Windows and every Android ABI. The original source and Go module cache are never patched. Offline builds require the cached module archives. Changing either Pion version or the expected hook locations stops the build until the integration is reviewed.
+
+The [Orbit policy](core/direct_ice.go) applies during direct STUN connectivity checks. Initiators and extended-answer peers start at 200 ms and move to 500 ms after one second. The initiator gets up to 24 scheduled checks per pair for up to eight pairs. Larger checklists divide 192 checks across the pairs, retaining Pion’s original eight checks per pair as a floor. The answerer's local opt-in and existing per-address budget still apply. Established connections keep the regular keepalive schedule. [Regression tests](core/direct_ice_test.go) cover candidate counts and six seconds of complete packet loss on two virtual network interfaces inside the test process.
+
+When running `prepare.py` on its own with Go outside PATH, set `GOROOT` or pass `--go C:\Go\bin\go.exe`. Use the same `GOPATH` or `GOMODCACHE` as your regular build for offline preparation.
 
 ### Windows with Direct and Orbit Network
 
@@ -122,6 +137,10 @@ The test APK includes ARM64 and x86-64. Add `-AllAndroidAbis` to the core step f
 ```powershell
 $hostImage = 'artifacts/transport/OrbitTransport.exe'
 node tests/transport-ui.cjs
+node --test tests/transport-call-recovery.cjs tests/transport-call-consent.cjs
+./tests/Check-Transport.ps1 -CallRecovery
+python -B tests/transport_call_restart.py
+python -B tests/transport_group_recovery.py
 ./tests/Check-Transport.ps1
 ./tests/Check-GameConsole.ps1 -GameDirect
 node tests/direct-photo.cjs

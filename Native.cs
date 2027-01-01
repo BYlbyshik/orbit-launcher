@@ -181,8 +181,11 @@ static class Native
             name.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
     }
 
-    internal static bool IsFullscreenWindow(nint window)
+    internal static bool IsFullscreenWindow(nint window) => IsFullscreenWindow(window, out _);
+
+    internal static bool IsFullscreenWindow(nint window, out bool coversPrimary)
     {
+        coversPrimary = false;
         const int extendedFrameBounds = 9;
         const int cloakedAttribute = 14;
         const int caption = 0x00C00000;
@@ -195,12 +198,17 @@ static class Native
         if (monitor == 0 || !GetMonitorInfo(monitor, ref info)) return false;
         if (DwmGetWindowAttribute(window, extendedFrameBounds, out Taskbar.RectI bounds, Marshal.SizeOf<Taskbar.RectI>()) != 0 &&
             !GetWindowRect(window, out bounds)) return false;
-        bool covers = CoversMonitor(bounds, info.Bounds) || !decorated && CoversMonitor(bounds, info.WorkArea);
-        if (!covers ||
-            DwmGetWindowAttribute(window, cloakedAttribute, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+        bool fullMonitor = CoversMonitor(bounds, info.Bounds);
+        if ((!fullMonitor && (decorated || !CoversMonitor(bounds, info.WorkArea))) ||
+            (DwmGetWindowAttribute(window, cloakedAttribute, out int cloaked, sizeof(int)) == 0 && cloaked != 0) ||
+            IsDesktopWindow(window))
             return false;
 
-        return !IsDesktopWindow(window);
+        // A borderless work-area window also pauses widgets. Only a full monitor
+        // on the dock's own display covers the primary taskbar reservation.
+        const uint monitorInfoPrimary = 1;
+        coversPrimary = fullMonitor && (info.Flags & monitorInfoPrimary) != 0;
+        return true;
     }
 
     internal static bool CoversMonitor(Taskbar.RectI bounds, Taskbar.RectI monitor)

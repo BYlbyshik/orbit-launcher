@@ -224,15 +224,14 @@ func (w *wire) rtc() error {
 			if json.Unmarshal([]byte(c.direct.offer.Payload), &offer) == nil && validateCandidateSDP(offer.SDP, true) == nil {
 				h, s := directCounts(offer.SDP)
 				if limit := answerCheckLimit(h, s); limit > 0 {
-					// Pion v4.2.1 checks every 200 ms. The outer answer timer
-					// cancels after 180 s. Stop earlier on success or cancel.
+					// The outer answer timer still expires after 180 s.
 					se.SetICEMaxBindingRequests(limit)
 					stats.Extended = true
 					w.note("ICE • продлены повторы на время ввода ответа")
 				}
 			}
 		}
-		se.SetNet(n)
+		configureSearchICE(&se, n, w.side == 0, stats.Extended)
 		discovery = n
 		se.SetSTUNGatherTimeout(6 * time.Second)
 		w.note("STUN • сбор адресов по UDP, без TURN")

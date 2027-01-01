@@ -37,6 +37,7 @@ static class TransportChecks
     }
 
     internal static bool PhoneRoom => Environment.GetCommandLineArgs().Contains("--mobile-room-check");
+    internal static bool CallRecovery => Environment.GetCommandLineArgs().Contains("--call-recovery");
     internal static void Verify(bool value, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
         if (!value) throw new InvalidOperationException { Data = { ["assertLine"] = line } };
@@ -54,7 +55,8 @@ static class TransportChecks
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not (["--transport-check"] or ["--transport-check","--mobile-room-check"]) ||
+        if (args is not (["--transport-check"] or ["--transport-check","--mobile-room-check"] or
+            ["--transport-check","--call-recovery"]) ||
             !Path.GetFileName(Environment.CurrentDirectory).StartsWith("orbit-link-check-", StringComparison.Ordinal)) return 2;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
@@ -72,7 +74,7 @@ static class TransportChecks
                     result = 0;
                     return;
                 }
-                if (!PhoneRoom)
+                if (!PhoneRoom && !CallRecovery)
                 {
                     await NetworkSignalChecks.Run();
                     await NetworkBotChecks.Run();
@@ -167,6 +169,26 @@ sealed partial class TransportWindow
             Verify(client.CurrentSlot!.ReturnPeers.GetValueOrDefault(client.network.RemoteMembers.Single(m=>m.Linked).ID)==left.Id);
             await host.network.RevokeSample();
             Verify(client.network.ChatOnlySample);
+            if (CallRecovery)
+            {
+                await CheckRoomHold(host, client);
+                using var firstCaller=new OrbitSession(Application.Current,preview:false,networkPreview:true);
+                using var secondCaller=new OrbitSession(Application.Current,preview:false,networkPreview:true);
+                host.PresentLocal(firstCaller.CenterChat(left,host,right.Id),false);
+                client.PresentLocal(secondCaller.CenterChat(right,client,left.Id),false);
+                await Until(()=>Task.FromResult(left.HasOrbitRoute(right.Id) && right.HasOrbitRoute(left.Id)));
+                left.Enable(false);
+                right.Enable(false);
+                firstCaller.BindCallFixture(host,left);
+                secondCaller.BindCallFixture(client,right);
+                try
+                {
+                    await CheckCallPathChange(firstCaller,secondCaller,left,right);
+                    Verify(!host.network.SampleVpnOn && !client.network.SampleVpnOn);
+                }
+                finally { firstCaller.EndCallFixture(); secondCaller.EndCallFixture(); }
+                return;
+            }
             host.CaptureCenter("network-permissions");
             Step("Owner-only membership, personal VPN consent and separate member reconnection");
             await host.network.CheckMembership(true);
@@ -377,6 +399,155 @@ sealed partial class TransportWindow
                 client.network.SlotIdentity==clientSlot && host.network.ChatOnlySample && client.network.ChatOnlySample);
         }
         finally { host.Close();client.Close(); }
+    }
+
+    // Both pages and the OG3 edge are real. Reproduce the two snapshots the
+    // desktop sees on a pause without touching any physical network adapter.
+    static async Task CheckRoomHold(TransportWindow host, TransportWindow guest)
+    {
+        Step("Room media: connect two hidden WebView2 pages with synthetic audio on the approved OG3 edge");
+        static async Task<RoomPage> Open(TransportWindow window)
+        {
+            var group = window.network!;
+            await Until(() => Task.FromResult(group.RemoteMembers.Single().MediaReady));
+            var page = window.GetRoomPage(group, group.RemoteMembers.Single())!;
+            await Until(() => Task.FromResult(page is { Ready:true, Status.Verified:true }));
+            var browser = page.Page!.CoreWebView2;
+            browser.IsMuted = true;
+            Verify(await browser.ExecuteScriptAsync("""
+                (() => {
+                    window.captures = window.polls = 0;
+                    const bridge=window.orbitBridge;
+                    window.orbitBridge=(v,x)=>{
+                        window.polls++;
+                        bridge(window.testPause ? {...v,Paused:true} : v,x);
+                    };
+                    const Peer=window.RTCPeerConnection;
+                    window.RTCPeerConnection=class extends Peer {
+                        constructor(options) { super({...options, iceServers:[]}); }
+                    };
+                    navigator.mediaDevices.getDisplayMedia=async()=>{throw Error('No capture in tests')};
+                    navigator.mediaDevices.getUserMedia=async({audio,video})=>{
+                        if (!audio || video) throw Error('Synthetic audio only');
+                        window.captures++;
+                        const ctx=window.testAudio=new AudioContext(), out=ctx.createMediaStreamDestination();
+                        const osc=ctx.createOscillator();
+                        osc.connect(out);osc.start();
+                        window.testTrack=out.stream.getAudioTracks()[0];
+                        return out.stream;
+                    };
+                    return true;
+                })()
+                """) == "true");
+            return page;
+        }
+        var caller = await Open(host);
+        var receiver = await Open(guest);
+        var a = caller.Page!.CoreWebView2;
+        var b = receiver.Page!.CoreWebView2;
+        await a.ExecuteScriptAsync("document.getElementById('callAudio').onclick()");
+        await Until(() => Task.FromResult(receiver.Status.Ringing));
+        Verify(!receiver.CanHold);
+        await b.ExecuteScriptAsync("document.getElementById('callAccept').onclick()");
+        await Until(() => Task.FromResult(caller.Status.Phase == "connected" && receiver.Status.Phase == "connected"));
+        string key = caller.Status.Key;
+        int pair = caller.Pair, call = caller.Call;
+        Verify(caller.CanHold && receiver.CanHold && host.TryControl(key, "mute"));
+        await Until(() => Task.FromResult(caller.Status.Muted));
+        Step("Room media: preserve call, mute and state polls during an explicit 7 s pause, deny commands and new captures");
+        await a.ExecuteScriptAsync("window.testPause=true;window.polls=0");
+        await Until(() => Task.FromResult(caller.Status.Paused));
+        await host.network!.WithRoomPause(async recovering =>
+        {
+            Verify(host.HoldingRoom(caller) && !host.CurrentRoom(caller) && !host.RoomAvailable(caller));
+            Verify(!caller.Page.IsEnabled && !caller.Send("show") && !host.TryControl(key,"unmute"));
+            Verify(host.GetRoomPage(host.network,recovering)==null);
+            foreach (var path in new[] {"bulk","extensions","command","network","state","exchange"})
+            {
+                Verify(!host.RoomPoll(caller,"POST",caller.Address.Root+path));
+                Verify(host.RoomPoll(caller,"GET",caller.Address.Root+path) == (path is "state" or "exchange"));
+            }
+            await Task.Delay(7000);
+            Verify(await a.ExecuteScriptAsync("window.polls >= 4 && window.captures===1 && !window.testTrack.enabled") == "true");
+            Verify(host.HoldingRoom(caller) && host.DisplayState.Paused && host.DisplayState.Key == key);
+        });
+        await a.ExecuteScriptAsync("window.testPause=false");
+        await Until(() => Task.FromResult(caller.Status.Phase == "connected" && !caller.Status.Paused));
+        Verify(host.CurrentRoom(caller) && host.RoomAvailable(caller) && caller.Page.IsEnabled &&
+            caller.Pair == pair && caller.Call == call && caller.Status.Key == key && caller.Status.Muted);
+        Verify(await a.ExecuteScriptAsync("window.captures===1 && !window.testTrack.enabled") == "true");
+        Step("Room media: local hang-up during a second pause, no new invitation or device request");
+        await host.network.WithRoomPause(_ =>
+        {
+            Verify(host.HoldingRoom(caller) && host.TryControl(key,"end") && !host.roomPages.ContainsKey(caller.Key));
+            return Task.CompletedTask;
+        });
+        guest.ReleaseRoom(receiver);
+    }
+
+    static async Task CheckCallPathChange(OrbitSession sender,OrbitSession recipient,
+        LocalMessenger left,LocalMessenger right)
+    {
+        int invites=0;
+        right.CallSignalReceived+=signal=> { if (signal.Action==ChatCallAction.Invite) Interlocked.Increment(ref invites); };
+        Step("Call recovery: establish a synthetic WebView2 call over a verified Orbit edge");
+        await sender.DialFixture(right.Id);
+        var outgoing=sender.TrackedFixture!;
+        await Until(()=>Task.FromResult(recipient.TrackedFixture is { Ringing:true }));
+        var incoming=recipient.TrackedFixture!;
+        var session=outgoing.SessionId;
+        Verify(incoming.SessionId==session && outgoing.InCenter);
+        await incoming.Answer();
+        Verify(!incoming.Ringing && incoming.InCenter);
+        async Task AssertAudio(CallMediaPath path,int revision)
+        {
+            int tick=0;
+            await Until(async()=>{
+                if (++tick%14==0)
+                    Step("ICE status: "+await outgoing.RouteStatusFixture()+" / "+await incoming.RouteStatusFixture());
+                var ready=await Task.WhenAll(outgoing.SelectedPathFixture(path,revision),
+                    incoming.SelectedPathFixture(path,revision));
+                return ready.All(value=>value);
+            });
+            if (revision!=0)
+            {
+                await outgoing.VerifyCaptureFixture(true);
+                await incoming.VerifyCaptureFixture(false);
+            }
+            int beforeLeft=await outgoing.AudioPacketsFixture(), beforeRight=await incoming.AudioPacketsFixture();
+            await Task.Delay(1100);
+            Verify(await outgoing.AudioPacketsFixture()>beforeLeft && await incoming.AudioPacketsFixture()>beforeRight);
+            Verify(invites==1 && sender.TrackedFixture==outgoing && recipient.TrackedFixture==incoming &&
+                incoming.SessionId==session && outgoing.SessionId==session);
+            Step($"Both synthetic streams advancing, revision {revision}, selected {path}");
+        }
+        await AssertAudio(CallMediaPath.Orbit,0);
+        await outgoing.RememberCaptureFixture();
+        await incoming.RememberCaptureFixture();
+        left.Enable(true);
+        right.Enable(true);
+        left.AddContact(right.ContactCode());
+        right.AddContact(left.ContactCode());
+        Verify(await left.VerifyCallLan(right.Id,CancellationToken.None) &&
+            await right.VerifyCallLan(left.Id,CancellationToken.None));
+        Step("Call recovery: simulate Orbit media loss, require a host candidate and audio on both ends");
+        await outgoing.MuteFixture();
+        outgoing.InterruptFixture();
+        incoming.InterruptFixture();
+        await AssertAudio(CallMediaPath.Local,1);
+        Step("Call recovery: simulate LAN media loss with healthy chat, require Orbit and two-way audio");
+        await outgoing.MuteFixture();
+        outgoing.InterruptFixture();
+        incoming.InterruptFixture();
+        await AssertAudio(CallMediaPath.Orbit,2);
+        Step("Call recovery: same-path restart with a legacy peer");
+        left.Enable(false);
+        right.Enable(false);
+        await outgoing.MuteFixture();
+        outgoing.InterruptFixture(legacy:true);
+        incoming.InterruptFixture(legacy:true);
+        await AssertAudio(CallMediaPath.Orbit,3);
+        Step("Call recovery: one invitation and one session across three repairs, mute and capture preserved");
     }
 
     static async Task CheckDelayedAnswer(OrbitSession sender,OrbitSession recipient,string conversation)
@@ -1375,6 +1546,85 @@ sealed partial class OrbitSession
 
 sealed partial class LocalCall
 {
+    internal void InterruptFixture(bool legacy=false)
+    {
+        var link = links.Values.Single();
+        if (legacy) link.CanResetMedia=false;
+        BeginRecovery(link);
+    }
+
+    internal async Task RememberCaptureFixture()
+    {
+        Verify(await browser!.View.CoreWebView2.ExecuteScriptAsync("""
+            window.fixtureTrack=localTrack();
+            window.fixtureInput=voiceInput();
+            window.fixtureRecaptures=0;
+            navigator.mediaDevices.getUserMedia=async()=>{ ++window.fixtureRecaptures; throw new Error('Already captured'); };
+            !!window.fixtureTrack && !!window.fixtureInput && !muted
+            """)=="true");
+    }
+
+    internal async Task MuteFixture() => Verify(await browser!.View.CoreWebView2.ExecuteScriptAsync(
+        "if (!muted) toggleMute(); muted && !localTrack().enabled")=="true");
+
+    internal async Task VerifyCaptureFixture(bool expectMuted)
+    {
+        var core=browser!.View.CoreWebView2;
+        Verify(await core.ExecuteScriptAsync("""
+            window.fixtureRecaptures===0 && localTrack()===window.fixtureTrack &&
+            voiceInput()===window.fixtureInput && [...peers.values()][0].audioSender.track===window.fixtureTrack
+            """)=="true");
+        if (expectMuted)
+            Verify(await core.ExecuteScriptAsync(
+                "(()=>{const wasMuted=muted && !localTrack().enabled; if(muted) toggleMute(); return wasMuted;})()")=="true");
+    }
+
+    internal async Task<string> RouteStatusFixture()
+    {
+        if (ended || browser is not { IsReady:true } || links.Values.SingleOrDefault() is not {} link) return "inactive";
+        string state = await browser.View.CoreWebView2.ExecuteScriptAsync("""
+            (()=>{
+              const peer=[...peers.values()][0];
+              if (!peer) return 'waiting';
+              const pc=peer.connection;
+              const types=sdp=>[...new Set((sdp||'').match(/typ (host|relay)/g))];
+              return [peer.revision,pc.connectionState,pc.iceConnectionState,pc.signalingState,
+                pc.getConfiguration().iceTransportPolicy,types(pc.localDescription?.sdp),
+                types(pc.remoteDescription?.sdp),window.fixtureStatus];
+            })()
+            """);
+        return $"{link.Phase} {link.Revision} {link.LastMediaPath} {state}";
+    }
+
+    internal async Task<bool> SelectedPathFixture(CallMediaPath path,int revision)
+    {
+        if (ended || browser is not { IsReady:true } || links.Values.SingleOrDefault() is not { Phase:Phase.Connected } link ||
+            link.Revision!=revision || link.LastMediaPath!=path) return false;
+        // Verify the actual WebRTC selected pair, not only the requested routing policy.
+        var core=browser.View.CoreWebView2;
+        await core.ExecuteScriptAsync("""
+            window.fixturePath=null;
+            [...peers.values()][0].connection.getStats().then(stats=>{
+              const t=[...stats.values()].find(x=>x.type==='transport'&&x.selectedCandidatePairId);
+              const pair=stats.get(t?.selectedCandidatePairId);
+              const local=stats.get(pair?.localCandidateId)?.candidateType;
+              window.fixtureStatus=[pair?.state,local,stats.get(pair?.remoteCandidateId)?.candidateType];
+              const pc=[...peers.values()][0].connection;
+              // Chromium can report the selected host as peer-reflexive when
+              // both browsers connect over loopback. Check both SDPs as well.
+              const direct=[pc.localDescription,pc.remoteDescription].every(d=>
+                d?.sdp.includes(' typ host') && !d.sdp.includes(' typ relay'));
+              if (pair?.state!=='succeeded') return;
+              if (local==='relay' && pc.getConfiguration().iceTransportPolicy==='relay')
+                window.fixturePath='relay';
+              if (direct && ['host','prflx'].includes(local) && pc.getConfiguration().iceTransportPolicy==='all')
+                window.fixturePath='host';
+            });
+            """);
+        await Task.Delay(60);
+        return await core.ExecuteScriptAsync("window.fixturePath")==(path==CallMediaPath.Local ? "\"host\"" : "\"relay\"");
+    }
+
     internal bool OverlayVisible => overlay?.IsVisible == true;
     internal async Task<bool> ReceivingFixture() => await AudioPacketsFixture()>2;
 
@@ -1511,6 +1761,24 @@ internal sealed partial class GroupNetworkWindow
     internal bool SampleVpnOn => mesh.Active;
     internal bool LinkedSample => SampleIdle && mesh.Members is [{ Linked:true, Active:false }];
     internal bool ChatOnlySample => LinkedSample && !mesh.Members.Single().Allowed && !mesh.Ready;
+    internal async Task WithRoomPause(Func<GroupMember, Task> check)
+    {
+        await meshGate.WaitAsync();
+        var before = mesh;
+        try
+        {
+            var recovering = mesh.Members.Single() with { Phase="recovering", MediaReady=false };
+            mesh = before with { Members=[recovering] };
+            Host.UpdateRoomThreads(this);
+            await check(recovering);
+        }
+        finally
+        {
+            mesh = before;
+            meshGate.Release();
+            Host.UpdateRoomThreads(this);
+        }
+    }
     internal string RecoveryTicket=>mesh.Members.Single(m=>m.Linked).Ticket;
     internal string? RecoveryCode(string stage)=>mesh.Pending is {Recovery:true,Allowed:false,Code.Length:>0} p &&
         p.Stage==stage ? p.Code : null;

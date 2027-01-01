@@ -40,7 +40,8 @@ try {
     try {
         $flags=@('-trimpath','-buildvcs=false','-mod=readonly','-ldflags','-s -w')
         if ($Desktop) {
-            if ($Test) { Invoke-OrbitGo test -buildvcs=false -mod=readonly -timeout=90s -count=1 . }
+            # The isolated ICE outage checks include real six-second waits.
+            if ($Test) { Invoke-OrbitGo test -buildvcs=false -mod=readonly -timeout=150s -count=1 . }
             Invoke-OrbitGo build @flags -o OrbitTransport.exe .
             Copy-Item OrbitTransport.exe $output -Force
             Copy-Item Wintun-LICENSE.txt $output -Force

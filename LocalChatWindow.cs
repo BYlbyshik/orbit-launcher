@@ -252,6 +252,7 @@ sealed partial class OrbitSession
         string? recordingFor = null;
         bool recordingBusy = false;
         int refreshQueued = 0, progressQueued = 0;
+        bool showTransferProgress = false;
         var grid = new Grid { UseLayoutRounding = true };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(202) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -673,7 +674,8 @@ sealed partial class OrbitSession
 
         var messages = new StackPanel { Margin = new Thickness(16,7,15,3) };
         var transcript = ChatScroll(messages);
-        var photoPreviews = new ChatPhotoPreviews(transcript, token);
+        bool ShowingChats() => grid.IsVisible && window.WindowState != WindowState.Minimized;
+        var photoPreviews = new ChatPhotoPreviews(transcript, token, ShowingChats);
         var scene = new Grid { ClipToBounds=true };
         var paper = new Border { Background=MessengerDesign.Wallpaper(), IsHitTestVisible=false };
         scene.Children.Add(paper);
@@ -741,7 +743,7 @@ sealed partial class OrbitSession
         }
         void RefreshInbox()
         {
-            if (!token.IsCancellationRequested) Render();
+            if (!token.IsCancellationRequested) Render(fromEvent: true);
         }
 
         void WatchAvatar()
@@ -1639,10 +1641,14 @@ sealed partial class OrbitSession
             return options;
         }
 
-        void Render()
+        void Render(bool fromEvent = false)
         {
-            var profile = service.Profile;
             inboxHost?.CheckContactAccess(service);
+            if (recordingFor is { } recording && !CanCompose(recording)) _ = FinishRecording(keep: false);
+            // WatchChatPresence requests a fresh render on return. Keep access
+            // checks live while hidden, but skip rebuilding the entire transcript.
+            if (fromEvent && !ShowingChats()) return;
+            var profile = service.Profile;
             bool namesChanged = false;
             if (!ReferenceEquals(profile.Contacts, lastContacts))
             {
@@ -1661,7 +1667,6 @@ sealed partial class OrbitSession
             var group = profile.Groups.FirstOrDefault(item => item.Conversation == active && item.State != ChatGroupState.Left);
             active = contact?.Id ?? group?.Conversation;
             if (active == null) lookup!.Close(false);
-            if (recordingFor is { } recording && !CanCompose(recording)) _ = FinishRecording(keep: false);
             string networkStatus = service.LanListening ? "в локальной сети" : service.Listening ? "Orbit Network" :
                 profile.Enabled ? "ожидание сети" : "нет соединения";
             station.Text = networkStatus;
@@ -2150,16 +2155,17 @@ sealed partial class OrbitSession
             window.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
             {
                 Interlocked.Exchange(ref refreshQueued, 0);
-                if (!token.IsCancellationRequested) Render();
+                RefreshInbox();
             });
         }
         void Progress()
         {
-            if (window.Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref progressQueued, 1) != 0) return;
+            if (!Volatile.Read(ref showTransferProgress) || window.Dispatcher.HasShutdownStarted ||
+                Interlocked.Exchange(ref progressQueued, 1) != 0) return;
             window.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
             {
                 Interlocked.Exchange(ref progressQueued, 0);
-                if (!token.IsCancellationRequested) UpdateTransfers();
+                if (!token.IsCancellationRequested && ShowingChats()) UpdateTransfers();
             });
         }
         service.Changed += Event;
@@ -2173,7 +2179,10 @@ sealed partial class OrbitSession
         var presence = new ChatPresenceView(current => ChatPresenceTargets(current, active), Event);
         void WatchPresence()
         {
-            WatchChatPresence(presence, grid.IsVisible && window.WindowState != WindowState.Minimized);
+            bool visible = !token.IsCancellationRequested && ShowingChats();
+            Volatile.Write(ref showTransferProgress, visible);
+            WatchChatPresence(presence, visible);
+            if (visible) photoPreviews.Refresh();
             WatchAvatar();
         }
         grid.IsVisibleChanged += (_, _) =>
@@ -2213,6 +2222,7 @@ sealed partial class OrbitSession
             CallControlsChanged -= OnCallChange;
             callWatch.Dispose();
             lifetime.Cancel();
+            Volatile.Write(ref showTransferProgress, false);
             RequestChatAvatar("");
             inboxHost?.RequestRoomAvatar("");
             recordingTimer.Stop();

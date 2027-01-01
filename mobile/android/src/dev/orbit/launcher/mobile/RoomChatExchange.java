@@ -32,7 +32,12 @@ final class RoomChatExchange {
         }
         boolean matches(JSONObject row) {
             return row != null && row.optBoolean("Linked") && row.optBoolean("Approved") &&
-                    ticket.equals(row.optString("Ticket")) && binding.equals(row.optString("ChatBinding"));
+                    !"recovering".equals(row.optString("Phase")) && ticket.equals(row.optString("Ticket")) &&
+                    binding.equals(row.optString("ChatBinding"));
+        }
+        boolean suspended(JSONObject row) {
+            return row != null && MobileCallRoute.suspendedEdge(ticket, row.optString("Ticket"),
+                    row.optBoolean("Linked"), row.optBoolean("Approved"), row.optString("Phase"));
         }
     }
 
@@ -51,13 +56,19 @@ final class RoomChatExchange {
 
     void update() {
         pending = false;
-        edges.values().removeIf(edge -> !edge.matches(owner.member(edge.member)));
+        // The core temporarily omits proofs while it waits for the same
+        // authenticated pipe. Keep the last check, never use it to route
+        // until matches() and confirmed() see the live proof again.
+        edges.values().removeIf(edge -> {
+            var row = owner.member(edge.member);
+            return !edge.matches(row) && !edge.suspended(row);
+        });
         var members = NetworkSession.array(owner.host.state(), "Members");
         long now = SystemClock.elapsedRealtime();
         for (int i = 0; i < members.length(); ++i) {
             var row = members.optJSONObject(i);
             if (row == null || !row.optBoolean("Approved") || !row.optBoolean("Linked") ||
-                    !MobileCoordinationWire.id(row.optString("Ticket"))) continue;
+                    "recovering".equals(row.optString("Phase")) || !MobileCoordinationWire.id(row.optString("Ticket"))) continue;
             String member = row.optString("ID");
             if (member.equals(owner.self)) continue;
             var edge = edges.computeIfAbsent(member, k -> new Edge(row));

@@ -35,7 +35,10 @@
   const seen = new Set();
   const canSignal = () => ctx.online === true && !!ctx.session && ctx.verified === true &&
     ctx.ready === true && typeof window.orbitSignal === 'function';
-  const current = c => active === c && c.session === ctx.session && canSignal();
+  // Only an established call can survive an explicit transport pause. Losing
+  // verification, capability or the original session still closes capture.
+  const current = c => active === c && c.session === ctx.session && (canSignal() ||
+    (ctx.paused && ctx.online && ctx.verified && c.established && c.canRepair));
   const video = c => c.media === 'video';
   const track = (c, kind) => c && c.stream && c.stream.getTracks().find(t => t.kind === kind);
   const stopped = stream => { if (stream) stream.getTracks().forEach(t => t.stop()); };
@@ -133,6 +136,7 @@ orbitScreen.draw(); orbitPhone?.draw();
     ctx = {
       online: next && next.online === true,
       ready: next && next.ready === true,
+      paused: next?.paused === true && !next.ready,
       verified: next && next.verified === true,
       session: next && typeof next.session === 'string' ? next.session : '',
       stun: next && typeof next.stun === 'string' ? next.stun.trim() : ''
@@ -143,6 +147,11 @@ orbitScreen.draw(); orbitPhone?.draw();
       message = '';
     }
     if (active && !current(active)) finish(active, 'Звонок остановлен. Сеанс Orbit изменился или связь потеряна.', false);
+    if (active && ctx.paused !== old.paused) {
+      if (ctx.paused) reconnect(active);
+      else if (active.repair?.resume) active.repair.resume();
+      else progress(active);
+    }
     if ((!ctx.online && old.online) || changed) {
       stats.hidden = true;
       showStats(null);
@@ -174,7 +183,8 @@ orbitScreen.draw(); orbitPhone?.draw();
     stats.hidden = true;
     showStats(null);
     const c = active = { id, media, caller, session: ctx.session, stun: ctx.stun,
-      state: caller ? 'calling' : 'ringing', blocked: false, pc: null, stream: null };
+      state: caller ? 'calling' : 'ringing', blocked: false, pc: null, stream: null,
+      round: 0, repair: null, established: false, canRepair: false };
     deadline(c, 45000, 'Время ожидания ответа истекло.');
     return c;
   }
@@ -190,6 +200,9 @@ orbitScreen.draw(); orbitPhone?.draw();
 orbitPhone?.retire(c,true); orbitScreen.retire(c);
     active = null;
     clearTimeout(c.timer);
+    clearTimeout(c.repairTimer);
+    clearTimeout(c.repair?.resend);
+    c.repair = null;
     clearInterval(c.poll);
     if (c.cancelGather) c.cancelGather();
     if (c.pc) {
@@ -266,38 +279,51 @@ orbitPhone?.retire(c,true); orbitScreen.retire(c);
   }
 
   // One non-trickle SDP per direction. Cancel the gather listener on every exit.
-  async function localDescription(c, type) {
+  async function localDescription(c, type, repair = null) {
     const pc = c.pc;
-    const desc = type === 'offer' ? await pc.createOffer() : await pc.createAnswer();
+    const desc = type === 'offer'
+      ? await (repair ? pc.createOffer({iceRestart:true}) : pc.createOffer())
+      : await pc.createAnswer();
     if (!current(c)) return;
     await pc.setLocalDescription(desc);
     if (!current(c)) return;
-    if (pc.iceGatheringState !== 'complete') {
+    // At restart Chromium may still report "complete" from the previous
+    // generation before adding candidates to the new local description.
+    const gathered = () => pc.iceGatheringState === 'complete' &&
+      /^a=candidate:/m.test(pc.localDescription?.sdp || '');
+    if (!gathered()) {
       await new Promise(resolve => {
         const done = () => {
           clearTimeout(timer);
           pc.removeEventListener('icegatheringstatechange', change);
+          pc.removeEventListener('icecandidate', change);
           c.cancelGather = null;
           resolve();
         };
-        const change = () => { if (pc.iceGatheringState === 'complete') done(); };
+        const change = () => { if (gathered()) done(); };
         const timer = setTimeout(done, 10000);
         c.cancelGather = done;
         pc.addEventListener('icegatheringstatechange', change);
+        pc.addEventListener('icecandidate', change);
         change();
       });
     }
     if (!current(c)) return;
     const sdp = pc.localDescription && pc.localDescription.sdp;
     validate(sdp, c);
+    if (repair) {
+      sendRepair(c, repair, type, sdp);
+      return;
+    }
     if (type === 'offer') c.expect = 'answer';
-    await signal(c.id, type, {sdp});
+    await signal(c.id, type, {sdp, iceRestart:1});
   }
 
   async function remoteDescription(c, obj) {
     validate(obj.sdp, c);
     c.expect = null;
     await c.pc.setRemoteDescription({type: obj.type, sdp: obj.sdp});
+    c.canRepair = obj.iceRestart === 1;
 if (current(c) && obj.type==='offer' && c.orbitNoCamera) {
                       const link=c.pc.getTransceivers().find(t=>t.receiver.track.kind==='video');
                       if(link) link.direction='sendrecv';
@@ -316,19 +342,136 @@ if (current(c) && obj.type==='offer' && c.orbitNoCamera) {
     paint();
   }
 
+  // Recover the existing peer connection, never place or answer another
+  // call. Only the original caller makes offers, including simultaneous loss.
+  function reconnect(c) {
+    if (c.state !== 'reconnecting') {
+      c.state = 'reconnecting';
+      c.attempts = 0;
+      orbitPhone?.retire(c);
+      if (c.orbitSharing || c.orbitPending) void orbitScreen.end(c);
+      deadline(c, c.established && c.canRepair ? 27000 : 12000,
+        'Медиасвязь не восстановилась. Проверьте подключение к собеседнику.');
+    }
+    if (ctx.paused) {
+      show(c, 'Звонок активен. Ждём восстановления сети Orbit…');
+      return;
+    }
+    if (c.repair || c.repairTimer) return;
+    show(c, 'Медиасвязь прервалась. Ждём восстановления…');
+    if (!c.established || !c.canRepair || c.attempts >= 2) return;
+    // Let brief handovers heal without negotiation. A second attempt can
+    // pick up an address assigned after the first network change.
+    c.repairTimer = setTimeout(() => {
+      c.repairTimer = null;
+      if (!current(c) || !canSignal() || c.state !== 'reconnecting' || c.repair) return;
+      if (c.caller) startRepair(c);
+      else {
+        ++c.attempts;
+        signal(c.id, 'ice-request', {round:c.round + 1}).catch(() => {});
+        reconnect(c);
+      }
+    }, c.attempts ? 5200 : 900);
+  }
+
+  function startRepair(c, offer = null) {
+    if (c.repair || c.pc.signalingState !== 'stable' || !canSignal()) return;
+    if (!offer && c.state === 'connected' && performance.now() - c.lastRepair < 3000) return;
+    reconnect(c);
+    clearTimeout(c.repairTimer);
+    c.repairTimer = null;
+    if (c.caller) ++c.attempts;
+    c.lastRepair = performance.now();
+    const repair = c.repair = {round:++c.round};
+    show(c, 'Ищем новый прямой маршрут для звонка…');
+    const task = offer ? answerRepair(c, repair, offer) : localDescription(c, 'offer', repair);
+    task.catch(() => repairFailed(c, repair));
+  }
+
+  function repairFailed(c, repair) {
+    if (current(c) && c.repair === repair)
+      finish(c, 'Не удалось восстановить медиаканал текущего звонка.');
+  }
+
+  function completeRepair(c, repair) {
+    if (!current(c) || c.repair !== repair) return;
+    clearTimeout(repair.resend);
+    c.repair = null;
+    progress(c);
+  }
+
+  function sendRepair(c, repair, type, sdp) {
+    let remaining = 2;
+    const send = async () => {
+      if (!current(c) || c.repair !== repair || repair.sending || repair.applying) return;
+      if (!canSignal()) { repair.resume = send; return; }
+      repair.resume = null;
+      repair.sending = true;
+      repair.awaiting = type === 'offer';
+      try {
+        await signal(c.id, 'ice-' + type, {round:repair.round, sdp});
+        if (type === 'answer') completeRepair(c, repair);
+      } catch {
+        if (!current(c) || c.repair !== repair || repair.applying) return;
+        if (ctx.paused) repair.resume = send;
+        else if (remaining-- > 0) repair.resend = setTimeout(send, 1200);
+        else repairFailed(c, repair);
+      } finally { repair.sending = false; }
+    };
+    void send();
+  }
+
+  async function answerRepair(c, repair, sdp) {
+    await c.pc.setRemoteDescription({type:'offer', sdp});
+    if (current(c) && c.repair === repair) await localDescription(c, 'answer', repair);
+  }
+
+  function receiveRepair(c, obj) {
+    if (!c.established || !c.canRepair || !Number.isSafeInteger(obj.round) ||
+        !['connected','reconnecting'].includes(c.state)) return;
+    const next = obj.round === c.round + 1 && !c.repair;
+    if (obj.type === 'ice-request') {
+      if (next && c.caller && !(c.state === 'reconnecting' && c.attempts >= 2)) startRepair(c);
+      return;
+    }
+    const repair = c.repair;
+    if (obj.type === 'ice-offer') {
+      if (c.caller || !next) return;
+    } else if (obj.type !== 'ice-answer' || !c.caller || !repair?.awaiting ||
+               repair.applying || repair.round !== obj.round) return;
+    // A restart may change ICE credentials and addresses, not the DTLS
+    // endpoint or agreed media sections. Never install peer-supplied servers.
+    try { validate(obj.sdp, c); } catch { return; }
+    const previous = c.pc.remoteDescription?.sdp;
+    const identity = sdp => sdp.split(/\r?\n/).filter(line =>
+      /^a=(fingerprint|mid):/.test(line) || line.startsWith('m=')).map(line =>
+        line.startsWith('m=') ? line.split(' ')[0] : line).join('\n');
+    const ufrag = sdp => /^a=ice-ufrag:([^\r\n]+)/m.exec(sdp)?.[1];
+    if (!previous || identity(previous) !== identity(obj.sdp) || !ufrag(obj.sdp) ||
+        ufrag(previous) === ufrag(obj.sdp)) return;
+    if (obj.type === 'ice-offer') startRepair(c, obj.sdp);
+    else {
+      repair.applying = true;
+      c.pc.setRemoteDescription({type:'answer', sdp:obj.sdp})
+        .then(() => completeRepair(c, repair), () => repairFailed(c, repair));
+    }
+  }
+
   function progress(c) {
     if (!current(c)) return;
     const pc = c.pc, state = pc.connectionState, ice = pc.iceConnectionState;
-    if (state === 'failed' || ice === 'failed' || state === 'closed' || ice === 'closed') {
+    const failed = state === 'failed' || ice === 'failed';
+    if (state === 'closed' || ice === 'closed' || (failed && !(c.canRepair && c.established))) {
       finish(c, 'Не удалось сохранить прямой медиаканал. Проверьте сеть и повторите звонок.');
-    } else if (state === 'disconnected' || ice === 'disconnected') {
-      if (c.state === 'reconnecting') return;
-      c.state = 'reconnecting';
-orbitPhone?.retire(c); if(c.orbitSharing) void orbitScreen.end(c);
-      show(c, 'Медиасвязь прервалась. Ждём восстановления…');
-      deadline(c, 12000, 'Медиасвязь не восстановилась.');
+    } else if (ctx.paused || failed || state === 'disconnected' || ice === 'disconnected') {
+      reconnect(c);
+    } else if (c.repair || (c.state === 'reconnecting' && ice === 'checking')) {
+      return;
     } else if (state === 'connected' || (!state && (ice === 'connected' || ice === 'completed'))) {
       clearTimeout(c.timer);
+      clearTimeout(c.repairTimer);
+      c.repairTimer = null;
+      c.established = true;
       c.state = 'connected';
       show(c, 'Медиаканал подключён');
       sample(c);
@@ -418,6 +561,8 @@ if(c.orbitNoCamera && c.caller) pc.addTransceiver('video',{direction:'sendrecv'}
       if (obj.type === 'accept') prepare(c).catch(e => fail(c, e));
       if (obj.type === 'busy') finish(c, 'Собеседник занят.', false);
       if (obj.type === 'decline') finish(c, 'Собеседник отклонил звонок.', false);
+    } else if (obj.type.startsWith('ice-')) {
+      receiveRepair(c, obj);
     } else if (c.expect && obj.type === c.expect) {
       remoteDescription(c, obj).catch(e => fail(c, e));
     }

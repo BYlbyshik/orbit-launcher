@@ -12,6 +12,8 @@ namespace Orbit;
 
 internal sealed partial class GroupNetworkWindow
 {
+    internal (string Room, string Self)? MediaProfile =>
+        mesh.Established && !mesh.Revoked && !mesh.NeedsApproval ? (mesh.Room, mesh.Self) : null;
     internal bool NeedsTextFallback => !networkChats.Values.Any(p => p.View.Visibility == Visibility.Visible);
     internal void MountRoom()
     {
@@ -24,9 +26,11 @@ sealed partial class TransportWindow
 {
     // One document per opened, verified edge. A fresh ticket always means a
     // fresh document, even when the displayed name and member ID are identical.
-    sealed class RoomPage(string key, string ticket, TransportSession transport, TransportAddress address)
+    sealed class RoomPage(string key, string ticket, GroupNetworkWindow owner, TransportSession transport, TransportAddress address)
     {
         internal readonly string Key = key, Ticket = ticket;
+        internal readonly GroupNetworkWindow Owner = owner;
+        internal readonly (string Room, string Self)? Profile = owner.MediaProfile;
         internal readonly TransportSession Host = transport;
         internal readonly TransportAddress Address = address;
         internal readonly Grid Content = new() { Visibility = Visibility.Collapsed };
@@ -38,9 +42,15 @@ sealed partial class TransportWindow
         internal string? Note;
         internal int Pair = -1, Call = -1, Count;
         internal TransportState Status = TransportState.Empty;
+        internal string? ConnectedKey;
+        internal Border? Hold;
+        // The bridge maps reconnecting to connecting + paused. An initial
+        // connection attempt must never inherit an earlier call's grace period.
+        internal bool CanHold => Ready && Page != null && Status.Verified && ConnectedKey == Status.Key &&
+            (Status.Phase == "connected" || (Status.Phase == "connecting" && Status.Paused));
         internal bool Send(string command)
         {
-            if (!Ready || Page == null || Host.Ended.IsCompleted) return false;
+            if (!Ready || Hold != null || Page == null || Host.Ended.IsCompleted) return false;
             try
             {
                 if (Page.CoreWebView2.Source != Address.Root) return false;
@@ -59,7 +69,8 @@ sealed partial class TransportWindow
     {
         get
         {
-            var current = State.HasCall || ActiveRoomCall is not { } inRoom ? State : inRoom.Status;
+            var current = State.HasCall || ActiveRoomCall is not { } inRoom ? State :
+                inRoom.Hold == null ? inRoom.Status : inRoom.Status with { Paused = true };
             return current with { Unread = State.Unread + networkUnread };
         }
     }
@@ -67,11 +78,60 @@ sealed partial class TransportWindow
     bool ActiveMediaShowing => State.HasCall || ActiveRoomCall == null ? Showing :
         ReadingRoom && SelectedThread == ActiveRoomCall.Key && ActiveRoomCall.Content.IsVisible;
 
-    bool CurrentRoom(RoomPage room) => !closed && roomPages.GetValueOrDefault(room.Key) == room &&
-        network?.ThreadHost == room.Host && network.LookupThread(room.Key) is { Linked:true,MediaReady:true } member &&
-        room.Ticket == member.Ticket;
+    GroupMember? AttachedMember(RoomPage room) =>
+        !closed && roomPages.GetValueOrDefault(room.Key) == room && !room.Host.Ended.IsCompleted &&
+        network == room.Owner && network.ThreadHost == room.Host && room.Profile != null && network.MediaProfile == room.Profile &&
+        network.LookupThread(room.Key) is { Linked:true, Approved:true } member && room.Ticket == member.Ticket ? member : null;
 
-    bool RoomAvailable(RoomPage room) => CanStartMedia?.Invoke() != false && !State.HasCall &&
+    bool CurrentRoom(RoomPage room) => room.Hold == null && AttachedMember(room) is { MediaReady:true, Recovering:false };
+
+    bool HoldingRoom(RoomPage room) => room.Hold != null && room.CanHold && AttachedMember(room) is { Recovering:true };
+
+    // Keep only the two read-only polls used by the local page. Four failed
+    // state polls would otherwise make the bridge forget this call entirely.
+    bool RoomPoll(RoomPage room, string method, string uri) => method == "GET" && HoldingRoom(room) &&
+        (uri == room.Address.Root + "state" || uri == room.Address.Root + "exchange");
+
+    void SetRoomHold(RoomPage room, bool pause)
+    {
+        if (pause == (room.Hold != null)) return;
+        if (pause)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(Label("Восстанавливаем связь…", 14, Text, true));
+            var stop = Button(Label("Завершить", 13, Text, true), () => EndHeldRoom(room));
+            stop.Margin = new Thickness(12, 0, 0, 0);
+            row.Children.Add(stop);
+            room.Hold = new Border {
+                Child = row, Background = Chrome(ThemeTone.Surface, "#242734"), CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(14, 8, 8, 8), Margin = new Thickness(8),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            };
+            room.Page!.IsEnabled = false;
+            room.Content.Children.Add(room.Hold);
+        }
+        else
+        {
+            room.Content.Children.Remove(room.Hold!);
+            room.Hold = null;
+            room.Page!.IsEnabled = true;
+            room.Send("sync");
+        }
+        RefreshRoomControls();
+        Changed?.Invoke();
+    }
+
+    bool EndHeldRoom(RoomPage room)
+    {
+        if (room.Hold == null || roomPages.GetValueOrDefault(room.Key) != room) return false;
+        // Local teardown is always possible, even when signalling is down.
+        ReleaseRoom(room);
+        if (networkVisible && SelectedThread == room.Key && network?.LookupThread(room.Key) is { } member)
+            network.PresentText(member.ID);
+        return true;
+    }
+
+    bool RoomAvailable(RoomPage room) => CurrentRoom(room) && CanStartMedia?.Invoke() != false && !State.HasCall &&
         (ActiveRoomCall == null || ActiveRoomCall == room);
 
     void RoomNote(RoomPage room, string packet, bool here)
@@ -113,7 +173,7 @@ sealed partial class TransportWindow
             }
             if (room.MediaAllowed != available && room.Send(available ? "available" : "busy")) room.MediaAllowed=available;
             if (room.WasForeground != here && room.Send(here ? "foreground" : "background")) room.WasForeground=here;
-            if (here && room.Ready && network?.LookupThread(room.Key) is { } member)
+            if (here && room.Hold == null && room.Ready && network?.LookupThread(room.Key) is { } member)
             {
                 network.ReadThread(member.ID);
                 if (room.Status.Ringing) DirectFocused?.Invoke();
@@ -163,7 +223,7 @@ sealed partial class TransportWindow
 
     void FailRoom(RoomPage page, string? runtimeIssue = null)
     {
-        if (!CurrentRoom(page)) return;
+        if (!CurrentRoom(page) && !HoldingRoom(page)) return;
         unavailablePages.Add(page.Ticket);
         ReleaseRoom(page);
         if (network != null && networkVisible && SelectedThread == page.Key &&
@@ -177,16 +237,18 @@ sealed partial class TransportWindow
 
     RoomPage? GetRoomPage(GroupNetworkWindow owner, GroupMember member)
     {
-        if (!member.Linked || !member.MediaReady || unavailablePages.Contains(member.Ticket) ||
-            owner.ThreadHost is not { } host || !host.Ready.IsCompletedSuccessfully ||
+        if (closed || network != owner || owner.MediaProfile == null || !member.Linked || !member.Approved ||
+            member.Recovering || !member.MediaReady || unavailablePages.Contains(member.Ticket) ||
+            owner.ThreadHost is not { } host || host.Ended.IsCompleted || !host.Ready.IsCompletedSuccessfully ||
             host.Ready.Result?.Peer(member.Ticket) is not { } address) return null;
         string key = owner.ThreadKey(member.ID);
+        if (owner.LookupThread(key) != member) return null;
         if (roomPages.TryGetValue(key,out var existing))
         {
             if (CurrentRoom(existing)) return existing;
             ReleaseRoom(existing);
         }
-        var room = new RoomPage(key,member.Ticket,host,address);
+        var room = new RoomPage(key,member.Ticket,owner,host,address);
         room.Prompt.HorizontalAlignment = HorizontalAlignment.Center;
         room.Prompt.VerticalAlignment = VerticalAlignment.Center;
         room.Content.Children.Add(room.Prompt);
@@ -200,6 +262,12 @@ sealed partial class TransportWindow
 
     void ShowRoomThread(GroupNetworkWindow owner, GroupMember member)
     {
+        if (roomPages.TryGetValue(owner.ThreadKey(member.ID), out var held) && HoldingRoom(held))
+        {
+            owner.MountRoom();
+            PlaceRoom(held,true);
+            return;
+        }
         // A background incoming call may already have failed to create this view.
         // An explicit open may retry. The heartbeat below still skips failed tickets.
         unavailablePages.Remove(member.Ticket);
@@ -213,14 +281,19 @@ sealed partial class TransportWindow
     {
         if (closed || network != owner) return;
         foreach (var room in roomPages.Values.ToArray())
-            if (!CurrentRoom(room)) ReleaseRoom(room);
+        {
+            var edge = AttachedMember(room);
+            if (edge is { Recovering:true } && room.CanHold) SetRoomHold(room,true);
+            else if (edge is { Recovering:false, MediaReady:true } && (room.Hold == null || room.CanHold)) SetRoomHold(room,false);
+            else ReleaseRoom(room);
+        }
         unavailablePages.RemoveWhere(id => !owner.RemoteMembers.Any(m => m.Ticket == id));
         if (networkVisible && SelectedThread is { } key)
         {
             if (owner.LookupThread(key) is not { } m) ReturnToChats();
             else if (!roomPages.TryGetValue(key,out var open) || open.Content.Visibility != Visibility.Visible)
             {
-                if (m.MediaReady && !unavailablePages.Contains(m.Ticket)) ShowRoomThread(owner,m);
+                if (m.MediaReady && !m.Recovering && !unavailablePages.Contains(m.Ticket)) ShowRoomThread(owner,m);
                 else if (owner.NeedsTextFallback) owner.PresentText(m.ID);
             }
             else if (ReadingRoom && IsActive && open.Ready && open.Content.IsVisible) owner.ReadThread(m.ID);
@@ -228,7 +301,7 @@ sealed partial class TransportWindow
         // Only a call (never a text, file, advert or passive heartbeat) can
         // wake a media document before its conversation has been opened.
         foreach (var member in owner.RemoteMembers)
-            if (member.IncomingCall && !roomPages.ContainsKey(owner.ThreadKey(member.ID)) && ActiveRoomCall == null && !State.HasCall && CanStartMedia?.Invoke() != false)
+            if (member.IncomingCall && member.MediaReady && !member.Recovering && member.Approved && !roomPages.ContainsKey(owner.ThreadKey(member.ID)) && ActiveRoomCall == null && !State.HasCall && CanStartMedia?.Invoke() != false)
             {
                 GetRoomPage(owner,member);
                 break;

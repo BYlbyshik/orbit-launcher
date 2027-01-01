@@ -55,6 +55,14 @@ final class NetworkSession implements NetworkDiscovery.Host {
         return false;
     }
 
+    boolean pausedCall(OrbitChatPeers member) {
+        if (coordination == null || !member.room.equals(latest.optString("Room")) ||
+                !hasPeer(member.profile, member.peer, member.session, false)) return false;
+        var row = coordination.member(member.peer);
+        return row != null && MobileCallRoute.suspendedEdge(member.session, row.optString("Ticket"),
+                row.optBoolean("Linked"), row.optBoolean("Approved"), row.optString("Phase"));
+    }
+
     String mediaDirectory(String profile, String id, String ticket) {
         return hasPeer(profile, id, ticket, true) ? directory : null;
     }

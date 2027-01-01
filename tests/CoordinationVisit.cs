@@ -81,12 +81,17 @@ static partial class CoordinationChecks
         Stage("Existing member chat survives the owner's departure without routing messages through the broker");
         devices=[b,c];
         owner.Stop();
-        await Until(()=>devices.All(d=>d.Status.Members.Any(m=>m.ID==admin&&!m.Linked)));
+        // A stopped process can disappear without a final UDP packet. A
+        // verified edge is then paused after 6s, retained for up to 30s.
+        // It must stop carrying traffic well before the ticket expires.
+        await Until(()=>devices.All(d=>d.Status.Members.Any(m=>m.ID==admin &&
+            (!m.Linked || (m.Recovering && !m.MediaReady && !m.Active)))), 15);
         Check(Direct(b,c)&&Direct(c,b));
         const string before="Fixture direct before restart";
         Check(await b.Coordinator.SendText(sc,before,false));
         await Until(()=>c.Coordinator.TextCount(sb)==1);
         Check(c.Coordinator.TextLines(sb).Single() is {Body:before,ViaBot:false});
+        await Until(()=>devices.All(d=>d.Status.Members.Any(m=>m.ID==admin&&!m.Linked)),35);
 
         Stage("Both members restart without the owner and recover their chat-only edge via coordination");
         b.Stop();c.Stop();

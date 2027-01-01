@@ -5,6 +5,10 @@ using System.Net.Sockets;
 
 namespace Orbit;
 
+// The negotiated WebRTC path for one call participant. The Windows adapter
+// shown by CallMediaRoute below is only a diagnostic, not a routing decision.
+internal enum CallMediaPath { Local, Orbit }
+
 sealed record CallMediaRoute(string Adapter, bool WindowsRoute)
 {
     internal static CallMediaRoute? Resolve(string? local, string? remote)

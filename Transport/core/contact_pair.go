@@ -33,8 +33,15 @@ func (c *contactLink) run() {
 		if err == errContactLost {
 			delay = 2 * time.Second
 		}
+		wait := delay
+		var retry *contactRetry
+		if errors.As(err, &retry) {
+			wait = max(wait, retry.delay)
+		} else if errors.Is(err, errContactBusy) {
+			wait = max(wait, 20*time.Second)
+		}
 		c.update("error", err.Error(), "", "")
-		if c.command("stop", "") != nil || !waitContact(c.ctx, delay) {
+		if c.command("stop", "") != nil || !waitContact(c.ctx, wait) {
 			return
 		}
 		delay = min(30*time.Second, 2*delay)

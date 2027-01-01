@@ -184,6 +184,28 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         return listening() && permitted(peer) != null && !callAddresses(peer, "").isEmpty();
     }
 
+    // Recently seen routes can be stale for up to 30 s. Test the pinned
+    // endpoint once before calling when a verified second path also exists.
+    void probeCall(String peer, long until, java.util.function.Consumer<MobileCallRoute.Probe> done) {
+        try {
+            roomWorkers.execute(() -> {
+                var result = MobileCallRoute.Probe.UNREACHABLE;
+                try {
+                    var c = permitted(peer);
+                    long left = until - SystemClock.elapsedRealtime();
+                    if (c == null) result = MobileCallRoute.Probe.DENIED;
+                    else if (listening() && left > 0) {
+                        var request = frame("ping", UUID.randomUUID().toString(), null);
+                        var reply = exchangeCallFrame(c, request, left, 320);
+                        if (reply != null) result = "ack".equals(reply.optString("Kind"))
+                                ? MobileCallRoute.Probe.ACK : MobileCallRoute.Probe.DENIED;
+                    }
+                } catch (Exception ignored) { }
+                done.accept(result);
+            });
+        } catch (RejectedExecutionException stopped) { done.accept(MobileCallRoute.Probe.DENIED); }
+    }
+
     // Chat display and block state only. Delivery and calls require permitted().
     LanContact savedContact(String peer) { return peer == null ? null : contacts.get(peer); }
     LanContact callContact(String peer) { return permitted(peer); }
@@ -203,21 +225,33 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     }
 
     List<String> verifyCallAddresses(String peer, String source) {
+        return verifyCallAddresses(peer, source, false);
+    }
+
+    List<String> verifyCallAddresses(String peer, String source, boolean repairing) {
         var contact = permitted(peer);
         if (contact == null) return Collections.emptyList();
-        var addresses = callAddresses(peer, source);
+        // The sender just proved the source address on this signal. For
+        // restarts re-check any other candidates, even inside the 30s cache.
+        var addresses = repairing ? new ArrayList<String>() : callAddresses(peer, source);
+        if (repairing && LanContact.privateAddress(source)) addresses.add(source);
         long until = SystemClock.elapsedRealtime() + 1200;
-        var tried = new LinkedHashSet<>(addresses);
-        for (var route : contact.routes) {
-            if (addresses.size() >= 4 || SystemClock.elapsedRealtime() >= until) break;
-            if (!tried.add(route.address)) continue;
+        var routes = new ArrayList<>(contact.routes);
+        routes.removeIf(route -> addresses.contains(route.address));
+        for (int i = 0; i < routes.size() && addresses.size() < 4; ++i) {
+            long now = SystemClock.elapsedRealtime();
+            if (now >= until) break;
+            var route = routes.get(i);
+            if (addresses.contains(route.address)) continue;
+            long deadline = now + MobileCallRoute.probeWindow(until - now, routes.size() - i, 450);
             try {
                 var request = frame("ping", UUID.randomUUID().toString(), null);
-                exchangeFrame(contact, request, null, until, Collections.singletonList(route));
-                addresses = callAddresses(peer, source);
+                var reply = exchangeFrame(contact, request, null, deadline, Collections.singletonList(route));
+                if (reply != null && "ack".equals(reply.optString("Kind")) && LanContact.privateAddress(route.address))
+                    addresses.add(route.address);
             } catch (Exception ignored) { }
         }
-        return addresses;
+        return permitted(peer) == null ? Collections.emptyList() : addresses;
     }
 
     void receiveCalls(java.util.function.Consumer<LanCallSignal> receiver) { callReceiver = receiver; }
@@ -335,7 +369,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             long time = SystemClock.elapsedRealtime();
             if (time >= until) break;
             int remaining = candidates.size() - i;
-            long deadline = remaining == 1 ? until : time + Math.min(perRoute, (until - time) / remaining);
+            long deadline = time + MobileCallRoute.probeWindow(until - time, remaining, perRoute);
             var reply = exchangeFrame(contact, request, null, deadline, Collections.singletonList(candidates.get(i)));
             if (reply != null) return reply;
         }

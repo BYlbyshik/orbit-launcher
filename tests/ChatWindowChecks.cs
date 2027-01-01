@@ -371,6 +371,58 @@ sealed partial class OrbitSession
             center.UpdateLayout();
             Check(Find<TextBox>(center,t=>t.IsVisible && t.Text=="ANS3.abc")!=null && chat.IsVisible,
                 "Network code transfer requires confirmation");
+
+            // Use the quieter peer to keep both bursts within the receive budget.
+            selectChat(c.Id);
+            input.Text=draft;
+            foreach (bool minimize in new[] {false,true})
+            {
+                if (minimize) center.WindowState=WindowState.Minimized;
+                else chat.Visibility=Visibility.Collapsed;
+                string text=minimize ? "В свёрнутом окне" : "На другой вкладке";
+                for (int i=0;i<4;i++)
+                {
+                    await c.Send(a.Id,text+i,token);
+                    await Wait(()=>a.Profile.Messages.Any(m=>m.Conversation==c.Id && m.Text==text+i && m.Unread));
+                    await center.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle,token);
+                }
+                Check(Find<TextBlock>(chat,t=>t.Text==text+"3")==null,
+                    $"A hidden chat stores incoming messages without rebuilding bubbles (minimized={minimize})");
+                if (minimize) center.WindowState=WindowState.Normal;
+                else chat.Visibility=Visibility.Visible;
+                await Wait(()=>Paragraph(text+"3")!=null);
+                Check(input.Text==draft && Paragraph(text+"0")!=null,"Restoring the chat shows the entire burst and keeps the draft");
+            }
+
+            const string photoPath="album.jpg";
+            using (var file=File.Create(photoPath))
+            {
+                var encoder=new JpegBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(8,8,96,96,PixelFormats.Bgr24,null,new byte[192],24)));
+                encoder.Save(file);
+            }
+            int visits=0;
+            bool watching=false;
+            var stack=new StackPanel();
+            var album=new ScrollViewer {Width=240,Height=138,Content=stack};
+            var photos=new ChatPhotoPreviews(album,token,()=>{visits++;return watching;});
+            for (int i=0;i<24;i++)
+                stack.Children.Add(photos.Add(new ChatAttachment(Guid.NewGuid(),b.Id,"album.jpg",
+                    new FileInfo(photoPath).Length,new string('0',64),DateTimeOffset.UtcNow,false,ChatFileState.Complete,photoPath) {Photo=true}));
+            var images=stack.Children.OfType<Image>().ToArray();
+            ((Grid)chat).Children.Add(album);
+            center.UpdateLayout();
+            await Wait(()=>visits>0);
+            Check(visits==1 && images.All(image=>image.Source==null),
+                "24 photo load events share one viewport pass and decode nothing while suspended");
+            watching=true;
+            album.ScrollChanged+=(_,_)=>photos.Refresh();
+            photos.Refresh();
+            await Wait(()=>images[0].Source!=null);
+            Check(images[^1].Source==null,"The first visible thumbnail loads without decoding the end of the album");
+            album.ScrollToBottom();
+            await Wait(()=>images[^1].Source!=null && images[0].Source==null);
+            Check(true,"Scrolling replaces the visible thumbnail after a batched refresh");
         }
         finally { center.Close();localChat=null; }
     }

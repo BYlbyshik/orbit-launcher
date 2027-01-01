@@ -494,11 +494,22 @@ sealed partial class TransportWindow : Window
         bool samePair = pair == priorLink;
         if (room != null)
         {
+            if (room.Hold != null && (!samePair || call != priorCall || !verified ||
+                !(phase == "connected" || (phase == "connecting" && paused))))
+            {
+                // Never replace a suspended call with a new one. Avoid disposing
+                // the WebView inside its own message callback.
+                room.Ready = false;
+                Dispatcher.InvokeAsync(() => EndHeldRoom(room));
+                return;
+            }
             string roomKey = call == priorCall && samePair ? priorState.Key : Guid.NewGuid().ToString("N");
             room.Pair = pair;
             room.Call = call;
             room.Count = total;
             room.Status = new TransportState(roomKey, verified, phase, paused, muted, canMute, video, 0);
+            if (verified && phase == "connected") room.ConnectedKey = roomKey;
+            else if (!room.CanHold) room.ConnectedKey = null;
             if (room.Status != priorState) RoomCallChanged(room);
             return;
         }
@@ -545,7 +556,10 @@ sealed partial class TransportWindow : Window
         };
         // Recheck the two epochs and the target state inside the document too.
         if (ActiveRoomCall is { } room && room.Status.Key == key)
+        {
+            if (room.Hold != null) return action == "end" && EndHeldRoom(room);
             return allowed && room.Send(FormattableString.Invariant($"{room.Pair}|{room.Call}|{action}"));
+        }
         return allowed && Post(FormattableString.Invariant($"{link}|{generation}|{action}"));
     }
 
@@ -848,12 +862,15 @@ sealed partial class TransportWindow : Window
         }
         browser.WebMessageReceived += (_, args) =>
         {
-            if (!Live() || args.Source != endpoint.Root) return;
+            if (args.Source != endpoint.Root) return;
+            bool held = room != null && HoldingRoom(room) && browser.Source == endpoint.Root;
+            if (!held && !Live()) return;
             try
             {
                 string? packet = args.TryGetWebMessageAsString();
                 if (room != null)
                 {
+                    if (held) { ReadStatus(packet,room); return; }
                     if (packet?.StartsWith("bulk1|", StringComparison.Ordinal) == true)
                     {
                         if (UserHere() && TransportFileChoice.Parse(packet, active.PickerTag) is { } selected)
@@ -958,6 +975,7 @@ sealed partial class TransportWindow : Window
             CoreWebView2WebResourceRequestSourceKinds.All);
         browser.WebResourceRequested += (_, args) =>
         {
+            if (room != null && RoomPoll(room, args.Request.Method, args.Request.Uri)) return;
             if (!Current() || !endpoint.Allows(args.Request.Method, args.Request.Uri))
                 args.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Blocked", "");
         };

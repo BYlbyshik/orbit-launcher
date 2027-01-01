@@ -660,6 +660,10 @@ final class MobileCoordination extends MobileResume.Host {
         save(null);
     }
 
+    boolean signedCallRoute(String id, String contact) {
+        return identities.confirmed(id, contact);
+    }
+
     boolean chatRoute(String id,String contact) {
         var row=member(id);
         if (!valid() || row==null || !row.optBoolean("Linked")) return false;

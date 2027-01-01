@@ -31,6 +31,29 @@ type roomAttempt struct {
 	pending *groupPeer
 }
 
+const (
+	// Cold startup lets LAN discovery populate the contact list first. An
+	// admitted path that just failed already has a verified identity.
+	roomInitialLANWait = 9 * time.Second
+	roomLostLANWait    = time.Second
+	// Manual answers need time for copy/paste. A coordinated answer only
+	// needs the initiator's checking window and a little signaling slack.
+	roomCheckWindow = 35 * time.Second
+)
+
+// Called with g.mu held, only after the established pipe unexpectedly died.
+// Manual disconnect, revoke, replacement and close unbind before cancellation.
+func (g *groupService) lostRoomPath(id string, now time.Time) {
+	c := g.coordinator
+	if c == nil || !c.eligible(g, id) || c.attempts[id] != nil {
+		return
+	}
+	if due := c.next[id]; due.After(now) {
+		return // Never shorten a server cooldown.
+	}
+	c.next[id] = now.Add(roomLostLANWait)
+}
+
 func (g *groupService) stopCoordinator() {
 	if c := g.coordinator; c != nil {
 		g.coordinator = nil
@@ -128,7 +151,7 @@ func (g *groupService) pollCoordinator(now time.Time) string {
 		}
 		due, ok := c.next[id]
 		if !ok {
-			c.next[id] = now.Add(9 * time.Second)
+			c.next[id] = now.Add(roomInitialLANWait)
 			continue
 		}
 		if now.Before(due) || c.attempts[id] != nil || len(c.attempts) >= 4 {
@@ -172,6 +195,10 @@ func (a *roomAttempt) run(profile groupProfile, key ed25519.PrivateKey) {
 	switch {
 	case errors.Is(err, errContactBusy), errors.Is(err, errContactHTTP):
 		delay = 20 * time.Second
+		var retry *contactRetry
+		if errors.As(err, &retry) {
+			delay = retry.delay
+		}
 		a.detail, a.until = err.Error(), time.Now().Add(delay)
 	case errors.Is(err, errContactMode), errors.Is(err, errContactMail), errors.Is(err, errContactKey), errors.Is(err, errContactPath):
 		delay = 10 * time.Second
@@ -208,7 +235,7 @@ func (a *roomAttempt) exchange(profile groupProfile, key ed25519.PrivateKey) err
 	if pair.leader {
 		stage = "offer"
 	}
-	p, _ := a.wait(stage)
+	p, _ := a.wait(a.ctx, stage)
 	if p == nil || p.Code == "" {
 		return errContactPath
 	}
@@ -224,7 +251,9 @@ func (a *roomAttempt) exchange(profile groupProfile, key ed25519.PrivateKey) err
 			return errContactMail
 		}
 	}
-	p, secret := a.wait("verify")
+	checking, done := context.WithTimeout(a.ctx, roomCheckWindow)
+	p, secret := a.wait(checking, "verify")
+	done()
 	if p == nil || secret == "" {
 		return errContactPath
 	}
@@ -240,7 +269,7 @@ func (a *roomAttempt) exchange(profile groupProfile, key ed25519.PrivateKey) err
 		!a.command("confirm", "", p.Session) {
 		return errContactMail
 	}
-	p, _ = a.wait("allow")
+	p, _ = a.wait(a.ctx, "allow")
 	if p == nil || !a.command("allow", "", p.Session) {
 		return errContactPath
 	}
@@ -284,9 +313,9 @@ func (a *roomAttempt) command(action, code, session string) bool {
 	return ok
 }
 
-func (a *roomAttempt) wait(stage string) (*groupPending, string) {
+func (a *roomAttempt) wait(ctx context.Context, stage string) (*groupPending, string) {
 	g := a.group
-	for a.ctx.Err() == nil {
+	for ctx.Err() == nil {
 		g.mu.Lock()
 		if !a.eligible(g, a.peer) || g.pending != a.pending {
 			g.mu.Unlock()
@@ -306,7 +335,7 @@ func (a *roomAttempt) wait(stage string) (*groupPending, string) {
 		if p == nil || p.Stage == stage && (stage != "verify" || secret != "") {
 			return p, secret
 		}
-		if !waitContact(a.ctx, 100*time.Millisecond) {
+		if !waitContact(ctx, 100*time.Millisecond) {
 			break
 		}
 	}

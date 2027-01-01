@@ -147,7 +147,8 @@ static partial class CoordinationChecks
                 bool dropped=action==""&&!Status.Ready&&
                     (ExpectDisconnect || HoldRecovery&&index==1&&Status.Members is [{Linked:false}]&&Status.Pending==null ||
                      OfflineOwner!=null&&Status.Members.Any(m=>m.ID==OfflineOwner&&!m.Linked))&&
-                    Status.Error=="Прямая связь прервана. Обменяйтесь новыми кодами с этим участником.";
+                    Status.Error is "Прямая связь прервана. Обменяйтесь новыми кодами с этим участником." or
+                        "Связь прервалась. Orbit проверит доступные способы восстановления. При необходимости нажмите «Связаться».";
                 Check(Status.Error==""||dropped);
                 // An unrelated invitation blocks automatic reconnect attempts. Keep the
                 // actual edge and all inbound messages intact without pausing either peer.

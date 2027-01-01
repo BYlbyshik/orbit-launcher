@@ -133,7 +133,8 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			return
 		}
 		if q.ctx.Err() != nil {
-			if g.pending == nil || !g.pending.recovery || g.pending.replaces != p.id {
+			replacing := g.pending != nil && g.pending.recovery && g.pending.replaces == p.id
+			if !replacing {
 				if p.admitted && g.profile.approved(p.remote.ID) {
 					g.issue = "Связь прервалась. Orbit проверит доступные способы восстановления. При необходимости нажмите «Связаться»."
 				} else {
@@ -141,6 +142,9 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 				}
 			}
 			g.drop(p)
+			if p.admitted && !replacing {
+				g.lostRoomPath(p.remote.ID, time.Now())
+			}
 			g.mu.Unlock()
 			return
 		}

@@ -218,6 +218,9 @@ sealed partial class LocalCall
         internal int Generation { get; init; }
         internal bool ScreenAudio { get; set; }
         internal bool WaitingForRepairAnswer { get; set; }
+        internal CallMediaPath? LastMediaPath { get; set; }
+        internal bool CanResetMedia { get; set; }
+        internal bool ResetMedia { get; set; }
     }
 
     readonly LocalMessenger messenger;
@@ -486,11 +489,13 @@ sealed partial class LocalCall
             {
                 link.Phase = Phase.Answering;
                 link.ScreenAudio = signal.ScreenAudio;
+                link.CanResetMedia = signal.MediaReset;
                 _ = ApplyDescription(link, "answer", signal.Description, link.Revision);
             }
             else if (signal.Action == ChatCallAction.Answer && link.Phase == Phase.WaitingAnswer)
             {
                 link.Phase = Phase.Connecting;
+                link.CanResetMedia = signal.MediaReset;
                 _ = ApplyDescription(link, "connect", signal.Description, link.Revision);
             }
         }
@@ -499,7 +504,7 @@ sealed partial class LocalCall
     async Task ApplyDescription(Link link, string command, string? sdp, int revision)
     {
         bool Current() => !ended && links.TryGetValue(link.Peer.Id, out var current) &&
-            current == link && link.Revision == revision && !messenger.IsBlocked(link.Peer.Id);
+            current == link && link.Revision == revision && messenger.KnowsOrbitContact(link.Peer.Id);
         // The offer selects the path for this pair only. A host offer stays on LAN/VPN even
         // when this side also has an Orbit route. An ICE restart negotiates a fresh route.
         bool offering = command is "offer" or "repair-offer";
@@ -508,7 +513,8 @@ sealed partial class LocalCall
         try
         {
             var ice = offering || answering && relay
-                ? await messenger.OrbitIce(link.Peer.Id, token, answering)
+                ? await messenger.OrbitIce(link.Peer.Id, token, answering,
+                    command == "repair-offer" && link.CanResetMedia ? link.LastMediaPath : null)
                 : null;
             if (!Current()) return;
             if (answering && relay && ice == null)
@@ -516,10 +522,26 @@ sealed partial class LocalCall
                 if (!link.Established) LinkFailed(link,"Не открылся голосовой канал Orbit. Проверьте соединение с участником в «Сетях».");
                 return;
             }
+            // A remote restart cannot move an Orbit-only call to host candidates
+            // without a live, mutually authenticated path to this same contact.
+            if (answering && !relay && link.LastMediaPath == CallMediaPath.Orbit &&
+                !await messenger.VerifyCallLan(link.Peer.Id, token)) return;
             var addresses = offering || relay ? Array.Empty<string>() : await messenger.CallAddresses(link.Peer.Id, token);
-            if (Current())
-                browser!.Post(new { type = command, peer = link.Peer.Id, name = link.Peer.DisplayName, sdp, addresses, revision,
-                    generation = link.Generation, screenAudio = link.ScreenAudio, ice });
+            if (!Current()) return;
+            if (offering || answering)
+            {
+                if (ice == null && !messenger.LanListening)
+                {
+                    if (!link.Established) LinkFailed(link,"Локальная связь отключена. Проверьте соединение с участником.");
+                    return;
+                }
+                var next = ice == null ? CallMediaPath.Local : CallMediaPath.Orbit;
+                if (command == "repair-offer" && link.CanResetMedia && link.LastMediaPath != next)
+                    link.ResetMedia = true; // Keep retrying a fresh association if its offer or answer was lost.
+                link.LastMediaPath = next;
+            }
+            browser!.Post(new { type = command, peer = link.Peer.Id, name = link.Peer.DisplayName, sdp, addresses, revision,
+                generation = link.Generation, screenAudio = link.ScreenAudio, resetMedia = link.ResetMedia, ice });
         }
         catch (Exception ex) when (ex is OperationCanceledException or System.Net.Http.HttpRequestException or
             System.IO.IOException or InvalidOperationException or System.Text.Json.JsonException)
@@ -694,7 +716,7 @@ sealed partial class LocalCall
                     LinkFailed(current);
                 break;
             case "repair-offer" when current.Phase == Phase.Reconnecting && current.WaitingForRepairAnswer:
-                _ = Send(peerId, ChatCallAction.RepairOffer, message.Sdp, message.Revision);
+                _ = Send(peerId, ChatCallAction.RepairOffer, message.Sdp, message.Revision, current.ResetMedia);
                 break;
             case "repair-answer" when current.Phase == Phase.Reconnecting && !OffersRepair(current):
                 _ = Send(peerId, ChatCallAction.RepairAnswer, message.Sdp, message.Revision);
@@ -746,9 +768,10 @@ sealed partial class LocalCall
         DockChanged?.Invoke();
     }
 
-    Task<bool> Send(string peer, ChatCallAction action, string? sdp = null, int revision = 0) =>
+    Task<bool> Send(string peer, ChatCallAction action, string? sdp = null, int revision = 0, bool resetMedia = false) =>
         messenger.SendCall(peer, session, action, sdp, token, room?.Id, revision,
-            member: room is null ? null : memberInstance, target: links.GetValueOrDefault(peer)?.Member);
+            member: room is null ? null : memberInstance, target: links.GetValueOrDefault(peer)?.Member,
+            resetMedia: resetMedia);
 
     IEnumerable<string> Targets() => room?.Members.Where(id => id != messenger.Id) ?? new[] { caller!.Id };
 

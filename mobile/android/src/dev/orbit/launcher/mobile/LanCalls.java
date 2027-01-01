@@ -46,7 +46,7 @@ final class LanCalls implements AutoCloseable {
     private MobileCallRoster roster;
     private MobileCallSheet sheet;
     private VideoSourcePicker picker;
-    private TextView choose;
+    private TextView choose, redial;
     private String feedback = "";
 
     private static final class Session {
@@ -216,14 +216,18 @@ final class LanCalls implements AutoCloseable {
     }
 
     TextView button(String peer, String name) {
-        var result = activity.button("", false, view -> {
-            if (current == null && peer != null) dial(peer);
-            else show();
-        });
+        var result = activity.button("", false, view -> openOrDial(peer));
         chip = result;
         result.setContentDescription(peer != null ? "Позвонить · " + name : "Локальные звонки");
         paintChip();
         return result;
+    }
+
+    boolean hasSession() { return current != null; }
+
+    void openOrDial(String peer) {
+        if (current == null && peer != null) dial(peer);
+        else show();
     }
 
     private void dial(String conversation) {
@@ -530,7 +534,7 @@ final class LanCalls implements AutoCloseable {
                 return;
             }
             signaling.execute(() -> {
-                var addresses = network.verifyCallAddresses(link.peer, signal.address);
+                var addresses = network.verifyCallAddresses(link.peer, signal.address, revision > 0);
                 ui.post(() -> {
                     if (current == session && session.links.get(link.peer) == link && link.revision == revision)
                         session.media.negotiate(link.id, kind, signal.description, addresses, revision, screenAudio,
@@ -958,6 +962,15 @@ final class LanCalls implements AutoCloseable {
         return contact == null ? "Собеседник" : contact.displayName();
     }
 
+    private Runnable alternateAudio(Session call) {
+        if (call == null || call.room != null || !call.everConnected || call.permissionPending ||
+                call.screenPrompt || call.cameraPending || !foreground) return null;
+        var link = call.links.get(call.caller);
+        if (link != null && link.phase == Phase.CONNECTED) return null;
+        if (call.resumingFrom == null && (link == null || link.phase != Phase.REPAIRING)) return null;
+        return activity.networkRedial(call.caller);
+    }
+
     private void show() {
         if (sheet != null) { paint(); return; }
         var dialog = new MobileCallSheet(activity, () -> {
@@ -977,6 +990,15 @@ final class LanCalls implements AutoCloseable {
         status = dialog.status;
         roster = new MobileCallRoster(activity, id -> levels.showPeer(id, this::applyLevels));
         dialog.addDetail(roster);
+        redial = activity.button("Перезвонить через Orbit Network", false, view -> {
+            if (sheet != dialog || view != redial) return;
+            var another = alternateAudio(current);
+            if (another == null) { paint(); return; }
+            finish("Локальный звонок завершён.", true);
+            dialog.dismiss();
+            another.run();
+        });
+        dialog.addDetail(redial);
         primary = activity.button("", true, view -> {
             var call = current;
             if (call == null) return;
@@ -1092,6 +1114,7 @@ final class LanCalls implements AutoCloseable {
                         call.joins.retrying() ? "Повторяем подключение…" : "Входим в звонок…" :
                 state == State.DIALING || call.links.isEmpty() ? "Ожидаем ответа…" : "Подключаем звонок…";
         MobileCallSheet.setLabel(caption, text);
+        redial.setVisibility(alternateAudio(call) == null ? View.GONE : View.VISIBLE);
         sheet.elapsed(media ? (now() - call.connectedAt) / 1000 : -1);
         if (call != null && call.media != null) call.media.monitor(foreground && online > 0);
         paintSpeakers(call);

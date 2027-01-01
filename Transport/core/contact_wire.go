@@ -36,6 +36,29 @@ var (
 	errContactMail = errors.New("Не удалось проверить ответ. Проверьте время и коды на обоих устройствах.")
 )
 
+// Keep server text, mailbox paths and raw headers out of the UI. Limit a
+// remote hint to a single reasonable cooldown for this in-memory attempt.
+type contactRetry struct{ delay time.Duration }
+
+func (*contactRetry) Error() string { return errContactBusy.Error() }
+func (*contactRetry) Unwrap() error { return errContactBusy }
+
+func retryContactAfter(value string, now time.Time) error {
+	value = strings.TrimSpace(value)
+	var delay time.Duration
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		delay = time.Duration(seconds) * time.Second
+	} else if t, err := http.ParseTime(value); err == nil {
+		delay = t.Sub(now)
+	} else {
+		return errContactBusy
+	}
+	if delay < 0 {
+		return errContactBusy
+	}
+	return &contactRetry{delay: min(time.Hour, max(4*time.Second, delay))}
+}
+
 func contactOrigin(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	u, err := url.Parse(s)
@@ -93,7 +116,7 @@ func contactHTTPDo(ctx context.Context, client *http.Client, address string, bod
 		if cancel != nil {
 			cancel()
 		}
-		if err == nil || err == errContactBusy {
+		if err == nil || errors.Is(err, errContactBusy) {
 			return data, err
 		}
 		// Once a connection was assigned even a timed-out GET may have
@@ -124,7 +147,7 @@ func contactHTTPAttempt(ctx context.Context, client *http.Client, method, addres
 	case http.StatusNoContent:
 		return nil, nil
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		return nil, errContactBusy
+		return nil, retryContactAfter(res.Header.Get("Retry-After"), time.Now())
 	case http.StatusOK:
 		if body == nil {
 			data, err := io.ReadAll(io.LimitReader(res.Body, contactMax+1))

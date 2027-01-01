@@ -117,6 +117,7 @@ sealed partial class LocalCall
             case ChatCallAction.RepairOffer when !offerer && signal.Revision > link.Revision:
                 BeginRecovery(link);
                 link.Revision = signal.Revision;
+                link.ResetMedia = signal.MediaReset && link.CanResetMedia;
                 link.RetryAt = DateTime.UtcNow.AddSeconds(13);
                 _ = ApplyDescription(link, "repair-answer", signal.Description, link.Revision);
                 break;
@@ -132,6 +133,7 @@ sealed partial class LocalCall
     {
         link.Phase = Phase.Connected;
         link.Established = true;
+        link.ResetMedia = false;
         link.WaitingForRepairAnswer = false;
         link.Deadline = DateTime.MaxValue;
         wasConnected = true;

@@ -43,6 +43,15 @@ final class EmbeddedMemberMedia extends TransportController {
 
     boolean isClosed() { return closed; }
     boolean activeCall() { return !closed && inCall; }
+    boolean waitingForSameCall(LanMessenger lan, String chat) {
+        if (!activeCall() || lan == null) return false;
+        var group = NetworkSession.current();
+        if (group == null || !group.pausedCall(member) || ChatPeerLinks.blocked(lan, member.profile, member.peer))
+            return false;
+        if (member.lanId.isEmpty()) return member.key().equals(chat);
+        return member.lanId.equals(chat) && lan.callContact(chat) != null &&
+                chat.equals(ChatPeerLinks.lanId(lan, member.profile, member.peer));
+    }
     boolean needsAttention() { return !closed && (busy || inCall || !returns.isEmpty() || requests.size() > 0 ||
             pending != null && pending != Focus.INBOX); }
 

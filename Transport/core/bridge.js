@@ -60,7 +60,8 @@ window.orbitBridge=(v,x)=>{
  const t=x.Ext;
  const on=!!(v.Online&&t&&t.Session&&t.Verify&&v.Verify===t.Verify),session=on?t.Session:'';
  const verified=!!(on&&t.LocalOK&&t.RemoteOK);
- const ctx={online:on,session,ready:!!(on&&t.Capable&&!v.Paused),stun:t?.Stun||'',verified};
+ const ctx={online:on,session,ready:!!(on&&t.Capable&&!v.Paused),stun:t?.Stun||'',verified,
+   paused:!!(verified&&t.Capable&&v.Paused)};
  current=session;ready=ctx.ready&&verified;
  if(loop!==session||!ready){ctrl?.abort();ctrl=null;loop=null}
  window.OrbitFiles.update(ctx);window.OrbitCall.update(ctx);

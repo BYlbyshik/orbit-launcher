@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace Orbit;
 
@@ -19,6 +20,7 @@ sealed class ChatPhotoPreviews(ScrollViewer viewport, CancellationToken token, F
     readonly Dictionary<Guid, BitmapSource> cache = new();
     readonly HashSet<Guid> loading = new();
     readonly HashSet<Guid> failed = new();
+    bool refreshQueued;
 
     internal void Reset() => slots.Clear();
 
@@ -45,7 +47,19 @@ sealed class ChatPhotoPreviews(ScrollViewer viewport, CancellationToken token, F
 
     internal void Refresh()
     {
-        if (token.IsCancellationRequested || viewport.ViewportHeight <= 0 || active?.Invoke() == false) return;
+        // A newly rendered album raises Loaded for every image plus ScrollChanged
+        // for its container. Walk the final layout once, after those events settle.
+        if (refreshQueued || slots.Count == 0 || token.IsCancellationRequested ||
+            viewport.Dispatcher.HasShutdownStarted) return;
+        refreshQueued = true;
+        viewport.Dispatcher.BeginInvoke(DispatcherPriority.Background, RefreshVisible);
+    }
+
+    void RefreshVisible()
+    {
+        refreshQueued = false;
+        if (token.IsCancellationRequested || !viewport.IsVisible ||
+            viewport.ViewportHeight <= 0 || active?.Invoke() == false) return;
         foreach (var (id, (path, view)) in slots)
         {
             if (!view.IsLoaded || !view.IsVisible || !viewport.IsAncestorOf(view)) continue;

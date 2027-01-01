@@ -58,6 +58,14 @@ final class ChatPeerLinks {
                 links.owner.chatRoute(member, contact);
     }
 
+    // Choosing an alternate recipient automatically requires a fresh proof on
+    // this particular edge. Grouping two histories manually is insufficient.
+    static boolean sameCaller(String profile, String member, String contact) {
+        var links = current(profile);
+        return links != null && !contact.isEmpty() && contact.equals(links.index.contact(member))
+                && links.owner.signedCallRoute(member, contact);
+    }
+
     static String lanId(String profile, String member) { return lanId(null, profile, member); }
 
     private static LanContact saved(LanMessenger lan, String profile, String member) {

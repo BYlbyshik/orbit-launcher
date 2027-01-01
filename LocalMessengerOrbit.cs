@@ -167,27 +167,50 @@ sealed partial class LocalMessenger
         _ => "На связи"
     };
 
-    internal async Task<OrbitIceServer?> OrbitIce(string peer, CancellationToken token, bool answering = false)
+    internal async Task<bool> VerifyCallLan(string peer, CancellationToken token)
     {
-        if (OrbitRoute(peer) is not { } pipe) return null;
-        if (!answering && RecentLan(peer) && Contact(peer) is { } friend)
+        if (!LanListening || Contact(peer) is not { } friend) return false;
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(token);
+        probe.CancelAfter(400);
+        using var connection = await Fastest(friend, probe.Token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (connection == null || !LanListening || Contact(peer) == null)
         {
-            // Verify a recent route again before making a call. A laptop may
-            // have left Wi-Fi while a cached presence indication is still on.
-            using var probe = CancellationTokenSource.CreateLinkedTokenSource(token);
-            probe.CancelAfter(400);
-            using var connection = await Fastest(friend, probe.Token).ConfigureAwait(false);
-            if (connection != null && LanListening) return null;
             seen.TryRemove(peer,out _);
+            return false;
+        }
+        RememberRoute(peer, connection.Route);
+        return true;
+    }
+
+    internal async Task<OrbitIceServer?> OrbitIce(string peer, CancellationToken token, bool answering = false,
+        CallMediaPath? previous = null)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Contact(peer) == null) throw new InvalidOperationException("Контакт недоступен.");
+        var pipe = OrbitRoute(peer);
+        if (pipe == null && (answering || (previous != CallMediaPath.Orbit && LanListening))) return null;
+
+        // A successful TCP handshake is not evidence that LAN media survived.
+        // During ICE repair try the other verified path first, per participant.
+        // The answerer must always match the offer, never negotiate a second call.
+        bool tryLanFirst = !answering && (previous == CallMediaPath.Orbit ||
+            previous == null && RecentLan(peer));
+        if (tryLanFirst && await VerifyCallLan(peer,token).ConfigureAwait(false)) return null;
+        OrbitIceServer? ice = null;
+        if (pipe != null)
+        {
+            ice = await pipe.Ice(token).ConfigureAwait(false);
+            if (ice == null && pipe.Current)
+            {
+                await Task.Delay(150,token).ConfigureAwait(false);
+                ice = await pipe.Ice(token).ConfigureAwait(false);
+            }
         }
         token.ThrowIfCancellationRequested();
-        var ice = await pipe.Ice(token).ConfigureAwait(false);
-        if (ice == null && pipe.Current)
-        {
-            await Task.Delay(150,token).ConfigureAwait(false);
-            ice = await pipe.Ice(token).ConfigureAwait(false);
-        }
-        return ice ?? throw new InvalidOperationException("Не удалось открыть медиаканал Orbit.");
+        if (ice != null && pipe == OrbitRoute(peer)) return ice;
+        if (!answering && !tryLanFirst && await VerifyCallLan(peer,token).ConfigureAwait(false)) return null;
+        throw new InvalidOperationException("Не удалось открыть медиаканал Orbit.");
     }
 
     Task<byte[]?> OrbitFileRequest(string peer,byte[] request,CancellationToken token) =>
