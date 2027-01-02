@@ -1,12 +1,14 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Channels;
@@ -41,7 +43,9 @@ sealed partial class LocalMessenger
             typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                 .SetValue(null, Path.Combine(Environment.CurrentDirectory, "test-data"));
             using var timeout = new CancellationTokenSource(60000);
-            await CheckFilePipe(timeout.Token);
+            OrbitDiagnostics.Start(Path.Combine(Environment.CurrentDirectory, "test-logs"), "messenger");
+            try { await CheckFilePipe(timeout.Token); }
+            finally { OrbitDiagnostics.Stop(); }
             foreach (string mode in new[] { "resume", "empty", "cancel", "bad-content", "voice", "photo", "lan" })
             {
                 using var sender = FileClient(mode + "-a");
@@ -106,6 +110,8 @@ sealed partial class LocalMessenger
             while (a.Profile.Attachments.Single().State != ChatFileState.Complete) await Task.Delay(40, token);
             RequireFile(b.Profile.Attachments.Single().State == ChatFileState.Complete &&
                 data.SequenceEqual(File.ReadAllBytes("pipe.out")), "native file integrity");
+            CheckTransferDiagnostics("during file","pipe.bin","pipe.out",a.Id,b.Id,binding,
+                offer.Id.ToString("N"),offer.Id.ToString(),offer.Digest,Environment.CurrentDirectory);
             File.AppendAllText("result.txt", "PASS native OrbitChatPipe with concurrent text, no LAN" + Environment.NewLine);
         }
         finally
@@ -115,6 +121,30 @@ sealed partial class LocalMessenger
             right.Stop();
             while (!left.Finished || !right.Finished) await Task.Delay(10, token);
         }
+    }
+
+    static void CheckTransferDiagnostics(params string[] secrets)
+    {
+        string path = Path.GetFullPath("diagnostics.zip");
+        RequireFile(OrbitDiagnostics.Current!.Export(path) > 0, "missing diagnostic records");
+        using var archive = ZipFile.OpenRead(path);
+        RequireFile(archive.Entries.Count == 2, "unexpected file in diagnostic archive");
+        string Read(string entry)
+        {
+            using var reader = new StreamReader(archive.GetEntry(entry)!.Open());
+            return reader.ReadToEnd();
+        }
+        string json = Read("events.jsonl"), summary = Read("summary.txt");
+        RequireFile(!secrets.Any(s => json.Contains(s,StringComparison.OrdinalIgnoreCase) ||
+            summary.Contains(s,StringComparison.OrdinalIgnoreCase)), "private data in diagnostic archive");
+        var records = json.Split('\n',StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<OrbitDiagnostics.Entry>(line)!).ToArray();
+        RequireFile(records.Any(e => e is {Area:"chat", Action:"route", Result:"direct-online"}) &&
+            records.Any(e => e is {Area:"chat", Action:"delivery", Result:"ack" or "recovered"}) &&
+            records.Any(e => e is {Area:"transfer", Action:"accept"}) &&
+            records.Any(e => e is {Area:"transfer", Action:"download", Result:"complete"}),
+            "diagnostic route, receipt or transfer stages missing");
+        File.AppendAllText("result.txt", "PASS chat and transfer diagnostic export without content, paths or identities" + Environment.NewLine);
     }
 
     async Task CheckOrbitFile(LocalMessenger recipient, string mode, CancellationToken token)

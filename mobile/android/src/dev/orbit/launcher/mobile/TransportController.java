@@ -672,6 +672,7 @@ class TransportController extends android.content.ContextWrapper {
 
     void fail() {
         if (destroyed) return;
+        MobileDiagnostics.note(MobileJournal.Event.TRANSPORT_PANEL, MobileJournal.Status.FAILED);
         disposePage();
         releaseTransport();
         status.setVisibility(View.VISIBLE);

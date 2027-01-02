@@ -177,6 +177,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
     }
 
     void close() {
+        MobileDiagnostics.note(MobileJournal.Event.NETWORK_CLOSE);
         if (slot != null) prefs.edit().putBoolean("offline." + slot, true).apply();
         release();
     }
@@ -211,6 +212,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
         // Only a locally generated UUID may select an on-disk directory.
         if (!validSlot(id)) return;
         release();
+        MobileDiagnostics.note(MobileJournal.Event.NETWORK_OPEN, MobileJournal.Status.START);
         slot = id;
         // Opening an empty "Add network" form must not replace the room
         // restored on the next launch. Remember a slot only after joining.
@@ -261,6 +263,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
         Set<String> paused = origin.isEmpty() ? Collections.emptySet() : coordination.pausedMembers();
         if (origin.equals(appliedServer) && paused.equals(appliedPauses)) return false;
         appliedServer = origin;
+        MobileDiagnostics.note(origin.isEmpty() ? MobileJournal.Event.SERVER_DISABLED : MobileJournal.Event.SERVER_ENABLED);
         appliedPauses = paused;
         run(command("coordinator", "Code", origin, "Paused", new JSONArray(paused)).toString(), null);
         return true;
@@ -277,11 +280,15 @@ final class NetworkSession implements NetworkDiscovery.Host {
 
     boolean send(JSONObject request, Runnable done) {
         if (!ready || sending || !latest.optString("Room").equals(request.optString("Room"))) {
+            MobileDiagnostics.note(MobileJournal.Event.NETWORK_REFUSED, MobileJournal.Status.PENDING);
             notice("Состояние сети меняется. Повторите действие.");
             return false;
         }
         if (coordination != null && !coordination.manual(request)) return false;
+        MobileDiagnostics.note(MobileJournal.Event.NETWORK_ACTION, MobileJournal.Status.START);
         run(request.toString(), () -> {
+            MobileDiagnostics.note(MobileJournal.Event.NETWORK_ACTION, latest.optString("Error").isEmpty() ?
+                    MobileJournal.Status.OK : MobileJournal.Status.FAILED);
             if (coordination != null && latest.optString("Error").isEmpty()) coordination.applied(request);
             if (done != null) done.run();
         });
@@ -344,8 +351,11 @@ final class NetworkSession implements NetworkDiscovery.Host {
                     String result = action == null ? Lab.groupOpen(path) : Lab.groupCommand(path, action);
                     if (result != null && !result.isEmpty()) answer = new JSONObject(result);
                 }
-            } catch (JSONException | RuntimeException | LinkageError ignored) { }
+            } catch (JSONException | RuntimeException | LinkageError ignored) {
+                MobileDiagnostics.failure(MobileJournal.Event.NETWORK_ERROR, ignored);
+            }
             var value = answer;
+            if (value != null) MobileDiagnostics.take(value);
             // Image data is a request-specific reply. Never retain it in a snapshot or chat history.
             Object avatarData = value == null ? null : value.remove("AvatarData");
             if (avatarPoll != null) avatarPoll.consume(app, value, avatarData);
@@ -355,6 +365,8 @@ final class NetworkSession implements NetworkDiscovery.Host {
             if (mcpReply != null && value != null) value.remove("Error");
             boolean accepted = outbound != null && value != null && MobileCoordination.managed(value)
                     && identity.equals(NetworkChatHistory.identity(value)) && "".equals(value.optString("Error", null));
+            if (outbound != null) MobileDiagnostics.note(MobileJournal.Event.ORBIT_MESSAGE,
+                    accepted ? MobileJournal.Status.OK : MobileJournal.Status.FAILED);
             var changes = syncHistory(profile, value, body == null, accepted ? outbound : null);
             ui.post(() -> {
                 if (previous != revision) {
@@ -365,6 +377,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
                 else reading = false;
                 if (settings != null) server = settings;
                 if (value == null || !value.has("Room")) {
+                    MobileDiagnostics.note(MobileJournal.Event.NETWORK_ERROR, MobileJournal.Status.INVALID);
                     failed = true;
                     ready = false;
                     mcp.sync();
@@ -378,6 +391,7 @@ final class NetworkSession implements NetworkDiscovery.Host {
                     return;
                 }
                 latest = value;
+                if (!ready) MobileDiagnostics.note(MobileJournal.Event.NETWORK_READY);
                 ready = true;
                 failed = false;
                 mcp.sync();

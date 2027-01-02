@@ -91,6 +91,7 @@ sealed partial class OrbitSession
 
         void Select(SettingsGroup group)
         {
+            if (OrbitDiagnostics.Enabled) OrbitDiagnostics.Record("settings",group.ToString().ToLowerInvariant());
             settingsGroup = group;
             foreach (var section in sections)
             {

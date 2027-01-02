@@ -28,6 +28,7 @@ sealed partial class OrbitSession
     void OpenGameConsole()
     {
         if (exiting || !OrbitComponents.Desktop) return;
+        OrbitDiagnostics.Record("game","open");
         CloseDockPicker();
         nint anchor = Native.GetForegroundWindow();
         HideLauncherImmediately();

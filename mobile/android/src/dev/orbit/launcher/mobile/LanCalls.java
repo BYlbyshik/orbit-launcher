@@ -232,12 +232,15 @@ final class LanCalls implements AutoCloseable {
 
     private void dial(String conversation) {
         if (closed || !foreground || current != null) return;
+        MobileDiagnostics.note(MobileJournal.Event.DIAL_LOCAL, MobileJournal.Status.START);
         LanGroup room;
         try { room = network.group(conversation); }
         catch (Exception failure) { room = null; }
         String problem = conversation.startsWith(LanGroup.PREFIX) ? groupProblem(room) :
                 network.callContact(conversation) == null ? "Проверьте, что участник есть в контактах и не заблокирован." : "";
         if (!network.listening() || !problem.isEmpty()) {
+            MobileDiagnostics.note(MobileJournal.Event.DIAL_LOCAL, network.listening() ?
+                    MobileJournal.Status.DENIED : MobileJournal.Status.OFFLINE);
             feedback = !problem.isEmpty() ? problem : "Нет локального подключения. Проверьте Wi-Fi или VPN на телефоне.";
             show();
             return;
@@ -360,6 +363,7 @@ final class LanCalls implements AutoCloseable {
     }
 
     private void acceptReady(Session session) {
+        MobileDiagnostics.note(MobileJournal.Event.CALL_ANSWER);
         if (session.room != null) {
             joinGroup(session, false);
             return;
@@ -444,6 +448,7 @@ final class LanCalls implements AutoCloseable {
     }
 
     private void invite(Session session, LanCallSignal signal) {
+        MobileDiagnostics.note(MobileJournal.Event.INCOMING_CALL);
         if ((!foreground && session == null && !availableInBackground()) || ended.contains(inviteKey(signal.peer, signal.group, signal.session))) return;
         if (session == null) {
             LanGroup room;
@@ -607,6 +612,7 @@ final class LanCalls implements AutoCloseable {
                 break;
             case "connected":
                 if (reported != link.revision || link.phase == Phase.REPAIRING && link.waitingAnswer) return;
+                MobileDiagnostics.note(MobileJournal.Event.CALL_CONNECTED);
                 if (!session.everConnected) session.connectedAt = now();
                 if (session.joins != null) session.joins.connected(now());
                 link.established = session.everConnected = true;
@@ -687,6 +693,7 @@ final class LanCalls implements AutoCloseable {
     private boolean offersRepair(String peer) { return network.id().compareTo(peer) < 0; }
 
     private void beginRepair(Link link) {
+        MobileDiagnostics.note(MobileJournal.Event.CALL_REPAIR, MobileJournal.Status.START);
         if (link.phase == Phase.REPAIRING) return;
         link.phase = Phase.REPAIRING;
         link.speaking = false;
@@ -811,6 +818,7 @@ final class LanCalls implements AutoCloseable {
     }
 
     private void failed(Session session, Link link) {
+        MobileDiagnostics.note(MobileJournal.Event.CALL_MEDIA, MobileJournal.Status.FAILED);
         if (session.room == null)
             finish(link.established ? "Не удалось восстановить звонок." : "Не удалось связаться с собеседником.", true);
         else {
@@ -838,6 +846,7 @@ final class LanCalls implements AutoCloseable {
     }
 
     private void toggleCamera(Session session) {
+        MobileDiagnostics.note(MobileJournal.Event.CAMERA_TOGGLE);
         if (session.camera) {
             stopCamera(session);
             paint();
@@ -864,6 +873,7 @@ final class LanCalls implements AutoCloseable {
     }
 
     private void toggleScreen(Session session) {
+        MobileDiagnostics.note(MobileJournal.Event.SHARE_TOGGLE);
         if (session.projection != null) { stopScreen(session); return; }
         if (session.screenPrompt || !foreground || session.links.values().stream().noneMatch(link -> link.phase == Phase.CONNECTED)) return;
         session.screenPrompt = true;
@@ -1166,6 +1176,8 @@ final class LanCalls implements AutoCloseable {
     private void finish(String message, boolean notify) {
         var session = current;
         if (session == null) return;
+        MobileDiagnostics.note(MobileJournal.Event.CALL_ENDED, session.everConnected ?
+                MobileJournal.Status.CLOSED : MobileJournal.Status.CANCELLED);
         current = null;
         remember(ended, inviteKey(session.caller, session.group(), session.id));
         ui.removeCallbacks(tick);

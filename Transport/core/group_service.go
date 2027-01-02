@@ -75,6 +75,7 @@ type groupPending struct {
 	Local, Remote, Capable                           bool
 }
 type groupView struct {
+	Diagnostics []diagnosticRecord `json:",omitempty"`
 	AvatarData string `json:",omitempty"`
 	Directory                                        []directoryEntry
 	DirectoryReady                                   bool
@@ -96,6 +97,7 @@ type groupView struct {
 	Pending                                          *groupPending
 }
 type groupService struct {
+	diagnostics nativeDiagnostics
 	coordinator                     *roomCoordinator
 	mcp                             groupMCP
 	mcpAPI                          *orbitMCPServer
@@ -115,6 +117,7 @@ type groupService struct {
 }
 
 type groupPeer struct {
+	diagnosticVerification bool
 	avatar peerAvatar
 	reconnecting bool
 	vpnRequestState
@@ -185,6 +188,7 @@ func (g *groupService) modeMatches(c groupCard, local string) bool {
 	if c.Extended == (local != "") {
 		return true
 	}
+	g.diagnostics.add(diagCoordModeMismatch)
 	g.issue = "Разные режимы. Выберите на обоих ПК «Через интернет» со STUN или «По локальной сети» и обменяйтесь новыми кодами."
 	return false
 }
@@ -456,6 +460,7 @@ func (g *groupService) compatibleReplacing(c groupCard, replaces string) bool {
 
 func (g *groupService) startPeer(r groupRequest) bool {
 	if g.pending != nil {
+		g.diagnostics.add(diagOg3Busy)
 		return false
 	}
 	recovery := r.Action == "recover"
@@ -479,6 +484,7 @@ func (g *groupService) startPeer(r groupRequest) bool {
 	// Existing connections keep their sockets until the user reconnects.
 	route, err := loadDirectRoute(g.folder)
 	if err != nil {
+		g.diagnostics.add(diagOg3RouteFailed)
 		g.issue = err.Error()
 		return false
 	}
@@ -498,6 +504,7 @@ func (g *groupService) startPeer(r groupRequest) bool {
 		var ok bool
 		card, ok = readGroupCard(r.Code, true)
 		if !ok || (r.Peer != "" && card.Sender.ID != r.Peer) || (card.Target != "" && card.Target != g.profile.Self.ID) {
+			g.diagnostics.add(diagOg3Invalid)
 			g.issue = errInvalidCard.Error()
 			return false
 		}
@@ -587,6 +594,7 @@ func (g *groupService) startPeer(r groupRequest) bool {
 		return false
 	}
 	p := &groupPeer{id: unique(12), expected: r.Peer, expectedSlot: slot, engine: newEngine(unique(8)), born: time.Now(), remote: id}
+	p.engine.diagnostics = &g.diagnostics
 	p.recovery, p.replaces = recovery, replaces
 	if g.profile.Auth == nil && !g.newKey() {
 		if g.joining {
@@ -603,7 +611,16 @@ func (g *groupService) startPeer(r groupRequest) bool {
 	p.membersOnly = membersOnly || card.MembersOnly
 	cfg := g.profile.config(r.Action == "answer")
 	cfg.route = route
+	if recovery {
+		g.diagnostics.add(diagOg3Recover)
+	}
+	if r.Action == "answer" {
+		g.diagnostics.add(diagOg3Answer)
+	} else {
+		g.diagnostics.add(diagOg3Offer)
+	}
 	if err := p.engine.command(r.Action, cfg, msg); err != nil {
+		g.diagnostics.add(diagOg3Failed)
 		g.issue = commandIssue(r.Action, err)
 		if g.joining {
 			g.profile = groupProfile{}
@@ -626,22 +643,37 @@ func (g *groupService) action(r groupRequest) bool {
 	if p := g.pending; p != nil && p.coordinated {
 		switch r.Action {
 		case "finish", "confirm", "allow", "allow-chat", "allow-vpn", "cancel":
+			g.diagnostics.add(diagOg3Busy)
 			return false
 		}
 	}
 	return g.applyAction(r)
 }
 
-func (g *groupService) applyAction(r groupRequest) bool {
+func (g *groupService) applyAction(r groupRequest) (accepted bool) {
 	if strings.HasPrefix(r.Action, "avatar-") {
 		g.avatarAction(r)
 		return true // stale background polls must not clear, or replace, the user's last error
+	}
+	switch r.Action {
+	case "offer", "offer-member", "answer", "finish", "confirm", "allow", "allow-chat", "allow-vpn", "recover":
+		defer func() {
+			if accepted {
+				return
+			}
+			if g.profile.revoked() || g.issue == groupDenied || g.issue == groupRenew {
+				g.diagnostics.add(diagOg3Denied)
+			} else {
+				g.diagnostics.add(diagOg3Rejected)
+			}
+		}()
 	}
 	if g.broken || g.closed || r.Room != g.profile.Room {
 		return false
 	}
 	g.issue = ""
 	if !validGroupStun(r.Stun) {
+		g.diagnostics.add(diagCoordInvalid)
 		g.issue = "Укажите адрес своей службы STUN в формате stun:имя:порт или отключите STUN."
 		return false
 	}
@@ -677,10 +709,12 @@ func (g *groupService) applyAction(r groupRequest) bool {
 		}
 		c, ok := readGroupCard(r.Code, false)
 		if !ok {
+			g.diagnostics.add(diagOg3Invalid)
 			g.issue = errInvalidCard.Error()
 			return false
 		}
 		if c.Room != g.profile.Room || (r.Peer != "" && r.Peer != c.Sender.ID) || (p.expected != "" && p.expected != c.Sender.ID) || (p.expectedSlot != 0 && p.expectedSlot != c.Sender.Slot) {
+			g.diagnostics.add(diagOg3Mismatch)
 			g.issue = errWrongOffer.Error()
 			return false
 		}
@@ -698,6 +732,7 @@ func (g *groupService) applyAction(r groupRequest) bool {
 			return false
 		}
 		if err := p.engine.command("finish", Config{}, c.Code); err != nil {
+			g.diagnostics.add(diagOg3Failed)
 			g.issue = commandIssue("finish", err)
 			return false
 		}
@@ -722,6 +757,7 @@ func (g *groupService) applyAction(r groupRequest) bool {
 		if g.pending == nil || g.pending.id != r.Ticket {
 			return false
 		}
+		g.diagnostics.add(diagOg3Cancelled)
 		g.drop(g.pending)
 		return true
 	case "allow", "allow-chat", "allow-vpn":
@@ -737,6 +773,7 @@ func (g *groupService) applyAction(r groupRequest) bool {
 		}
 		p.access = r.Action
 		p.mine = true
+		g.diagnostics.add(diagOg3Allowed)
 		g.consent(p)
 		return true
 	case "chat-proof":
@@ -780,6 +817,11 @@ func (g *groupService) applyAction(r groupRequest) bool {
 			if !g.save(g.profile.withVPN(r.Peer, on)) {
 				return false
 			}
+			if on {
+				g.diagnostics.add(diagVpnAllowed)
+			} else {
+				g.diagnostics.add(diagVpnDenied)
+			}
 			if p != nil {
 				g.publishVPN(p)
 			}
@@ -792,6 +834,9 @@ func (g *groupService) applyAction(r groupRequest) bool {
 			g.drop(p)
 		}
 		if r.Action == "disconnect" {
+			if p != nil {
+				g.diagnostics.add(diagPeerDisconnect)
+			}
 			if g.coordinator != nil {
 				g.coordinator.paused[r.Peer] = true
 			}
@@ -873,6 +918,7 @@ func (g *groupService) serve(w http.ResponseWriter, r *http.Request) {
 	state := g.view()
 	g.takeAvatar(&state, input)
 	g.mcpAPIToken(&state, input.Action)
+	state.Diagnostics = g.diagnostics.drain()
 	g.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(state)

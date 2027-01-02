@@ -55,7 +55,11 @@ func (p *panel) contactHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(pack(contactError(errors.New("Проверьте параметры подключения."))))
 		return
 	}
-	w.Write(pack(p.contactAction(r.Context(), req)))
+	reply := p.contactAction(r.Context(), req)
+	w.Write(pack(struct {
+		contactStatus
+		Diagnostics []diagnosticRecord `json:",omitempty"`
+	}{reply, p.contactDiagnostics.drain()}))
 }
 
 func (p *panel) contactAction(ctx context.Context, r contactRequest) contactStatus {
@@ -69,13 +73,16 @@ func (p *panel) contactAction(ctx context.Context, r contactRequest) contactStat
 		off.Key = base64.StdEncoding.EncodeToString(sk.PublicKey().Bytes())
 		return off
 	case "check":
+		p.contactDiagnostics.add(diagCoordStart)
 		server, err := contactOrigin(r.Server)
 		if err != nil {
+			p.contactDiagnostics.add(diagCoordInvalid)
 			return contactError(err)
 		}
 		client := contactClient()
 		defer client.CloseIdleConnections()
-		if err := contactHealth(ctx, client, server); err != nil {
+		if err := contactHealth(p.contactDiagnostics.context(ctx), client, server); err != nil {
+			p.contactDiagnostics.connectionError(err)
 			return contactError(err)
 		}
 		off.Detail = "Координатор Orbit доступен."
@@ -94,6 +101,7 @@ func (p *panel) contactAction(ctx context.Context, r contactRequest) contactStat
 		return off
 	case "stop":
 		if p.contact != nil {
+			p.contactDiagnostics.add(diagDirectStop)
 			p.cancelContactLocked()
 			p.command("stop", Config{}, "")
 		}
@@ -101,10 +109,12 @@ func (p *panel) contactAction(ctx context.Context, r contactRequest) contactStat
 	case "connect":
 		server, err := contactOrigin(r.Server)
 		if err != nil {
+			p.contactDiagnostics.add(diagCoordInvalid)
 			return contactError(err)
 		}
 		pair, err := contactKeys(r)
 		if err != nil {
+			p.contactDiagnostics.add(diagCoordRejected)
 			return contactError(err)
 		}
 		cfg := Config{Mode: "direct-rtc", Compact: true}
@@ -127,7 +137,7 @@ func (p *panel) contactAction(ctx context.Context, r contactRequest) contactStat
 			return contactError(errors.New("Сначала завершите текущее прямое соединение."))
 		}
 		status := contactStatus{OK: true, Phase: "waiting", Peer: r.Peer, Detail: "Проверяем координатор…"}
-		own, cancel := context.WithCancel(context.Background())
+		own, cancel := context.WithCancel(p.contactDiagnostics.context(context.Background()))
 		c := &contactLink{panel: p, ctx: own, cancel: cancel, server: server, pair: pair, cfg: cfg, client: contactClient(), seen: make(contactHistory), status: status}
 		p.contact = c
 		go c.run()

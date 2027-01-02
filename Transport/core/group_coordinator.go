@@ -52,10 +52,12 @@ func (g *groupService) lostRoomPath(id string, now time.Time) {
 		return // Never shorten a server cooldown.
 	}
 	c.next[id] = now.Add(roomLostLANWait)
+	g.diagnostics.add(diagRecoveryScheduled)
 }
 
 func (g *groupService) stopCoordinator() {
 	if c := g.coordinator; c != nil {
+		g.diagnostics.add(diagCoordOff)
 		g.coordinator = nil
 		for _, a := range c.attempts {
 			a.stop()
@@ -71,10 +73,12 @@ func (g *groupService) configureCoordinator(r groupRequest) bool {
 	}
 	origin, err := contactOrigin(r.Code)
 	if err != nil {
+		g.diagnostics.add(diagCoordInvalid)
 		g.issue = errContactURL.Error()
 		return false
 	}
 	if g.joining || g.profile.Room == "" || g.profile.revoked() || len(r.Paused) > groupMax {
+		g.diagnostics.add(diagCoordRejected)
 		return false
 	}
 	paused := make(map[string]bool)
@@ -90,10 +94,12 @@ func (g *groupService) configureCoordinator(r groupRequest) bool {
 		c = &roomCoordinator{server: origin, room: r.Room, client: contactClient(),
 			next: make(map[string]time.Time), attempts: make(map[string]*roomAttempt)}
 		g.coordinator = c
+		g.diagnostics.add(diagCoordOn)
 	}
 	c.paused = paused
 	for id, a := range c.attempts {
 		if paused[id] {
+			g.diagnostics.add(diagCoordCancelled)
 			a.stop()
 		}
 	}
@@ -152,15 +158,17 @@ func (g *groupService) pollCoordinator(now time.Time) string {
 		due, ok := c.next[id]
 		if !ok {
 			c.next[id] = now.Add(roomInitialLANWait)
+			g.diagnostics.add(diagRecoveryWait)
 			continue
 		}
 		if now.Before(due) || c.attempts[id] != nil || len(c.attempts) >= 4 {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 85*time.Second)
+		ctx, cancel := context.WithTimeout(g.diagnostics.context(context.Background()), 85*time.Second)
 		a := &roomAttempt{roomCoordinator: c, group: g, peer: id, ctx: ctx, cancel: cancel}
 		c.attempts[id] = a
 		c.cursor = pos + 1
+		g.diagnostics.add(diagRecoveryStarted)
 		// Profiles are replaced, not mutated, by membership transactions.
 		go a.run(g.profile, g.key)
 	}
@@ -185,6 +193,10 @@ func (a *roomAttempt) run(profile groupProfile, key ed25519.PrivateKey) {
 	defer g.mu.Unlock()
 	if a.attempts[a.peer] != a {
 		return
+	}
+	if err != nil {
+		g.diagnostics.connectionError(err)
+		g.diagnostics.add(diagRecoveryFailed)
 	}
 	a.stop()
 	if !a.eligible(g, a.peer) {
@@ -211,10 +223,15 @@ func (a *roomAttempt) run(profile groupProfile, key ed25519.PrivateKey) {
 // proves liveness before we send an offer. Then use exactly the same targeted
 // recovery, code checks and bilateral permissions as a manual reconnect.
 func (a *roomAttempt) exchange(profile groupProfile, key ed25519.PrivateKey) error {
+	a.group.diagnostics.add(diagCoordWait)
 	pair, err := groupMailbox(a.ctx, a.client, a.server, profile, key, a.peer)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			a.group.diagnostics.add(diagCoordNoContact)
+		}
 		return err
 	}
+	a.group.diagnostics.add(diagCoordMatch)
 	intro, cancel := context.WithTimeout(a.ctx, 18*time.Second)
 	defer cancel()
 	link := &contactLink{ctx: intro, client: a.client, server: a.server, pair: pair,

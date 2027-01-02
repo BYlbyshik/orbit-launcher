@@ -424,6 +424,7 @@ final class LanChatOptions {
         if (activity.directAvailable) menu.add("Координация", OrbitSymbol.NETWORK, () -> server(null));
         menu.add("Оформление", OrbitSymbol.LOOK, activity::showAppearance);
         menu.add("Обновления", OrbitSymbol.UPDATE, activity::showUpdates);
+        menu.add("Диагностика", OrbitSymbol.FILE, activity::showDiagnostics);
 
         String id = messenger.id();
         var fingerprint = activity.column();

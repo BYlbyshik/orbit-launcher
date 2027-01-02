@@ -70,6 +70,29 @@ static class Program
         try
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            if (regular)
+            {
+                OrbitDiagnostics.Start(Path.Combine(Catalog.Data, "Diagnostics"),
+                    OrbitComponents.TransportOnly ? "messenger" : OrbitComponents.Transport ? "complete" : "launcher");
+                OrbitDiagnostics.Record("app","launch", args is [LoginStartup.LoginArgument] ? "login" :
+                    messenger ? "messenger" : launcher ? "launcher" : "normal");
+                AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+                {
+                    if (e.ExceptionObject is Exception error) OrbitDiagnostics.Failure("app","unhandled",error);
+                    OrbitDiagnostics.Current?.Flush();
+                };
+                // Record only control categories inside Orbit. No text, key values, screen
+                // coordinates, element names, window captions or other processes.
+                EventManager.RegisterClassHandler(typeof(System.Windows.Controls.Primitives.ButtonBase),
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent,
+                    new RoutedEventHandler((sender, _) => OrbitDiagnostics.Record("ui",
+                        sender is System.Windows.Controls.Primitives.ToggleButton ? "toggle" : "button")), true);
+                EventManager.RegisterClassHandler(typeof(MenuItem), MenuItem.ClickEvent,
+                    new RoutedEventHandler((sender, e) =>
+                    {
+                        if (ReferenceEquals(sender, e.OriginalSource)) OrbitDiagnostics.Record("ui","menu-item");
+                    }), true);
+            }
             MenuTheme.Install(app);
             if (mobilePreview) Catalog.UseMobilePreviewProfile();
             else if (gamePreview) Catalog.UseGamePreviewProfile();
@@ -107,6 +130,7 @@ static class Program
         }
         finally
         {
+            if (regular) OrbitDiagnostics.Stop();
             if (first) instance.ReleaseMutex();
         }
     }
@@ -667,6 +691,8 @@ sealed partial class OrbitSession : IDisposable
     void SetDockVisible(bool show, bool immediate = false)
     {
         if (otherDock) { show = false; immediate = true; }
+        if (show != dockWanted) OrbitDiagnostics.Record("dock",show ? "show" : "hide",
+            fullscreenPeek ? "game" : immediate ? "immediate" : "desktop");
         if (!show) CloseDockPicker();
         if (dock.Content is UIElement surface) surface.IsHitTestVisible = show;
         if (immediate)
@@ -846,6 +872,8 @@ sealed partial class OrbitSession : IDisposable
             return;
         }
         if (!CanShowLauncher(tab, fromWin, launcher.IsVisible && !dismissing)) return;
+        OrbitDiagnostics.Record("ui",tab == "Настройки" ? "settings" : "launcher",
+            fromWin ? "win" : pullDistance > 0 ? "pull" : "open");
         CloseDockPicker();
         RefreshFullscreen();
         bool needsBuild = builtPage != tab || query.Length != 0;
@@ -951,6 +979,7 @@ sealed partial class OrbitSession : IDisposable
             return;
         }
         if (dismissing) return;
+        OrbitDiagnostics.Record("ui","launcher","hide");
         dismissing = true;
         int transition = ++launcherMotion;
         chrome.IsHitTestVisible = false;
@@ -987,6 +1016,7 @@ sealed partial class OrbitSession : IDisposable
         fullscreenPeek = false;
         if (launcher.IsVisible)
         {
+            if (!dismissing) OrbitDiagnostics.Record("ui","launcher","hide-now");
             ++launcherMotion;
             dismissing = false;
             launcher.Hide();
@@ -1695,6 +1725,7 @@ sealed partial class OrbitSession : IDisposable
             }
             case SettingsGroup.System:
             {
+                if (!desktopPreview) panel.Children.Add(DiagnosticsCard());
                 if (!desktopPreview) Section("Запуск вместе с Windows", "Orbit открывается при входе в вашу учётную запись.",
                         StartupControl());
                 if (OrbitComponents.Desktop)

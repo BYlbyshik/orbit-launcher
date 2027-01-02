@@ -100,6 +100,7 @@ sealed partial class OrbitSession
         Action<string>? launchError = null, bool runningOnly = false, Func<bool>? allowed = null, bool fromConsole = false)
     {
         if (allowed?.Invoke() == false) return WindowActivation.Unavailable;
+        OrbitDiagnostics.Record("dock","activate",fromConsole ? "console" : runningOnly ? "running" : "open");
         // A Steam URI can be pinned independently of the console. Prefer the
         // confirmed process, including during a window recreation gap.
         if (!fromConsole && group == null && selected == null && !runningOnly &&
@@ -142,6 +143,7 @@ sealed partial class OrbitSession
             if (!Current()) return WindowActivation.Unavailable;
             if (restored is { } result)
             {
+                if (OrbitDiagnostics.Enabled) OrbitDiagnostics.Record("dock","restore",result.ToString().ToLowerInvariant());
                 if (result != WindowActivation.Foreground) ReportActivation(item, result, launchError);
                 RefreshRunningDock();
                 return result;
@@ -160,10 +162,12 @@ sealed partial class OrbitSession
                 Catalog.Launch(item);
                 return true;
             });
+            OrbitDiagnostics.Record("dock","launch",launched ? "ok" : "cancelled");
             return launched ? WindowActivation.Foreground : WindowActivation.Unavailable;
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
         {
+            OrbitDiagnostics.Failure("dock","launch",ex);
             if (!Current()) return WindowActivation.Unavailable;
             string message = "Не удалось открыть «" + item.Name + "». " + ex.Message;
             if (launchError is not null) launchError(message);

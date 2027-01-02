@@ -131,6 +131,22 @@ sealed partial class NetworkCoordination : IDisposable
     internal bool AutoBusy => startingPeer!="" || current!=null;
     string startingPeer="";
     internal enum CheckPhase { Off, Token, Telegram, Webhook, Profile, Inbox }
+    static string DiagnosticPhase(CheckPhase phase) => phase switch
+    {
+        CheckPhase.Token => "format", CheckPhase.Telegram => "get-me", CheckPhase.Webhook => "webhook",
+        CheckPhase.Profile => "profile", CheckPhase.Inbox => "inbox", _ => "off"
+    };
+    static void RecordBotFailure(string action,Exception error)
+    {
+        if (error is NetworkBotException botError)
+            OrbitDiagnostics.Record("bot",action,botError.DiagnosticReason,botError.DiagnosticStatus);
+        else OrbitDiagnostics.Failure("bot",action,error);
+    }
+
+    static string DiagnosticSignal(string kind) => kind switch
+    {
+        "offer" => "offer", "answer" => "answer", "compare" => "compare", "knock" => "knock", _ => "other"
+    };
     internal sealed record BotCheck(CheckPhase Phase, string Title, string Detail, string Route,
         long Started, bool Failed=false, long RetryAt=0);
     internal BotCheck Check { get; private set; }=new(CheckPhase.Off,"","","",0);
@@ -147,6 +163,8 @@ sealed partial class NetworkCoordination : IDisposable
     {
         if (closed || (Check.Phase==phase && Check.Title==title && Check.Detail==detail &&
             Check.Failed==failed && Check.RetryAt==retryAt && Check.Route==Proxy.Title)) return;
+        if (phase != Check.Phase || failed != Check.Failed)
+            OrbitDiagnostics.Record("bot",DiagnosticPhase(phase),failed ? "failed" : phase == CheckPhase.Inbox ? "enabled" : "start");
         Check=new(phase,title,detail,Proxy.Title,Now,failed,retryAt);
         RecoveryChanged?.Invoke();
     }
@@ -209,6 +227,7 @@ sealed partial class NetworkCoordination : IDisposable
     internal void NetworkRestored()
     {
         if (closed || lifetime is null || state.Revoked || !profile.Enabled || !profile.Fits(state)) return;
+        OrbitDiagnostics.Record("bot","network","restored");
         recentOutage=Now+60;
         wakeVerify?.Cancel();
         wakePoll?.Cancel();
@@ -259,6 +278,7 @@ sealed partial class NetworkCoordination : IDisposable
         try { profile.Save(folder);return true; }
         catch (Exception ex) when (ex is IOException or CryptographicException or UnauthorizedAccessException)
         {
+            OrbitDiagnostics.Failure("bot","save",ex);
             Halt();
             profile.Enabled=false;
             Failure(CheckPhase.Profile,"Не удалось сохранить защищённые настройки. Проверьте доступ к профилю Windows и свободное место.");
@@ -279,6 +299,10 @@ sealed partial class NetworkCoordination : IDisposable
         var cancel=lifetime.Token;
         string room=state.Room,self=state.Self;
         Busy=true;
+        OrbitDiagnostics.Record("bot","route",Proxy.Mode switch
+        {
+            "socks5" => "socks", "system" => "system", _ => "direct"
+        });
         Report(CheckPhase.Token,"Проверяем формат токена","Проверяем настройки на этом ПК. Запрос ещё не отправлен.");
         Show("Подключаем бота…");
         NetworkBotClient? next=null;
@@ -308,6 +332,7 @@ sealed partial class NetworkCoordination : IDisposable
                     catch (NetworkBotException ex) when (restoring && ex.Code is "network" or "protocol" or "rate")
                     {
                         if (cancel.IsCancellationRequested) return;
+                        RecordBotFailure(DiagnosticPhase(Check.Phase),ex);
                         var seconds=Math.Max(retry,Math.Clamp(ex.RetryAfter,0,86400));
                         Failure(Check.Phase,Explain(ex),seconds);
                         await Task.Delay(TimeSpan.FromSeconds(seconds),ex.Code=="rate" ? cancel : wake.Token);
@@ -346,6 +371,7 @@ sealed partial class NetworkCoordination : IDisposable
         {
             if (!cancel.IsCancellationRequested)
             {
+                RecordBotFailure(DiagnosticPhase(Check.Phase),e);
                 profile.Enabled=false;
                 if (Save()) Failure(Check.Phase,Explain(e));
             }
@@ -358,6 +384,7 @@ sealed partial class NetworkCoordination : IDisposable
     }
     internal void Disable(bool erase)
     {
+        OrbitDiagnostics.Record("bot","disable",erase ? "forgotten" : "off");
         Halt();
         profile.Enabled=false;
         if (erase)
@@ -441,6 +468,7 @@ sealed partial class NetworkCoordination : IDisposable
         if (bot is null||peer is null||!peer.Approved||!CanCoordinate||Own is not { } own||
             !CoordinationPeer.ValidId(member,24)||peer.Ticket.Length==0||Peer(member)!=null||Waiting(member)) return;
         var entry=new PendingBinding(peer.Ticket,CoordinationBinding.Create(own)){Automatic=automatic};
+        OrbitDiagnostics.Record("bot","binding",automatic ? "auto" : "manual");
         waiting.Add(member,entry);
         await ExchangeBinding(member,entry,CoordinationBinding.Parse(peer.Binding)?.Nonce??"");
     }
@@ -450,12 +478,13 @@ sealed partial class NetworkCoordination : IDisposable
         var key=entry.Key with {Ack=ack};
         GroupStatus? pending=null;
         try {pending=await command("bind",key.Encode(),member,entry.Ticket,"");}
-        catch (Exception) { }
+        catch (Exception ex) { OrbitDiagnostics.Failure("bot","binding",ex); }
         if (closed||!waiting.TryGetValue(member,out var saved)||saved!=entry) return;
         if (pending==null||pending.Error.Length>0||!profile.Fits(state)||
             !state.Members.Any(p=>p.ID==member&&p.Linked&&p.Ticket==entry.Ticket))
         {
             waiting.Remove(member);
+            OrbitDiagnostics.Record("bot","binding","link-lost");
             Show("Не удалось привязать устройство. Проверьте прямую связь.");return;
         }
         entry.Acknowledged=ack;
@@ -469,11 +498,16 @@ sealed partial class NetworkCoordination : IDisposable
         foreach (var (member,entry) in waiting.ToArray())
         {
             var match=state.Members.FirstOrDefault(m=>m.ID==member&&m.Approved&&m.Linked&&m.Ticket==entry.Ticket);
-            if (match is null||entry.Expiry<Now) {waiting.Remove(member);continue;}
+            if (match is null||entry.Expiry<Now)
+            {
+                OrbitDiagnostics.Record("bot","binding",match is null ? "link-lost" : "timeout");
+                waiting.Remove(member);continue;
+            }
             if (entry.Sending||CoordinationBinding.Parse(match.Binding) is not { } other) continue;
             if (other.Bot==Own?.Id||profile.Peers.Any(p=>p.Remote.Bot==other.Bot)||other.Key==entry.Key.Key)
             {
                 waiting.Remove(member);
+                OrbitDiagnostics.Record("bot","binding","duplicate");
                 Show("Для каждого ПК нужен отдельный бот.");continue;
             }
             // The direct host exposes only its latest binding notice. Both devices
@@ -489,6 +523,7 @@ sealed partial class NetworkCoordination : IDisposable
             profile.Peers.Add(new CoordinationPeer{Member=member,Local=entry.Key,Remote=other with {Ack=""}});
             wakePoll?.Cancel();
             if (!Save()) return;
+            OrbitDiagnostics.Record("bot","binding","confirmed");
             Show("Привязка готова · @"+other.Username);
         }
     }
@@ -562,7 +597,11 @@ sealed partial class NetworkCoordination : IDisposable
             if (p.Linked)
             {
                 bool restored=current?.Peer.Member==p.ID;
-                if (restored) {current=null;Show("Прямая связь восстановлена.");}
+                if (restored)
+                {
+                    OrbitDiagnostics.Record("bot","recovery","linked");
+                    current=null;Show("Прямая связь восстановлена.");
+                }
                 if (linked.Add(p.ID))
                 {
                     bool exchanged=lastSignal.ContainsKey(p.ID);
@@ -595,11 +634,16 @@ sealed partial class NetworkCoordination : IDisposable
                 }
                 if (received.Count!=0) {await Task.Delay(250,cancel); continue;}
                 if (!checkingInbox && !Check.Failed)
+                {
+                    OrbitDiagnostics.Record("bot","poll","start");
                     Report(CheckPhase.Inbox,"Приём сигналов · getUpdates","Токен и webhook проверены. Ждём первый ответ Telegram.");
+                }
+                bool firstPoll = !checkingInbox;
                 checkingInbox=true;
                 var messages=await client.PollAsync(ids,wake.Token);
                 if (cancel.IsCancellationRequested) return;
                 bool recovered=Check.Failed;
+                if (firstPoll || recovered) OrbitDiagnostics.Record("bot","poll",recovered ? "restored" : "active");
                 Report(CheckPhase.Inbox,"Приём сигналов работает","Telegram отвечает на запросы входящих сигналов.");
                 if (interrupted)
                 {
@@ -615,6 +659,7 @@ sealed partial class NetworkCoordination : IDisposable
             catch (Exception e)
             {
                 if (cancel.IsCancellationRequested) return;
+                RecordBotFailure("poll",e);
                 if (e is NetworkBotException {Code:"conflict"} && recentOutage>=Now && lastConflictRetry+120<=Now)
                 {
                     // After a Wi-Fi handover the old getUpdates request can still
@@ -681,6 +726,7 @@ sealed partial class NetworkCoordination : IDisposable
         try
         {
             await client.SendAsync(target,text,wake.Token);
+            OrbitDiagnostics.Record("bot","sent",DiagnosticSignal(kind));
             if (!wake.IsCancellationRequested && Authorized(p) && !linked.Contains(p.Member))
                 Step(p,kind switch
                 {
@@ -719,6 +765,7 @@ sealed partial class NetworkCoordination : IDisposable
             return;
         }
         current=new(p,run,pending.Ticket,Now+150);
+        OrbitDiagnostics.Record("bot","recovery",offer==null ? "offer" : "answer");
         Step(p,offer==null?"Готовим приглашение для передачи через Telegram.":"Получили приглашение друга. Готовим ответ.");
         Show("Ищем прямой путь · @"+p.Remote.Username);
     }
@@ -737,6 +784,7 @@ sealed partial class NetworkCoordination : IDisposable
         if (!Save()) return;
         if (signal.Kind=="text") {ReceiveText(p,signal);return;}
         if (linked.Contains(p.Member)||visit!=null) return;
+        OrbitDiagnostics.Record("bot","received",DiagnosticSignal(signal.Kind));
         lastSignal[p.Member]=Now;
         RecoveryChanged?.Invoke();
         bool lead=p.IsLeader(profile.Self);
@@ -870,6 +918,10 @@ sealed partial class NetworkCoordination : IDisposable
                 expiring.ProgressUntil<Now ||
                 !Authorized(expiring.Peer) || !profile.Peers.Contains(expiring.Peer)))
             {
+                OrbitDiagnostics.Record("bot","recovery",expiring.Stale ? "network-changed" :
+                    !Authorized(expiring.Peer) || !profile.Peers.Contains(expiring.Peer) ? "denied" :
+                    !expiring.CardSent ? "prepare-timeout" : expiring.ProofSent ? "verify-timeout" :
+                    expiring.Finished || !expiring.Peer.IsLeader(profile.Self) ? "direct-timeout" : "answer-timeout");
                 string reason=expiring.Stale ? "Сеть изменилась. Проверим доступные пути заново." :
                     !expiring.CardSent ? "Не удалось подготовить данные соединения на этом ПК." :
                     expiring.ProofSent ? "Не завершена сверка. Проверьте приём сигналов у обоих ботов." :
@@ -943,6 +995,7 @@ sealed partial class NetworkCoordination : IDisposable
                 if (!a.ProofSent || a.Proof==null) return;
                 if (a.Proof!=stage.Verify)
                 {
+                    OrbitDiagnostics.Record("bot","recovery","proof-mismatch");
                     a.Peer.Paused=true;
                     Save();
                     await CancelAttempt(a);
@@ -966,6 +1019,7 @@ sealed partial class NetworkCoordination : IDisposable
         catch (Exception ex)
         {
             if (cancel.IsCancellationRequested) return;
+            if (ex is not OperationCanceledException) RecordBotFailure("recovery",ex);
             if (ex is NetworkBotException issue && issue.Code is not ("blocked" or "recipient"))
             {
                 nextSend=Math.Max(nextSend,Now+Math.Clamp(issue.RetryAfter,8,86400));

@@ -120,7 +120,10 @@ sealed partial class LocalMessenger
     }
 }
 
-internal sealed record ContactReply(bool OK, string? Key, string? Phase, string? Detail, string? Peer, string? Platform);
+internal sealed record ContactReply(bool OK, string? Key, string? Phase, string? Detail, string? Peer, string? Platform)
+{
+    public OrbitDiagnostics.Signal[]? Diagnostics { get; set; }
+}
 internal static class ContactControl
 {
     // Private IPC to the embedded process only. Neither WebView nor the rendezvous server receives this request.
@@ -140,12 +143,16 @@ internal static class ContactControl
             if (response.IsSuccessStatusCode &&
                 await response.Content.ReadFromJsonAsync<ContactReply>(cancellationToken: token).ConfigureAwait(false) is { } reply)
             {
+                OrbitDiagnostics.FromTransport(reply.Diagnostics);
+                reply.Diagnostics = null;
                 if (reply.OK) return reply;
+                OrbitDiagnostics.Record("contact","request","rejected");
                 throw new InvalidOperationException(reply.Detail ?? "Проверьте адрес координатора и соединение.");
             }
+            OrbitDiagnostics.Record("contact","ipc","invalid",(int)response.StatusCode);
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
-        { token.ThrowIfCancellationRequested(); }
+        { OrbitDiagnostics.Failure("contact","ipc",ex); token.ThrowIfCancellationRequested(); }
         throw new InvalidOperationException("Сетевой модуль Orbit недоступен. Перезапустите Orbit и повторите попытку.");
     }
 }

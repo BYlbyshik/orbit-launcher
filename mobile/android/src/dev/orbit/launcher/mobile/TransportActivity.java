@@ -27,6 +27,7 @@ public class TransportActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        MobileDiagnostics.init(this);
         controller = new TransportController(this, null);
         controller.initialize(null);
     }

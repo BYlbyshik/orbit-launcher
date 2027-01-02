@@ -235,6 +235,8 @@ final class MobileBotClient implements AutoCloseable {
 
     // Only return a safe error code. Paths contain tokens and Telegram may
     // echo message content or a webhook URL in its diagnostic fields.
+    static volatile java.util.function.BiConsumer<String,String> diagnostic;
+
     private Object request(String method, JSONObject payload) throws Failure {
         check(false);
         long remaining = retry.get() - now();
@@ -252,11 +254,20 @@ final class MobileBotClient implements AutoCloseable {
             }
             Object result = root.opt("result");
             if (!(result instanceof JSONObject || result instanceof JSONArray)) throw new Failure("protocol");
+            var sink = diagnostic;
+            if (sink != null && !"getUpdates".equals(method)) sink.accept(method, "ok");
             return result;
-        } catch (Failure e) { throw e; }
+        } catch (Failure e) {
+            var sink = diagnostic;
+            if (sink != null) sink.accept(method, e.code);
+            throw e;
+        }
         catch (Exception e) {
             check(false);
-            throw new Failure(e instanceof java.net.SocketTimeoutException ? "timeout" : "network");
+            String code = e instanceof java.net.SocketTimeoutException ? "timeout" : "network";
+            var sink = diagnostic;
+            if (sink != null) sink.accept(method, code);
+            throw new Failure(code);
         }
     }
 

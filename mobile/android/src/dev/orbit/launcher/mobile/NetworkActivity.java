@@ -70,6 +70,8 @@ public final class NetworkActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        MobileDiagnostics.init(this);
+        MobileDiagnostics.note(MobileJournal.Event.NETWORK_SCREEN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         root = vertical();
         backdrop = new FrameLayout(this);
@@ -638,6 +640,7 @@ public final class NetworkActivity extends Activity {
             first.addView(row(button("Создать сеть", true, () -> navigate("create")),
                     button("Войти по коду", false, () -> navigate("join"))));
             first.addView(button("Координация", false, () -> navigate("coordination")));
+            first.addView(button("Диагностика", false, () -> MobileDiagnostics.show(this)));
             body.addView(first);
             body.addView(hint("После сверки собеседники появятся в «Чатах». VPN каждый включает отдельно."));
             return;
@@ -1133,7 +1136,10 @@ public final class NetworkActivity extends Activity {
         }));
         card.addView(button("Назад",false,() -> navigate("home")));
         body.addView(card);
-        if (edit) body.addView(danger("Выйти из сети",this::leave));
+        if (edit) {
+            body.addView(button("Диагностика", false, () -> MobileDiagnostics.show(this)));
+            body.addView(danger("Выйти из сети",this::leave));
+        }
     }
 
     private static String clean(String value) {
@@ -1354,6 +1360,7 @@ public final class NetworkActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode,resultCode,data);
+        if (MobileDiagnostics.result(this, requestCode, resultCode, data)) return;
         if (requestCode != VPN) return;
         var grant = waiting;
         waiting = null;

@@ -132,6 +132,7 @@ final class MobileUpdates implements AutoCloseable {
 
     private void check(boolean manual) {
         if (busy || closed) return;
+        MobileDiagnostics.note(MobileJournal.Event.UPDATE_CHECK, MobileJournal.Status.START);
         busy = true;
         detail = "Проверяем релизы на GitHub…";
         preferences.edit().putString("checkedVersion", version).putLong("attempt", System.currentTimeMillis()).apply();
@@ -139,6 +140,7 @@ final class MobileUpdates implements AutoCloseable {
         worker.execute(() -> {
             try {
                 MobileRelease release = latest();
+                MobileDiagnostics.note(MobileJournal.Event.UPDATE_CHECK);
                 owner.runOnUiThread(() -> {
                     if (closed) return;
                     busy = false;
@@ -151,6 +153,7 @@ final class MobileUpdates implements AutoCloseable {
                     paint();
                 });
             } catch (Exception failure) {
+                MobileDiagnostics.failure(MobileJournal.Event.UPDATE_CHECK, failure);
                 failed("Не удалось проверить GitHub. Проверьте сеть и повторите позже.");
             }
         });
@@ -263,6 +266,7 @@ final class MobileUpdates implements AutoCloseable {
 
     private void download() {
         if (closed || busy || next == null) return;
+        MobileDiagnostics.note(MobileJournal.Event.UPDATE_DOWNLOAD, MobileJournal.Status.START);
         MobileRelease target = next;
         busy = true;
         ready = false;
@@ -282,6 +286,7 @@ final class MobileUpdates implements AutoCloseable {
                 } finally { http.disconnect(); }
                 verifyPackage(partial, target);
                 if (closed || !partial.renameTo(MobileUpdateProvider.file(owner))) throw new IOException();
+                MobileDiagnostics.note(MobileJournal.Event.UPDATE_DOWNLOAD);
                 owner.runOnUiThread(() -> {
                     if (closed) return;
                     busy = false;
@@ -291,6 +296,7 @@ final class MobileUpdates implements AutoCloseable {
                     if (sheet == null) notice("Обновление готово. Откройте «Обновления» для установки.");
                 });
             } catch (Exception failure) {
+                MobileDiagnostics.failure(MobileJournal.Event.UPDATE_DOWNLOAD, failure);
                 failed("Не удалось скачать или проверить APK. Установка отменена.");
             } finally { if (partial != null) partial.delete(); }
         });

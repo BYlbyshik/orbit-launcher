@@ -49,6 +49,9 @@ import java.util.concurrent.Executors;
 
 import javax.net.ssl.SSLHandshakeException;
 
+import static dev.orbit.launcher.mobile.MobileJournal.Event;
+import static dev.orbit.launcher.mobile.MobileJournal.Status;
+
 public final class MainActivity extends Activity {
     static final int PAPER = Color.rgb(229, 244, 244);
     static final int MUTED = Color.rgb(150, 178, 185);
@@ -128,6 +131,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        MobileDiagnostics.init(this);
         appName = getApplicationInfo().loadLabel(getPackageManager());
         directAvailable = MobileEdition.CHAT && TransportActivity.available(this);
         appearance = new PhoneAppearance(this);
@@ -183,6 +187,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        MobileDiagnostics.note(Event.APP_VISIBLE);
         foreground = true;
         if (localVisible) EmbeddedMemberMedia.resumed(this);
         updates.foreground(true);
@@ -207,6 +212,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        MobileDiagnostics.note(Event.APP_BACKGROUND);
         EmbeddedMemberMedia.stopped(this);
         foreground = false;
         updates.foreground(false);
@@ -224,6 +230,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (isFinishing()) MobileDiagnostics.note(Event.APP_EXIT);
         closing = true;
         EmbeddedMemberMedia.destroyed(this);
         if (directAvailable) NetworkDiscovery.onLanVisibility(null);
@@ -495,6 +502,7 @@ public final class MainActivity extends Activity {
     }
 
     private void forgetLink() {
+        MobileDiagnostics.note(Event.PANEL_UNPAIR);
         // Never queue removal behind a network request. onDestroy can discard queued work.
         store.forget();
         appearance.forgetComputer();
@@ -680,6 +688,7 @@ public final class MainActivity extends Activity {
             if (!localOpening) {
                 add(shell, button("Повторить",true,v -> openLocalChats()),20);
                 add(shell, button("Обновления",false,v -> showUpdates()),8);
+                add(shell, button("Диагностика",false,v -> showDiagnostics()),8);
             }
             showThemedRoot(shell);
             return;
@@ -817,6 +826,10 @@ public final class MainActivity extends Activity {
         paintHeader(updates, MUTED);
         updates.setBackground(touch(Color.TRANSPARENT, 14, 0));
         add(navigation, updates, 8);
+        var support = button("Диагностика", false, view -> showDiagnostics());
+        paintHeader(support, MUTED);
+        support.setBackground(touch(Color.TRANSPARENT, 14, 0));
+        add(navigation, support, 2);
     }
 
     @SuppressWarnings("deprecation")
@@ -1249,18 +1262,25 @@ public final class MainActivity extends Activity {
         if (busy || nameDraft.trim().isEmpty()) { update("Введите имя телефона."); return; }
         OrbitLink wanted;
         try { wanted = OrbitLink.invite(codeDraft, device); }
-        catch (Exception error) { update("Вставьте действующий код привязки Orbit."); return; }
+        catch (Exception error) {
+            MobileDiagnostics.note(Event.PANEL_PAIR, Status.INVALID);
+            update("Вставьте действующий код привязки Orbit.");
+            return;
+        }
+        MobileDiagnostics.note(Event.PANEL_PAIR, Status.START);
         busy = true;
         update("Подключаемся к компьютеру…");
         draw();
         run(() -> wanted.begin(nameDraft.trim()), response -> {
             busy = false;
             if (!"pending".equals(response.optString("state"))) {
+                MobileDiagnostics.note(Event.PANEL_REJECTED, Status.DENIED);
                 update("Код занят или истёк. Создайте новый на ПК.");
                 draw();
                 return;
             }
             pending = wanted;
+            MobileDiagnostics.note(Event.PANEL_APPROVAL, Status.PENDING);
             comparison = response.optString("comparison");
             waitUntil = SystemClock.elapsedRealtime() + 120000;
             update("");
@@ -1273,6 +1293,7 @@ public final class MainActivity extends Activity {
         OrbitLink wanted = pending;
         if (wanted == null || !foreground) return;
         if (SystemClock.elapsedRealtime() >= waitUntil) {
+            MobileDiagnostics.note(Event.PANEL_TIMED_OUT, Status.TIMEOUT);
             pending = null;
             update("Время подтверждения вышло. Создайте новый код на ПК.");
             draw();
@@ -1286,6 +1307,7 @@ public final class MainActivity extends Activity {
         }, response -> {
             switch (response.optString("state")) {
                 case "paired":
+                    MobileDiagnostics.note(Event.PANEL_LINKED);
                     discardAssistantChat();
                     savePcBackgroundCalls(false);
                     link = wanted;
@@ -1306,10 +1328,12 @@ public final class MainActivity extends Activity {
                     break;
                 default:
                     pending = null;
+                    MobileDiagnostics.note(Event.PANEL_REJECTED, Status.DENIED);
                     update("Компьютер завершил запрос. При необходимости создайте новый код.");
                     draw();
             }
         }, error -> {
+            MobileDiagnostics.failure(Event.PANEL_APPROVAL, error);
             update(networkMessage(error));
             if (error instanceof SSLHandshakeException) {
                 pending = null;
@@ -1411,6 +1435,7 @@ public final class MainActivity extends Activity {
             else schedulePresence(1800);
         }, error -> {
             if (!receivePresence(target, socket)) return;
+            MobileDiagnostics.failure(Event.PANEL_OFFLINE, error);
             pcOnline = false;
             stopMetrics();
             readingViews.values().forEach(MobileWidgetCard::clear);
@@ -1428,18 +1453,23 @@ public final class MainActivity extends Activity {
     private void recoverAddress(OrbitLink previous) {
         if (closing || !foreground || localVisible || localOpening || recovery != null || link != previous) return;
         var search = new MobilePcDiscovery(this);
+        MobileDiagnostics.note(Event.PANEL_RECOVERY, Status.START);
         recovery = search;
         long ticket = store.saveTicket();
         run(recoveryIo, () -> search.find(previous), result -> {
             if (recovery != search) return;
             stopRecovery();
+            MobileDiagnostics.note(Event.PANEL_RECOVERY, result == null ? Status.UNREACHABLE : Status.OK);
             if (result == null || busy || link != previous || !foreground || localVisible || localOpening) return;
             useAddress(result.link, result.panel);
             run(() -> { store.save(result.link, ticket); return true; }, saved -> {}, error -> {
                 if (link == result.link) update("Новый адрес используется, но сохранить его не удалось.");
             });
         }, error -> {
-            if (recovery == search) stopRecovery();
+            if (recovery == search) {
+                MobileDiagnostics.failure(Event.PANEL_RECOVERY, error);
+                stopRecovery();
+            }
         });
     }
 
@@ -1450,6 +1480,7 @@ public final class MainActivity extends Activity {
         if (link != next && assistantChat != null) assistantChat.changeLink(next.forChats(response));
         link = next;
         setPanel(response);
+        if (!Boolean.TRUE.equals(pcOnline)) MobileDiagnostics.note(Event.PANEL_ONLINE);
         pcOnline = true;
         computer = response.optString("name", "Компьютер");
         if (assistantCalls != null && panel.optBoolean("canControlCalls")) assistantCalls.permissionRefreshed();
@@ -1462,6 +1493,7 @@ public final class MainActivity extends Activity {
     private void refresh() {
         OrbitLink selected = link;
         if (selected == null || busy) return;
+        MobileDiagnostics.note(Event.PANEL_REFRESH, Status.START);
         stopPresence();
         busy = true;
         paintBoardState();
@@ -1487,6 +1519,7 @@ public final class MainActivity extends Activity {
     }
 
     private void panelDenied() {
+        MobileDiagnostics.note(Event.PANEL_DENIED, Status.DENIED);
         stopPresence();
         stopRecovery();
         setPanel(null);
@@ -1500,6 +1533,7 @@ public final class MainActivity extends Activity {
         OrbitLink selected = link;
         if (selected == null || busy || !foreground || chatVisible || localVisible || !Boolean.TRUE.equals(pcOnline) ||
                 panel == null || !panel.optBoolean("canLaunch") || id.equals(gameShortcut) && gameStarting) return;
+        MobileDiagnostics.note(Event.PANEL_LAUNCH, Status.START);
         boolean resume = id.equals(gameShortcut);
         String resumeRevision = resume ? gameRevision : null;
         busy = true;
@@ -1524,6 +1558,8 @@ public final class MainActivity extends Activity {
         run(() -> selected.launch(id, resumeRevision), response -> {
             finish.run();
             if (link != selected || panel == null || !panel.optBoolean("canLaunch")) return;
+            MobileDiagnostics.note(Event.PANEL_LAUNCH, "accepted".equals(response.optString("state")) ?
+                    Status.OK : "busy".equals(response.optString("state")) ? Status.PENDING : Status.REFUSED);
             switch (response.optString("state")) {
                 case "accepted":
                     update("");
@@ -1596,6 +1632,7 @@ public final class MainActivity extends Activity {
                     loadingLocalProfile = false;
                     if (closing || !localOpening) return;
                     localOpening = false;
+                    MobileDiagnostics.failure(Event.CHAT_PROFILE_FAILURE, error);
                     update("Не удалось открыть хранилище локальных чатов.");
                     draw();
                     schedulePresence(0);
@@ -1605,6 +1642,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showLocalChats() {
+        MobileDiagnostics.note(Event.CHAT_OPEN);
         if (localChatScreen == null)
             localChatScreen = new MobileChatScreen(this, localMessenger, this::leaveLocalChats, this::leaveLocalChats);
         if (assistantChat != null) assistantChat.active(false);
@@ -1772,6 +1810,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (MobileDiagnostics.result(this, requestCode, resultCode, data)) return;
         if (EmbeddedMemberMedia.result(this, requestCode, resultCode, data)) return;
         if (requestCode == SCAN_CONTACT) {
             var result = contactScan;
@@ -1884,6 +1923,7 @@ public final class MainActivity extends Activity {
         }
         menu.add("Оформление", OrbitSymbol.LOOK, this::showAppearance);
         menu.add("Обновления", OrbitSymbol.UPDATE, this::showUpdates);
+        menu.add("Диагностика", OrbitSymbol.FILE, this::showDiagnostics);
         menu.add("Забыть ПК на телефоне", OrbitSymbol.DELETE, this::forget);
         menu.show();
     }
@@ -1903,6 +1943,7 @@ public final class MainActivity extends Activity {
     MobileAppearance connectionTheme() { return appearance.style(); }
 
     void showUpdates() { updates.show(); }
+    void showDiagnostics() { MobileDiagnostics.show(this); }
 
     void showAppearance() { appearance.edit(); }
 
@@ -2003,6 +2044,7 @@ public final class MainActivity extends Activity {
     }
 
     private void networkFailure(Exception error) {
+        MobileDiagnostics.failure(Event.PANEL_OFFLINE, error);
         busy = false;
         if (link != null) pcOnline = false;
         update(networkMessage(error));

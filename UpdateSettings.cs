@@ -65,10 +65,12 @@ sealed partial class OrbitSession
     {
         if (updating || exiting || installerStarted) return;
         updating = true;
+        OrbitDiagnostics.Record("update","check","start");
         SetUpdateMessage("Проверяем GitHub Releases…");
         try
         {
             availableUpdate = await GitHubUpdates.FindLatest(InstalledVersion, updateLifetime.Token);
+            OrbitDiagnostics.Record("update","check",availableUpdate == null ? "current" : "available");
             if (exiting) return;
             nextUpdateCheck = DateTime.UtcNow.AddHours(6);
             nextAutomaticInstall = DateTime.UtcNow;
@@ -79,6 +81,7 @@ sealed partial class OrbitSession
             or System.Collections.Generic.KeyNotFoundException or OperationCanceledException)
         {
             if (exiting) return;
+            OrbitDiagnostics.Failure("update","check",ex);
             nextUpdateCheck = DateTime.UtcNow.AddMinutes(30);
             SetUpdateMessage(ex is InvalidDataException ? ex.Message : "Не удалось проверить обновления. Попробуйте позже.");
         }
@@ -94,10 +97,12 @@ sealed partial class OrbitSession
         if (availableUpdate is not { } release || updating || exiting || installerStarted) return;
         updating = true;
         string version = release.Version.ToNormalizedString();
+        OrbitDiagnostics.Record("update","download",automatic ? "auto" : "manual");
         SetUpdateMessage($"Скачиваем Orbit {version}…");
         try
         {
             var path = await GitHubUpdates.Download(release, Path.Combine(Catalog.Data, "Updates"), updateLifetime.Token);
+            OrbitDiagnostics.Record("update","download","verified");
             if (exiting) return;
             if (automatic && (!settings.AutoInstallUpdates || !InstalledBySetup || BusyWithMenu))
             {
@@ -139,6 +144,7 @@ sealed partial class OrbitSession
             InvalidOperationException or Win32Exception or OperationCanceledException)
         {
             if (exiting) return;
+            OrbitDiagnostics.Failure("update","install",ex);
             nextAutomaticInstall = DateTime.UtcNow.AddHours(1);
             SetUpdateMessage(ex is InvalidDataException ? ex.Message : "Не удалось установить обновление. Попробуйте ещё раз.");
         }

@@ -26,6 +26,7 @@ sealed partial class LocalMessenger
                 throw new InvalidOperationException("Выберите доступные контакты.");
             return value with { Groups = value.Groups.Append(group).ToArray() };
         });
+        OrbitDiagnostics.Record("group","create");
         return group;
     }
 
@@ -36,18 +37,23 @@ sealed partial class LocalMessenger
         var offer = new Frame(1, "group-invite", Guid.NewGuid(), group.Name, group.Id, group.Members);
         var results = await Task.WhenAll(group.Members.Where(member => member != Id)
             .Select(member => DeliverTo(member, offer, token))).ConfigureAwait(false);
-        return results.Count(member => member is not null);
+        int delivered = results.Count(member => member is not null);
+        OrbitDiagnostics.Record("group","invite",delivered == 0 ? "unreachable" :
+            delivered == results.Length ? "ack" : "partial",delivered);
+        return delivered;
     }
 
     internal void DecideGroup(Guid groupId, bool join)
     {
         ChatAttachment[] cancelled = Array.Empty<ChatAttachment>();
+        bool changed = false;
         Change(value =>
         {
             var group = value.Groups.FirstOrDefault(item => item.Id == groupId);
             if (group is null || join && group.State != ChatGroupState.Invited || group.State == ChatGroupState.Left)
                 return value;
             var next = group with { State = join ? ChatGroupState.Joined : ChatGroupState.Left };
+            changed = true;
             if (!join) cancelled = value.Attachments.Where(file => file.GroupId == groupId && file.Pending).ToArray();
             return value with
             {
@@ -59,6 +65,7 @@ sealed partial class LocalMessenger
                         row.Waiting ? Cancel(row) : row.Unread ? row with { Unread = false } : row))
             };
         });
+        if (changed) OrbitDiagnostics.Record("group","membership",join ? "joined" : "left");
         foreach (var file in cancelled) StopCancelledTransfer(file);
         if (cancelled.Length > 0) WakeFiles();
     }
@@ -84,6 +91,7 @@ sealed partial class LocalMessenger
         if (frame.Text is not { Length: > 0 and <= MessageLimit } text || string.IsNullOrWhiteSpace(text))
             return null;
         string? receiptKind = null;
+        bool stored = false;
         Change(value =>
         {
             if (IsBlocked(value, peer) || value.Contacts.All(contact => contact.Id != peer)) return value;
@@ -109,9 +117,11 @@ sealed partial class LocalMessenger
                 return value;
             }
             receiptKind = "ack";
+            stored = true;
             var message = new ChatMessage(frame.Id, peer, text, DateTimeOffset.UtcNow, false, true) { GroupId = frame.GroupId, Unread = true };
             return Append(value, message) with { Receipts = value.Receipts.Append(receipt).TakeLast(4096).ToArray() };
         });
+        if (stored) OrbitDiagnostics.Record("chat",frame.GroupId.HasValue ? "group-message" : "message","received");
         return receiptKind;
     }
 

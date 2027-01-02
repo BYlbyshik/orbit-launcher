@@ -146,6 +146,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private volatile String title;
     private volatile long revision;
     private volatile List<LanContact.Route> routes = Collections.emptyList();
+    private boolean routeReportPending = true;
 
     LanMessenger(Context context) throws Exception {
         store = new LanChatStore(context);
@@ -412,6 +413,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         boolean reduced = value && background;
         if (closed || active == value && backgroundWork == reduced) return;
         boolean opening = value && !active;
+        if (value != active) MobileDiagnostics.note(value ? MobileJournal.Event.LAN_START : MobileJournal.Event.LAN_STOP);
         active = value;
         backgroundWork = reduced;
         reschedule(opening);
@@ -419,6 +421,8 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
 
     synchronized void setEnabled(boolean value) {
         if (closed || enabled == value) return;
+        MobileDiagnostics.note(value ? MobileJournal.Event.LAN_START : MobileJournal.Event.LAN_STOP,
+                value ? MobileJournal.Status.START : MobileJournal.Status.DISABLED);
         enabled = value;
         preferences.edit().putBoolean("network", value).apply();
         reschedule(value);
@@ -838,14 +842,19 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             String receipt = exchange(peer, request, pending);
             if ("ack".equals(receipt) || pending.group != null && "group-declined".equals(receipt)) {
                 store.delivered(pending, "group-declined".equals(receipt));
+                MobileDiagnostics.note(MobileJournal.Event.LAN_MESSAGE, "ack".equals(receipt) ?
+                        MobileJournal.Status.OK : MobileJournal.Status.DENIED);
                 synchronized (this) { textRetry.delivered(key); }
                 messagesChanged();
             } else {
+                MobileDiagnostics.note(MobileJournal.Event.LAN_MESSAGE, "rate-limited".equals(receipt) ?
+                        MobileJournal.Status.LIMITED : MobileJournal.Status.UNREACHABLE);
                 synchronized (this) {
                     if (networkOn()) textRetry.failed(key, pending.sequence, SystemClock.elapsedRealtime(), "rate-limited".equals(receipt));
                 }
             }
         } catch (Exception error) {
+            MobileDiagnostics.failure(MobileJournal.Event.LAN_MESSAGE, error);
             synchronized (this) {
                 if (networkOn()) textRetry.failed(key, pending.sequence, SystemClock.elapsedRealtime(), false);
             }
@@ -875,6 +884,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 break;
             }
         } catch (Exception ignored) {
+            MobileDiagnostics.failure(MobileJournal.Event.LAN_EXCHANGE, ignored);
             // A transient socket or storage error leaves queued messages available for the next pass.
         }
     }
@@ -902,7 +912,11 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
     private void refreshListeners() throws IOException {
         var available = new LinkedHashSet<String>();
         var adapters = NetworkInterface.getNetworkInterfaces();
-        if (adapters == null) { stopNetwork(); return; }
+        if (adapters == null) {
+            MobileDiagnostics.note(MobileJournal.Event.LAN_NO_ROUTE, MobileJournal.Status.OFFLINE);
+            stopNetwork();
+            return;
+        }
         for (var adapter : Collections.list(adapters)) {
             if (!adapter.isUp() || adapter.isLoopback()) continue;
             for (var address : Collections.list(adapter.getInetAddresses()))
@@ -925,12 +939,18 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                     server.bind(new InetSocketAddress(address, PORT), 8);
                     listeners.put(address, server);
                     acceptors.execute(() -> accept(address, server));
-                } catch (IOException | RuntimeException error) { closeSocket(server); }
+                } catch (IOException | RuntimeException error) {
+                    MobileDiagnostics.failure(MobileJournal.Event.LAN_BIND, error);
+                    closeSocket(server);
+                }
             }
             var bound = new ArrayList<LanContact.Route>();
             for (String address : listeners.keySet()) bound.add(new LanContact.Route(address, PORT));
             boolean changed = routes.size() != bound.size() || !routes.containsAll(bound);
             routes = bound;
+            if (changed || routeReportPending) MobileDiagnostics.note(bound.isEmpty() ? MobileJournal.Event.LAN_NO_ROUTE : MobileJournal.Event.LAN_ROUTES,
+                    bound.isEmpty() ? MobileJournal.Status.OFFLINE : MobileJournal.Status.OK);
+            routeReportPending = false;
             if (changed) avatars.routeChanged();
             if (changed && !bound.isEmpty()) {
                 textRetry.reachable(null);
@@ -946,6 +966,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
         if (attachmentWork != null) { attachmentWork.cancel(false); attachmentWork = null; }
         cancelTextWake();
         routes = Collections.emptyList();
+        routeReportPending = true;
         avatars.routeChanged();
         for (var server : listeners.values()) closeSocket(server);
         listeners.clear();
@@ -1366,10 +1387,16 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             synchronized (this) {
                 if (networkOn() && state != saved) {
                     store.updateTarget(attachment, state);
+                    MobileDiagnostics.note(MobileJournal.Event.LAN_ATTACHMENT,
+                            state == LanAttachment.COMPLETE ? MobileJournal.Status.OK :
+                            state == LanAttachment.DECLINED ? MobileJournal.Status.DENIED :
+                            state == LanAttachment.CANCELLED ? MobileJournal.Status.CANCELLED :
+                            state == LanAttachment.FAILED ? MobileJournal.Status.FAILED : MobileJournal.Status.PENDING);
                     messagesChanged();
                 }
             }
         } catch (Exception ignored) {
+            MobileDiagnostics.failure(MobileJournal.Event.LAN_ATTACHMENT, ignored);
             // The durable queue retries when a route or storage becomes available again.
         } finally {
             synchronized (this) {
@@ -1482,6 +1509,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
             ScheduledFuture<?> deadline = null;
             LanAttachment activeStream = null;
             SSLSocket socket = null;
+            MobileJournal.Event stage = MobileJournal.Event.LAN_TCP;
             try {
                 var tls = freshHandshake ? identity.freshContext() : identity.tls;
                 socket = (SSLSocket) tls.getSocketFactory().createSocket();
@@ -1492,9 +1520,14 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 socket.setTcpNoDelay(true);
                 socket.setSoTimeout(2100);
                 socket.connect(new InetSocketAddress(route.address, route.port), (int)Math.min(1300, remaining));
+                stage = MobileJournal.Event.LAN_TLS;
                 socket.startHandshake();
-                if (!peer.id.equals(fingerprint(socket)) || socket.getSession().getLocalCertificates() == null ||
-                        !networkOn() || permitted(peer.id) == null) continue;
+                if (!peer.id.equals(fingerprint(socket)) || socket.getSession().getLocalCertificates() == null) {
+                    MobileDiagnostics.note(stage, MobileJournal.Status.DENIED);
+                    continue;
+                }
+                if (!networkOn() || permitted(peer.id) == null) continue;
+                stage = MobileJournal.Event.LAN_EXCHANGE;
                 // A delete or group exit can commit while connecting. Never replay a cancelled row on another route.
                 if (LanAvatars.GET.equals(kind) && !avatars.current(peer.id, request.optString("Id"))) return null;
                 if (pending != null && !textActive(pending)) return null;
@@ -1540,6 +1573,7 @@ final class LanMessenger implements ChatBackend, AutoCloseable {
                 }
                 return reply;
             } catch (Exception ignored) {
+                if (networkOn()) MobileDiagnostics.failure(stage, ignored);
                 // Try another advertised address for the same pinned identity.
             } finally {
                 if (deadline != null) deadline.cancel(false);

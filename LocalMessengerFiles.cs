@@ -124,6 +124,7 @@ sealed partial class LocalMessenger
             queued = true;
             return AppendAttachments(profile, offers);
         });
+        if (queued) OrbitDiagnostics.Record("transfer","offer","queued");
         WakeFiles();
         return queued;
     }
@@ -402,9 +403,11 @@ sealed partial class LocalMessenger
                 staged = PartPath(accepted);
                 return ReplaceAttachment(profile, accepted);
             });
+            OrbitDiagnostics.Record("transfer","accept");
         }
-        catch
+        catch (Exception ex)
         {
+            OrbitDiagnostics.Failure("transfer","accept",ex);
             if (staged is not null) DeletePart(staged);
             throw;
         }
@@ -425,7 +428,12 @@ sealed partial class LocalMessenger
             cancelled = item;
             return ReplaceAttachment(profile, CancelledAttachment(profile, item));
         });
-        if (cancelled is not null) StopCancelledTransfer(cancelled);
+        if (cancelled is not null)
+        {
+            OrbitDiagnostics.Record("transfer","cancel",!cancelled.Outgoing && cancelled.State == ChatFileState.Offered
+                ? "declined" : "cancelled");
+            StopCancelledTransfer(cancelled);
+        }
         WakeFiles();
         return cancelled is not null;
     }
@@ -526,6 +534,7 @@ sealed partial class LocalMessenger
             packet.Digest is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit)) return null;
         string? caption = string.IsNullOrWhiteSpace(request.Text) ? null : request.Text.Trim();
         ChatFileState? state = ChatFileState.Declined;
+        bool newOffer = false;
         Change(profile =>
         {
             if (!FileContactAvailable(profile, peer)) return profile;
@@ -559,10 +568,12 @@ sealed partial class LocalMessenger
                 return profile;
             }
             state = ChatFileState.Offered;
+            newOffer = true;
             var offer = new ChatAttachment(id, peer, packet.Name!, packet.Length, digest.ToUpperInvariant(),
                 DateTimeOffset.UtcNow, false) { GroupId = request.GroupId, Caption = caption, Voice = packet.Voice, Photo = packet.Photo };
             return AppendAttachments(profile, new[] { offer });
         });
+        if (newOffer) OrbitDiagnostics.Record("transfer","offer","received");
         return state is ChatFileState result ? FileResult(request, result) : null;
     }
 
@@ -700,6 +711,11 @@ sealed partial class LocalMessenger
         });
         if (updated && state is not (ChatFileState.Offered or ChatFileState.Accepted))
         {
+            OrbitDiagnostics.Record("transfer",item.Outgoing ? "upload" : "download",state switch
+            {
+                ChatFileState.Complete => "complete", ChatFileState.Declined => "declined",
+                ChatFileState.Cancelled => "cancelled", _ => "failed"
+            });
             fileProgress.TryRemove(item.Id, out _);
             if (item.Outgoing) ReleaseClipboardImage(item.Path);
         }
@@ -748,7 +764,10 @@ sealed partial class LocalMessenger
             var completion = await Read(link.Stream, budget.Token).ConfigureAwait(false);
             if (FileReplyMatches(request, completion)) UpdateFileState(item, completion.File!.State);
         }
-        catch (Exception ex) when (NetworkError(ex) || ex is System.Text.Json.JsonException) { }
+        catch (Exception ex) when (NetworkError(ex) || ex is System.Text.Json.JsonException)
+        {
+            if (!token.IsCancellationRequested) OrbitDiagnostics.Failure("transfer","upload",ex);
+        }
     }
 
     async Task ReceiveUpload(string peer, Frame request, SslStream stream, CancellationTokenSource budget)
@@ -820,6 +839,7 @@ sealed partial class LocalMessenger
         budget.CancelAfter(TimeSpan.FromMinutes(2));
         if (!await MatchesDigest(part, incoming, budget.Token).ConfigureAwait(false))
         {
+            OrbitDiagnostics.Record("transfer","download","digest-mismatch");
             UpdateFileState(incoming, ChatFileState.Failed);
             DeletePart(part);
             return ChatFileState.Failed;
@@ -833,6 +853,7 @@ sealed partial class LocalMessenger
             catch (IOException) when (File.Exists(incoming.Path)) { result = ChatFileState.Failed; }
             return ReplaceAttachment(profile, incoming with { State = result });
         });
+        OrbitDiagnostics.Record("transfer","download",result == ChatFileState.Complete ? "complete" : "save-failed");
         return result;
     }
 

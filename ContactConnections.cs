@@ -27,20 +27,33 @@ sealed partial class TransportWindow
 
     internal async Task<ContactServer> CheckContactServer(LocalMessenger service, string server, CancellationToken token)
     {
-        server = ContactServer.Origin(server);
+        OrbitDiagnostics.Record("coordinator","check","start");
         // Settings checks do not need a browser, a renderer or a permanent child process.
-        var probe = session == null ? new TransportSession() : null;
+        TransportSession? probe = null;
+        string step = "address";
         try
         {
+            server = ContactServer.Origin(server);
+            step = "start-core";
+            probe = session == null ? new TransportSession() : null;
             var endpoint = await (probe ?? session!).Ready.WaitAsync(token)
                 ?? throw new InvalidOperationException("Сетевой модуль недоступен.");
+            step = "health";
             await ContactControl.Request(endpoint, new { Action = "check", Server = server }, token);
+            step = "identity";
             var secret = service.Profile.Coordinator?.Secret is { Length: 44 } saved ? saved :
                 Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
             var result = await ContactControl.Request(endpoint, new { Action = "key", Secret = secret }, token);
             if (result.Key is not { Length: 44 } key || Convert.FromBase64String(key).Length != 32)
                 throw new InvalidOperationException("Не удалось подготовить код устройства.");
+            OrbitDiagnostics.Record("coordinator","check","ready");
             return new(server,secret,key);
+        }
+        catch (Exception ex)
+        {
+            if (token.IsCancellationRequested) OrbitDiagnostics.Record("coordinator",step,"cancelled");
+            else OrbitDiagnostics.Failure("coordinator",step,ex);
+            throw;
         }
         finally { probe?.Stop(); }
     }
@@ -54,6 +67,7 @@ sealed partial class TransportWindow
     {
         ++contactAttempt;
         if (contactTarget == null) return;
+        OrbitDiagnostics.Record("direct","contact","closed");
         contactTarget = null;
         mobileContact = false;
         Stop(); // Cancels long polls and tears down the old peer before changing trust or origin.
@@ -77,10 +91,15 @@ sealed partial class TransportWindow
                 if (!ShowDirectMobile(id) && selected() && !State.Verified)
                     report("Подключаемся. Откройте беседу на обоих устройствах.");
             }
-            else if (!automatic) report("Завершите текущее прямое подключение и повторите.");
+            else if (!automatic)
+            {
+                OrbitDiagnostics.Record("direct","contact","busy");
+                report("Завершите текущее прямое подключение и повторите.");
+            }
             return;
         }
         int attempt = ++contactAttempt;
+        string step = "local-probe";
         bool Authorized() => !closed && !token.IsCancellationRequested && contactAttempt == attempt &&
             service.DirectPin(id) == target && service.ActiveCoordinator == config;
         void Status(string text) { if (selected() && Authorized()) report(text); }
@@ -93,17 +112,29 @@ sealed partial class TransportWindow
                 {
                     using var probe = CancellationTokenSource.CreateLinkedTokenSource(token);
                     probe.CancelAfter(2200);
-                    try { if (await service.Ping(id, probe.Token)) return; }
+                    try
+                    {
+                        if (await service.Ping(id, probe.Token))
+                        {
+                            OrbitDiagnostics.Record("direct","local-probe","reachable");
+                            return;
+                        }
+                    }
                     catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                    if (!token.IsCancellationRequested)
+                        OrbitDiagnostics.Record("direct","local-probe",probe.IsCancellationRequested ? "timeout" : "no-response");
                 }
                 if (!selected()) return;
             }
             if (!Authorized() || contactTarget != null || State.Verified || pending != null) return;
+            OrbitDiagnostics.Record("direct","contact",automatic ? "auto" : "manual");
+            step = "start-core";
             Status("Проверяем координатор…");
             var endpoint = await ContactEndpoint(token);
             if (!Authorized() || contactTarget != null || State.Verified || pending != null) return;
             contactTarget = target;
             ContactReply state;
+            step = "connect";
             try
             {
                 state = await ContactControl.Request(endpoint, new
@@ -121,12 +152,30 @@ sealed partial class TransportWindow
                 }
                 throw;
             }
-            string? last = null;
+            string? last = null, previousPhase = null;
+            step = "status";
             while (Authorized() && contactTarget == target && session?.Ready.IsCompletedSuccessfully == true &&
                 session.Ready.Result == endpoint)
             {
-                if (state.Phase == "off") { contactTarget = null; mobileContact = false; Status("Прямое подключение завершено."); return; }
-                if (state.Peer != id) throw new InvalidOperationException("Ответ не соответствует выбранному контакту.");
+                if (state.Phase == "off")
+                {
+                    OrbitDiagnostics.Record("direct","contact","off");
+                    contactTarget = null; mobileContact = false; Status("Прямое подключение завершено."); return;
+                }
+                if (state.Peer != id)
+                {
+                    OrbitDiagnostics.Record("direct","contact","wrong-peer");
+                    throw new InvalidOperationException("Ответ не соответствует выбранному контакту.");
+                }
+                if (previousPhase != state.Phase)
+                {
+                    previousPhase = state.Phase;
+                    OrbitDiagnostics.Record("direct","contact",state.Phase switch
+                    {
+                        "waiting" => "waiting", "connecting" => "connecting", "online" => "online",
+                        "error" => "error", _ => "unknown"
+                    });
+                }
                 if (state.Detail != last)
                 {
                     last = state.Detail;
@@ -144,7 +193,12 @@ sealed partial class TransportWindow
                 state = await ContactControl.Request(endpoint, new { Action = "status" }, token);
             }
         }
-        catch (Exception ex) when (OrbitSession.ChatError(ex)) { Status(ex.Message); }
+        catch (Exception ex) when (OrbitSession.ChatError(ex))
+        {
+            if (token.IsCancellationRequested) OrbitDiagnostics.Record("direct",step,"cancelled");
+            else OrbitDiagnostics.Failure("direct",step,ex);
+            Status(ex.Message);
+        }
         finally
         {
             if (!closed && contactAttempt == attempt && contactTarget == target) CloseContact();

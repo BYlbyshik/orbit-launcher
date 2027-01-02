@@ -258,6 +258,7 @@ sealed class TransportSession
         {
             await writer.WaitAsync(stop.Token).ConfigureAwait(false);
             held = true;
+            OrbitDiagnostics.Record("transport","host-start");
             using var process = Launch(stop.Token);
             var pump = Pump(process.StandardInput);
             try
@@ -265,7 +266,12 @@ sealed class TransportSession
                 _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
                 var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15), stop.Token).ConfigureAwait(false);
                 var address = TransportAddress.Parse(line);
-                if (address == null || stop.IsCancellationRequested) return;
+                if (address == null || stop.IsCancellationRequested)
+                {
+                    OrbitDiagnostics.Record("transport","host-start",stop.IsCancellationRequested ? "cancelled" : "bad-address");
+                    return;
+                }
+                OrbitDiagnostics.Record("transport","host-ready");
                 _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
                 ready.TrySetResult(address);
                 await process.WaitForExitAsync(stop.Token).ConfigureAwait(false);
@@ -287,9 +293,11 @@ sealed class TransportSession
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
-            System.ComponentModel.Win32Exception or OperationCanceledException or TimeoutException or CryptographicException or InvalidDataException) { }
+            System.ComponentModel.Win32Exception or OperationCanceledException or TimeoutException or CryptographicException or InvalidDataException)
+        { if (!stop.IsCancellationRequested) OrbitDiagnostics.Failure("transport","host",ex); }
         finally
         {
+            OrbitDiagnostics.Record("transport","host-end",stop.IsCancellationRequested ? "stopped" : "unexpected");
             ready.TrySetResult(null);
             if (held) writer.Release();
         }
@@ -820,6 +828,7 @@ sealed partial class TransportWindow : Window
             EntryPointNotFoundException or System.ComponentModel.Win32Exception)
         {
             if (!Current()) return;
+            OrbitDiagnostics.Failure("transport",creatingView ? "webview-start" : "webview-load",ex);
             string? runtimeIssue = creatingView || ex is WebView2RuntimeNotFoundException
                 ? WebViewRuntimeSupport.FailureMessage(ex) : null;
             if (room != null) { FailRoom(room, runtimeIssue); return; }

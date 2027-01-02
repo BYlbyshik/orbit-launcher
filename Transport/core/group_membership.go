@@ -21,6 +21,7 @@ func (g *groupService) greet(p *groupPeer, kind string) {
 
 func (g *groupService) greeting(p *groupPeer, n groupNotice) {
 	if n.Room != g.profile.Room || n.Who == nil || *n.Who != p.remote || n.Kind == "welcome" && n.To != p.token {
+		g.diagnostics.add(diagOg3Mismatch)
 		g.issue = "Сведения в приглашении не совпадают. Создайте новое приглашение."
 		g.drop(p)
 		return
@@ -28,6 +29,7 @@ func (g *groupService) greeting(p *groupPeer, n groupNotice) {
 	sig := n.Proof
 	n.Proof = nil
 	if len(p.public) != ed25519.PublicKeySize || !ed25519.Verify(p.public, g.profile.domain("hello", n), sig) {
+		g.diagnostics.add(diagPeerDenied)
 		g.issue = "Не удалось подтвердить ключ участника. " + groupUpgrade
 		g.drop(p)
 		return
@@ -42,6 +44,7 @@ func (g *groupService) greeting(p *groupPeer, n groupNotice) {
 	}
 	if n.Epochs != nil {
 		if !n.Epochs.valid(g.profile, p.owner) {
+			g.diagnostics.add(diagPeerDenied)
 			g.issue = "Не удалось проверить состав сети."
 			g.drop(p)
 			return
@@ -56,12 +59,14 @@ func (g *groupService) greeting(p *groupPeer, n groupNotice) {
 		}
 	}
 	if p.permit != nil && (g.profile.Auth == nil || p.permit.Epoch != g.profile.Auth.Epochs.at(p.remote.Slot)) {
+		g.diagnostics.add(diagPeerRevoked)
 		g.issue = groupDenied
 		g.drop(p)
 		return
 	}
 	p.bridgeCapable = n.Bridge
 	p.hello = true
+	g.diagnostics.add(diagOg3Permission)
 	g.greet(p, "welcome")
 }
 
@@ -223,10 +228,12 @@ func (g *groupService) mergeEpochs(v groupEpochs) bool {
 		}
 	}
 	for id := range removed {
+		g.diagnostics.add(diagPeerRevoked)
 		g.forgetTexts(id)
 	}
 	g.directoryChanged()
 	if next.revoked() {
+		g.diagnostics.add(diagPeerRevoked)
 		g.disableMCP(false)
 		g.stopDevice()
 		g.issue = groupDenied

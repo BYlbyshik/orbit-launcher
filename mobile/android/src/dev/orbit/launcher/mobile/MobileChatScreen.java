@@ -395,9 +395,13 @@ final class MobileChatScreen {
 
     private void showMedia(EmbeddedMemberMedia.Focus focus) {
         if (closed || !active || conversation == null || memberSlot == null) return;
+        if (focus == EmbeddedMemberMedia.Focus.AUDIO || focus == EmbeddedMemberMedia.Focus.VIDEO ||
+                focus == EmbeddedMemberMedia.Focus.SCREEN)
+            MobileDiagnostics.note(MobileJournal.Event.DIAL_ORBIT, MobileJournal.Status.START);
         cancelCallCheck();
         var peer = inbox.peer(conversation);
         if (!eligibleForMedia(peer) || !peer.mediaReady) {
+            MobileDiagnostics.note(MobileJournal.Event.CALL_MEDIA, MobileJournal.Status.OFFLINE);
             setNotice("Канал звонков и вложений пока недоступен.");
             return;
         }

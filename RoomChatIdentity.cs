@@ -94,6 +94,7 @@ sealed partial class LocalMessenger
             listening ??= new CancellationTokenSource();
             deliveryDelays.TryRemove((route.Peer,route.Peer),out _);
         }
+        OrbitDiagnostics.Record("chat","route","mobile-online");
         WakeOutbox();
         Changed?.Invoke();
     }
@@ -105,6 +106,7 @@ sealed partial class LocalMessenger
             if (!roomDeliveries.TryRemove(route,out _)) return;
             if (!Listening) StopChatBudget();
         }
+        OrbitDiagnostics.Record("chat","route","mobile-offline");
         Changed?.Invoke();
     }
 

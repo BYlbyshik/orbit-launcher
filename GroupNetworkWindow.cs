@@ -14,6 +14,7 @@ namespace Orbit;
 
 internal sealed record GroupStatus
 {
+    public OrbitDiagnostics.Signal[]? Diagnostics { get; set; }
     public string AvatarData { get; set; } = "";
     public string Room { get; init; } = "";
     public string Self { get; init; } = "";
@@ -177,6 +178,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     readonly DispatcherTimer meshPoll = new(DispatcherPriority.Background);
     readonly DispatcherTimer meshNetworkDelay = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2.5) };
     bool meshNetworkAvailable = true;
+    bool meshRequestFailed;
     readonly SemaphoreSlim meshGate = new(1, 1);
     readonly HttpClient meshClient = new(new HttpClientHandler
     {
@@ -217,6 +219,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     {
         if (Dispatcher.HasShutdownStarted) return;
         bool? available = (e as NetworkAvailabilityEventArgs)?.IsAvailable;
+        OrbitDiagnostics.Record("network","interface", available switch { true => "online", false => "offline", _ => "changed" });
         _ = Dispatcher.InvokeAsync(() =>
         {
             if (meshClosed || meshEndpoint == null) return;
@@ -267,6 +270,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
     internal async void StartHidden()
     {
         if (meshClosed || meshHost != null) return;
+        OrbitDiagnostics.Record("network","start");
         var host = meshHost = new TransportSession(group:true,groupSlot:Host.NetworkPreferences.ActiveNetwork);
         var address = await host.Ready;
         if (meshClosed) return;
@@ -384,6 +388,31 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
             try { state = JsonSerializer.Deserialize<GroupStatus>(bytes); }
             finally { if (action == "mcp-api-token") Array.Clear(bytes); }
             if (meshClosed || meshEndpoint == null || state == null) return null;
+            OrbitDiagnostics.FromTransport(state.Diagnostics);
+            state.Diagnostics = null;
+            if (meshRequestFailed) OrbitDiagnostics.Record("network","ipc","restored");
+            meshRequestFailed = false;
+            if (OrbitDiagnostics.Enabled)
+            {
+                if (!meshLoaded || state.Established != mesh.Established || state.Revoked != mesh.Revoked ||
+                    state.NeedsApproval != mesh.NeedsApproval || state.Active != mesh.Active || state.Joining != mesh.Joining)
+                    OrbitDiagnostics.Record("network","membership", state.Revoked ? "revoked" : state.NeedsApproval ? "approval" :
+                        state.Joining ? "joining" : state.Active ? "vpn" : state.Established ? "joined" : "none");
+                if (mesh.Pending?.Stage != state.Pending?.Stage)
+                    OrbitDiagnostics.Record("network","handshake",state.Pending?.Stage switch
+                    {
+                        null => "end", "offer" => "offer", "answer" => "answer", "checking" => "checking",
+                        "verify" => "verify", "allow" => "allow", "failed" => "failed", _ => "pending"
+                    });
+                if (state.Members is { } peers)
+                {
+                    if (!meshLoaded || peers.Length != mesh.Members.Length)
+                        OrbitDiagnostics.Record("network","members","count",peers.Length);
+                    int linked = peers.Count(m => m.Linked && !m.Recovering);
+                    if (!meshLoaded || linked != mesh.Members.Count(m => m.Linked && !m.Recovering))
+                        OrbitDiagnostics.Record("network","linked","count",linked);
+                }
+            }
             string avatar = state.AvatarData;
             state.AvatarData = "";
             if (action == "avatar-read" && !string.IsNullOrEmpty(avatar) && state.Room == room && state.Self == self &&
@@ -405,6 +434,8 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException or ObjectDisposedException)
         {
+            if (!meshRequestFailed || action.Length != 0) OrbitDiagnostics.Failure("network","ipc",ex);
+            meshRequestFailed = true;
             if (!meshClosed && meshEndpoint != null) MeshNotice("Нет ответа от сетевого модуля. Проверяем связь…");
             return null;
         }
@@ -428,15 +459,24 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
         string session = "", string alias = "", string name = "", bool share = false, string stun = "",bool publish = false)
     {
         if (!meshLoaded || meshClosed || manualBusy) return;
+        string operation = action switch
+        {
+            "answer" or "finish" or "offer" or "offer-member" or "cancel" or "verify" or "allow" or
+            "recover" or "create" or "leave" or "forget" or "revoke-member" or "disconnect" or "reject" or
+            "pause" or "vpn-request" or "vpn-allow" or "vpn-deny" or "start" or "stop" => action,
+            _ => "action"
+        };
+        OrbitDiagnostics.Record("network",operation,"requested");
         if (!MayCommand(action, peer, ticket, session))
         {
+            OrbitDiagnostics.Record("network",operation,"stale");
             MeshNotice("Состояние сети изменилось. Проверьте участника и повторите действие.");
             return;
         }
         if (action is "answer" or "finish" || action=="recover" && code.Length>0)
         {
             if (OrbitJoinCode.Parse(code) is not { Network:true } parsed || parsed.Answer != (action == "finish"))
-            { MeshNotice("Нужен полный код для этого шага."); return; }
+            { OrbitDiagnostics.Record("network",operation,"invalid-code"); MeshNotice("Нужен полный код для этого шага."); return; }
             code = parsed.Value;
         }
         manualBusy = true;
@@ -454,6 +494,7 @@ internal sealed partial class GroupNetworkWindow : System.Windows.Controls.UserC
             bool remove=action is "leave" or "forget" or "revoke-member";
             if (!remove && !(action=="cancel" && mesh.Pending?.Recovery==true)) MeshManual(action, peer);
             var result = await MeshCommand(action, code.Trim(), peer, ticket, session, alias.Trim(), name.Trim(), share, stun.Trim());
+            OrbitDiagnostics.Record("network",operation,result == null ? "unavailable" : result.Error.Length > 0 ? "failed" : "accepted");
             if (!meshClosed && result is { Error.Length:0 } && remove) MeshManual(action, peer);
             if (!meshClosed && result is { Error.Length:0 } && action=="create" && result.Established)
                 PublishDirectory(publish);

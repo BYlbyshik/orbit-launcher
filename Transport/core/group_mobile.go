@@ -157,6 +157,7 @@ func (m *mobileGroup) command(folder, raw string, open bool) string {
 	state := m.snapshot()
 	g.takeAvatar(&state.groupView, req.groupRequest)
 	g.mcpAPIToken(&state.groupView, req.Action)
+	state.Diagnostics = g.diagnostics.drain()
 	return string(pack(state))
 }
 

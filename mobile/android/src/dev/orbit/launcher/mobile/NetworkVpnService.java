@@ -163,6 +163,7 @@ public final class NetworkVpnService extends VpnService {
     }
 
     private void establish(Grant grant) {
+        MobileDiagnostics.note(MobileJournal.Event.VPN_START, MobileJournal.Status.START);
         boolean ok = false;
         try {
             if (approved != grant || VpnService.prepare(this) != null) return;
@@ -184,18 +185,21 @@ public final class NetworkVpnService extends VpnService {
                 if (approved != grant || running != this) return;
                 if (!result) { failure(); return; }
                 started = true;
+                MobileDiagnostics.note(MobileJournal.Event.VPN_START);
                 NetworkSession.get(this).poll();
             });
         }
     }
 
     private void failure() {
+        MobileDiagnostics.note(MobileJournal.Event.VPN_START, MobileJournal.Status.FAILED);
         Toast.makeText(this, "Не удалось открыть VPN. Проверьте права участников и разрешение Android.", Toast.LENGTH_SHORT).show();
         end(this);
     }
 
     private void release() {
         if (running != this) return;
+        MobileDiagnostics.note(MobileJournal.Event.VPN_STOP);
         running = null;
         approved = null;
         var grant = attached;

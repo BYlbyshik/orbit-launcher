@@ -19,6 +19,7 @@ import (
 )
 
 type wire struct {
+	diagnostics *nativeDiagnostics
 buffered func() uint64
 	iceReport func(directICEStats)
 	exchange  func(string) (string, error)
@@ -254,6 +255,14 @@ func (w *wire) rtc() error {
 	context.AfterFunc(ctx, func() { pc.Close() })
 	pc.OnICEConnectionStateChange(func(s webrtc.ICEConnectionState) {
 		w.note("ICE • " + s.String())
+		switch s {
+		case webrtc.ICEConnectionStateChecking:
+			w.diagnostics.add(diagIceChecking)
+		case webrtc.ICEConnectionStateConnected:
+			w.diagnostics.add(diagIceConnected)
+		case webrtc.ICEConnectionStateFailed:
+			w.diagnostics.add(diagIceFailed)
+		}
 		if s == webrtc.ICEConnectionStateFailed {
 			w.fail(errors.New("ICE failed"))
 		}
@@ -284,6 +293,9 @@ func (w *wire) rtc() error {
 		}
 		if withSTUN {
 			stats.RemoteHost, stats.RemoteSrflx = directCounts(desc.SDP)
+			if stats.RemoteSrflx == 0 {
+				w.diagnostics.add(diagIceNoRemoteStun)
+			}
 			update()
 			w.note(fmt.Sprintf("Пара • host %d / srflx %d", stats.RemoteHost, stats.RemoteSrflx))
 		}
@@ -362,6 +374,7 @@ func (w *wire) rtc() error {
 		stats.LocalHost, stats.LocalSrflx = directCounts(local.SDP)
 		update()
 		if stats.LocalSrflx == 0 {
+			w.diagnostics.add(diagIceNoLocalStun)
 			w.note("STUN • нет пригодного srflx, проверяем локальные адреса")
 		} else {
 			w.note(fmt.Sprintf("STUN • собрано %d уникальных srflx за %.1f мс", stats.LocalSrflx, stats.GatherMS))
@@ -404,6 +417,9 @@ func (w *wire) rtc() error {
 		ticks = clock.C
 		sample()
 		defer func() {
+			if stats.Selected == "" && stats.RequestsSent > 0 && stats.ResponsesReceived == 0 {
+				w.diagnostics.add(diagIceNoResponse)
+			}
 			if stats.CheckPairs > 0 {
 				w.note(fmt.Sprintf("ICE • пар %d, запросы исходящие %d, входящие %d, ответы получены %d, отправлены %d, интервал запросов %.0f мс", stats.CheckPairs, stats.RequestsSent, stats.RequestsReceived, stats.ResponsesReceived, stats.ResponsesSent, stats.RequestSpanMS))
 			} else {

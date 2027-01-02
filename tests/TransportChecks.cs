@@ -66,6 +66,7 @@ static class TransportChecks
             {
                 typeof(Catalog).GetProperty("Data", BindingFlags.Static | BindingFlags.NonPublic)!
                     .SetValue(null, Path.Combine(Environment.CurrentDirectory, "synthetic-profile"));
+                OrbitDiagnostics.Start(Path.Combine(Catalog.Data,"diagnostics"),"messenger");
                 MenuTheme.Install(app);
                 if (File.Exists("Coordinator.exe"))
                 {
@@ -82,6 +83,15 @@ static class TransportChecks
                     await TransportWindow.CheckCenter();
                 }
                 await TransportWindow.CheckSharedRoom();
+                Step("Diagnostics: local Transport handshake and linkage in a redacted ZIP");
+                Verify(OrbitDiagnostics.Current!.Export("test-diagnostics.zip") > 0);
+                using (var zip = System.IO.Compression.ZipFile.OpenRead("test-diagnostics.zip"))
+                using (var log = new StreamReader(zip.GetEntry("events.jsonl")!.Open()))
+                {
+                    var records = log.ReadToEnd();
+                    Verify(records.Contains("peer-linked") && records.Contains("ice-connected"));
+                    Verify(!records.Contains("OG3.") && !records.Contains("GA3.") && !records.Contains("127.0.0.1"));
+                }
                 Step("PASS");
                 result = 0;
             }
@@ -94,6 +104,7 @@ static class TransportChecks
             }
             finally
             {
+                OrbitDiagnostics.Stop();
                 child?.Dispose();
                 app.Shutdown(result);
             }

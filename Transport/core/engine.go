@@ -42,6 +42,7 @@ type View struct {
 	Chat                      []Message
 }
 type Engine struct {
+	diagnostics *nativeDiagnostics
 lan *ipLink; bulk *bulkLink; chatRevision uint64
 	ext      *extensionPort
 	saved    []savedText

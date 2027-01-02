@@ -25,11 +25,13 @@ func (c *contactLink) run() {
 	defer c.client.CloseIdleConnections()
 	delay := 3 * time.Second
 	for c.ctx.Err() == nil {
+		c.panel.contactDiagnostics.add(diagDirectStart)
 		a := contactAttempt{contactLink: c, nonce: unique(16)}
 		err := a.connect()
 		if c.ctx.Err() != nil {
 			return
 		}
+		c.panel.contactDiagnostics.connectionError(err)
 		if err == errContactLost {
 			delay = 2 * time.Second
 		}
@@ -41,6 +43,7 @@ func (c *contactLink) run() {
 			wait = max(wait, 20*time.Second)
 		}
 		c.update("error", err.Error(), "", "")
+		c.panel.contactDiagnostics.add(diagCoordRetry)
 		if c.command("stop", "") != nil || !waitContact(c.ctx, wait) {
 			return
 		}
@@ -266,11 +269,13 @@ func (a *contactAttempt) connect() error {
 	if err := contactHealth(a.ctx, a.client, a.server); err != nil {
 		return err
 	}
+	a.panel.contactDiagnostics.add(diagDirectWait)
 	a.update("waiting", "Ждём контакт. Оба устройства должны выбрать друг друга и один сервер.", "", "")
 	offer, err := a.introduce()
 	if err != nil {
 		return err
 	}
+	a.panel.contactDiagnostics.add(diagDirectConnect)
 	a.update("connecting", "Устанавливаем прямое соединение…", "", "")
 	if err := a.exchange(offer); err != nil {
 		return err
@@ -279,6 +284,7 @@ func (a *contactAttempt) connect() error {
 	if err != nil {
 		return err
 	}
+	a.panel.contactDiagnostics.add(diagDirectVerify)
 	a.update("connecting", "Проверяем ключи контакта и сеанса…", "", "")
 	platform, err := a.confirm(x, secret)
 	if err != nil {
@@ -286,6 +292,7 @@ func (a *contactAttempt) connect() error {
 	}
 	// The coordinator is no longer needed while this session is active.
 	a.client.CloseIdleConnections()
+	a.panel.contactDiagnostics.add(diagDirectOnline)
 	a.update("online", "На связи", x.Session, platform)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -307,8 +314,10 @@ func (a *contactAttempt) connect() error {
 			if suspended != paused {
 				paused = suspended
 				if paused {
+					a.panel.contactDiagnostics.add(diagPeerPaused)
 					a.update("connecting", "Проверяем доступность собеседника…", "", "")
 				} else {
+					a.panel.contactDiagnostics.add(diagPeerRestored)
 					a.update("online", "На связи", x.Session, platform)
 				}
 			}

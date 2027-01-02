@@ -113,6 +113,7 @@ sealed partial class LocalMessenger
             orbitRoutes[pipe] = id;
             deliveryDelays.Clear();
         }
+        OrbitDiagnostics.Record("chat","route",pipe.Room.Length == 0 ? "direct-online" : "room-online");
         WakeOutbox();
         WakeFiles();
         WakeNameSync();
@@ -127,6 +128,7 @@ sealed partial class LocalMessenger
             if (!orbitRoutes.TryRemove(pipe,out _)) return;
             if (!Listening) StopChatBudget();
         }
+        OrbitDiagnostics.Record("chat","route",pipe.Room.Length == 0 ? "direct-offline" : "room-offline");
         Changed?.Invoke();
     }
 
@@ -176,9 +178,11 @@ sealed partial class LocalMessenger
         token.ThrowIfCancellationRequested();
         if (connection == null || !LanListening || Contact(peer) == null)
         {
+            OrbitDiagnostics.Record("call","lan-probe",probe.IsCancellationRequested ? "timeout" : "unavailable");
             seen.TryRemove(peer,out _);
             return false;
         }
+        OrbitDiagnostics.Record("call","lan-probe","reachable");
         RememberRoute(peer, connection.Route);
         return true;
     }
@@ -210,6 +214,7 @@ sealed partial class LocalMessenger
         token.ThrowIfCancellationRequested();
         if (ice != null && pipe == OrbitRoute(peer)) return ice;
         if (!answering && !tryLanFirst && await VerifyCallLan(peer,token).ConfigureAwait(false)) return null;
+        OrbitDiagnostics.Record("call","orbit-media",pipe == null ? "no-route" : "unavailable");
         throw new InvalidOperationException("Не удалось открыть медиаканал Orbit.");
     }
 
@@ -296,6 +301,8 @@ sealed partial class LocalMessenger
         if (await Task.WhenAny(first,Task.Delay(160,race.Token)).ConfigureAwait(false) == first &&
             await first.ConfigureAwait(false) is { } immediate) return immediate;
         token.ThrowIfCancellationRequested();
+        if (request.Kind == RepeatableCall)
+            OrbitDiagnostics.Record("chat","try-fallback",localFirst ? "orbit" : "lan");
         var second = localFirst ? Native(race.Token) : Local(race.Token);
         var winner = await Task.WhenAny(first,second).ConfigureAwait(false);
         var response = await winner.ConfigureAwait(false);

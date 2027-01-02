@@ -21,6 +21,7 @@ var panelFiles embed.FS
 
 type panel struct {
 	*Engine
+	contactDiagnostics nativeDiagnostics
 	server  *http.Server
 	url     string
 	muPanel sync.Mutex
@@ -165,6 +166,7 @@ func servePanel(dir, device string, groupOnly bool, pinnedGroup *groupService, t
 	origin := "http://" + host
 	prefix := "/" + unique(24) + "/"
 	p := &panel{Engine: newEngine(device), url: origin + prefix}
+	p.Engine.diagnostics = &p.contactDiagnostics
 	if groupOnly {
 		p.group.folder = dir
 	}

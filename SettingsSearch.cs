@@ -63,6 +63,7 @@ sealed partial class OrbitSession
         yield return new(SettingsGroup.Mobile, "Панель запуска", "раскладка плитки виджеты предпросмотр", Phone: PhonePage.Panel);
         yield return new(SettingsGroup.Mobile, "Оформление телефона", "обои цвет тема прозрачность размер масштаб", Phone: PhonePage.Style);
         yield return new(SettingsGroup.Updates, "Версия Orbit", "github релизы проверить автообновления установка");
+        if (!desktopPreview) yield return new(SettingsGroup.System, "Диагностика", "собрать логи журнал событий zip log logs подключение ошибки связь");
         if (!desktopPreview) yield return new(SettingsGroup.System, "Запуск вместе с Windows", "автозапуск вход");
         if (OrbitComponents.Desktop) yield return new(SettingsGroup.System, "Постоянный мониторинг", "нагрузка история графики показатели");
         if (OrbitComponents.Transport)

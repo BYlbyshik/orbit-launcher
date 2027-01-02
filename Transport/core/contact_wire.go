@@ -15,7 +15,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -104,15 +103,19 @@ func contactHTTPDo(ctx context.Context, client *http.Client, address string, bod
 		method = http.MethodPost
 	}
 	health := body == nil && strings.HasSuffix(address, "/v1/health")
+	diagnostics := diagnosticSink(ctx)
 	for attempt := 0; ; attempt++ {
 		var acquired atomic.Bool
-		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { acquired.Store(true) }}
-		try := httptrace.WithClientTrace(ctx, trace)
+		var phase diagnosticRequest
+		try := phase.traced(ctx, &acquired)
 		var cancel context.CancelFunc
 		if health {
 			try, cancel = context.WithTimeout(try, 7*time.Second)
 		}
 		data, err := contactHTTPAttempt(try, client, method, address, body)
+		if err != nil && !errors.Is(err, errContactHTTP) && !errors.Is(err, errContactBusy) {
+			diagnostics.add(phase.failure(err))
+		}
 		if cancel != nil {
 			cancel()
 		}
@@ -125,6 +128,7 @@ func contactHTTPDo(ctx context.Context, client *http.Client, address string, bod
 		if attempt != 0 || ctx.Err() != nil || (!health && acquired.Load()) || !errors.As(err, &ne) || !ne.Timeout() {
 			return nil, errContactHTTP
 		}
+		diagnostics.add(diagCoordRetry)
 	}
 }
 
@@ -143,6 +147,8 @@ func contactHTTPAttempt(ctx context.Context, client *http.Client, method, addres
 		return nil, err
 	}
 	defer res.Body.Close()
+	sink := diagnosticSink(ctx)
+	sink.record(diagCoordHttp, res.StatusCode)
 	switch res.StatusCode {
 	case http.StatusNoContent:
 		return nil, nil
@@ -170,6 +176,7 @@ func contactHealth(parent context.Context, client *http.Client, origin string) e
 		return err
 	}
 	if strings.TrimSpace(string(b)) != "orbit-coordinator/1" {
+		diagnosticSink(parent).add(diagCoordIncompatible)
 		return errors.New("По этому адресу нет совместимого координатора Orbit.")
 	}
 	return nil

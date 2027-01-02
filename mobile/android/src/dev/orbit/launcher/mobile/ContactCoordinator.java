@@ -104,13 +104,19 @@ final class ContactCoordinator {
         // Sharing TransportActivity's single worker keeps native start/stop lifetimes ordered.
         // Configuration does not attach a WebView, replace an active session or open a VPN.
         void configure(String requested, boolean useNetworks, AtomicBoolean cancelled, Consumer<String> result) {
+            MobileDiagnostics.note(MobileJournal.Event.SERVER_CHECK, MobileJournal.Status.START);
             var ui = new Handler(Looper.getMainLooper());
             TransportActivity.core.execute(() -> {
                 String error;
                 try { error = configureOnWorker(requested, useNetworks, cancelled); }
                 catch (Exception | LinkageError unavailable) {
+                    MobileDiagnostics.failure(MobileJournal.Event.SERVER_CHECK, unavailable);
                     error = "Не удалось проверить координатор или сохранить ключ. Проверь адрес и подключение.";
                 }
+                if (cancelled.get()) MobileDiagnostics.note(MobileJournal.Event.SERVER_CHECK, MobileJournal.Status.CANCELLED);
+                else if (error.isEmpty()) MobileDiagnostics.note(enabled() ? MobileJournal.Event.SERVER_ENABLED :
+                        MobileJournal.Event.SERVER_DISABLED);
+                else MobileDiagnostics.note(MobileJournal.Event.SERVER_CHECK, MobileJournal.Status.FAILED);
                 String note = error;
                 ui.post(() -> {
                     if (note.isEmpty()) {

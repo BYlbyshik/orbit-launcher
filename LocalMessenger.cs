@@ -37,6 +37,16 @@ sealed partial class LocalMessenger : IDisposable
     CancellationTokenSource? listening;
     Timer? networkRefresh;
     bool disposed;
+    // Presence probes, simultaneous address races and repeated listener failures
+    // can generate many equivalent errors. Sample per stage, never per address.
+    long nextAcceptError, nextBindError, nextIncomingTlsError, nextIncomingReadError, nextConnectError, nextTlsError;
+
+    static void SampleLanError(ref long next, string stage, Exception error)
+    {
+        long due = Volatile.Read(ref next), now = Environment.TickCount64;
+        if (now < due || Interlocked.CompareExchange(ref next, now + 15000, due) != due) return;
+        OrbitDiagnostics.Failure("lan",stage,error);
+    }
 
     internal LocalMessenger(string folder, X509Certificate2 certificate, Func<IPAddress[]>? addresses = null, int port = Port)
     {
@@ -74,9 +84,10 @@ sealed partial class LocalMessenger : IDisposable
             service.ImportCoordinatorSetup(Path.Combine(Catalog.Data, "CoordinatorSetup.txt"));
             service.networkRefresh = new Timer(_ => service.RefreshNetwork());
             NetworkChange.NetworkAddressChanged += service.OnAddressesChanged;
+            OrbitDiagnostics.Record("messenger","open",service.Profile.Enabled ? "lan-enabled" : "lan-disabled");
             return service;
         }
-        catch { certificate.Dispose(); throw; }
+        catch (Exception ex) { certificate.Dispose(); OrbitDiagnostics.Failure("messenger","open",ex); throw; }
     }
 
     internal string ContactCode()
@@ -121,15 +132,22 @@ sealed partial class LocalMessenger : IDisposable
             {
                 if (pin.Id != contact.Id || expected == null || value.Coordinator != expected ||
                     value.Coordinator.Server != pin.Server || pin.Server.Length == 0)
+                {
+                    OrbitDiagnostics.Record("contacts","save","coordinator-mismatch");
                     throw new InvalidOperationException("Сначала выберите тот же координатор, что и у друга.");
+                }
                 if (pin.Key == expected.Key)
                     throw new InvalidOperationException("В коде указан ключ этого устройства. Проверьте код друга.");
                 if (value.DirectPins.Any(old => old.Id == pin.Id && old.Key != pin.Key))
+                {
+                    OrbitDiagnostics.Record("contacts","save","identity-changed");
                     throw new InvalidOperationException("Ключ друга изменился. Сверьте его с другом и удалите старую привязку в меню контакта.");
+                }
                 value = value with { DirectPins = value.DirectPins.Where(old => old.Id != pin.Id).Append(pin).ToArray() };
             }
             return value with { Contacts = others.Append(contact).ToArray() };
         });
+        OrbitDiagnostics.Record("contacts","save",pin == null ? "lan" : "coordinator");
         WakeOutbox();
         WakeNameSync();
         return contact;
@@ -195,6 +213,8 @@ sealed partial class LocalMessenger : IDisposable
                 StopListeners();
             }
         }
+        OrbitDiagnostics.Record("lan","service",!value ? "disabled" : LanListening ? "listening" : "unavailable",
+            Volatile.Read(ref routes).Length);
         WakeOutbox();
         WakeFiles();
         WakeNameSync();
@@ -234,6 +254,7 @@ sealed partial class LocalMessenger : IDisposable
                 changed |= RefreshDiscovery();
             }
             if (!changed) return;
+            OrbitDiagnostics.Record("lan","refresh",LanListening ? "listening" : "unavailable",Volatile.Read(ref routes).Length);
             WakeOutbox();
             WakeFiles();
             WakeNameSync();
@@ -241,6 +262,7 @@ sealed partial class LocalMessenger : IDisposable
         }
         catch (Exception ex) when (NetworkError(ex) || ex is NetworkInformationException)
         {
+            OrbitDiagnostics.Failure("lan","refresh",ex);
             Changed?.Invoke();
         }
     }
@@ -259,7 +281,12 @@ sealed partial class LocalMessenger : IDisposable
         {
             var listener = new TcpListener(address, listenPort);
             try { listener.Start(12); }
-            catch (SocketException) { listener.Stop(); continue; }
+            catch (SocketException ex)
+            {
+                listener.Stop();
+                SampleLanError(ref nextBindError,"bind",ex);
+                continue;
+            }
             var endpoint = (IPEndPoint)listener.LocalEndpoint;
             var binding = new ListeningEndpoint(listener, new ChatRoute(address.ToString(), endpoint.Port));
             listeners.Add(address, binding);
@@ -317,7 +344,10 @@ sealed partial class LocalMessenger : IDisposable
                 else client.Dispose();
             }
         }
-        catch (Exception ex) when (NetworkError(ex)) { }
+        catch (Exception ex) when (NetworkError(ex))
+        {
+            if (!token.IsCancellationRequested) SampleLanError(ref nextAcceptError,"accept",ex);
+        }
     }
 
     async Task Receive(TcpClient client, CancellationToken token)
@@ -327,6 +357,7 @@ sealed partial class LocalMessenger : IDisposable
         {
             budget.CancelAfter(4500);
             bool controlSlot = true;
+            bool authenticated = false;
             try
             {
                 using var stream = new SslStream(client.GetStream(), false, (_, remote, _, _) =>
@@ -342,6 +373,7 @@ sealed partial class LocalMessenger : IDisposable
                     return;
                 string peer = ChatIdentity.Fingerprint(remote);
                 if (Contact(peer) is null) return;
+                authenticated = true;
 
                 var frame = await Read(stream, budget.Token).ConfigureAwait(false);
                 if (frame.Version != 1 || frame.Id == Guid.Empty || token.IsCancellationRequested) return;
@@ -368,7 +400,14 @@ sealed partial class LocalMessenger : IDisposable
                 await Write(stream, WithRouteHints(reply, localPort), budget.Token).ConfigureAwait(false);
                 Changed?.Invoke();
             }
-            catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { }
+            catch (Exception ex) when (NetworkError(ex) || ex is JsonException)
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    if (authenticated) SampleLanError(ref nextIncomingReadError,"receive",ex);
+                    else SampleLanError(ref nextIncomingTlsError,"incoming-tls",ex);
+                }
+            }
             finally { if (controlSlot) clients.Release(); }
         }
     }
@@ -405,12 +444,25 @@ sealed partial class LocalMessenger : IDisposable
         try
         {
             var reply = await DeliverChatFrame(contact,request,budget.Token).ConfigureAwait(false);
-            if (reply == null || budget.IsCancellationRequested) return null;
+            if (reply == null || budget.IsCancellationRequested)
+            {
+                if (budget.IsCancellationRequested && !token.IsCancellationRequested && request.Kind == RepeatableCall)
+                    OrbitDiagnostics.Record("signaling","send","timeout");
+                return null;
+            }
             RememberName(contact.Id,reply);
             Changed?.Invoke();
             return reply;
         }
-        catch (Exception ex) when (NetworkError(ex) || ex is JsonException) { return null; }
+        catch (Exception ex) when (NetworkError(ex) || ex is JsonException)
+        {
+            if (!token.IsCancellationRequested && request.Kind == RepeatableCall)
+            {
+                if (budget.IsCancellationRequested) OrbitDiagnostics.Record("signaling","send","timeout");
+                else OrbitDiagnostics.Failure("signaling","send",ex);
+            }
+            return null;
+        }
     }
 
     async Task<RouteReply?> FirstReceipt(ChatContact contact, Frame request, CancellationToken token)
@@ -577,6 +629,11 @@ sealed partial class LocalMessenger : IDisposable
         }
         catch (Exception ex) when (NetworkError(ex))
         {
+            if (!token.IsCancellationRequested)
+            {
+                if (stream == null) SampleLanError(ref nextConnectError,"connect",ex);
+                else SampleLanError(ref nextTlsError,"outgoing-tls",ex);
+            }
             stream?.Dispose();
             client.Dispose();
             return null;
@@ -682,6 +739,7 @@ sealed partial class LocalMessenger : IDisposable
         {
             if (disposed) return;
             disposed = true;
+            OrbitDiagnostics.Record("messenger","close");
             ChatAvatars.ChangedByUser -= AnnounceAvatar;
             lock (avatarLock) avatarTimer.Dispose();
             foreach (var route in orbitRoutes.Keys) route.Stop();

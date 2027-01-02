@@ -267,6 +267,7 @@ sealed partial class OrbitSession
             host.UpdateAppearance(look, MobileWallpaperFor(look), settings.MobileUiScale);
             PublishMobileShortcuts(host);
             host.Changed += OnMobileHostChanged;
+            OrbitDiagnostics.Record("mobile","host-ready");
             PhoneRemoteEnabled = true;
             settings.MobileAddress = host.Address.Address.ToString();
             settings.MobileAdapter = adapter;
@@ -276,6 +277,7 @@ sealed partial class OrbitSession
         }
         catch (Exception ex) when (ChatError(ex) || ex is SocketException or CryptographicException)
         {
+            OrbitDiagnostics.Failure("mobile","host-start",ex);
             if (revision == mobileEnableRevision)
                 mobileStatus = ex is SocketException ? "Не удалось открыть выбранный адрес. Проверьте сеть и порт." : ex.Message;
         }
@@ -298,6 +300,7 @@ sealed partial class OrbitSession
 
     void DisableMobile()
     {
+        OrbitDiagnostics.Record("mobile","host-off");
         mobileEnableRevision++;
         var host = mobileHost;
         mobileHost = null;

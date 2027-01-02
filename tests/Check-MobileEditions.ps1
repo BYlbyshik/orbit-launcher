@@ -4,7 +4,7 @@
 param(
     [string] $Folder = (Join-Path $PSScriptRoot '../dist'),
     [string] $Sdk = $env:ANDROID_SDK_ROOT,
-    [string] $Version = '3.0.28',
+    [string] $Version = '3.0.29',
     [string] $PreviousStable,
     [string] $PreviousPreview
 )

@@ -147,10 +147,16 @@ sealed partial class LocalMessenger
     internal async Task<string?> CheckGroupJoin(ChatGroup room, Guid expected, CancellationToken token)
     {
         if (Group(room.Id) is not { State: ChatGroupState.Joined } current)
+        {
+            OrbitDiagnostics.Record("group","check-call","not-member");
             return "Группа недоступна. Проверьте, что вы приняли приглашение.";
+        }
         var contacts=Profile.Contacts.Where(c=>current.Members.Contains(c.Id) && !IsBlocked(c.Id)).ToArray();
         if (contacts.Length==0)
+        {
+            OrbitDiagnostics.Record("group","check-call","no-contacts");
             return "Нет доступных контактов в группе. Подтвердите связь хотя бы с одним участником звонка в «Сетях».";
+        }
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(4200);
         var request=new Frame(1,"group-call-state",Guid.NewGuid(),GroupId:current.Id);
@@ -167,11 +173,14 @@ sealed partial class LocalMessenger
             if (reply.CallId is not Guid session) continue;
             if (session==expected)
             {
+                OrbitDiagnostics.Record("group","check-call","confirmed");
                 budget.Cancel();
                 return null;
             }
             different=true;
         }
+        OrbitDiagnostics.Record("group","check-call",different ? "stale-session" : responded ? "ended" :
+            budget.IsCancellationRequested ? "timeout" : "no-response");
         return different ? "Участники ответили из другого звонка. Обновляем состав группы. Нажмите «Войти» ещё раз." :
             responded ? "Ответившие участники уже не в этом звонке. Обновляем состав группы." :
             "Не получили подтверждение звонка. В «Сетях» проверьте связь с участниками, которые сейчас в звонке.";
@@ -293,8 +302,16 @@ sealed partial class LocalMessenger
         if (await Exchange(contact, frame, token).ConfigureAwait(false)) return true;
 
         // Older receivers ignore call-v2. Their fallback goes over one route and keeps the original frame ID.
-        return !token.IsCancellationRequested && Contact(peer, includeBlocked: action == ChatCallAction.End) is { } current &&
+        bool legacy = !token.IsCancellationRequested && Contact(peer, includeBlocked: action == ChatCallAction.End) is { } current &&
             await Exchange(current, frame with { Kind = "call" }, token).ConfigureAwait(false);
+        if (!token.IsCancellationRequested)
+            OrbitDiagnostics.Record("signaling",action switch
+            {
+                ChatCallAction.Invite => "invite", ChatCallAction.Accept => "accept", ChatCallAction.Offer => "offer",
+                ChatCallAction.Answer => "answer", ChatCallAction.Join => "join", ChatCallAction.Ready => "ready",
+                ChatCallAction.End => "end", ChatCallAction.DirectRejoin => "rejoin", _ => "repair"
+            },legacy ? "legacy-ack" : "no-receipt");
+        return legacy;
     }
 
     bool ReceiveCall(string peer, Frame frame)

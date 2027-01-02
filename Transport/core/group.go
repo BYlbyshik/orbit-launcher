@@ -64,6 +64,7 @@ func (g *groupService) pausePeer(p *groupPeer, q *groupPipe, paused bool) {
 		return
 	}
 	if paused {
+		g.diagnostics.add(diagPeerPaused)
 		p.reconnecting = true
 		// A queued announcement may have been lost. Republish on resume
 		// and never combine partial transfers across interruptions.
@@ -77,6 +78,7 @@ func (g *groupService) pausePeer(p *groupPeer, q *groupPipe, paused bool) {
 		return
 	}
 	p.reconnecting = false
+	g.diagnostics.add(diagPeerRestored)
 	g.directoryPause(p, false)
 	g.publishVPN(p)
 }

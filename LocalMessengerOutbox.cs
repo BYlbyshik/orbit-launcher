@@ -51,6 +51,8 @@ sealed partial class LocalMessenger
                 throw new InvalidOperationException("Этот чат недоступен.");
             return Append(value, message);
         });
+        OrbitDiagnostics.Record("chat",message.GroupId.HasValue ? "group-message" : "message",
+            !message.Waiting ? "settled" : Listening ? "queued" : "queued-offline");
         WakeOutbox();
         return message;
     }
@@ -178,6 +180,18 @@ sealed partial class LocalMessenger
             if (Listening && !token.IsCancellationRequested)
             {
                 int delay = deliveryDelays.TryGetValue(item.Key, out var old) ? Math.Min(old.Delay * 2, 16000) : 1500;
+                // Once when a delivery first stalls and once at the backoff cap.
+                // Offline contacts can remain in the queue for days.
+                if (OrbitDiagnostics.Enabled && (old.Delay == 0 || delay == 16000 && old.Delay < delay))
+                {
+                    string result = receipt == RateLimited ? "rate-limited" : old.Delay > 0 ? "backoff" :
+                        HasOrbitRoute(item.Contact.Id) ? "orbit-no-receipt" :
+                        !message.GroupId.HasValue && MobileRoute(item.Contact.Id) != null ? "mobile-no-receipt" :
+                        !LanListening ? "no-route" :
+                        item.Contact.TailnetName == null && !CandidateRoutes(item.Contact).Any() ? "no-address" :
+                        "lan-no-receipt";
+                    OrbitDiagnostics.Record("chat","delivery",result);
+                }
                 deliveryDelays[item.Key] = (Environment.TickCount64 + delay, delay);
             }
             return;
@@ -191,7 +205,8 @@ sealed partial class LocalMessenger
                     : row with { Delivered = true }))
             }
             : value);
-        deliveryDelays.TryRemove(item.Key, out _);
+        bool retried = deliveryDelays.TryRemove(item.Key, out _);
+        OrbitDiagnostics.Record("chat","delivery",receipt == "group-declined" ? "declined" : retried ? "recovered" : "ack");
     }
 
     sealed record Delivery(ChatMessage Message, ChatContact Contact)

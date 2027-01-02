@@ -56,6 +56,7 @@ sealed partial class LocalCall
     void BeginRecovery(Link link)
     {
         if (link.Phase == Phase.Reconnecting) return;
+        OrbitDiagnostics.Record("call","recovery",messenger.Listening ? "media-lost" : "offline");
         var now = DateTime.UtcNow;
         link.Phase = Phase.Reconnecting;
         if (speakingPeer == link || links.Values.All(other => other.Phase != Phase.Connected)) SetSpeaker();
@@ -78,6 +79,7 @@ sealed partial class LocalCall
         }
         if (link.WaitingForNetwork)
         {
+            OrbitDiagnostics.Record("call","recovery","network-returned");
             link.WaitingForNetwork = false;
             RetryRepairSoon(link, now);
         }
@@ -131,6 +133,9 @@ sealed partial class LocalCall
 
     void LinkConnected(Link link)
     {
+        if (link.Phase != Phase.Connected)
+            OrbitDiagnostics.Record("call",link.Established ? "recovered" : "connected",
+                link.LastMediaPath == CallMediaPath.Orbit ? "orbit" : "local");
         link.Phase = Phase.Connected;
         link.Established = true;
         link.ResetMedia = false;

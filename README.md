@@ -4,15 +4,21 @@ Orbit is a customizable launcher and dock for Windows. Open it with a tap of **W
 
 ![Orbit workspace with fictional apps, a picture widget, and a note](docs/screenshots/workspace.png)
 
-**Windows · 3.0.28** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.28/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Settings → Updates**. [Release notes](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.28).
+**Windows · 3.0.29** — [Download the x64 installer](https://github.com/BYlbyshik/orbit-launcher/releases/download/v3.0.29/Orbit-Setup-x64.exe) or [see how to chat, call and play together](docs/connections-3.0.7.md). Installed users can check for updates in **Settings → Updates**. [Release notes](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.29).
 
-**Host your own coordinator** — [Windows and Linux downloads](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.28) · [Server setup](Coordinator/README.md) · [Connect with a single contact code](docs/contact-codes.md). This is optional for Messenger and Complete.
+**Host your own coordinator** — [Windows and Linux downloads](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.29) · [Server setup](Coordinator/README.md) · [Connect with a single contact code](docs/contact-codes.md). This is optional for Messenger and Complete.
 
-**Android · 3.0.28 stable** — [Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.28/Orbit-Complete.apk) · [Mobile Assistant](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.28/Orbit-Assistant.apk) · [Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.28/Orbit-Messenger.apk) · [Classic for existing stable profiles](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.28/Orbit-Classic.apk). [Which APK should I install?](#orbit-mobile)
+**Android · 3.0.29 stable** — [Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.29/Orbit-Complete.apk) · [Mobile Assistant](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.29/Orbit-Assistant.apk) · [Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.29/Orbit-Messenger.apk) · [Classic for existing stable profiles](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.29/Orbit-Classic.apk). [Which APK should I install?](#orbit-mobile)
 
 Open **Coordination** from Chats or Networks. Orbit first looks for a trusted local connection. For automatic recovery over the Internet, choose an HTTPS server, paired Telegram bots or both. On both devices, turn on **Restore Orbit networks** to use an existing chat server for approved network members. [Set up automatic recovery](docs/contact-codes.md#choose-how-a-saved-network-reconnects).
 
-## New in 3.0.28
+## New in 3.0.29
+
+**Local diagnostics for Windows and Android.** If friends cannot connect, reproduce the problem on both devices, then save an archive on each one. On Windows, open **Settings → System → Diagnostics**. On Android, open **Diagnostics** in chat settings, network settings or the PC remote menu. Choose **Collect logs** (Собрать логи). See [what is recorded and how to compare two archives](docs/diagnostics.md).
+
+The journal records local activity by default and rotates automatically. You can turn it off or clear it. Orbit does not upload diagnostic archives.
+
+## In 3.0.28
 
 **Dock and desktop.** The dock follows the bottom edge of a full-screen game on the primary display. Orbit checks the desktop taskbar before showing the dock again when you switch back. Hidden conversations defer message layout and thumbnail work until you return.
 
@@ -104,10 +110,10 @@ Choose a package for Android 8 or later. Each app keeps its own identity, pairin
 
 | Android package | Best for | Upgrade over |
 | --- | --- | --- |
-| [Orbit Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.28/Orbit-Complete.apk) | PC remote, chats, calls and Orbit Network | Complete Preview or the original all-in-one Preview |
-| [Orbit Mobile](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.28/Orbit-Assistant.apk) | A lightweight PC remote | Assistant Preview |
-| [Orbit Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.28/Orbit-Messenger.apk) | Standalone chats, calls and Orbit Network | Messenger Preview |
-| [Orbit Classic](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.28/Orbit-Classic.apk) | Complete features with the original stable app ID | The former stable Orbit Mobile, including 3.0.14 |
+| [Orbit Complete](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.29/Orbit-Complete.apk) | PC remote, chats, calls and Orbit Network | Complete Preview or the original all-in-one Preview |
+| [Orbit Mobile](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.29/Orbit-Assistant.apk) | A lightweight PC remote | Assistant Preview |
+| [Orbit Messenger](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.29/Orbit-Messenger.apk) | Standalone chats, calls and Orbit Network | Messenger Preview |
+| [Orbit Classic](https://github.com/BYlbyshik/orbit-launcher/releases/download/android-3.0.29/Orbit-Classic.apk) | Complete features with the original stable app ID | The former stable Orbit Mobile, including 3.0.14 |
 
 **Keep your installation.** Open the matching APK above, or update through [Bulba Launcher](https://github.com/BYlbyshik/Bulba-Launcher/releases/latest). The original Orbit Mobile updater can still find the Classic APK named Orbit-Mobile.apk in the [Windows 3.0.19 release](https://github.com/BYlbyshik/orbit-launcher/releases/tag/v3.0.19). If the old updater installs 3.0.15 first, reopen Orbit and check again for 3.0.19. Older Preview builds go through Preview 3 first. Android asks for confirmation before installing each APK. [Edition and build guide](mobile/android/README.md) · [Reconnection and SOCKS5](docs/mobile-3.0.8.md)
 

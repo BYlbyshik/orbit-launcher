@@ -382,6 +382,8 @@ func (e *Engine) openDirect(w *wire, r *Result, timer *time.Timer) error {
 	case "onion":
 		err = w.directOnion(w.c.Extra, exchange)
 	case "direct-rtc", directSTUNMode:
+		w.diagnostics = e.diagnostics
+		w.diagnostics.add(diagIceStart)
 		if w.p.Mode == directSTUNMode {
 			w.iceReport = func(stats directICEStats) {
 				e.mu.Lock()

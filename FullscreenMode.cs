@@ -76,6 +76,8 @@ sealed partial class OrbitSession
         bool changed = active != desktopPaused;
         if (!changed && previousChartsPaused == GamePausesCharts &&
             previousConsoleQuiet == ConsoleQuiet && previousFullscreen == fullscreen) return false;
+        OrbitDiagnostics.Record("game","focus",fullscreen ? (fullscreenCoversPrimary ? "primary" : "other") :
+            ConsoleQuiet ? "console" : "desktop");
         desktopPaused = active;
         previousConsoleQuiet = ConsoleQuiet;
         previousChartsPaused = GamePausesCharts;

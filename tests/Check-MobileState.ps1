@@ -15,7 +15,7 @@ $suffix = if ($Edition -ne 'Complete') { '.' + $Edition.ToLowerInvariant() } els
 $target = if ($Isolated) { "$package$suffix.preview" } else { $package }
 $checks = 'LinkStoreChecks', 'ChatSendQueueChecks', 'ChatPeerIndexChecks', 'LanTransferWatchChecks', 'LanCallRecoveryChecks',
     'LanDeliveryRetryChecks', 'LanGroupJoinRetryChecks', 'MobileCallRosterChecks', 'NetworkRosterChecks', 'AvatarPolicyChecks',
-    'MobileCallRouteChecks', 'MobileReleaseChecks', 'MobileGridChecks', 'MobileThemeChecks'
+    'MobileCallRouteChecks', 'MobileReleaseChecks', 'MobileGridChecks', 'MobileThemeChecks', 'MobileJournalChecks'
 $files = foreach ($name in $checks) {
     $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "$name.java"))
     $source = Join-Path $work "$name.java"

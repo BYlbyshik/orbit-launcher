@@ -96,6 +96,19 @@ func testRestoreRoom(t *testing.T, server, stun string) {
 		return left.Members[0].MediaReady && right.Members[0].MediaReady
 	})
 	left, right := authorityView(a), authorityView(b)
+	if server != os.Getenv("ORBIT_TEST_ROOM_HTTPS") {
+		for _, g := range []*groupService{a, b} {
+			seen := map[string]bool{}
+			for _, row := range g.diagnostics.drain() {
+				seen[row.Event] = true
+			}
+			for _, event := range []string{"coord_http", "coord_match", "og3_recover", "ice_start", "ice_connected", "og3_verify", "peer_linked", "recovery_success"} {
+				if !seen[event] {
+					t.Fatalf("missing diagnostic %s in %v", event, seen)
+				}
+			}
+		}
+	}
 	if !left.Members[0].Allowed || right.Members[0].Allowed || left.Active || right.Active ||
 		left.Self != x.Self || right.Self != y.Self || left.Address != x.Address || right.Address != y.Address {
 		t.Fatal("wrong permission, identity or route")

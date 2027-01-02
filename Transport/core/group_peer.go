@@ -76,6 +76,7 @@ func (g *groupService) bind(p *groupPeer, l *ipLink) {
 	q.proofs = make(chan string, 2)
 	q.avatars = make(chan string, 10)
 	p.pipe = q
+	g.diagnostics.add(diagOg3Verified)
 	p.link = l
 	q.onPause = func(paused bool) { g.pausePeer(p, q, paused) }
 	l.group = q
@@ -133,6 +134,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 			return
 		}
 		if q.ctx.Err() != nil {
+			g.diagnostics.add(diagPeerLost)
 			replacing := g.pending != nil && g.pending.recovery && g.pending.replaces == p.id
 			if !replacing {
 				if p.admitted && g.profile.approved(p.remote.ID) {
@@ -157,6 +159,7 @@ func (g *groupService) runPeer(p *groupPeer, q *groupPipe) {
 				g.greet(p, "hello")
 			}
 			if !p.connected() && time.Since(p.born) > 10*time.Minute {
+				g.diagnostics.add(diagOg3Expired)
 				g.drop(p)
 			}
 		case signal.Lane == "network":
@@ -289,11 +292,13 @@ func (g *groupService) consent(p *groupPeer) {
 		old = g.member(p.expected)
 		if !g.profile.approved(p.expected) || p.remote.ID != p.expected || p.access != "allow" ||
 			old != nil && old.id != p.replaces {
+			g.diagnostics.add(diagPeerDenied)
 			g.drop(p)
 			return
 		}
 	}
 	if !p.checks("", true) || !g.admission(p) {
+		g.diagnostics.add(diagPeerDenied)
 		g.drop(p)
 		return
 	}
@@ -305,6 +310,10 @@ func (g *groupService) consent(p *groupPeer) {
 	}
 	p.admitted = true
 	g.pending = nil
+	g.diagnostics.add(diagPeerLinked)
+	if p.recovery {
+		g.diagnostics.add(diagRecoverySuccess)
+	}
 	p.media.start(p)
 	g.startChatIdentity(p)
 	if g.mcp.enabled {
@@ -345,6 +354,10 @@ func (g *groupService) progress(p *groupPeer) *groupPending {
 	v.PathHint = e.view.PathHint
 	mismatch := online && e.ext != nil && e.ext.Verify != "" && e.ext.Verify != e.view.Verify
 	if groupCodeMatches(e) {
+		if !p.diagnosticVerification {
+			p.diagnosticVerification = true
+			g.diagnostics.add(diagOg3Verify)
+		}
 		v.Stage = "verify"
 		v.Session = e.ext.Session
 		v.Verify = e.ext.Verify
@@ -357,6 +370,7 @@ func (g *groupService) progress(p *groupPeer) *groupPending {
 	}
 	e.mu.Unlock()
 	if mismatch {
+		g.diagnostics.add(diagOg3Mismatch)
 		g.issue = "Код сверки изменился. Подключение отменено."
 		g.drop(p)
 		return nil
@@ -364,10 +378,13 @@ func (g *groupService) progress(p *groupPeer) *groupPending {
 	if !running || paused || time.Since(p.born) > 10*time.Minute {
 		switch {
 		case !running && state != "":
+			g.diagnostics.add(diagOg3Failed)
 			g.issue = strings.TrimSpace(state + " " + v.PathHint)
 		case paused:
+			g.diagnostics.add(diagPeerLost)
 			g.issue = "Связь прервана до сверки. Обменяйтесь новыми кодами."
 		default:
+			g.diagnostics.add(diagOg3Expired)
 			g.issue = errExpiredOffer.Error()
 		}
 		g.drop(p)

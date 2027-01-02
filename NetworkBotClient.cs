@@ -73,6 +73,22 @@ internal sealed class NetworkBotException : Exception
         return new("network", status: status);
     }
 
+    // Error codes may have originated in a server response. Keep only the
+    // categories understood by the client, never the API text or its URL.
+    internal string DiagnosticReason => cause switch
+    {
+        Failure.TokenFormat => "token-format", Failure.Timeout => "timeout", Failure.Dns => "dns",
+        Failure.Refused => "refused", Failure.Offline => "offline", Failure.Proxy => "proxy",
+        Failure.Tls => "tls", Failure.Response => "response", Failure.Rejected => "rejected",
+        _ => Code switch
+        {
+            "token" => "unauthorized", "conflict" => "conflict", "rate" => "rate-limited",
+            "blocked" => "blocked", "recipient" => "recipient", "protocol" => "protocol",
+            "webhook" => "webhook-active", "network" => "network", "busy" => "busy", _ => "failed"
+        }
+    };
+    internal int DiagnosticStatus => http;
+
     internal string Explain(string mode)
     {
         string prefix = http == 0 ? "" : $"HTTP {http}. ";

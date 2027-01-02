@@ -86,6 +86,7 @@ sealed partial class OrbitSession
     async void OpenLocalChat(string? peer = null)
     {
         if (!OrbitComponents.Transport || preview || exiting) return;
+        OrbitDiagnostics.Record("ui","chat-open");
         if (chatOpening)
         {
             openingConversation = peer;

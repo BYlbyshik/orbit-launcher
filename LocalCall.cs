@@ -30,13 +30,22 @@ sealed partial class OrbitSession
         {
             var service = await GetLocalChat();
             if (allowed?.Invoke() == false) return;
-            if (!service.Listening) { joinError?.Invoke("Нет соединения. Проверьте «Сети» или включите LAN."); return; }
+            if (!service.Listening)
+            {
+                OrbitDiagnostics.Record("call","dial","offline");
+                joinError?.Invoke("Нет соединения. Проверьте «Сети» или включите LAN.");
+                return;
+            }
             var target = service.Profile.Contacts.FirstOrDefault(contact => contact.Id == conversation);
             var room = service.Profile.Groups.FirstOrDefault(group => group.Conversation == conversation &&
                 group.State == ChatGroupState.Joined);
             if (joinSession.HasValue && room is null)
             { joinError?.Invoke("Вы больше не состоите в этой группе."); return; }
-            if (target is null && room is null || target is not null && service.IsBlocked(target.Id)) return;
+            if (target is null && room is null || target is not null && service.IsBlocked(target.Id))
+            {
+                OrbitDiagnostics.Record("call","dial","unavailable");
+                return;
+            }
             if (localCall is { } current)
             {
                 if (joinSession.HasValue && (current.Conversation!=conversation || current.SessionId!=joinSession))
@@ -128,6 +137,7 @@ sealed partial class OrbitSession
         catch (Exception ex) when (ChatError(ex))
         {
             if (exiting) return;
+            OrbitDiagnostics.Failure("call","dial",ex);
             if (joinError!=null) joinError("Сбой при входе в звонок. Проверьте связь с группой и повторите.");
             else Report(ex.Message);
         }
@@ -138,6 +148,8 @@ sealed partial class OrbitSession
     {
         // A direct call may have arrived while finding an existing room.
         if (DirectState.HasCall) return;
+        OrbitDiagnostics.Record("call","dial",joiningGroup ? "join-group" : room != null ? "group" :
+            rejoiningDirect.HasValue ? "rejoin" : "direct");
         var call = new LocalCall(service, target, room, session, incoming: false, CallClosed, joiningGroup, rejoiningDirect);
         TrackCall(call);
         call.Show(showWindow: !background, keepInBackground: background);
@@ -178,9 +190,11 @@ sealed partial class OrbitSession
             if (signal.Group.HasValue && room is null) return;
             if (localCall is not null || DirectState.HasCall)
             {
+                OrbitDiagnostics.Record("call","incoming","busy");
                 _ = service.SendCall(contact.Id, signal.Session, ChatCallAction.End, null, CancellationToken.None, signal.Group);
                 return;
             }
+            OrbitDiagnostics.Record("call","incoming",room == null ? "direct" : "group");
             var invitation = new LocalCall(service, contact, room, signal.Session, incoming: true, CallClosed);
             RefreshFullscreen();
             invitation.Show(showWindow: false);
@@ -436,6 +450,7 @@ sealed partial class LocalCall
 
     async Task AcceptInvitation()
     {
+        OrbitDiagnostics.Record("call","accept",room == null ? "direct" : "group");
         ringing = false;
         joined = true;
         idleDeadline = DateTime.UtcNow.AddSeconds(43);
@@ -455,6 +470,7 @@ sealed partial class LocalCall
         if (ended || signal.Target is Guid associated && associated != memberInstance) return;
         if (signal.Action == ChatCallAction.End)
         {
+            OrbitDiagnostics.Record("call","remote-end",ringing ? "ringing" : wasConnected ? "connected" : "before-media");
             if (room is null || ringing && signal.Peer == caller?.Id)
             {
                 sendEnd = false;
@@ -519,6 +535,7 @@ sealed partial class LocalCall
             if (!Current()) return;
             if (answering && relay && ice == null)
             {
+                OrbitDiagnostics.Record("call","orbit-media","unavailable");
                 if (!link.Established) LinkFailed(link,"Не открылся голосовой канал Orbit. Проверьте соединение с участником в «Сетях».");
                 return;
             }
@@ -532,10 +549,13 @@ sealed partial class LocalCall
             {
                 if (ice == null && !messenger.LanListening)
                 {
+                    OrbitDiagnostics.Record("call","local-media","offline");
                     if (!link.Established) LinkFailed(link,"Локальная связь отключена. Проверьте соединение с участником.");
                     return;
                 }
                 var next = ice == null ? CallMediaPath.Local : CallMediaPath.Orbit;
+                OrbitDiagnostics.Record("call",link.LastMediaPath != null && link.LastMediaPath != next
+                    ? "change-path" : "negotiate",next == CallMediaPath.Orbit ? "orbit" : "local");
                 if (command == "repair-offer" && link.CanResetMedia && link.LastMediaPath != next)
                     link.ResetMedia = true; // Keep retrying a fresh association if its offer or answer was lost.
                 link.LastMediaPath = next;
@@ -547,6 +567,7 @@ sealed partial class LocalCall
             System.IO.IOException or InvalidOperationException or System.Text.Json.JsonException)
         {
             // Established calls have a bounded retry timer. Do not log gateway credentials.
+            if (Current()) OrbitDiagnostics.Failure("call","negotiate",ex);
             if (Current() && !link.Established) LinkFailed(link);
         }
     }
@@ -613,6 +634,7 @@ sealed partial class LocalCall
         content.IsVisibleChanged += (_, _) => PublishVisibility();
         browser.Ready += () =>
         {
+            OrbitDiagnostics.Record("call","webview","ready");
             content.Children.Remove(loading);
             PublishVisibility();
         };
@@ -737,6 +759,13 @@ sealed partial class LocalCall
     void LinkFailed(Link link,string? reason=null)
     {
         if (ended || !links.TryGetValue(link.Peer.Id, out var current) || current != link) return;
+        OrbitDiagnostics.Record("call",link.Deadline <= DateTime.UtcNow ? "link-timeout" : "link-failed",
+            link.Phase switch
+            {
+                Phase.WaitingOffer => "waiting-offer", Phase.WaitingAnswer => "waiting-answer",
+                Phase.Offering => "offering", Phase.Answering => "answering", Phase.Connecting => "connecting",
+                Phase.Reconnecting => "recovering", _ => "connected"
+            });
         if (room is null) Fail(wasConnected || rejoiningDirect.HasValue
             ? "Не удалось восстановить связь." : "Не удалось установить прямую связь.");
         else
@@ -791,10 +820,12 @@ sealed partial class LocalCall
             .ToDictionary(peer => peer, _ => new PendingJoin(), StringComparer.Ordinal);
         if (pending.Count == 0)
         {
+            OrbitDiagnostics.Record("group","join-call","no-contacts");
             groupIssue="Нет подтверждённых контактов. Добавьте участника звонка через «Сети» и повторите.";
             return false;
         }
         pendingJoins = pending;
+        OrbitDiagnostics.Record("group","join-call","start",pending.Count);
         joinDeadline = Environment.TickCount64 + 35000;
         await Task.WhenAll(pending.Select(row => SendJoin(row.Key, row.Value)));
         return !ended && (links.Count > 0 || pending.Count > 0);
@@ -805,6 +836,7 @@ sealed partial class LocalCall
         pending.RetryAt = long.MaxValue;
         pending.Attempts++;
         bool delivered = await Send(peer, ChatCallAction.Join);
+        OrbitDiagnostics.Record("group","join-request",delivered ? "ack" : "no-receipt",pending.Attempts);
         joinDelivered |= delivered;
         // Never add a removed entry back after an asynchronous send.
         pending.RetryAt = Environment.TickCount64 + ((delivered ? 3000L : 1500L) << (pending.Attempts - 1));
@@ -860,15 +892,20 @@ sealed partial class LocalCall
         }
         if (!ended && now < idleDeadline) RetryGroupJoin(profile);
         if (!ended && links.Count == 0 && now >= idleDeadline)
+        {
+            OrbitDiagnostics.Record("call","idle-timeout",wasConnected ? "empty" :
+                joinDelivered ? "join-not-confirmed" : "no-response");
             Fail(wasConnected ? "В звонке больше нет участников." :
                 room!=null && (joiningGroup || incoming && joined || groupIssue!=null) ? GroupFailure :
                 "Никто не ответил или прямой маршрут недоступен.");
+        }
     }
 
     internal void Fail(string message, bool runtimeFailure = false)
     {
         if (ended) return;
         FailureMessage = message;
+        OrbitDiagnostics.Record("call","failed",runtimeFailure ? "webview" : wasConnected ? "interrupted" : "setup");
         if (!window.IsVisible)
         {
             embedded?.ShowCallResult(message, runtimeFailure);
@@ -913,6 +950,8 @@ sealed partial class LocalCall
     void Stop()
     {
         if (ended) return;
+        OrbitDiagnostics.Record("call","end",FailureMessage != null ? "failed" :
+            ringing ? "unanswered" : wasConnected ? "connected" : "before-media");
         ended = true;
         if (embedded != null)
         {
